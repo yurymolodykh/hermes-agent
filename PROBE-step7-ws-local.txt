@@ -1,0 +1,14 @@
+== 0. адрес http://127.0.0.1:9187 ==
+  [OK ] GET /api/status (публичная проба живучести) 200 {"version":"0.23.1","release_date":"2026.9.24","config_versi
+== 1. вход и тикет на сокет ==
+  [OK ] вход alice 200 {"ok":true,"next":"/"}
+  [OK ] выдан access-токен 
+  [OK ] POST /api/auth/ws-ticket (cookie) 200 {"ticket":"uz1fFSgFxusnD4ONBeQDl-PavzI8iFcxZKqGgO05h2c","ttl_seconds":30}
+    (справочно) только Bearer без cookie: 200 — общий Bearer не является учёткой дашборда
+== 2. сокет /api/ws ==
+  [OK ] сокет без тикета отвергнут InvalidStatus server rejected WebSocket connection: HTTP 403
+  [OK ] сокет с тикетом открыт open {"jsonrpc": "2.0", "method": "event", "params": {"type": "gateway.ready", "payload": {"skin": {"name": "default", "colors": {"banner_border": "#CD7F32", "banner
+  [OK ] JSON-RPC ответ получен {"jsonrpc": "2.0", "method": "event", "params": {"type": "gateway.ready", "payload": {"skin": {"name": "default", "colors": {"banner_border": "#CD7F32", "banner
+  [OK ] повтор тикета отвергнут (одноразовый) InvalidStatus server rejected WebSocket connection: HTTP 403
+
+ИТОГ: 8/8 проверок

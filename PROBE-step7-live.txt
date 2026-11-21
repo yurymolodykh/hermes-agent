@@ -1,0 +1,27 @@
+== 1. гейт входа (аноним) ==
+  [OK ] аноним GET /api/sessions: 401 (ждали 401) 
+  [OK ] аноним GET /api/profiles: 401 (ждали 401) 
+  [OK ] аноним GET /api/files/list: 401 (ждали 401) 
+  [OK ] аноним GET /api/skills: 401 (ждали 401) 
+  [OK ] аноним GET /api/memory: 401 (ждали 401) 
+  [OK ] аноним GET /api/kanban/tasks: 401 (ждали 401) 
+  [OK ] аноним GET /api/config: 401 (ждали 401) 
+  [OK ] аноним GET /login: 200 (ждали 200) 
+  [OK ] провайдер входа — парольный `basic` 
+== 2. вход с мобильного клиента и сохранение сессии ==
+  [OK ] вход alice по паролю: 200 (ждали 200) {"ok":true,"next":"/"}
+  [OK ] вход выдал cookie сессии ['hermes_session_at', 'hermes_session_provider', 'hermes_session_rt']
+  [OK ] после «перезапуска приложения» /api/auth/me: 200 (ждали 200) {"user_id":"alice","email":"","display_name":"alice","org_id":"","provider":"basic","expires_at":1795829692}
+  [OK ] сессия помнит, кто вошёл user_id='alice'
+== 3. TTL 7 суток ==
+  [OK ] access-токен живёт 7 суток (exp − issued ≈ 604800) осталось 604800 с
+  [OK ] просроченный тикет отвергается: 401 (ждали 401) {"error":"session_expired","detail":"Unauthorized","reason":"invalid_or_expired_session","login_url":"/login"}
+== 4. границы: чужое не видно ==
+  [OK ] alice: GET /api/profiles: 200 (ждали 200) {"profiles":[]}
+    (справочно) alice: GET /api/sessions -> 200 {"sessions":[],"total":0,"limit":20,"offset":0,"storage":{}}
+  [OK ] alice: POST /api/auth/ws-ticket (сокет): 200 (ждали 200) {"ticket":"VmEbG355HjjWnsQLnJUPIb70GIXaqGzrl0w0_mg7QiI","ttl_seconds":30}
+== 5. отзыв доступа ==
+    (отзыв выполняется CLI: `hermes auth users revoke alice` — см. runbook)
+  [OK ] alice: /api/auth/me до отзыва: 200 (ждали 200) 
+
+ИТОГ: 18/18 проверок

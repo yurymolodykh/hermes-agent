@@ -1,0 +1,15 @@
+== КРАСНАЯ ПРОБА: временный пользователь mpd7probe через публичный https, acl.multi_user не задан ==
+дата: 2026-11-21T04:22:57+03:00
+
+-- видимые профили --
+18 профилей: default, 01-orchestrator, 02-hermes-platform, 03-software-engineer, 04-web-researcher, 05-rag-knowledge-engineer, 06-contest-methodologist, 07-document-producer, 07-owner-made, 08-visual-media-designer, 09-independent-reviewer, 10-skill-librarian, 11-fast-answers, 12-archaeologist, 13-uas-expert, 14-space-systems-engineer, 15-sre-qa, 16-personal
+-- чужие сессии (заголовки owner'ов) --
+всего сессий: 20
+по владельцам (user_id): [('uid:1001', 16), ('api', 4)]
+заголовки первых 3: ['empty-out', 'cause probe #6', 'cause probe #5']
+-- свои vs чужие файлы: список корня --
+код:200
+{"path":"/home/hermes","parent":"/home","entries":[{"name":".cache","path":"/home/hermes/.cache","is_directory":true,"size":null,"mtime":1795210341.3410735,"mime_type":null},{"name":".camofox","path":"/home/hermes/.camofox","is_directory":true,"size":null,"mtime":1795198295.9843888,"mime_type":null},{"name":".camoufox","path":"/home/hermes/.camoufox","is_directory":true,"size":null,"mtime":1795197
+-- cron-задачи --
+код:200
+задач: 36 | примеры: ['kanban-stale-archive', 'weekly-hermes-improvement-review', 'close-stale-sessions-over-7d-idle-4h', 'daily-skill-change-collection']

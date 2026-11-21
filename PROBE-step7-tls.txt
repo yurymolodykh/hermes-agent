@@ -1,0 +1,32 @@
+### 1. TLS и домен
+$ curl -I https://t480s.tail05edf0.ts.net/
+  HTTP/2 302 
+  date: Sat, 21 Nov 2026 01:34:42 GMT
+  location: /login?next=%2F
+  referrer-policy: same-origin
+  server: nginx
+  strict-transport-security: max-age=31536000
+  vary: Origin
+  x-content-type-options: nosniff
+  x-frame-options: SAMEORIGIN
+  content-length: 0
+  
+
+$ openssl s_client ... | x509 -noout -subject -issuer -dates -ext subjectAltName
+  subject=CN = t480s.tail05edf0.ts.net
+  issuer=C = US, O = Let's Encrypt, CN = YE2
+  notBefore=Nov 15 10:08:59 2026 GMT
+  notAfter=Feb 13 10:08:58 2027 GMT
+  X509v3 Subject Alternative Name: 
+      DNS:t480s.tail05edf0.ts.net
+
+### публичный DNS (не tailnet) и доступ по публичному адресу
+  A: 185.40.234.198 185.40.234.55 185.40.234.75 
+  AAAA: 2a00:dd80:20::55 2a00:dd80:20::873 2a00:dd80:20::a8e 
+  IPv4 :443  -> 302
+  IPv6 :443  -> 302
+
+### вход по https, не по IP с самоподписанным
+  GET /login  -> 200
+  GET /       -> 302 -> https://t480s.tail05edf0.ts.net/login?next=%2F
+  /api/status -> 200

@@ -1,0 +1,18 @@
+== ЖИЗНЕННЫЙ ЦИКЛ УЧЁТКИ на живом доме (временный mpd7probe2), acl.multi_user НЕ задан ==
+added mpd7probe2 (role user, gen 1)
+вход: 200
+сессия до смены пароля: 200
+-- смена пароля (passwd) --
+password changed for mpd7probe2; gen 1 -> 2
+старая сессия после passwd: 200
+-- revoke --
+signed mpd7probe2 out everywhere; gen 2 -> 3
+devices already signed in are refused at their next request; the password is unchanged
+старая сессия после revoke: 200
+-- disable --
+mpd7probe2 is now disabled; gen 3 -> 4
+старая сессия после disable: 200
+новый вход после disable: 401
+-- remove --
+deleted mpd7probe2; its sessions no longer verify
+старая сессия после remove: 200

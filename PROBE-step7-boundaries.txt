@@ -1,0 +1,29 @@
+== 1. гейт входа на реальном приложении ==
+  [OK ] аноним GET /api/sessions: 401 (ждали 401) 
+  [OK ] аноним GET /api/profiles: 401 (ждали 401) 
+  [OK ] аноним GET /api/files/list: 401 (ждали 401) 
+  [OK ] аноним GET /api/skills: 401 (ждали 401) 
+  [OK ] аноним GET /api/memory: 401 (ждали 401) 
+  [OK ] аноним GET /login: 200 (ждали 200) 
+== 2. вход и сохранение сессии после перезапуска приложения ==
+  [OK ] вход alice по паролю: 200 (ждали 200) {"ok":true,"next":"/"}
+  [OK ] alice: /api/auth/me: 200 (ждали 200) {"user_id":"alice","email":"","display_name":"alice","org_id":"","provider":"basic","expires_at":1795828152}
+  [OK ] сессия помнит вход: 'alice'
+== 3. границы: alice не видит файлы/навыки/память bob ==
+  [OK ] alice: свой файл: 200 (ждали 200) {"binary":false,"byteSize":13,"language":"text","mimeType":"
+  [OK ] alice: чужой файл: 403 (ждали 403) {"detail":"Path is outside the caller's allowed roots"}
+  [OK ] тело чужого файла не отдано
+  [OK ] alice: /api/files/read чужой файл: 403 (ждали 403) {"detail":"Path is outside the caller's allowed roots"}
+  [OK ] alice: обход через ..: 403 (ждали 403) {"detail":"Path is outside the caller's allowed roots"}
+  [OK ] alice: GET /api/skills: 200 (ждали 200) 
+  [OK ] навыки: свой 01-alice-skill=True, чужой 01-bob-skill=False
+  [OK ] alice: /api/skills?profile=01-bob: 404 (ждали 404) {"detail":"Profile '01-bob' does not exist."}
+  [OK ] alice: /api/memory?profile=01-bob: 404 (ждали 404) {"detail":"Profile '01-bob' does not exist."}
+== 4. владелец хоста (положительный контроль) ==
+  [OK ] вход yury по паролю: 200 (ждали 200) {"ok":true,"next":"/"}
+  [OK ] yury: чужой файл: 200 (ждали 200) {"binary":false,"byteSize":11,"language":"text","mimeType":"
+== 5. TTL и отзыв ==
+  [OK ] access-токен живёт ~7 суток: осталось 604799 с (ждали ~604800)
+  [OK ] отзыв (gen 1→2): старый cookie отвергнут: 401 (ждали 401) {"error":"session_revoked","detail":"Unauthorized","reason":"credential_revoked","revoked":"refused:
+
+ИТОГ: 22/22 проверок

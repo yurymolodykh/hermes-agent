@@ -1,0 +1,8 @@
+== путь :10000 (Funnel напрямую в дашборд 9119, минуя nginx) ==
+вход: 200
+/api/sessions      200 42460
+/api/profiles      200 6969
+/api/config        200 40257
+/api/skills        200 53013
+/api/cron/jobs     200 122274
+/api/files/list    404 50
