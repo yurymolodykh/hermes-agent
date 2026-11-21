@@ -1,3 +1,84 @@
+# PROGRESS — t_93130d4b (обрыв потока убивает прогон; аренда хода)
+
+## Состояние: МЕХАНИЗМ УСТАНОВЛЕН, ГИПОТЕЗА КАРТОЧКИ ОПРОВЕРГНУТА; ДАЛЬШЕ — ПРАВКА
+
+* Дерево: `/home/hermes/.hermes/kanban/workspaces/t_93130d4b`, ветка `wt/t_93130d4b`
+* База: `0a1960695e`
+* Незакоммиченный диф прошлой попытки: `agent/turn_facade_lease.py` (+61),
+  `tests/agent/test_turn_facade_lease.py` (+46) — `_stalled_since_last_tick` /
+  `_recover_after_stall` (перезахват аренды после простоя хоста). Оставляю, но это НЕ первопричина.
+
+## Установлено инструментом (не рассуждение)
+
+### 1. Гипотеза карточки «state.db держит другой писатель» — ОПРОВЕРГНУТА
+
+* Проба `probe_write_lock.py`, 300 замеров `BEGIN IMMEDIATE` по боевому
+  `/home/hermes/.hermes/state.db`, бюджет 65 с:
+  ```
+  samples=300 failures=0
+  min 0.000s  median 0.000s  p90 0.000s  p99 0.000s  max 0.000s
+  write-lock wait >= 0.1s: 0   (и >= 1/5/20/60 s — тоже 0)
+  ```
+  Запись не конкурирует вообще.
+* Строк `state.db write lock unavailable for Ns` (единственное место, где Hermes печатает
+  держателя — `hermes_state_lockowners.py:115`, вызов `hermes_state.py:1099`) в журналах **нет**:
+  `grep -rl "write lock unavailable"` по всем профилям и корню → пусто.
+* `database is locked` за всё время: 2 строки (не 117).
+* «Session turn lease refresh stayed locked through its lifetime» — **1 раз и от 19.11**
+  (`profiles/01-orchestrator/logs/agent.log.3`, 23:24:05). За 21.11 таких строк 0, то есть ветка
+  `is_sqlite_lock_error` в `refresh_tick` сегодня не срабатывала.
+
+### 2. Настоящая причина: рассинхрон бюджетов на границе receipt
+
+Трасса (`profiles/02-hermes-platform/logs/agent.log`, 7 записей 16:45–17:16) — не
+`sqlite3.OperationalError`, а `WorkerPersistenceError: worker_receipt_timeout`:
+
+```
+agent/turn_facade_lease.py:225  refresh_tick -> db.refresh_session_turn_lease(...)
+agent/runtime_session_store.py:393  _apply('turn.renew', ...)
+agent/runtime_session_store.py:318  raise WorkerPersistenceError(self.failure)
+```
+
+1. Воркер не открывает `state.db`: запись идёт RPC `worker.persist` по WebSocket владельцу
+   (`agent/runtime_session_store.py:1-4`; `retry_pending` → `self.rpc('worker.persist', ...)`).
+2. **Клиент ждёт квитанцию 20 с — зашито**: `agent/runtime_session_store.py:197`
+   `response = link.receive(20)`; истечение → `TimeoutError('worker_receipt_timeout')` (`:112`).
+3. **Владелец на тот же вызов законно тратит до 60 с**: `hermes_state_runtime.py:1005` →
+   `_execute_write(..., patience_s=db._TRANSCRIPT_WRITE_PATIENCE_S)`, а
+   `_TRANSCRIPT_WRITE_PATIENCE_S = 60.0` (`hermes_state.py:489`).
+   ⇒ 20 < 60: бюджет клиента втрое короче нормы владельца.
+4. Владелец подтормаживает именно в эти секунды — рядом в том же журнале
+   `tui_gateway.ws: ws write slow (loop stalled >10.0s)` (16:45:31/34/35, 16:46:43, 16:47:04/14) и
+   `hermes_cli.web_server: event loop stalled 10.6s (GIL pressure suspected)`. Владелец один на все
+   профили (мультиплекс); у 02 — 32 переподключения ws за день.
+5. `_apply` кладёт ошибку в **липкое** `self.failure` (`agent/runtime_session_store.py:347`) и не
+   сбрасывает нигде, кроме `retry_pending`/`adopt`; каждый следующий `_apply` падает сразу
+   (`:317-318`), `flush_token_counts` тоже (`:409-410`).
+6. Следствие: `_flush_messages_to_session_db` → False → `agent/turn_tool_round.py:169`
+   `session_persistence_failed` → ход рвётся; тик аренды на том же липком `failure` →
+   «Session turn lease could not be refreshed» → 130.
+
+**Аренда хода — жертва и громкоговоритель, не причина.** Причина — необработанный неоднозначный
+исход квитанции: короткий бюджет клиента + липкая ошибка без повтора.
+
+### 3. Порог молчания против срока аренды несогласован арифметически
+
+`LEASE_TTL_SECONDS = 300.0` (`agent/turn_facade_lease.py:26`), продление каждые 60 с; в профилях
+`stale_timeout_seconds: 900` и `agent.local_stream_stale_timeout: 900`. 900 > 300 ⇒ сторож потока
+физически не успевает раньше аренды — отсюда 0 «Stream stale» за 21.11 при 117
+`worker_receipt_timeout`.
+
+## Осталось
+
+1. Замерить межчанковые паузы (не полную латентность) для обоснования числа.
+2. Правка: бюджет квитанции ≥ нормы владельца; повтор неоднозначной квитанции вместо липкой
+   ошибки; согласование stale < lease TTL.
+3. Тесты + красная база, прогон `scripts/run_tests.sh`.
+4. Живая проба: прогон карточки, переживший обрыв.
+5. Коммит в `wt/t_93130d4b`.
+
+---
+
 # PROGRESS — t_44bd1c6a (гонка провижининга: воркер стартует раньше симлинка окружения)
 
 ## Состояние: КОД И ПРОВЕРКИ ГОТОВЫ; ОСТАЛОСЬ — КОММИТ

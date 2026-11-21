@@ -656,6 +656,39 @@ def _scale_stale_timeout_for_context(base: float, est_tokens: int) -> float:
     return base
 
 
+def _lease_ceiling() -> float:
+    """``MAX_STREAM_STALE_SECONDS``: the longest provider-silence patience a turn holding the
+    session-turn lease can afford (imported lazily: the lease module owns the number)."""
+    from agent.turn_facade_lease import MAX_STREAM_STALE_SECONDS
+    return MAX_STREAM_STALE_SECONDS
+
+
+def _bounded_local_stream_stale_timeout() -> float:
+    """Local-provider patience, bounded by the lease ceiling like the cloud branch: a loopback
+    server that stops sending must be detected while the turn still holds its lease."""
+    return _bound_stale_to_lease(_local_stream_stale_timeout_default())
+
+
+def _bound_stale_to_lease(configured: float) -> float:
+    """Cap a stale threshold at the session-turn-lease ceiling, and say so when the operator's
+    value is cut.
+
+    A silence watchdog that can fire later than ``LEASE_TTL_SECONDS`` never fires at all: the
+    refresh tick gives up first and hard-interrupts the turn, so the run dies (exit 130) instead of
+    the request being retried in the same turn. Patience below the ceiling is untouched — this is
+    not a blanket clamp, only a bound on what the lease can support.
+    """
+    ceiling = _lease_ceiling()
+    if configured <= ceiling:
+        return configured
+    logger.warning(
+        "stale_timeout_seconds=%.0fs exceeds the session-turn-lease ceiling (%.0fs); using %.0fs. "
+        "A stale kill above the lease TTL could never fire: the lease expires and kills the run first.",
+        configured, ceiling, ceiling,
+    )
+    return ceiling
+
+
 def _cloud_stale_timeout(base: float, api_kwargs: dict) -> float:
     """Cloud stale-stream patience: ``base`` scaled for context size, then floored for
     known reasoning models. ``model`` (OpenAI/Anthropic) wins over ``modelId`` (Bedrock);
@@ -694,7 +727,7 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     is scaled and floored."""
     explicit = get_provider_stale_timeout(agent.provider, agent.model)
     if explicit is not None:
-        return explicit
+        return _bound_stale_to_lease(explicit)
     base, explicit_env = _stream_env_stale_base()
     timeout = _cloud_stale_timeout(base, api_kwargs)
     return timeout if explicit_env else cap_to_run_budget(agent, timeout)
@@ -3877,7 +3910,7 @@ class _StreamingCall(StreamingWaitMonitor):
         floored for known reasoning models (else BrokenPipeError from the gateway)."""
         base = _configured_stale_base(self.agent)
         if base == 180.0 and self.agent.base_url and is_local_endpoint(self.agent.base_url):
-            self._stream_stale_timeout = _local_stream_stale_timeout_default()
+            self._stream_stale_timeout = _bounded_local_stream_stale_timeout()
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)
             return

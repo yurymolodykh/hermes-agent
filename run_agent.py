@@ -587,6 +587,10 @@ class AIAgent(
         # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
         if not explicit:
             timeout = cap_to_run_budget(self, timeout)
+        # No lease ceiling here on purpose: a non-streaming call is silent for its whole duration
+        # (measured p99 145s, max 672s on this fleet), so a lease-sized cap would abort healthy
+        # long generations. The lease/stale mismatch is a streaming-only defect — there the window
+        # measures silence BETWEEN chunks, where patience longer than the lease never fires.
         return timeout
 
     def _stale_timeout_is_explicit(self) -> bool:
