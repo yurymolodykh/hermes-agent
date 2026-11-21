@@ -1,3 +1,85 @@
+# PROGRESS — t_7a6e8032 (КРОНы: доставка в Telegram по таймауту, статус задачи врёт)
+
+> Внимание: раздел ниже («t_4997de4c, МПД шаг 4») — унаследованный журнал чужой карточки
+> из общей ветки worktree. Актуальный журнал — этот раздел.
+
+## Факты (живые пробы, 21.11.2026 00:45–01:05 МСК)
+
+1. **Транспорт.** standalone-путь (PTB) сегодня работает: через прокси 100.91.222.26:8888
+   `send_message` → message_id 17595 за 0.47 с. Но путь **нестабилен на холодном туннеле**:
+   - `probe/probe_tg_transport.py 8 proxy` → 7/8 ok, провал ровно на read_timeout=20 с
+     (`TimedOut`, kind=lost) — это в точности прод-ошибка «Timed out» (провалы в deliveries.db
+     длились 20.3 с).
+   - `probe_tg_transport.py 20 proxy` при read_timeout=60 → 19/20, провал тоже ровно на 60 с:
+     путь не «медленный», он иногда **зависает навсегда**.
+   - direct-лейн (fallback IP, без прокси): 3/8 ok — как основной прод-путь не годится.
+   - curl к api.telegram.org через тот же прокси: 1 провал из 20 на 25 с → зависает сетевой
+     путь, не клиент.
+   - `probe/probe_tg_warm.py`: getMe, затем второй вызов на том же клиенте — второй не завис
+     ни разу (15/15). Зависает ПЕРВЫЙ запрос нового клиента (установка туннеля).
+2. **Учёт.** Воспроизведено на копии живого состояния (`probe/probe_settle.py`):
+   `settle_queued_delivery('739f67bd…','6551f57402e9')` возвращает True, но job остаётся
+   `last_status=delivery_queued`, `last_delivery_error=null`. Причина: `_settle_job_record`
+   требует `latest_execution(job_id).id == execution_id`, а у job есть более ПОЗДНЯЯ строка
+   execution `11f32a16…` («Fire claim ownership lost»), которую сам job не записывал. Запись
+   молча отбрасывается; `settle_queued_delivery` при этом возвращает True → «тихий» отказ.
+
+## Состояние: ИСПРАВЛЕНО И ПРОВЕРЕНО (21.11.2026 02:15 МСК)
+
+### Транспорт — причина названа по факту
+
+Зависает **первый запрос нового PTB-клиента** (установка туннеля через прокси), а не отправка:
+- `probe_tg_warm2.py 40`: первый `getMe` вставал на полный read_timeout **5/40**, второй на том же
+  клиенте — **max 0.21 с** (n=36).
+- `probe_tunnel_time.py 20` (без bound): холодный туннель p50 0.49 с, **p90 4.8 с, max 4.93 с**;
+  тёплый клиент — max 0.17 с. Прокси-путь при этом иногда деградирует целиком: `curl` в том же
+  окне дал 3 зависания из 6 на 25 с, и `accept_delivery` тогда же честно упал (см. ниже).
+- Прямой egress заблокирован (`curl --noproxy` не проходит); direct/fallback IP — 3/8 ok,
+  как основной путь не годится. Прокси 100.91.222.26:8888 — единственный рабочий.
+
+**Фикс** (`plugins/platforms/telegram/standalone.py`): `_warm_telegram_bot(build, extra)` —
+bounded `getMe` перед реальной отправкой, **новый клиент на каждую попытку** (отменённая проба
+оставляет мёртвое соединение в пуле — повтор на том же клиенте зависает снова; замерено: две
+same-client попытки сожгли весь бюджет, и отправка тоже упала). Бюджет — конфиг платформы
+(`extra.warm_attempts`, default 3; `extra.warm_attempt_seconds`, default 8), не env. Сама
+state-changing отправка не ретраится никогда.
+
+### Учёт — fence был не тот
+
+`_settle_job_record` (cron/delivery_outcome.py) требовал `latest_execution(job_id).id ==
+execution_id`. У проблемного джоба есть более поздняя строка execution от проигранного claim
+(«Fire claim ownership lost»), которую джоб не записывал → запись исхода молча отбрасывалась,
+а `settle_queued_delivery` возвращала True.
+
+**Фикс**: fence по `canonical_completions[-1]` (собственная книга джоба), а не по леджеру.
+Провал ставит `last_status=delivery_failed` (и из `ok`, и из `delivery_queued`), пишет
+`last_delivery_error`, ведёт `delivery_failure_streak`, чистит `last_delivery_queued`;
+`failure_streak` не трогается (там только провалы агента). Отказ перезаписи более новой записи
+логируется, а не проглатывается.
+
+### Доказательства
+
+- `tests/cron/test_delivery_outcome_stranded.py` — 4 теста, на базе HEAD **красные** (1 failed:
+  `last_status` остаётся `delivery_queued`), с фиксом зелёные.
+- `tests/tools/test_send_message_telegram_warmup.py` — 6 тестов; с отключённым warm-up **красный**.
+- `probe/accept_delivery.py deliver --times 3` на копии живого состояния, реальный Bot API и
+  реальный чат 125805788: **3/3 `delivered`**, job `ok`, drain 1.86/0.73/0.74 с.
+- `probe/accept_delivery.py refused --times 1` (недоступный target): `status=failed`,
+  `last_status=delivery_failed`, `last_delivery_error="... Chat not found ..."`,
+  `delivery_failure_streak=1` — не `delivery_queued`.
+- В деградировавшем окне (`accept3c`) тот же код честно показал `delivery_failed` + `Timed out`,
+  а не «зелёный» статус.
+
+## План (закрыт)
+
+- [x] Транспорт: bounded warm-up, новый клиент на попытку, бюджет в `extra`.
+- [x] Учёт: fence по `canonical_completions`; честный возврат + лог.
+- [x] Тесты (красным до правки).
+- [x] 3 доставки через очередь + реальный Bot API, ноль «Timed out»; недоступный target →
+      delivery_failed.
+
+---
+
 # PROGRESS — t_4997de4c (МПД шаг 4: сессии и сокет)
 
 ## Состояние: РАБОТА ЗАВЕРШЕНА (код, тесты, две живые пробы, отчёт, коммит)
