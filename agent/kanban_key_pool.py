@@ -752,21 +752,41 @@ def _pid_alive(pid: int) -> bool:
     On Windows ``os.kill(pid, 0)`` raises for a live process too, so psutil is
     the reliable probe (already a hard dependency). It is imported lazily so
     the pure-stdlib test paths and the fast no-pool path never pay for it.
+
+    An exited-but-unreaped process (a zombie) is DEAD for this purpose: it holds
+    no socket and sends no request, so its reservation must not keep a slot from
+    the next card. ``psutil.pid_exists`` reports a zombie as existing until its
+    parent reaps it, which on the dispatcher's kill path is a whole tick later —
+    exactly the lag that starved the ready queue. Same rule as
+    ``hermes_cli.kanban_db_dispatch._pid_alive``.
     """
     if pid <= 0:
         return False
+    alive: Optional[bool] = None
     try:
         import psutil  # type: ignore
 
-        return psutil.pid_exists(pid)
+        alive = psutil.pid_exists(pid)
     except Exception:  # pragma: no cover - psutil unavailable
-        pass
-    if os.name == "nt":  # pragma: no cover - Windows without psutil
-        return True  # cannot prove it is dead → keep the reservation
-    try:
-        os.kill(pid, 0)
-    except OSError as exc:
-        return exc.errno == errno.EPERM
+        alive = None
+    if alive is False:
+        return False
+    if alive is None:  # pragma: no cover - psutil unavailable
+        if os.name == "nt":
+            return True  # cannot prove it is dead → keep the reservation
+        try:
+            os.kill(pid, 0)
+        except OSError as exc:
+            return exc.errno == errno.EPERM
+        return True
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{int(pid)}/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("State:"):
+                        return "Z" not in line.split(":", 1)[1]
+        except (FileNotFoundError, PermissionError, OSError):
+            return False  # the proc entry is gone: already reaped
     return True
 
 
@@ -1436,6 +1456,39 @@ def release_for_task(
                 caller_pid,
             )
             return []
+    released = _drop_task_slots(task_id, caller_pid=caller_pid, only_stale=False)
+    for record in released:
+        logger.info(
+            "key-pool: released key %s from task %s (pid %s)",
+            record.get("key_id"),
+            task_id,
+            caller_pid,
+        )
+    return released
+
+
+def _drop_task_slots(
+    task_id: str,
+    *,
+    caller_pid: Optional[int] = None,
+    only_stale: bool,
+) -> List[Dict[str, Any]]:
+    """Remove ``task_id``'s slots under the state lock; return what went.
+
+    One implementation for both callers, because the scan is the same and only
+    the admission rule differs:
+
+    * ``only_stale=False`` — a terminal transition named this card, so every
+      slot it holds goes back. Used by :func:`release_for_task`.
+    * ``only_stale=True`` — the dispatcher is closing a run whose worker it may
+      not have proven dead, so only slots :func:`_reservation_is_stale` calls
+      stale go. **A live card must never share its account**; that is the one
+      guarantee the pool exists to provide, and freeing on the wrong evidence
+      would break it. Used by :func:`release_dead_task_slots`.
+    """
+    task_id = (task_id or "").strip()
+    if not task_id:
+        return []
     path = state_path()
     if path is None or not path.exists():
         return []
@@ -1454,33 +1507,57 @@ def release_for_task(
             key_id = entry.get("key_id")
             kept: List[Dict[str, Any]] = []
             for slot in _key_slots(entry):
-                if slot.get("task_id") == task_id:
-                    # Requirement 4: release EXACTLY the slots of this card.
-                    # The other card's slot on the SAME key stays untouched —
-                    # dropping the whole key record here would cancel a live
-                    # card's reservation.
-                    record = dict(slot)
-                    record["key_id"] = key_id
-                    record["key_label"] = entry.get("key_label")
-                    record["released_reason"] = "released"
-                    record["released_at"] = int(now)
-                    record["released_by_pid"] = caller_pid
-                    released.append(record)
-                    changed = True
+                if slot.get("task_id") != task_id:
+                    kept.append(slot)
                     continue
-                kept.append(slot)
+                reason = _reservation_is_stale(slot, now) if only_stale else "released"
+                if reason is None:
+                    kept.append(slot)  # owner still alive: it keeps its key
+                    continue
+                # Requirement 4: release EXACTLY the slots of this card. The
+                # other card's slot on the SAME key stays untouched — dropping
+                # the whole key record would cancel a live card's reservation.
+                record = dict(slot)
+                record["key_id"] = key_id
+                record["key_label"] = entry.get("key_label")
+                record["released_reason"] = reason
+                record["released_at"] = int(now)
+                if caller_pid is not None:
+                    record["released_by_pid"] = caller_pid
+                released.append(record)
+                changed = True
             if kept:
                 entry["slots"] = kept
             else:
                 reservations.pop(key, None)
         if changed:
             _write_state(path, state)
+    return released
+
+
+def release_dead_task_slots(task_id: str) -> List[Dict[str, Any]]:
+    """Drop the slots of ``task_id`` whose owner process is already gone.
+
+    The dispatcher-side death paths close a run (``timed_out`` / ``crashed`` /
+    ``stale`` / ``gave_up``) from a process that is not the card's worker, so
+    the release cannot come from that worker's own ``atexit`` hook. It also
+    cannot call :func:`release_for_task` unconditionally: that drops EVERY slot
+    of the card, and the dispatcher may not be able to prove the worker died (a
+    ``SIGKILL`` that did not land, an unverified spawn fingerprint). Freeing a
+    key a live worker is still sending requests on would hand the same account
+    to another card — the one guarantee the pool exists to provide.
+
+    So this drops only provably-dead slots (dead owner and dead siblings, per
+    :func:`_reservation_is_stale`). Whatever survives is left to the worker's
+    own exit release and to :func:`sweep`, which the dispatcher runs every tick
+    — so a corpse holds a slot for at most one tick.
+    """
+    released = _drop_task_slots(task_id, only_stale=True)
     for record in released:
         logger.info(
-            "key-pool: released key %s from task %s (pid %s)",
-            record.get("key_id"),
-            task_id,
-            caller_pid,
+            "key-pool: released key %s from finished task %s (pid %s, %s)",
+            record.get("key_id"), record.get("task_id"),
+            record.get("pid"), record.get("released_reason"),
         )
     return released
 
