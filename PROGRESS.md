@@ -1,3 +1,68 @@
+# PROGRESS — t_17e09523 (МПД шаг 7: мобильный доступ и домен)
+
+## Состояние: РАБОТА ЗАВЕРШЕНА (живые пробы, устранение нарушения, отчёт, runbook, коммит)
+
+* Ветка: `wt/t_17e09523`, worktree `.worktrees/t_17e09523`
+* Коммит: **`aac6785814`** (12 файлов, 1059 строк)
+* Отчёт: `REPORT-step7.md`; инструкция владельцу: `RUNBOOK-mobile-access.md`
+
+### Что доказано живой пробой
+
+* **TLS/домен:** `https://t480s.tail05edf0.ts.net` — `HTTP/2 302 → /login`, `GET /login 200`,
+  Let's Encrypt (issuer CN=YE2), до 2027-02-13, SAN на хост; доступ по публичному IPv4
+  `185.40.234.198` и IPv6 `2a00:dd80:20::873`. `PROBE-step7-tls.txt`.
+* **Вход и сессия:** `verify-step7-live.py` **18/18** — вход по паролю, cookie-джар без повторного
+  логина даёт `/api/auth/me 200`, exp = 604800 с (7 сут), просроченный тикет → 401.
+* **Сокет мобильного клиента:** `verify-step7-ws.py` **8/8** — `POST /api/auth/ws-ticket` (cookie) →
+  `wss://…/api/ws` с subprotocol-тикетом → JSON-RPC `gateway.ready`; повтор тикета → 403.
+* **Границы при включённом флаге:** `verify-step7-boundaries.py` **22/22** на реальном
+  `hermes_cli.web_server.app` (чужой файл 403 `Path is outside the caller's allowed roots`,
+  обход `..` 403, чужой профиль/навык 404, отзыв → 401 `credential_revoked`).
+
+### Что устранено (изменение состояния хоста)
+
+Дашборд `127.0.0.1:9119` был опубликован **в интернет** через Funnel `:10000`, минуя nginx
+(лимит подбора на прямом порту вдвое слабее: 10×401 до 429 против 4×401 на :443; fail2ban нет;
+`/api/status` 200 без авторизации).
+
+```bash
+sudo tailscale funnel --bg --https=10000 off
+sudo tailscale serve  --bg --https=10000 http://127.0.0.1:9119
+```
+
+Проверено с `linode-server` по публичному адресу (`--resolve …:185.40.234.198`): `:443` → 302
+(мобильный вход работает), `:10000` → `SSL_ERROR_SYSCALL`, код 000 (закрыт). Из tailnet `:10000`
+→ 200 (владелец работает как прежде). Откат: `sudo tailscale funnel --bg --https=10000 http://127.0.0.1:9119`.
+
+### Что НЕ включено (решение владельца)
+
+`acl.multi_user` не задан. Живая проба временным пользователем (`mpd7probe`, удалён; файл логинов
+сверен sha256 до/после — совпадает): видит 18 чужих профилей, 20 чужих сессий, `/api/config` 200
+(40 КБ), `/api/cron/jobs` 200 (36 задач), листинг `/home/hermes`. `passwd`/`revoke`/`disable`/`remove`
+**не выкидывают** уже выданную сессию (200 после каждой) — `credential_valid()` начинается с
+`if not multi_user_enabled(): return True`. Фактический TTL сейчас 12 ч (access) / 30 сут (refresh).
+
+Порядок включения (runbook §5): сначала реестр `acl/profile-bindings.json` + привязка владельца
+(файла НЕТ), проверить сессии владельца, затем флаг и перезапуск.
+
+### manual_review
+
+* Реальное устройство владельца: транспорт подтверждён серверной пробой, видимость на экране — владелец.
+* Домен: своего нет (`molodykh.su` → `92.53.96.223`, чужой сертификат; `hermes.upgreat.one` не
+  резолвится). Funnel своего домена не обслуживает. Решение за владельцем.
+
+### Команды для повтора
+
+```bash
+PY=/home/hermes/.hermes/installs/1a23eac39a17788f/test-environment/gen-5ac62ab36b984c04812d85ab1fc76459/venv/bin/python3
+cd /tmp/mpd7/branch && HERMES_DASHBOARD_SESSION_TOKEN=x $PY verify-step7-boundaries.py   # 22/22
+$PY verify-step7-live.py http://127.0.0.1:9187                                          # 18/18
+$PY verify-step7-ws.py   http://127.0.0.1:9187 alice <pass>                             # 8/8
+tailscale serve status    # :10000 tailnet only, :443 funnel
+```
+
+---
+
 # PROGRESS — t_f3d28e37 (МПД шаг 6: результаты — файлы, скиллы, память, вложения)
 
 ## Состояние: РАБОТА ЗАВЕРШЕНА (код, 79 тестов, живая проба 25/25, база красная 16 LEAK, отчёт)
