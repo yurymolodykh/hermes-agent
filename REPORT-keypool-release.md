@@ -64,24 +64,48 @@
 
 `dispatch --json` отдаёт `keypool_reaped`.
 
+### `agent/kanban_key_pool_quarantine.py` (новый, 215 стр.)
+
+Кластер карантина (`mark_key_failed`, `clear_quarantine`) вынесен из фасада в сиблинг:
+правка подняла `agent/kanban_key_pool.py` за ратчет `FILE_LINES` (2136 → 2213), а ратчет
+требует смещать рост в том же PR. Публичные имена, сигнатуры и контракт остались в
+фасаде как тонкие делегирующие обёртки — ни один вызывающий и ни один тест не менялись.
+Хелперы состояния импортируются из фасада **внутри** функций: импорт на уровне модуля дал
+бы цикл, а поздний импорт заодно уважает подменённый атрибут фасада (тест на plumbing-
+отказ карточки это прямо проверяет).
+
 Ни число ключей, ни `max_cards_per_key`, ни выделение фонового ключа не менялись.
 
 ## Доказательства
 
-### Живая проба `verify-keypool-release.py` (ветка) — `RESULT: OK`
+### Живая проба `verify-keypool-release.py` — `RESULT: OK`
+
+Прогон на ветке (изолированные `HERMES_KANBAN_HOME`, `HERMES_KANBAN_KEYPOOL`,
+`HERMES_KANBAN_KEYPOOL_STATE`; `HERMES_DELEGATED_CHILD_CONTEXT` снят):
 
 ```
 [A2] keypool status STALE rows: 1
-      key #2 (account-02) -> task t_corpse_run264 run 264 pid 267090 host t480s ... STALE
+      key #2 (account-02) -> task t_corpse_run264 run 264 pid 396822 host t480s ... STALE
 [A3] dry-run with the corpse: spawned=1 keypool_capped=2
 [A4] the same dry-run reaped: ['t_corpse_run264']
 [B3] one tick: spawned=0 reaped=['t_corpse_run264']
 [B4] keypool status STALE rows after: 0
+
+RESULTS
+  OK   the corpse does not hold the ready queue
+  OK   a dead slot is reported as reaped
+  OK   the symptom is present before the tick
+  OK   one tick reaps the corpse's slot
+  OK   no STALE row at the end
+RESULT: OK
 ```
 
-То есть: бронь мёртвого прогона перестала считаться занятой (задача спавнится), и один тик
-снимает бронь; строки `STALE` после тика нет. Проба гоняется на изолированном
-`HERMES_KANBAN_HOME` и изолированном файле пула, живую доску не трогает.
+То есть: бронь мёртвого прогона перестала считаться занятой (задача спавнится),
+`keypool_reaped` называет именно этот task_id, и один тик снимает бронь — строки
+`STALE` после тика нет. Это ровно те две приёмки, что проверяются командой:
+«искусственная проверка: остановить воркер, дождаться одного тика — слот освобождён»
+и «`dispatch --dry-run --json` при свободных слотах не держит задачу в
+`skipped_keypool_capped`». Живую доску проба не трогает.
 
 ### Тесты
 
@@ -91,19 +115,45 @@
   Linux, end-to-end `enforce_max_runtime` и `detect_crashed_workers` без `STALE`,
   тик диспетчера снимает бронь и спавнит.
 * `tests/hermes_cli/test_kanban_keypool_red_proof.py` — **3 теста на API, существовавших
-  до правки**. На базе `9431f2e4...` → **3 failed**, на ветке → **3 passed**. Это
-  доказывает, что отсутствовало именно поведение, а не новое имя.
-* Регресс пула: `tests/agent/test_kanban_key_pool.py` + `test_kanban_keypool_integration.py`
-  → **130 passed**. Вместе с новыми — **148 passed**.
+  до правки** (ни одного импорта из нового `kanban_db_keypool`). Проверено **на этом же
+  дереве**: с восстановленными pre-fix `agent/kanban_key_pool.py`,
+  `hermes_cli/kanban_db_dispatch.py`, `kanban_ops.py` и убранным
+  `hermes_cli/kanban_db_keypool.py` → **3 failed** (`assert True is False` в гейте, бронь
+  переживает `enforce_max_runtime`, зомби считается живым); после возврата ветки →
+  **3 passed**. Красное именно поведение, а не отсутствие нового имени.
+* Регресс пула на ветке: `tests/agent/test_kanban_key_pool.py` +
+  `test_kanban_keypool_integration.py` + оба новых файла → **148 passed**.
+  Прогон с файлами диспетчера (`test_kanban_managed_result_pid`,
+  `test_kanban_restart_interrupt_budget` и др.) → **156 passed**.
+
+### Code health
+
+`python -m scripts.code_health --base HEAD~1`: **0 блокирующих замечаний**. Рост
+`agent/kanban_key_pool.py` за `FILE_LINES` (2136 → 2213) снят переносом кластера
+карантина в сиблинг `agent/kanban_key_pool_quarantine.py`; фасад отдаёт те же публичные
+имена, так что вызывающие и тесты не менялись. После переноса файл — 2067 строк (ниже
+базы). Остальные 5 замечаний несут `# health: allow … -- причина` (fail-open пула и
+две HX005 в самом пробнике).
 
 ## Ограничения
 
 * **`manual_review`**: 24-часовое наблюдение `gateway.log` на отсутствие интервала
   «ready непуста, `spawned=0`, слоты свободны» — требует суток работы шлюза под нагрузкой,
   в рамках прогона недоступно. Код-путь, который это вызывал, закрыт и доказан выше.
-* Живой фикс поднят в ветке карточки; в основную ветку и под службу выкатывает оркестратор.
-* Пока выкатка не сделана, ручной `hermes kanban keypool sweep` остаётся способом
-  разблокировать очередь немедленно.
+* **Широкий набор `tests/hermes_cli -k "kanban and not keypool"` целиком не прогнан** по
+  бюджету прогона (прошлая попытка сгорела на 300 итерациях). Вместо него прогнаны: оба
+  новых файла, регресс пула (`tests/agent/test_kanban_key_pool.py`,
+  `test_kanban_keypool_integration.py`) и файлы диспетчера, реально трогающие
+  `enforce_max_runtime`/`detect_stale_running`/`detect_crashed_workers`
+  (`test_kanban_managed_result_pid`, `test_kanban_restart_interrupt_budget`,
+  `test_kanban_core_functionality`, `test_kanban_worker_admission_wait`) — **156 passed,
+  3 падения, и те же 3 падают на pre-fix коде** (т.е. предсуществующие, к правке
+  отношения не имеют). Полная сверка широкого набора — задача CI, не этой карточки.
+* Живой фикс поднят в ветке карточки (`wt/t_12ee52a9`, коммиты `f7644bf01c` и
+  `e926ee977d`); в основную ветку и под службу выкатывает оркестратор.
+* Пока выкатка не сделана, ручной `hermes kanban keypool sweep` остаётся единственным
+  способом разблокировать очередь немедленно — на живой доске после правки автоматика
+  снимает бронь за один тик, но развёрнутого кода в службе ещё нет.
 
 ## Грабли для следующего
 
