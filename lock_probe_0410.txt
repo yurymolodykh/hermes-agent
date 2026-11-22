@@ -1,0 +1,24 @@
+/home/hermes/.hermes/profiles/03-software-engineer/state.db
+    size_mb: 340.4
+    samples: 233
+    refusals: 0
+    max_wait_s: 0.003
+    p99_wait_s: 0.001
+    holders_seen: {}
+    sidecars_present: ['-wal', '-shm']
+/home/hermes/.hermes/profiles/02-hermes-platform/state.db
+    size_mb: 711.7
+    samples: 234
+    refusals: 0
+    max_wait_s: 0.001
+    p99_wait_s: 0.0
+    holders_seen: {}
+    sidecars_present: ['-wal', '-shm']
+/home/hermes/.hermes/state.db
+    size_mb: 47.1
+    samples: 233
+    refusals: 0
+    max_wait_s: 0.001
+    p99_wait_s: 0.001
+    holders_seen: {}
+    sidecars_present: ['-wal', '-shm']
