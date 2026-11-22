@@ -1,0 +1,142 @@
+{
+  "stages": {
+    "stages": {
+      "unstage excluded": {
+        "taken": false,
+        "notice_count": 1,
+        "notice_names_stage": true,
+        "last_failure_stage": "unstage excluded",
+        "notice": "⚠️ Checkpoints are NOT being taken for /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-s-yy2_wu8d: unstage excluded faile"
+      },
+      "oversize cleanup": {
+        "taken": false,
+        "notice_count": 1,
+        "notice_names_stage": true,
+        "last_failure_stage": "oversize cleanup",
+        "notice": "⚠️ Checkpoints are NOT being taken for /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-s-oxx1rba4: oversize cleanup faile"
+      },
+      "git write-tree": {
+        "taken": false,
+        "notice_count": 1,
+        "notice_names_stage": true,
+        "last_failure_stage": "git write-tree",
+        "notice": "⚠️ Checkpoints are NOT being taken for /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-s-i89ec9d0: git write-tree failed "
+      },
+      "git commit-tree": {
+        "taken": false,
+        "notice_count": 1,
+        "notice_names_stage": true,
+        "last_failure_stage": "git commit-tree",
+        "notice": "⚠️ Checkpoints are NOT being taken for /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-s-xgf1wquw: git commit-tree failed"
+      },
+      "git update-ref": {
+        "taken": false,
+        "notice_count": 1,
+        "notice_names_stage": true,
+        "last_failure_stage": "git update-ref",
+        "notice": "⚠️ Checkpoints are NOT being taken for /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-s-44hnlvc9: git update-ref failed "
+      }
+    },
+    "benign": {
+      "first_taken": true,
+      "second_taken": false,
+      "notices": [],
+      "last_failure": null,
+      "empty_tree": {
+        "taken": false,
+        "notices": [],
+        "last_failure": null
+      }
+    }
+  },
+  "preflight": {
+    "stage": "git add (index lock held)",
+    "kept_specific": true
+  },
+  "crash": {
+    "victim_rc": -9,
+    "lock_existed_before_kill": true,
+    "lock_survived_kill": true,
+    "lock_after_next_run": false,
+    "checkpoint_taken_after_crash": true,
+    "checkpoint_count": 2,
+    "notices": [
+      "Checkpoints: released an abandoned index lock that blocked staging of /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/work-c-ur6pdehc (13ec345b70265518.lock) — the checkpoint is being retried. Journal: /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/probe-c-zgs57wl1/checkpoints/lock-sweep.jsonl"
+    ],
+    "released": [
+      "/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/probe-c-zgs57wl1/checkpoints/store/indexes/13ec345b70265518.lock"
+    ]
+  },
+  "live_holder": {
+    "holder_pid": 2608567,
+    "lock_exists": true,
+    "sweep_removed": [],
+    "sweep_kept_reason": [
+      "owner possible: pid 2608567 (git update-index --index-info)"
+    ],
+    "release_dead_lock_returned": false,
+    "lock_still_present": true
+  },
+  "fleet": {
+    "rc": 0,
+    "stdout_tail": [
+      "  /home/hermes/.hermes/profiles/15-sre-qa/checkpoints: scanned=0 removable=0 kept=0",
+      "  /home/hermes/.hermes/profiles/16-personal/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/audio_cache/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/cron/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/default/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/hooks/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/image_cache/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/logs/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/memories/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/p/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/pairing/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/sessions/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/skills/checkpoints: no store/indexes — skipped",
+      "Total: removable=0 kept=0"
+    ],
+    "stderr_tail": [],
+    "journal_sizes_unchanged": true,
+    "journals": {
+      "/home/hermes/.hermes/profiles/02-hermes-platform/checkpoints/lock-sweep.jsonl": 463,
+      "/home/hermes/.hermes/profiles/03-software-engineer/checkpoints/lock-sweep.jsonl": 468,
+      "/home/hermes/.hermes/profiles/05-rag-knowledge-engineer/checkpoints/lock-sweep.jsonl": 238,
+      "/home/hermes/.hermes/profiles/15-sre-qa/checkpoints/lock-sweep.jsonl": 446
+    }
+  },
+  "clean": {
+    "rc": 0,
+    "stdout": [
+      "Lock sweep: clean; age gate 10 min",
+      "  /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/checkpoints: no store/indexes — skipped",
+      "  /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p1/checkpoints: scanned=1 removable=1 kept=0",
+      "    - removed deadbeef.lock (7200s old)",
+      "    journal: /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p1/checkpoints/lock-sweep.jsonl",
+      "  /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p2/checkpoints: scanned=1 removable=1 kept=0",
+      "    - removed deadbeef.lock (7200s old)",
+      "    journal: /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p2/checkpoints/lock-sweep.jsonl",
+      "Total: removable=2 kept=0",
+      "RC 0"
+    ],
+    "stderr": [
+      "Removed abandoned checkpoint index lock /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p1/checkpoints/store/indexes/deadbeef.lock (7200s old, no live git holds it)",
+      "Removed abandoned checkpoint index lock /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t9be97024/tmp/fleetroot-314wl22l/profiles/p2/checkpoints/store/indexes/deadbeef.lock (7200s old, no live git holds it)"
+    ],
+    "profiles": {
+      "p1": {
+        "lock_gone": true,
+        "journal_lines": 1,
+        "actions": [
+          "removed"
+        ]
+      },
+      "p2": {
+        "lock_gone": true,
+        "journal_lines": 1,
+        "actions": [
+          "removed"
+        ]
+      }
+    }
+  }
+}
