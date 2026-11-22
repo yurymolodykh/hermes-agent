@@ -20,6 +20,13 @@ Two modes:
 
 Exit code 1 when anything is dangling, 0 when clean — usable in CI and in a
 worker's own self-check before it commits.
+
+Scan mode accepts a baseline (``--baseline``, default
+``scripts/import_guard_baseline.json``): the eval probes and build-time fixtures
+listed there import modules that are generated at run time or live outside the
+tree, so they are recorded with a reason instead of being re-reported on every
+run — and anything NOT in the baseline still fails. ``--write-baseline``
+rewrites the file, so accepting a new finding is a visible, reviewable commit.
 """
 
 from __future__ import annotations
@@ -32,6 +39,10 @@ import sys
 from pathlib import Path
 
 SOURCE_SUFFIXES = {".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".css", ".json", ".yaml", ".yml"}
+# Files that are not source but ARE imported by name: an asset in `src/assets/`
+# is reached as `@/assets/x.webp`, and a stylesheet as `./styles.css`. Leaving
+# them out of the index made every asset import look dangling.
+ASSET_SUFFIXES = {".webp", ".png", ".svg", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm"}
 SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "out",
     ".worktrees", ".mypy_cache", ".pytest_cache", ".ruff_cache", "coverage",
@@ -67,21 +78,25 @@ def _aliases(rel: str) -> set[str]:
         out.add(stem + ".d")          # a type-only import is written '@/global.d'
     if "/src/" in "/" + stem:
         tail = stem.split("/src/", 1)[1]
-        for prefix in ("@/", "~/"):
+        for prefix in ("@/", "~/", "./"):
             out.add(prefix + tail)
-            out.add("./" + tail)
             if tail.endswith("/index"):
                 out.add(prefix + tail[: -len("/index")])
-            if Path(rel).suffix not in ("", ".ts", ".tsx", ".js", ".mjs", ".jsx", ".py"):
+            if Path(rel).suffix not in (".ts", ".tsx", ".js", ".mjs", ".jsx", ".py"):
                 out.add(prefix + rel.split("/src/", 1)[1])
+            # `import type ... from '@/global.d'` names the declaration file with
+            # its `.d` suffix: without this the alias reads as dangling.
+            if rel.endswith(".d.ts"):
+                out.add(prefix + tail + ".d")
     return {a for a in out if a}
 
 
-def _iter_files(root: Path):
+def _iter_files(root: Path, suffixes: set[str] | None = None):
+    wanted = suffixes or SOURCE_SUFFIXES
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in filenames:
-            if Path(name).suffix in SOURCE_SUFFIXES:
+            if Path(name).suffix in wanted:
                 yield Path(dirpath) / name
 
 
@@ -183,7 +198,7 @@ def check_dangling(repo: Path) -> list[dict]:
     type, because a deletion has to be checked wherever a reference can live.
     """
     live_aliases: set[str] = set()
-    for path in _iter_files(repo):
+    for path in _iter_files(repo, SOURCE_SUFFIXES | ASSET_SUFFIXES):
         live_aliases |= _aliases(str(path.relative_to(repo)))
     dangling: list[dict] = []
     for path in _iter_files(repo):
@@ -229,6 +244,35 @@ def staged_deletions(repo: Path) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def _baseline_key(hit: dict) -> str:
+    """A finding's identity, line-independent: the file moved, the coupling did not."""
+    return f"{hit['ref_file']} {hit['import']}"
+
+
+def read_baseline(path: Path) -> dict[str, str]:
+    """``{key: reason}`` of findings that are known and accepted."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("accepted", raw) if isinstance(raw, dict) else {}
+    return {str(k): str(v) for k, v in entries.items()} if isinstance(entries, dict) else {}
+
+
+def write_baseline(path: Path, hits: list[dict], previous: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    accepted = {}
+    for hit in hits:
+        key = _baseline_key(hit)
+        # Keep a written reason; a NEW finding needs one added by hand, which is
+        # the point — accepting it has to be a deliberate, reviewable act.
+        accepted[key] = previous.get(key, "TODO: say why this reference has no file on disk")
+    path.write_text(json.dumps({"accepted": dict(sorted(accepted.items()))},
+                               ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -236,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="repository-relative paths about to be removed")
     ap.add_argument("--staged", action="store_true",
                     help="check the deletions staged in the index (pre-commit gate)")
+    ap.add_argument("--baseline", default=None,
+                    help="scan-mode baseline of accepted findings (default: "
+                         "<repo>/scripts/import_guard_baseline.json)")
+    ap.add_argument("--write-baseline", action="store_true",
+                    help="record the current scan findings as accepted")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -243,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
     if not repo.is_dir():
         print(f"not a directory: {repo}", file=sys.stderr)
         return 2
+
+    baseline_path = Path(args.baseline) if args.baseline else (
+        repo / "scripts" / "import_guard_baseline.json")
 
     deleted = list(args.deleted or [])
     if args.staged:
@@ -260,7 +312,13 @@ def main(argv: list[str] | None = None) -> int:
                    "dangling": hits, "verdict": "SAFE" if not hits else "DO_NOT_DELETE"}
     else:
         hits = check_dangling(repo)
+        if args.write_baseline:
+            write_baseline(baseline_path, hits, read_baseline(baseline_path))
+        accepted = read_baseline(baseline_path)
+        known = [h for h in hits if _baseline_key(h) in accepted]
+        hits = [h for h in hits if _baseline_key(h) not in accepted]
         payload = {"mode": "scan", "repo": str(repo), "dangling": hits,
+                   "baseline": str(baseline_path), "accepted_known": len(known),
                    "verdict": "OK_NO_DANGLING_IMPORTS" if not hits else "DANGLING_IMPORTS"}
 
     if args.json:
@@ -271,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f'  {h["ref_file"]}:{h["line"]}  ->  {h["import"]}')
         if len(hits) > 50:
             print(f"  … {len(hits) - 50} more")
+        if payload.get("accepted_known"):
+            print(f"  ({payload['accepted_known']} known-and-accepted in {payload['baseline']})")
     return 1 if hits else 0
 
 
