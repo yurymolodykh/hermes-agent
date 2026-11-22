@@ -11,7 +11,6 @@ import contextlib
 import sqlite3
 import time
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any, Optional
 
 from gateway.kanban_watchers_common import _board_slugs, _positive_int_setting, logger
@@ -301,23 +300,17 @@ class _KanbanDispatcher:
 def _default_profile_secret_scope():
     """Install the gateway launch profile's secret scope while multiplexing is on.
 
+    One implementation, shared with the dispatcher tick (``dispatch_once`` runs the same
+    auto-split phase in-process, so both entry points must bind the same scope):
+    ``hermes_cli.kanban_db_dispatch._default_profile_secret_scope``.
+
     The tick runs via ``_to_thread_process_service`` in a fresh context, so no
     per-turn scope exists and ``get_secret`` fails closed. The decomposer's aux
     LLM reads ``auxiliary.*`` from ``get_hermes_home()``, so its credentials come
     from that same home. No-op for single-profile gateways.
     """
-    from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
-    from hermes_constants import get_hermes_home
-    from tui_gateway.launch_profile_policy import owner_secret_scope
-
-    if not is_multiplex_active():
+    with _kbd()._default_profile_secret_scope():
         yield
-        return
-    token = set_secret_scope(owner_secret_scope(Path(get_hermes_home())), profile_home=str(get_hermes_home()))
-    try:
-        yield
-    finally:
-        reset_secret_scope(token)
 
 
 def _log_spawn_results(results: Optional[list]) -> bool:

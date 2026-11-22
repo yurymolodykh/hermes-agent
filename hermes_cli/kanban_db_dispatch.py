@@ -2591,8 +2591,15 @@ def _dispatch_once_locked(
     # spawn budget is computed: a split moves the card to ``todo`` and its
     # children to ``ready``, which changes what this tick can spawn. A dry run
     # must not create child cards, so it skips the phase entirely.
+    #
+    # The split is the tick's only credential consumer (the decomposer's aux client
+    # resolves the provider key through ``get_secret``), so it runs under the profile
+    # secret scope + board pin — exactly like ``auto_decompose_tick``, its sibling.
+    # Without the scope the FIRST split after a gateway restart fails closed on
+    # ``UnscopedSecretError`` and the card is merely "continued" (card t_fc1d20f2).
     if not dry_run:
-        result.auto_split, result.auto_split_failed = _kac.run_split_phase(conn)
+        with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
+            result.auto_split, result.auto_split_failed = _kac.run_split_phase(conn)
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
@@ -2790,6 +2797,40 @@ def _worker_terminal_timeout_env(
     """``kanban_db_worker_env.worker_terminal_timeout_env`` (kept as the module's public name:
     ``gateway.session_kanban`` and ``kanban_db_context`` import it from here)."""
     return _kbenv.worker_terminal_timeout_env(max_runtime_seconds, current_timeout)
+
+
+@contextlib.contextmanager
+def _default_profile_secret_scope():
+    """Install the launch profile's secret scope for one dispatch-side read or aux LLM call.
+
+    The tick runs detached from any turn (the gateway hands it to a worker thread in a fresh
+    context, ``hermes kanban dispatch`` runs it in its own process), so no per-turn scope exists.
+    Under multiplexing ``agent.secret_scope.get_secret`` fails CLOSED without a scope
+    (``UnscopedSecretError``), and a miss inside a bound scope never falls through to the ambient
+    env — so a phase that resolves a provider credential (the auto-split's auxiliary LLM call,
+    ``kanban_auto_continue.run_split_phase`` → ``kanban_decompose.decompose_failed_card`` →
+    ``auxiliary_client._scoped_key_env``) must bind the profile's own mapping first. Without this
+    the FIRST split after a gateway restart died on ``UnscopedSecretError`` while a later tick
+    passed: the aux client caches the key it was built with, so a warmed process never reads it
+    again (card t_fc1d20f2).
+
+    ``owner_secret_scope`` keeps the launch profile's env-only credentials (systemd ``Environment=``,
+    docker ``-e``, ``op run``) alive after the fail-closed flip. No-op on a single-profile host:
+    ``get_secret`` reads ``os.environ`` there exactly as before.
+    """
+    from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
+    from hermes_constants import get_hermes_home
+    from tui_gateway.launch_profile_policy import owner_secret_scope
+
+    if not is_multiplex_active():
+        yield
+        return
+    home = str(get_hermes_home())
+    token = set_secret_scope(owner_secret_scope(Path(home)), profile_home=home)
+    try:
+        yield
+    finally:
+        reset_secret_scope(token)
 
 
 @contextlib.contextmanager
