@@ -33,3 +33,9 @@ pre-commit:
       root: tests-js/
       glob: "*.{js,ts,tsx}"
       run: just eslint {staged_files}
+    # A module may not go while something still imports it (t_b6142b28): the
+    # 22.11.2026 cleanup deleted 28 working *-copy modules by pattern and broke
+    # the build with 21 dangling imports. Names are not evidence of a duplicate;
+    # this check runs before the deletion lands instead of after.
+    - name: import guard (no dangling refs on deleted modules)
+      run: python3 scripts/import_guard.py --repo . --staged
