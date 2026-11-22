@@ -1,54 +1,53 @@
-# PROGRESS — t_4cb8f83b: точечный перенос двух апстрим-фиксов
+# PROGRESS — t_896b6548 (пост-фактум приёмка fb31df558ba8)
 
-## Состояние: ГОТОВО (обе правки внесены, тесты и проверки сняты). Остались финальный коммит и передача.
+## Состояние: ЗАВЕРШЕНО. Вердикт вынесен и записан.
 
-* Дерево: `/home/hermes/.hermes/hermes-agent/.worktrees/t_4cb8f83b`, ветка `wt/t_4cb8f83b`
-* База для сравнения: `beeb9623539`
-* Содержимое правки = `git diff beeb9623539`
-* Отчёт: `REPORT-patches.md`; доказательства: `evidence-t4cb8f83b/`
+* Вердикт: `/home/hermes/.hermes/hermes-agent/.worktrees/t_896b6548/VERDICT-t896b6548.md`
+  (sha256 `b181b012f0f53f49…`).
+* Форма по Р6: **`revision_required`** — 1 блокирующий дефект (Д1) + 2 неблокирующих
+  потери данных (Д2, Д3) + 4 ограничения.
+* Проверяемый merge: `fb31df558ba8`; 1-й родитель `3b7eda61838`; 2-й `558b08fddf8b`;
+  merge-base `beeb962353921c2e5bc45cc19b682fb64649b3a4`.
 
-## Сделано
+Замечание: предыдущее содержимое этого файла относилось к другой карточке
+(t_4cb8f83b, перенос двух апстрим-фиксов) — заменено, т.к. не описывает текущую работу.
 
-### Патч 1 — класс `owner_unavailable` (PR #152921, перенос по смыслу, не `git apply`)
+## Сделано (всё своими прогонами, не по отчёту исполнителя)
 
-* `hermes_state_errors.py:99-103` — `PERSISTENCE_ERROR_CAUSES` += `"owner_unavailable"` (перед `"unknown"`).
-* `hermes_state_errors.py` — `_PERSISTENCE_CAUSE_BY_PHRASE` += `(("owner_unavailable",), …)` и
-  `(("worker_receipt_timeout",), "owner_unavailable")`, **после** `foreign key constraint failed` и
-  **перед** `_PERMISSION_MARKERS`; комментарий PR сохранён (фраза, не тип; RPC теряет тип; импорт
-  фасада воркера инвертировал бы зависимость листового модуля).
-* Докстринг `classify_persistence_error` дополнен.
-* `agent/turn_explainers.py:53-56` — `_PERSISTENCE_CAUSES` += `"owner_unavailable"` + комментарий.
-* `locales/*.yaml` — 17 файлов, ключ `explainer.persistence.owner_unavailable` после `turn_lease`.
-* `tests/agent/test_turn_completion_explainer.py` — 3 новых теста (+параметризация).
+1. Места защиты: три вызова подтверждены (`kanban_db_workspace.py:542`, `:672`,
+   `kanban_ops.py:409`). Абляции A/B/C на снапшоте `git archive HEAD`: падения
+   9 / 1 / 1, наборы тестов различны.
+2. Направление ошибки: сохранение подтверждено для commit/uncommitted/stash/no-remote/
+   nested/depth/git-missing; удаление чистого+запушенного подтверждено.
+3. Тесты: 24 passed (14 + 10) в снапшоте и на HEAD; ruff exit 0; code_health exit 0.
+4. Проба автора прогнана с УНАСЛЕДОВАННЫМИ пинами воркера — живой корень и живая борда
+   не тронуты (`live_ws_before/after` идентичны, `created_by='review-probe'` = 0).
+5. Мерж: 9 файлов; блобы merge vs 2-й родитель — 6/7 SAME_AS_2ND, `kanban.md`
+   отличается корректно (2-й родитель не менял пункт Dispatcher; 1-й имел более новую
+   редакцию); `PROGRESS.md` одинаков во всех трёх коммитах — конфликта не было.
 
-### Патч 2 — уборщик не убивает живых воркеров (issue #157057, диффа нет)
+## Найденные дефекты (локаторы)
 
-* `hermes_cli/kanban_db_dispatch.py::_reap_terminal_worker_row` — перед сигналом проба
-  `_worker_alive(pid, fingerprint)`; живой → `_log.debug` + `return` (строка остаётся в выборке);
-  мёртвый → снятие улик. Ветка сигнала удалена.
-* Докстринги `reap_terminal_workers` и `DispatchResult.reaped_terminal_workers` приведены к факту.
-* `tests/hermes_cli/test_kanban_terminal_worker_reaper.py` — 5 тестов переписаны под контракт.
-* `website/docs/user-guide/features/kanban.md:138` — описание диспетчера обновлено.
+* **Д1 блокирующий** `kanban_db_workspace.py:369-379` + `:394-404` → `except OSError: return []`
+  не ставит `truncated` ⇒ нечитаемый подкаталог = «чисто» ⇒ `rmtree` частично удаляет
+  читаемое, без события. Пробы `probe_unreadable.txt`, `probe_partial.txt`.
+* **Д2** `kanban_db_boards.py:194` `shutil.rmtree(d)` в `remove_board(archive=False)`
+  уничтожает сохранённый workspace на не-default борде. `probe_board_removal.txt`.
+* **Д3** `kanban_db.py:4195` (retention) и `:4008-4012` (hard-delete) стирают событие —
+  единственный провенанс каталога. `probe_review_b.json`.
+* **Д4** `.gitignore`-результаты теряются; **Д5** репо под `_SCRATCH_REPO_SCAN_SKIP`;
+  **Д6** ложное сохранение на дереве глубже 8; **Д7** дублирование события каждый gc.
 
-Не тронуто: `TERMINAL_WORKER_REAP_GRACE_SECONDS`, `reclaim`-логика, `_terminate_reclaimed_worker`,
-`enforce_max_runtime`, `kanban_auto_continue.py`, `kanban_profile_scope.py`, пороги ретраев.
+## Артефакты
 
-## Проверки (все сняты)
+`/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t896/`:
+`probe_unreadable.txt`, `probe_partial.txt`, `probe_board_removal.txt`,
+`probe_review_b.json`, `probe_gaps.txt`, `probe_pinned.json`, `probe_nogit.txt`,
+`live_ws_before.txt`, `live_ws_after.txt`, `probes/*.py`, `ablate.py`,
+`kanban_db_workspace.py.orig`, `kanban_ops.py.orig`, `snap/`.
 
-* reaper-тесты: 5 passed; на базе — 2 failed (красная база доказана).
-* explainer-тесты: 34 passed; на базе 4 новых падают (`-k owner`).
-* reaper + explainer + outbox: 61 passed.
-* Смежные наборы состояния: 109 passed, 7 skipped.
-* `ruff check` — All checks passed. `code_health --base beeb9623539` — 0 blocking, 0 advisory.
-* По-файлово `tests/hermes_cli/*kanban*` (99 файлов): база 17 FAIL / 82 PASS, патч 16 FAIL / 83 PASS;
-  `diff` наборов = единственная строка `test_kanban_terminal_worker_reaper.py`.
-* `tests/hermes_state` по-файлово: 134 падающих файла, все предсуществующие (страж
-  `home_io_guard.py:160` ругается на путь worktree; выборка 12 файлов даёт одинаковые числа на
-  базе и с правкой).
+## Следующий шаг
 
-## Следующий шаг для будущей попытки
-
-1. `git add -A && git commit` сообщением с номером карточки (t_4cb8f83b), затем
-   `kanban_comment` — самопроверка, `kanban_complete` с artifacts:
-   `REPORT-patches.md`, `evidence-t4cb8f83b/`.
-2. Не вливать в общее дерево и не перезапускать шлюз — отдельная карточка выката.
+Карточка сдаётся с вердиктом `revision_required`. Исправление Д1–Д3 — отдельной карточкой
+на профиль-исполнитель (в приёмке код не правился). Д4–Д7 — в тело той же карточки или
+в документацию.
