@@ -1,0 +1,28 @@
+  File "/tmp/a9b16a20/trace3.py", line 93, in <module>
+    raise SystemExit(asyncio.run(main()))
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/runners.py", line 205, in run
+    return runner.run(main)
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/runners.py", line 128, in run
+    return self._loop.run_until_complete(task)
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 707, in run_until_complete
+    self.run_forever()
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 678, in run_forever
+    self._run_once()
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 2064, in _run_once
+    handle._run()
+  File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/events.py", line 94, in _run
+    self._context.run(self._callback, *self._args)
+  File "/tmp/a9b16a20/trace3.py", line 84, in main
+    reply = await conn.dispatch({"id": 1, "method": "session.resume",
+  File "/tmp/a9b16a20/repo/gateway/session_controls.py", line 371, in dispatch
+    result = await handlers[method](ref, params)
+  File "/tmp/a9b16a20/repo/gateway/session_controls.py", line 665, in resume
+    ref = resolve_local_target(self.authority, self.actor,
+  File "/tmp/a9b16a20/repo/gateway/session_local_migration.py", line 74, in resolve_local_target
+    return adopt_legacy_session(authority, actor, row)
+  File "/tmp/a9b16a20/repo/gateway/session_local_migration.py", line 272, in adopt_legacy_session
+    raise RuntimeStoreError('not_found')
+  File "/tmp/a9b16a20/trace3.py", line 76, in traced_init
+    traceback.print_stack()
+!! RAISED not_found; stack:
+REPLY: {"jsonrpc": "2.0", "id": 1, "error": {"code": 4001, "message": "not_found", "data": {"reason": "not_found"}}}

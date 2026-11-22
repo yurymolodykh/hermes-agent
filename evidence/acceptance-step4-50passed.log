@@ -1,0 +1,8 @@
+============================= test session starts ==============================
+collected 50 items
+
+tests/hermes_cli/test_session_route_owner_scope.py ..................... [ 42%]
+............                                                             [ 66%]
+tests/gateway/test_acl_identity_subject.py .................             [100%]
+
+============================= 50 passed in 26.57s ==============================

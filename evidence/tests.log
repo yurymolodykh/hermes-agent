@@ -1,0 +1,11 @@
+== revision: d4105662cf7c1572a2386837e98dedfef8694b26 ==
+== repo: /tmp/a9b16a20/repo  HERMES_HOME=/tmp/a9b16a20/home-sUVoDt ==
+..................................................                       [100%]
+=============================== warnings summary ===============================
+../../../home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1
+  /home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+50 passed, 1 warning in 26.85s
+EXIT=0

@@ -1,0 +1,22 @@
+== ЖИВАЯ ПРОБА СОКЕТА ШАГ 4 (МПД Т5) ==
+HERMES_HOME пробы: /home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/mpd4-ws-knwex_ql/.hermes
+владелец (subject): uid:1001
+
+-- грант сокета (socket_operator): alice=False  owner=True
+-- actor сокета A: subject=person/alice capabilities=['session:approve', 'session:control', 'session:create', 'session:read', 'session:respond', 'session:submit']
+
+-- сокет A(alice) → session.resume чужой сессии B --
+  A→bob-s1: refused reason=not_found
+  A→owner-s1: refused reason=not_found
+-- A(alice) своя сессия alice-s1: {'reason': 'not_found'}
+
+-- публикация событий и что дошло до сокета A --
+  утечка события B в сокет A: нет   своё событие дошло: НЕТ
+
+-- сокет владельца → session.resume сессии B --
+  owner→bob-s1: refused
+
+-- журнал пробы (сокет → тип → сессия) --
+  (пусто: публикация не дошла ни до кого)
+
+ИТОГ: FAIL — A не открыл свою сессию alice-s1; сокет A не получил событие своей сессии (проба ничего не меряет); владелец не открыл сессию B (свои сессии должны работать)

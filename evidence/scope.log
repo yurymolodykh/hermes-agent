@@ -1,0 +1,19 @@
+владелец: uid:1001
+actor_stamps(alice): ['person/alice', 'person/person/alice']
+
+  OK  alice → своя alice-s1 (ожидается False): got=False
+  OK  alice → чужая bob-s1 (ожидается True): got=True
+  OK  alice → сессия владельца (ожидается True): got=True
+  OK  bob → чужая alice-s1 (ожидается True): got=True
+  OK  владелец → bob-s1 (ожидается False): got=False
+  OK  alice → строка без владельца (ожидается True): got=True
+
+== флаг acl.multi_user ВЫКЛЮЧЕН (контракт шага 3) ==
+  OK  alice → своя alice-s1: got=False (ожидается False)
+  OK  alice → чужая bob-s1: got=False (ожидается False)
+  OK  alice → сессия владельца: got=False (ожидается False)
+  OK  bob → чужая alice-s1: got=False (ожидается False)
+  OK  владелец → bob-s1: got=False (ожидается False)
+  OK  alice → строка без владельца: got=False (ожидается False)
+
+ИТОГ: OK — скоуп сокета шага 4 ведёт себя как заявлено
