@@ -1,0 +1,15 @@
+{
+ "temp_root": "/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/probe-split-2v34bxf3",
+ "slow_decomposer_seconds": 6.0,
+ "parent_tick_seconds": 0.49,
+ "parent_skipped_locked": false,
+ "parent_spawned": [
+  "t_573435bb"
+ ],
+ "spawned_during_split": true,
+ "child": {
+  "child_tick_seconds": 6.89,
+  "child_skipped_locked": false
+ },
+ "split_calls_for_two_ticks": 2
+}

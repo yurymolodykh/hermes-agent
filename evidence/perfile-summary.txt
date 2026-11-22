@@ -1,0 +1,206 @@
+PASS tests/hermes_cli/test_kanban_aux_affinity.py
+PASS tests/hermes_cli/test_kanban_block_classify.py
+PASS tests/hermes_cli/test_kanban_blocked_sticky.py
+PASS tests/hermes_cli/test_kanban_block_kinds.py
+PASS tests/hermes_cli/test_kanban_board_path_priority.py
+PASS tests/hermes_cli/test_kanban_anonymous_card_fuse.py
+PASS tests/hermes_cli/test_kanban_board_project.py
+PASS tests/hermes_cli/test_kanban_cli_failure_limit_config.py
+PASS tests/hermes_cli/test_kanban_cli_dispatch_passthrough.py
+PASS tests/hermes_cli/test_kanban_comment_queries.py
+PASS tests/hermes_cli/test_kanban_cli_exit_status.py
+PASS tests/hermes_cli/test_kanban_auto_continue.py
+PASS tests/hermes_cli/test_kanban_cli.py
+PASS tests/hermes_cli/test_kanban_closed_card_never_runs.py
+PASS tests/hermes_cli/test_kanban_count_notify_subs.py
+PASS tests/hermes_cli/test_kanban_complete_live_claim_guard.py
+PASS tests/hermes_cli/test_kanban_create_body_file.py
+FAIL tests/hermes_cli/test_kanban_creator_origin.py rc=1 :: 1 failed, 2 passed in 3.89s
+PASS tests/hermes_cli/test_kanban_credential_startup_exit.py
+PASS tests/hermes_cli/test_kanban_db_init.py
+FAIL tests/hermes_cli/test_kanban_boards.py rc=1 :: 1 failed, 25 passed in 22.76s
+PASS tests/hermes_cli/test_kanban_decompose_db.py
+PASS tests/hermes_cli/test_kanban_db_repair.py
+PASS tests/hermes_cli/test_kanban_diagnostics.py
+PASS tests/hermes_cli/test_kanban_default_assignee.py
+PASS tests/hermes_cli/test_kanban_decompose.py
+PASS tests/hermes_cli/test_kanban_dispatcher_capacity_telemetry.py
+PASS tests/hermes_cli/test_kanban_dispatch_lock.py
+FAIL tests/hermes_cli/test_kanban_core_functionality.py rc=1 :: 3 failed, 21 passed in 26.45s
+PASS tests/hermes_cli/test_kanban_dispatch_unknown_assignee_event.py
+PASS tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py
+PASS tests/hermes_cli/test_kanban_dispatch_tick_hook.py
+PASS tests/hermes_cli/test_kanban_failure_limit_sweeps.py
+PASS tests/hermes_cli/test_kanban_goal_judge_affinity.py
+FAIL tests/hermes_cli/test_kanban_gateway_restart_handoff.py rc=1 :: 6 failed in 4.03s
+PASS tests/hermes_cli/test_kanban_empty_completion.py
+PASS tests/hermes_cli/test_kanban_goal_mode_worker_log.py
+PASS tests/hermes_cli/test_kanban_goal_mode.py
+PASS tests/hermes_cli/test_kanban_graph_identity.py
+PASS tests/hermes_cli/test_kanban_init_lock_bounded.py
+PASS tests/hermes_cli/test_kanban_gc_retention.py
+PASS tests/hermes_cli/test_kanban_keypool_red_proof.py
+PASS tests/hermes_cli/test_kanban_keypool_integration.py
+PASS tests/hermes_cli/test_kanban_lifecycle_hooks.py
+PASS tests/hermes_cli/test_kanban_keypool_release.py
+PASS tests/hermes_cli/test_kanban_list_undecodable_text.py
+PASS tests/hermes_cli/test_kanban_managed_exit_reconciliation.py
+PASS tests/hermes_cli/test_kanban_managed_result_pid.py
+PASS tests/hermes_cli/test_kanban_host_cap.py
+PASS tests/hermes_cli/test_kanban_memory_guard.py
+FAIL tests/hermes_cli/test_kanban_db.py rc=1 :: 2 failed, 52 passed, 1 skipped in 50.83s
+PASS tests/hermes_cli/test_kanban_owner_lost_budget.py
+FAIL tests/hermes_cli/test_kanban_managed_worker_loss.py rc=1 :: 1 failed, 12 passed, 1 warning in 17.54s
+PASS tests/hermes_cli/test_kanban_per_profile_cap.py
+PASS tests/hermes_cli/test_kanban_parent_reopen_invalidation.py
+PASS tests/hermes_cli/test_kanban_project_link.py
+PASS tests/hermes_cli/test_kanban_promote.py
+FAIL tests/hermes_cli/test_kanban_notify.py rc=1 :: 14 failed, 13 passed, 11 warnings in 20.94s
+PASS tests/hermes_cli/test_kanban_owner_receipt_reclaim.py
+PASS tests/hermes_cli/test_kanban_real_persist_refusal.py
+PASS tests/hermes_cli/test_kanban_reclaim_claim_lock_guard.py
+PASS tests/hermes_cli/test_kanban_restart_interrupt_budget.py
+FAIL tests/hermes_cli/test_kanban_pr_acceptance.py rc=1 :: 2 failed, 3 passed in 19.99s
+PASS tests/hermes_cli/test_kanban_restart_worker_survival.py
+PASS tests/hermes_cli/test_kanban_specify_db.py
+PASS tests/hermes_cli/test_kanban_specify.py
+PASS tests/hermes_cli/test_kanban_split_outside_dispatch_lock.py
+PASS tests/hermes_cli/test_kanban_review_surfaces.py
+PASS tests/hermes_cli/test_kanban_task_updated_hook.py
+PASS tests/hermes_cli/test_kanban_swarm.py
+PASS tests/hermes_cli/test_kanban_split_secret_scope.py
+PASS tests/hermes_cli/test_kanban_test_board_isolation.py
+PASS tests/hermes_cli/test_kanban_unknown_with_saved_result.py
+FAIL tests/hermes_cli/test_kanban_resume_guard.py rc=1 :: 12 failed in 55.88s
+PASS tests/hermes_cli/test_kanban_terminal_worker_reaper.py
+FAIL tests/hermes_cli/test_kanban_worker_admission_wait.py rc=1 :: 2 failed, 2 warnings in 1.17s
+PASS tests/hermes_cli/test_kanban_worker_exit_decode.py
+PASS tests/hermes_cli/test_kanban_review_lifecycle.py
+PASS tests/hermes_cli/test_kanban_review_lifecycle_complete.py
+PASS tests/hermes_cli/test_kanban_watch_banner.py
+FAIL tests/hermes_cli/test_kanban_worker_owner_wait.py rc=1 :: 2 failed, 2 warnings in 1.56s
+PASS tests/hermes_cli/test_kanban_worker_image_extraction.py
+PASS tests/hermes_cli/test_kanban_transfer.py
+FAIL tests/hermes_cli/test_kanban_worker_restart_wait.py rc=1 :: 4 failed, 4 warnings in 1.29s
+PASS tests/hermes_cli/test_kanban_worker_exit_trailer.py
+PASS tests/hermes_cli/test_kanban_worker_lifecycle_hooks.py
+FAIL tests/hermes_cli/test_kanban_worker_socket_recovery.py rc=1 :: 25 failed, 11 warnings in 2.73s
+PASS tests/hermes_cli/test_kanban_worker_env_provisioning.py
+FAIL tests/hermes_cli/test_kanban_worker_terminal_cwd.py rc=1 :: 1 failed in 2.50s
+FAIL tests/hermes_cli/test_kanban_worker_terminal_scope.py rc=1 :: 3 failed, 1 passed in 2.91s
+PASS tests/hermes_cli/test_kanban_workflow.py
+FAIL tests/hermes_cli/test_kanban_worker_spawn_toolsets.py rc=1 :: 3 failed, 1 passed in 6.07s
+PASS tests/hermes_cli/test_kanban_worker_pid_fingerprint.py
+FAIL tests/hermes_cli/test_kanban_worker_session_source.py rc=1 :: 2 failed, 3 passed in 9.19s
+PASS tests/hermes_cli/test_kanban_worktree_isolation.py
+PASS tests/hermes_cli/test_kanban_worktree_unicode_path.py
+PASS tests/hermes_cli/test_kanban_write_guard.py
+PASS tests/hermes_cli/test_kanban_write_txn_busy_retry.py
+PASS tests/hermes_cli/test_signal_handler_kanban_worker.py
+FAIL tests/hermes_cli/test_pin_kanban_board_env.py rc=1 :: 2 failed in 3.45s
+FAIL tests/hermes_cli/test_kanban_worktree_teardown.py rc=1 :: 1 failed, 18 passed in 15.02s
+PASS tests/hermes_cli/test_kanban_aux_affinity.py
+PASS tests/hermes_cli/test_kanban_block_classify.py
+PASS tests/hermes_cli/test_kanban_blocked_sticky.py
+PASS tests/hermes_cli/test_kanban_board_path_priority.py
+PASS tests/hermes_cli/test_kanban_anonymous_card_fuse.py
+PASS tests/hermes_cli/test_kanban_block_kinds.py
+PASS tests/hermes_cli/test_kanban_cli_failure_limit_config.py
+PASS tests/hermes_cli/test_kanban_board_project.py
+PASS tests/hermes_cli/test_kanban_cli_dispatch_passthrough.py
+PASS tests/hermes_cli/test_kanban_cli_exit_status.py
+PASS tests/hermes_cli/test_kanban_comment_queries.py
+PASS tests/hermes_cli/test_kanban_closed_card_never_runs.py
+PASS tests/hermes_cli/test_kanban_auto_continue.py
+PASS tests/hermes_cli/test_kanban_complete_live_claim_guard.py
+PASS tests/hermes_cli/test_kanban_cli.py
+PASS tests/hermes_cli/test_kanban_count_notify_subs.py
+PASS tests/hermes_cli/test_kanban_create_body_file.py
+FAIL tests/hermes_cli/test_kanban_creator_origin.py rc=1 :: 1 failed, 2 passed in 4.09s
+PASS tests/hermes_cli/test_kanban_credential_startup_exit.py
+FAIL tests/hermes_cli/test_kanban_boards.py rc=1 :: 1 failed, 25 passed in 26.09s
+PASS tests/hermes_cli/test_kanban_decompose_db.py
+PASS tests/hermes_cli/test_kanban_db_repair.py
+PASS tests/hermes_cli/test_kanban_db_init.py
+PASS tests/hermes_cli/test_kanban_diagnostics.py
+PASS tests/hermes_cli/test_kanban_default_assignee.py
+PASS tests/hermes_cli/test_kanban_dispatcher_capacity_telemetry.py
+PASS tests/hermes_cli/test_kanban_decompose.py
+PASS tests/hermes_cli/test_kanban_dispatch_lock.py
+PASS tests/hermes_cli/test_kanban_dispatch_tick_hook.py
+PASS tests/hermes_cli/test_kanban_dispatch_unknown_assignee_event.py
+PASS tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py
+FAIL tests/hermes_cli/test_kanban_core_functionality.py rc=1 :: 3 failed, 21 passed in 31.07s
+PASS tests/hermes_cli/test_kanban_goal_judge_affinity.py
+FAIL tests/hermes_cli/test_kanban_gateway_restart_handoff.py rc=1 :: 6 failed in 3.46s
+PASS tests/hermes_cli/test_kanban_empty_completion.py
+FAIL tests/hermes_cli/test_kanban_failure_limit_sweeps.py rc=1 :: 2 failed in 5.13s
+PASS tests/hermes_cli/test_kanban_goal_mode_worker_log.py
+PASS tests/hermes_cli/test_kanban_goal_mode.py
+PASS tests/hermes_cli/test_kanban_graph_identity.py
+PASS tests/hermes_cli/test_kanban_init_lock_bounded.py
+PASS tests/hermes_cli/test_kanban_gc_retention.py
+PASS tests/hermes_cli/test_kanban_keypool_red_proof.py
+PASS tests/hermes_cli/test_kanban_list_undecodable_text.py
+PASS tests/hermes_cli/test_kanban_keypool_integration.py
+PASS tests/hermes_cli/test_kanban_keypool_release.py
+PASS tests/hermes_cli/test_kanban_lifecycle_hooks.py
+PASS tests/hermes_cli/test_kanban_managed_exit_reconciliation.py
+PASS tests/hermes_cli/test_kanban_managed_result_pid.py
+PASS tests/hermes_cli/test_kanban_host_cap.py
+PASS tests/hermes_cli/test_kanban_memory_guard.py
+PASS tests/hermes_cli/test_kanban_owner_lost_budget.py
+FAIL tests/hermes_cli/test_kanban_db.py rc=1 :: 2 failed, 52 passed, 1 skipped in 56.25s
+PASS tests/hermes_cli/test_kanban_parent_reopen_invalidation.py
+FAIL tests/hermes_cli/test_kanban_managed_worker_loss.py rc=1 :: 1 failed, 12 passed, 1 warning in 21.64s
+PASS tests/hermes_cli/test_kanban_per_profile_cap.py
+PASS tests/hermes_cli/test_kanban_project_link.py
+PASS tests/hermes_cli/test_kanban_promote.py
+FAIL tests/hermes_cli/test_kanban_notify.py rc=1 :: 14 failed, 13 passed, 11 warnings in 27.59s
+PASS tests/hermes_cli/test_kanban_reclaim_claim_lock_guard.py
+PASS tests/hermes_cli/test_kanban_owner_receipt_reclaim.py
+PASS tests/hermes_cli/test_kanban_real_persist_refusal.py
+PASS tests/hermes_cli/test_kanban_restart_interrupt_budget.py
+FAIL tests/hermes_cli/test_kanban_pr_acceptance.py rc=1 :: 2 failed, 3 passed in 16.86s
+PASS tests/hermes_cli/test_kanban_restart_worker_survival.py
+PASS tests/hermes_cli/test_kanban_specify_db.py
+PASS tests/hermes_cli/test_kanban_specify.py
+PASS tests/hermes_cli/test_kanban_review_surfaces.py
+FAIL tests/hermes_cli/test_kanban_split_outside_dispatch_lock.py rc=1 :: 2 failed, 2 passed in 5.77s
+PASS tests/hermes_cli/test_kanban_task_updated_hook.py
+PASS tests/hermes_cli/test_kanban_swarm.py
+PASS tests/hermes_cli/test_kanban_split_secret_scope.py
+PASS tests/hermes_cli/test_kanban_test_board_isolation.py
+PASS tests/hermes_cli/test_kanban_unknown_with_saved_result.py
+FAIL tests/hermes_cli/test_kanban_resume_guard.py rc=1 :: 12 failed in 28.32s
+FAIL tests/hermes_cli/test_kanban_worker_admission_wait.py rc=1 :: 2 failed, 2 warnings in 1.29s
+FAIL tests/hermes_cli/test_kanban_terminal_worker_reaper.py rc=1 :: 2 failed, 3 passed in 11.33s
+PASS tests/hermes_cli/test_kanban_watch_banner.py
+PASS tests/hermes_cli/test_kanban_review_lifecycle_complete.py
+PASS tests/hermes_cli/test_kanban_worker_exit_decode.py
+PASS tests/hermes_cli/test_kanban_review_lifecycle.py
+FAIL tests/hermes_cli/test_kanban_worker_owner_wait.py rc=1 :: 2 failed, 2 warnings in 1.03s
+PASS tests/hermes_cli/test_kanban_worker_image_extraction.py
+PASS tests/hermes_cli/test_kanban_transfer.py
+FAIL tests/hermes_cli/test_kanban_worker_restart_wait.py rc=1 :: 4 failed, 4 warnings in 1.26s
+PASS tests/hermes_cli/test_kanban_worker_exit_trailer.py
+PASS tests/hermes_cli/test_kanban_worker_lifecycle_hooks.py
+FAIL tests/hermes_cli/test_kanban_worker_socket_recovery.py rc=1 :: 25 failed, 11 warnings in 2.06s
+FAIL tests/hermes_cli/test_kanban_worker_terminal_cwd.py rc=1 :: 1 failed in 1.30s
+PASS tests/hermes_cli/test_kanban_worker_env_provisioning.py
+PASS tests/hermes_cli/test_kanban_workflow.py
+FAIL tests/hermes_cli/test_kanban_worker_terminal_scope.py rc=1 :: 3 failed, 1 passed in 1.65s
+FAIL tests/hermes_cli/test_kanban_worker_spawn_toolsets.py rc=1 :: 3 failed, 1 passed in 4.14s
+PASS tests/hermes_cli/test_kanban_worktree_unicode_path.py
+PASS tests/hermes_cli/test_kanban_worktree_isolation.py
+PASS tests/hermes_cli/test_kanban_write_guard.py
+PASS tests/hermes_cli/test_kanban_worker_pid_fingerprint.py
+PASS tests/hermes_cli/test_kanban_write_txn_busy_retry.py
+FAIL tests/hermes_cli/test_pin_kanban_board_env.py rc=1 :: 2 failed in 1.65s
+FAIL tests/hermes_cli/test_kanban_worker_session_source.py rc=1 :: 2 failed, 3 passed in 10.30s
+PASS tests/hermes_cli/test_signal_handler_kanban_worker.py
+FAIL tests/hermes_cli/test_kanban_worktree_teardown.py rc=1 :: 1 failed, 18 passed in 12.97s
+cand: 0 pass / 0 fail
+base: 0 pass / 0 fail
+--- failures only in cand (new) ---
+--- failures only in base (fixed) ---

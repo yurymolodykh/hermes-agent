@@ -1,0 +1,8 @@
+tree                            : /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/acc-t_ccb6cc59/base
+decomposer_sleep                : 5.0
+parent_tick_seconds             : 0.77
+parent_skipped_locked           : True
+parent_spawned                  : []
+spawned_while_split_in_flight   : False
+ready_card_status               : running
+VERDICT: FAIL

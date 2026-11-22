@@ -1,0 +1,10 @@
+tree                     : /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/acc-t_ccb6cc59/base
+TERMINAL_WORKER_REAP_GRACE_SECONDS = 120
+before: live_row={'worker_pid': 3613902, 'worker_started_at': '35967007-823b-419f-9096-fdc46500603b:22|9963319'} alive=True
+before: dead_row={'worker_pid': 3613903, 'worker_started_at': '35967007-823b-419f-9096-fdc46500603b:22|9963339'} alive=False
+reaped reported          : ['t_f9922605']
+after : live_row={'worker_pid': None, 'worker_started_at': None} alive=False
+after : live_events=['created', 'claimed', 'spawned', 'completed', 'terminal_worker_reaped']
+after : dead_row={'worker_pid': None, 'worker_started_at': None}
+reclaim mentions grace   : False (24 lines)
+VERDICT: FAIL

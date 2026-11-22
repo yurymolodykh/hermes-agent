@@ -1,0 +1,8 @@
+tree                            : /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/acc-t_ccb6cc59/cand
+decomposer_sleep                : 5.0
+parent_tick_seconds             : 0.5
+parent_skipped_locked           : False
+parent_spawned                  : ['t_ca3a425b', 't_864925da']
+spawned_while_split_in_flight   : True
+ready_card_status               : running
+VERDICT: PASS

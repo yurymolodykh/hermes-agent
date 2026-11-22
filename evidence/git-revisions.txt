@@ -1,0 +1,16 @@
+# independent acceptance evidence, 2026-11-23T02:30:40+03:00
+
+## revisions
+6433a1e4d89995a0be1fa59aeb93e8ae61e8e815
+beeb962353921c2e5bc45cc19b682fb64649b3a4
+c104f32b5fb1e3027917af83cb768ae674068356
+
+## wt/t_4cb8f83b ancestor of candidate?
+yes (exit 0)
+
+## diff stat for files the accepted-in-past items live in (must be empty)
+(end)
+
+## grace constant both trees
+51:TERMINAL_WORKER_REAP_GRACE_SECONDS = 120
+51:TERMINAL_WORKER_REAP_GRACE_SECONDS = 120

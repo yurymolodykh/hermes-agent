@@ -1,0 +1,6 @@
+tree                : /home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/acc-t_ccb6cc59/cand
+two ticks took      : 3.81s (decomposer sleeps 3.0s)
+decomposer entries  : 1   (must be 1)
+auto_split events   : 1   (must be 1)
+child cards         : 1   (must be 1)
+VERDICT: PASS

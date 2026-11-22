@@ -1,0 +1,20 @@
+locales without .tui: 17; carrying owner_unavailable: 17
+missing: []
+
+--- ru (395 chars) ---
+ход остановлен, потому что этот воркер hermes не смог связаться с процессом, которому принадлежит хранилище сеансов (шлюзом) — он завершает работу для обновления, перезапускается или его цикл событий завис — поэтому это сообщение не сохранено. диск и другие процессы hermes здесь ни при чём: отправьте сообщение ещё раз, а если ошибка повторяется, запустите `hermes {profile_arg}gateway status`.
+    'диск'               -> True
+    'disk'               -> False
+    'переполн'           -> False
+    'full'               -> False
+    'другой программ'    -> False
+    'another program'    -> False
+
+--- en (368 chars) ---
+the turn was stopped because this hermes worker could not reach the process that owns session storage (the gateway) — it is draining for an update, restarting, or its event loop is stalled — so your message was not saved. the disk and other hermes processes are not implicated: send your message again, and if it keeps failing run `hermes {profile_arg}gateway status`.
+    'диск'               -> False
+    'disk'               -> True
+    'переполн'           -> False
+    'full'               -> False
+    'другой программ'    -> False
+    'another program'    -> False

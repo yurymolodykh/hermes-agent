@@ -1,0 +1,211 @@
+F..F.......FFFF........................                                  [100%]
+=================================== FAILURES ===================================
+_____________ test_live_worker_of_a_closed_run_is_never_signalled ______________
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x2ae342f0>
+
+    def test_live_worker_of_a_closed_run_is_never_signalled(conn):
+        """Run-row age is not evidence of exit: a live worker keeps its pid and its life."""
+        proc = _sleeper()
+        try:
+            tid, run_id = _completed_card_with_worker(conn, proc)
+            run = conn.execute(
+                "SELECT worker_pid, worker_started_at, ended_at FROM task_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            # The evidence the running-only sweeps lost lives on the closed run row.
+            assert run["ended_at"] is not None and run["worker_pid"] == proc.pid
+            assert run["worker_started_at"] is not None
+    
+            # Dispatch tick path (the real caller), not just the helper.
+            result = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 0, dry_run=True, max_spawn=0)
+    
+>           assert result.reaped_terminal_workers == []
+E           AssertionError: assert ['t_5308b133'] == []
+E             
+E             Left contains one more item: 't_5308b133'
+E             Use -v to get more diff
+
+tests/hermes_cli/test_kanban_terminal_worker_reaper.py:95: AssertionError
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+___________ test_fresh_terminal_run_is_left_alone_until_grace_passes ___________
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x726891dbcb90>
+
+    def test_fresh_terminal_run_is_left_alone_until_grace_passes(conn):
+        """A run closed inside the grace window is not inspected; past it, a live worker is still kept."""
+        proc = _sleeper()
+        try:
+            _tid, run_id = _completed_card_with_worker(conn, proc, ended_ago=0)
+    
+            assert kbd.reap_terminal_workers(conn) == []
+            assert proc.poll() is None
+            assert conn.execute(
+                "SELECT worker_pid FROM task_runs WHERE id=?", (run_id,)
+            ).fetchone()["worker_pid"] == proc.pid  # evidence kept for a later tick
+    
+            conn.execute(
+                "UPDATE task_runs SET ended_at = ended_at - ? WHERE id=?",
+                (kbd.TERMINAL_WORKER_REAP_GRACE_SECONDS, run_id),
+            )
+>           assert kbd.reap_terminal_workers(conn) == []
+E           AssertionError: assert ['t_ecb155d0'] == []
+E             
+E             Left contains one more item: 't_ecb155d0'
+E             Use -v to get more diff
+
+tests/hermes_cli/test_kanban_terminal_worker_reaper.py:161: AssertionError
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+_ test_explanation_persistence_owner_unavailable_never_blames_disk[owner_unavailable] _
+
+failure = 'owner_unavailable'
+
+    @pytest.mark.parametrize("failure", ["owner_unavailable", "worker_receipt_timeout"])
+    def test_explanation_persistence_owner_unavailable_never_blames_disk(failure):
+        """A worker that reaches no persistence owner must not be told the drive is full or that
+        another Hermes process holds the database (issue #152921 / the live 05:20 and 13:18 reports).
+    
+        Workers never write SQLite; they persist by RPC to the gateway owner, which fails while that
+        owner is draining for an update, restarting, or stalled. Both failure strings mean "the owner
+        did not answer" and carry neither a sqlite code nor a disk marker, so before this bucket they
+        classified as "unknown" and rendered the default disk/other-process text. Drive the real
+        path: classify -> key -> catalog.
+        """
+        from agent.runtime_session_store import WorkerPersistenceError
+        from agent.turn_explainers import _persistence_explanation_key
+        from hermes_state import classify_persistence_error
+        from hermes_state_errors import PERSISTENCE_ERROR_CAUSES
+    
+        cause = classify_persistence_error(WorkerPersistenceError(failure))
+>       assert cause == "owner_unavailable"
+E       AssertionError: assert 'unknown' == 'owner_unavailable'
+E         
+E         - owner_unavailable
+E         + unknown
+
+tests/agent/test_turn_completion_explainer.py:149: AssertionError
+_ test_explanation_persistence_owner_unavailable_never_blames_disk[worker_receipt_timeout] _
+
+failure = 'worker_receipt_timeout'
+
+    @pytest.mark.parametrize("failure", ["owner_unavailable", "worker_receipt_timeout"])
+    def test_explanation_persistence_owner_unavailable_never_blames_disk(failure):
+        """A worker that reaches no persistence owner must not be told the drive is full or that
+        another Hermes process holds the database (issue #152921 / the live 05:20 and 13:18 reports).
+    
+        Workers never write SQLite; they persist by RPC to the gateway owner, which fails while that
+        owner is draining for an update, restarting, or stalled. Both failure strings mean "the owner
+        did not answer" and carry neither a sqlite code nor a disk marker, so before this bucket they
+        classified as "unknown" and rendered the default disk/other-process text. Drive the real
+        path: classify -> key -> catalog.
+        """
+        from agent.runtime_session_store import WorkerPersistenceError
+        from agent.turn_explainers import _persistence_explanation_key
+        from hermes_state import classify_persistence_error
+        from hermes_state_errors import PERSISTENCE_ERROR_CAUSES
+    
+        cause = classify_persistence_error(WorkerPersistenceError(failure))
+>       assert cause == "owner_unavailable"
+E       AssertionError: assert 'unknown' == 'owner_unavailable'
+E         
+E         - owner_unavailable
+E         + unknown
+
+tests/agent/test_turn_completion_explainer.py:149: AssertionError
+______ test_classify_persistence_error_owner_rpc_failures_are_not_storage ______
+
+    def test_classify_persistence_error_owner_rpc_failures_are_not_storage():
+        """Both owner-side tokens are their own cause and outrank nothing else (pure strings)."""
+        from hermes_state import classify_persistence_error
+    
+>       assert classify_persistence_error("owner_unavailable") == "owner_unavailable"
+E       AssertionError: assert 'unknown' == 'owner_unavailable'
+E         
+E         - owner_unavailable
+E         + unknown
+
+tests/agent/test_turn_completion_explainer.py:173: AssertionError
+_____________ test_every_locale_carries_the_owner_unavailable_copy _____________
+
+    def test_every_locale_carries_the_owner_unavailable_copy():
+        """The bucket is only reachable if every shipped locale has its key: an absent key falls back
+        to the generic copy that blames the disk, which is the report this patch removes."""
+        from pathlib import Path
+    
+        from agent.i18n_layers import parse_locale_file
+    
+        locales = Path(__file__).resolve().parents[2] / "locales"
+        files = sorted(p for p in locales.glob("*.yaml") if not p.name.endswith(".tui.yaml"))
+        assert files
+        missing = [p.name for p in files
+                   if "explainer.persistence.owner_unavailable" not in parse_locale_file(p)]
+>       assert not missing, missing
+E       AssertionError: ['af.yaml', 'ar.yaml', 'de.yaml', 'en.yaml', 'es.yaml', 'fr.yaml', ...]
+E       assert not ['af.yaml', 'ar.yaml', 'de.yaml', 'en.yaml', 'es.yaml', 'fr.yaml', ...]
+
+tests/agent/test_turn_completion_explainer.py:195: AssertionError
+=========================== short test summary info ============================
+FAILED tests/hermes_cli/test_kanban_terminal_worker_reaper.py::test_live_worker_of_a_closed_run_is_never_signalled
+FAILED tests/hermes_cli/test_kanban_terminal_worker_reaper.py::test_fresh_terminal_run_is_left_alone_until_grace_passes
+FAILED tests/agent/test_turn_completion_explainer.py::test_explanation_persistence_owner_unavailable_never_blames_disk[owner_unavailable]
+FAILED tests/agent/test_turn_completion_explainer.py::test_explanation_persistence_owner_unavailable_never_blames_disk[worker_receipt_timeout]
+FAILED tests/agent/test_turn_completion_explainer.py::test_classify_persistence_error_owner_rpc_failures_are_not_storage
+FAILED tests/agent/test_turn_completion_explainer.py::test_every_locale_carries_the_owner_unavailable_copy
+6 failed, 33 passed in 16.04s

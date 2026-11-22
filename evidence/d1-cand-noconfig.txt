@@ -1,0 +1,5 @@
+tree=/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/acc-t_ccb6cc59/cand
+expected effective_limit = 2 (DEFAULT_FAILURE_LIMIT=2)
+  timeout  A: config only                             -> effective_limit=2 source=dispatcher failures=2
+  timeout  B: per-task max_retries=3                  -> effective_limit=3 source=task failures=3
+  crash    A: config only                             -> effective_limit=2 source=dispatcher failures=2
