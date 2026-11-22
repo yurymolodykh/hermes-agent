@@ -1,0 +1,43 @@
+base tree: MAX_STREAM_STALE_SECONDS absent — the stale watchdog is NOT lease-bounded
+lease_ttl=300s stale_ceiling=inf stale_configured=900s stall=320.0s answer=75.0s
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309588, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 1, "elapsed_s": 76.8, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309665, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 2, "elapsed_s": 75.1, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309742, "model": "stub-model", "choices"'. Expected object with .c...
+⚡ Interrupted during API call.
+{"turn": 3, "elapsed_s": 60.1, "ok": true, "attempts": 1, "stall_this_turn": true, "renewals": 1, "receipt_faults": 1, "new_lease_failures": 0, "new_interrupts": 1, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309804, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 4, "elapsed_s": 75.1, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309882, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 5, "elapsed_s": 75.1, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795309959, "model": "stub-model", "choices"'. Expected object with .c...
+⚡ Interrupted during API call.
+{"turn": 6, "elapsed_s": 60.2, "ok": true, "attempts": 1, "stall_this_turn": true, "renewals": 1, "receipt_faults": 1, "new_lease_failures": 0, "new_interrupts": 1, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795310021, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 7, "elapsed_s": 75.1, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+⚠ Auxiliary title generation failed: Auxiliary title_generation: LLM returned invalid response (type=str): 'data: {"id": "chatcmpl-soak", "object": "chat.completion.chunk", "created": 1795310098, "model": "stub-model", "choices"'. Expected object with .c...
+{"turn": 8, "elapsed_s": 75.2, "ok": true, "attempts": 1, "stall_this_turn": false, "renewals": 1, "receipt_faults": 0, "new_lease_failures": 0, "new_interrupts": 0, "error": null}
+{
+  "summary": {
+    "window_minutes": 9.8,
+    "turns": 8,
+    "completed": 8,
+    "failed": 0,
+    "stall_turns": 2,
+    "stall_turns_completed": 2,
+    "stalls_served": 2,
+    "renewals_total": 8,
+    "receipt_faults_injected": 2,
+    "lease_failures": 0,
+    "interrupts": 0,
+    "hard_interrupts": 2,
+    "hard_interrupt_samples": [
+      "Session turn lease could not be refreshed; stopping to protect the transcript. {'hard_cancel': True, 'tool_reason': 'session turn lease lost'}",
+      "Session turn lease could not be refreshed; stopping to protect the transcript. {'hard_cancel': True, 'tool_reason': 'session turn lease lost'}"
+    ],
+    "failures_sample": [],
+    "lease_failure_samples": []
+  }
+}
+EXIT=1
