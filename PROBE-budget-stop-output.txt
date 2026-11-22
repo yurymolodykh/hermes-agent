@@ -16,7 +16,7 @@
   OK   committed bytes are the real content
 
   board status='ready'  run='timed_out'
-  last_failure_error: Iteration budget exhausted (60/60) — остановлено по бюджету 60/60 · работа в коммит af0518a (ветка wt/t_probe_budget) · сохранено файлов: 3 (PROGRESS.md, results.py, test_results.py) · осталось: wire the loader; rerun the probe
+  last_failure_error: Iteration budget exhausted (60/60) — остановлено по бюджету 60/60 · работа в коммит 7c8c4f3 (ветка wt/t_probe_budget) · сохранено файлов: 3 (PROGRESS.md, results.py, test_results.py) · осталось: wire the loader; rerun the probe
   OK   card did not stay 'running'
   OK   run closed as timed_out
   OK   (c) text names the budget counters

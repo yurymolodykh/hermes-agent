@@ -49,8 +49,8 @@ def read_text(path: Path) -> str:
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", str(cwd), *args],
-                          capture_output=True, text=True, check=False)
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                          text=True, check=False, timeout=120, stdin=subprocess.DEVNULL)
 
 
 def main() -> int:
