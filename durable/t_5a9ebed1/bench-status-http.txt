@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/home/hermes/.hermes/kanban/workspaces/t_5a9ebed1/bench_status_http.py", line 107, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/hermes/.hermes/kanban/workspaces/t_5a9ebed1/bench_status_http.py", line 47, in main
+    import uvicorn
+ModuleNotFoundError: No module named 'uvicorn'
