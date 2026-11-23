@@ -216,3 +216,14 @@ HERMES_PYTHON=/home/hermes/.hermes/installs/019d0d114d22b7e6/test-environment/ge
 * База для сравнения: `beeb9623539`
 * Содержимое правки = `git diff beeb9623539`
 * Отчёт: `REPORT-patches.md`; доказательства: `evidence-t4cb8f83b/`
+
+---
+
+# ПРИЁМКА t_b8354ec6 (Д1+Д2) — состояние на 108-й итерации
+
+Полный отчёт по прогонам: `/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/t_b8354ec6/PROGRESS.md`.
+Кратко: Д1 (три случая), обратное направление, Д2/force/default, абляции A→2 failed и B→5 failed
+подтверждены своими прогонами; база воспроизводит прежний дефект (файлы уничтожены, 0 событий).
+Открыт один дефект: `tests/plugins/test_kanban_board_lifecycle_api.py:97-100` — `git config`
+без `cwd=` пишет `t@example.com`/`t` в `.git/config` объемлющего репозитория и падает вне
+git-дерева. Осталось: ruff/py_compile, чистота `durable/`, вердикт.
