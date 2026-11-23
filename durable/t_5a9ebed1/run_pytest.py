@@ -20,14 +20,20 @@ HOST_VENV_SITE = Path("/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/si
 def main(argv: list[str]) -> int:
     work = Path(__file__).resolve().parents[2]
     pytest_py = os.environ.get("T5A9_PYTEST_PY", "/home/hermes/t72venv/bin/python")
-    scratch = Path(os.environ.get("T5A9_SCRATCH", "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/t5a9"))
-    home = scratch / f"home_{os.getpid()}"
+    scratch = Path(os.environ.get("T5A9_SCRATCH", "/tmp/t5a9_runner"))
+    # Fake HOME outside the real ~/.hermes: tests/home_io_guard.py captures Path.home()/".hermes"
+    # as the guarded root at import, and this card's worktree lives under the REAL ~/.hermes
+    # (/home/hermes/.hermes/kanban/workspaces/...), so its own .git probe would be refused.
+    # The profile scratch dir is itself inside ~/.hermes, hence the /tmp default.
+    fake_home = scratch / f"fakehome_{os.getpid()}"
+    home = fake_home / ".hermes"
     kanban_home = scratch / f"kanban_{os.getpid()}"
     home.mkdir(parents=True, exist_ok=True)
     kanban_home.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
     env["PYTHONPATH"] = f"{work}:{HOST_VENV_SITE}"
+    env["HOME"] = str(fake_home)
     env["HERMES_HOME"] = str(home)
     env["HERMES_KANBAN_HOME"] = str(kanban_home)
     env["TZ"] = "UTC"
