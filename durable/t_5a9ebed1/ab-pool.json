@@ -1,0 +1,18 @@
+{
+  "mode": "pool",
+  "commit": "4f6f9b1600ac",
+  "serial_median_ms": 4.99,
+  "serial_p90_ms": 6.52,
+  "burst8_worst_ms": 32.6,
+  "burst8_per_burst_max_ms": [
+    32,
+    33,
+    31,
+    26,
+    32
+  ],
+  "requests": 60,
+  "connection_errors": 0,
+  "error_window_s": 0.18,
+  "errors_per_min": 0.0
+}

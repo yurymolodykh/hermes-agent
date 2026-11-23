@@ -1,0 +1,9 @@
+$ /home/hermes/t72venv/bin/python -m pytest tests/hermes_cli/test_read_handle_pool_wiring.py tests/hermes_state/test_conftest_wal_gate.py tests/hermes_state/test_cross_vm_fs_wal_refusal.py tests/hermes_state/test_deleted_wal_checkpoint_guard.py tests/hermes_state/test_deleted_wal_generation_guard.py tests/hermes_state/test_hermes_state_wal_fallback.py tests/hermes_state/test_retired_wal_generation_capture.py tests/hermes_state/test_session_db_read_conn_pool.py tests/hermes_state/test_sqlite_wal_reset_gate.py tests/hermes_state/test_state_db_wal_unlink_race.py tests/hermes_state/test_wal_active_confirmed.py tests/hermes_state/test_wal_checkpoint_strategy.py tests/hermes_state/test_wal_lock_guard_lifecycle.py tests/hermes_state/test_wal_lock_guard.py tests/hermes_state/_wal_generation_harness.py -q -p no:cacheprovider
+/home/hermes/t72venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:299: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the "fixture" caching scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session"
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..............................................................s..ss.s.ss [ 43%]
+s.............................s......................................... [ 86%]
+......................                                                   [100%]
+158 passed, 8 skipped in 166.14s (0:02:46)
