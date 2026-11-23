@@ -1,7 +1,4 @@
-Traceback (most recent call last):
-  File "/home/hermes/.hermes/kanban/workspaces/t_5a9ebed1/bench_status_http.py", line 107, in <module>
-    raise SystemExit(main())
-                     ~~~~^^
-  File "/home/hermes/.hermes/kanban/workspaces/t_5a9ebed1/bench_status_http.py", line 47, in main
-    import uvicorn
-ModuleNotFoundError: No module named 'uvicorn'
+$ /home/hermes/t72venv/bin/python bench_status_http.py
+serial /api/status median : 8.2 ms
+8x concurrent: per-request max per burst ms: 61, 62, 73, 58, 57
+8x concurrent worst request   : 73 ms  (limit 500)
