@@ -4,6 +4,8 @@ import hashlib
 import json
 import uuid
 
+from cron import maintenance_defer
+
 
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
@@ -143,6 +145,15 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
+        # A fire that arrives while the install is paused for maintenance (update drain:
+        # ``Gateway draining: update_paused``) never reached the owner — nothing was submitted and
+        # the journal was never written. That is a scheduling pause, not a job failure: defer it
+        # and let the next tick after the pause re-run it, instead of booking a FAILED run whose
+        # slot the pre-dispatch advance already consumed.
+        deferred = maintenance_defer.maintenance_reason(exc)
+        if deferred is not None:
+            raise maintenance_defer.CronMaintenanceDeferred(
+                f'the install is paused for maintenance ({deferred}): {exc}', reason=deferred) from exc
         error = f'{type(exc).__name__}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
