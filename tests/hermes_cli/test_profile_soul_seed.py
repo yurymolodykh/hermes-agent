@@ -81,6 +81,42 @@ class TestGeneratedSoul:
         assert len(text.splitlines()) >= 20
 
 
+class TestPersonalSoulIsTheOrchestratorSoul:
+    """Owner's decision 2026-11-24: ``01-<login>`` gets the orchestrator's SOUL, nothing trimmed.
+
+    The body must be byte-identical to the orchestrator's own document and only the first line
+    may differ. Any filtered/re-written variant is a regression back to the old schema.
+    """
+
+    def test_body_is_byte_identical_to_the_orchestrator_soul(self):
+        full = soul.full_soul_text()
+        assert full, "no orchestrator SOUL and no bundled copy — the seed cannot be verified"
+        expected = full.encode("utf-8").split(b"\n", 1)[1]
+        text = soul.personal_soul_for("01-probecheck")
+        assert text is not None
+        assert text.encode("utf-8").split(b"\n", 1)[1] == expected
+
+    def test_only_the_first_line_changes(self):
+        text = soul.personal_soul_for("01-probecheck")
+        assert text is not None
+        assert text.splitlines()[0] == "# SOUL — probecheck"
+        assert "01-orchestrator" not in text.splitlines()[0]
+
+    def test_the_full_document_is_well_past_the_old_trimmed_size(self):
+        text = soul.personal_soul_for("01-probecheck")
+        assert text is not None
+        assert len(text.encode("utf-8")) >= 37 * 1024, len(text.encode("utf-8"))
+        assert "Системное мышление (ядро)" in text
+        assert "Канон принципов" in text
+        assert "Пользователь Hermes. Ниже — поведение по умолчанию" not in text
+
+    def test_bundled_copy_is_used_when_the_profile_is_absent(self, monkeypatch):
+        monkeypatch.setattr(soul, "_orchestrator_soul_path", lambda: None)
+        text = soul.personal_soul_for("01-probecheck")
+        assert text is not None and "Канон принципов" in text
+        assert text.splitlines()[0] == "# SOUL — probecheck"
+
+
 # ---------------------------------------------------------------------------
 # An isolated home for every test here (the suite's own sandbox, but named locally so the
 # profile-creation tests can point at it explicitly).
@@ -111,22 +147,23 @@ def home(_isolated_home):
 
 
 class TestCreateProfileSeeds:
-    def test_personal_root_gets_the_clone(self, home):
+    def test_personal_root_gets_the_full_orchestrator_soul(self, home):
+        """Owner's decision 2026-11-24: the body is the orchestrator's SOUL, verbatim."""
         from hermes_cli.profiles import create_profile
 
         path = create_profile("01-testuser", no_alias=True, no_skills=True)
-        soul_md = (path / "SOUL.md").read_text(encoding="utf-8")
-        assert "персональный ассистент testuser" in soul_md
-        for marker in FORBIDDEN:
-            assert marker not in soul_md
+        full = soul.full_soul_text()
+        assert full is not None
+        body = (path / "SOUL.md").read_bytes().split(b"\n", 1)[1]
+        assert body == full.encode("utf-8").split(b"\n", 1)[1]
+        assert (path / "SOUL.md").read_text(encoding="utf-8").splitlines()[0] == "# SOUL — testuser"
 
-    def test_personal_root_gets_the_questionnaire(self, home):
+    def test_personal_root_gets_no_questionnaire(self, home):
+        """The questionnaire is retired: a new profile must not grow one."""
         from hermes_cli.profiles import create_profile
 
         path = create_profile("01-testuser", no_alias=True, no_skills=True)
-        questionnaire = path / soul.QUESTIONNAIRE_FILENAME
-        assert questionnaire.is_file()
-        assert "пустой ответ" in questionnaire.read_text(encoding="utf-8").lower()
+        assert not (path / soul.QUESTIONNAIRE_FILENAME).exists()
 
     def test_other_profiles_keep_the_default_soul(self, home):
         from hermes_cli.default_soul import DEFAULT_SOUL_MD
@@ -142,16 +179,17 @@ class TestCreateProfileSeeds:
         path = create_profile("01-testuser", no_alias=True, no_skills=True, soul="# мой SOUL\n")
         assert (path / "SOUL.md").read_text(encoding="utf-8") == "# мой SOUL\n"
 
-    def test_clone_of_a_service_profile_does_not_carry_its_protocol(self, home):
-        """``--clone-config`` from a service profile must not hand over its SOUL verbatim."""
+    def test_a_clones_soul_is_replaced_by_the_full_one(self, home):
+        """Cloning any source for ``01-<login>`` still ends with the full orchestrator SOUL."""
         from hermes_cli.profiles import create_profile
 
         source = create_profile("02-hermes-platform", no_alias=True, no_skills=True)
         (source / "SOUL.md").write_text("# SOUL — сервис\n\n## Маршрутизация\n\n- Kanban\n", encoding="utf-8")
         path = create_profile("01-testuser", clone_from="02-hermes-platform", no_alias=True)
         text = (path / "SOUL.md").read_text(encoding="utf-8")
-        assert "Kanban" not in text
-        assert "персональный ассистент testuser" in text
+        assert text.splitlines()[0] == "# SOUL — testuser"
+        assert "## Канон принципов" in text
+        assert not text.startswith("# SOUL — сервис")
 
 
 # ---------------------------------------------------------------------------
@@ -384,13 +422,13 @@ def self_service(monkeypatch):
     return True
 
 
-class TestCreateAnswerCarriesTheQuestionnaire:
-    def test_personal_create_names_the_path(self, _isolated_home):
+class TestCreateAnswerCarriesNoQuestionnaire:
+    """The questionnaire is retired (owner, 2026-11-24): no create reports one."""
+
+    def test_personal_create_reports_no_questionnaire(self, _isolated_home):
         r = _client("alice").post("/api/profiles", json={"name": "01-testuser", "no_skills": True})
         assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["questionnaire_path"].endswith(soul.QUESTIONNAIRE_FILENAME)
-        assert Path(body["questionnaire_path"]).is_file()
+        assert r.json()["questionnaire_path"] == ""
 
     def test_non_personal_create_reports_no_questionnaire(self, _isolated_home):
         r = _client("alice").post("/api/profiles", json={"name": "17-plain", "no_skills": True})
