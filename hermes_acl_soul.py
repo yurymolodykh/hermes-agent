@@ -2,16 +2,18 @@
 
 Why this module exists: ``create_profile()`` with no flags seeds ``DEFAULT_SOUL_MD`` — one
 sentence of generic text ("You are Hermes Agent, built by Nous Research"), so a new person's
-profile starts with no role and no working rules. ``--clone-config`` is the other extreme: it
-copies the orchestrator's whole SOUL, including its routing table over the shared specialist
-profiles, its execution modes, the Kanban protocol and the review matrix — instructions a user's
-own assistant must not follow.
+profile starts with no role and no working rules.
 
-So a personal root gets a *clone with the service sections removed*: tone, invariants, source
-discipline, memory rules and the reply contract stay; the orchestrator's routing, modes, board
-protocol and review matrix do not. What remains is then narrowed by the questionnaire
-(:data:`QUESTIONNAIRE_FILENAME`), which the person fills in on first entry:
-:func:`apply_questionnaire` rewrites only the sections the answers name, byte-for-byte elsewhere.
+Owner's decision (2026-11-24): a personal root receives the orchestrator's SOUL **verbatim** —
+the whole document, including the routing table, the execution modes, the board protocol and the
+review matrix — with only its first line rewritten to ``# SOUL — <login>``. One text for every
+profile, so a user reads exactly the rules the machine is actually run by. Nothing is trimmed,
+rewritten "for the user" or personalized; the personalization questionnaire is no longer seeded
+either, which is why :func:`seed_personal_soul` writes only ``SOUL.md``.
+
+:func:`build_user_soul` (the older filtered clone) is still kept as the last-resort fallback for
+an install with neither an orchestrator profile nor the bundled full copy, and as the sample
+document the questionnaire tests operate on; :func:`personal_soul_for` no longer uses it.
 
 The same transformation used to live in an ops script; it lives here so the platform's create
 path, the API and the CLI all seed the same text and the ops file is only a CLI wrapper.
@@ -33,8 +35,14 @@ PERSONAL_ROOT_PREFIX = "01-"
 #: Written into a personal root's own directory next to SOUL.md.
 QUESTIONNAIRE_FILENAME = "SOUL-QUESTIONNAIRE.md"
 
-#: Bundled fallback source (kept sections only) — used when no orchestrator SOUL is readable,
-#: e.g. on an install with no ``01-orchestrator`` profile. Same shape as a filtered source.
+#: Bundled full copy of the orchestrator's SOUL — shipped in the wheel (``package-data``
+#: ``data/*.md``) so a sealed install with no ``01-orchestrator`` profile still seeds a complete
+#: personal SOUL instead of the generic one-liner.
+_BUNDLED_FULL_SOUL = Path(__file__).parent / "hermes_cli" / "data" / "orchestrator_soul.md"
+
+#: Bundled fallback source (kept sections only) — the last resort for the legacy filtered clone
+#: (:func:`build_user_soul`) when neither an orchestrator SOUL nor :data:`_BUNDLED_FULL_SOUL` is
+#: readable. Same shape as a filtered source.
 _BUNDLED_BASE = Path(__file__).parent / "hermes_cli" / "data" / "user_soul_base.md"
 _BUNDLED_QUESTIONNAIRE = Path(__file__).parent / "hermes_cli" / "data" / "soul-questionnaire.md"
 
@@ -186,6 +194,33 @@ def source_text(source_path: Optional[Path] = None) -> str:
     return _BUNDLED_BASE.read_text(encoding="utf-8-sig")
 
 
+def full_soul_text() -> Optional[str]:
+    """The orchestrator's complete SOUL: the live profile's file, else the copy bundled in the wheel.
+
+    ``None`` only when neither is readable — the caller then falls back to the legacy filtered
+    clone so seeding never fails over a missing file.
+    """
+    for path in (_orchestrator_soul_path(), _BUNDLED_FULL_SOUL):
+        if path is None:
+            continue
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        if text.strip():
+            return text
+    return None
+
+
+def _reheader(text: str, login: str) -> str:
+    """*text* with its first line replaced by ``# SOUL — <login>``; every other byte unchanged."""
+    lines = text.split("\n")
+    if lines and lines[0].startswith("# "):
+        lines[0] = f"# SOUL — {login}"
+        return "\n".join(lines)
+    return f"# SOUL — {login}\n\n{text}"
+
+
 def _clean_body(body: Iterable[str]) -> str:
     """Drop orchestrator-specific residue from a kept section.
 
@@ -303,15 +338,22 @@ def build_user_soul(login: str, source: Optional[str] = None) -> str:
 
 
 def personal_soul_for(profile_name: Any) -> Optional[str]:
-    """Generated SOUL for an ``01-<login>`` name; ``None`` for anything else.
+    """The orchestrator's full SOUL for an ``01-<login>`` name; ``None`` for anything else.
 
     ``None`` is the signal create paths use to leave ``DEFAULT_SOUL_MD`` alone: a profile outside
     the personal-root namespace must keep exactly the behaviour it had before this module.
+
+    The body is the orchestrator's own document, byte for byte; only the first line names the
+    login (owner's decision 2026-11-24). The legacy filtered clone is used only when no full copy
+    is readable at all.
     """
     login = root_login(profile_name)
     if not login:
         return None
-    return build_user_soul(login)
+    full = full_soul_text()
+    if full is None:
+        return build_user_soul(login)
+    return _reheader(full, login)
 
 
 def questionnaire_text() -> str:
@@ -336,13 +378,17 @@ def seed_questionnaire(profile_dir: Path, *, only_personal: bool = False) -> Opt
 
 
 def seed_personal_soul(profile_dir: Path, profile_name: Any) -> Optional[Path]:
-    """Seed SOUL.md and the questionnaire for a personal root; ``None`` when not one."""
+    """Seed SOUL.md for a personal root; ``None`` when not one.
+
+    The questionnaire is deliberately not written: the owner retired it (2026-11-24) — a personal
+    root now carries exactly the orchestrator's SOUL, and nothing asks the person to narrow it.
+    ``seed_questionnaire`` stays callable for an existing profile that already has one.
+    """
     soul = personal_soul_for(profile_name)
     if soul is None:
         return None
     soul_path = Path(profile_dir) / "SOUL.md"
     soul_path.write_text(soul, encoding="utf-8")
-    seed_questionnaire(profile_dir)
     return soul_path
 
 
