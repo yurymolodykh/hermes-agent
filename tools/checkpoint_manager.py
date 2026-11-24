@@ -996,7 +996,11 @@ class CheckpointManager(LockHygiene):
                 ledger[str(path)] = {"sha256": digest, "ts": time.time()}
                 _save_ledger(store, dir_hash, ledger)
         except Exception as exc:
-            logger.debug("record_agent_write failed for %s: %s", file_path, exc)
+            # The ledger is best-effort, but a lost mark is visible: without it `restore` in safe
+            # mode cannot tell "Hermes wrote this" from "the user edited it" for this path.
+            logger.warning(
+                "record_agent_write lost the ledger mark for %s (%s: %s) — safe restore will treat "
+                "it as hand-edited", file_path, type(exc).__name__, exc)
 
     def _safe_restore_plan(self, working_dir: str, commit_hash: str) -> dict:
         """Classify files changed since ``commit_hash`` for a safe restore.

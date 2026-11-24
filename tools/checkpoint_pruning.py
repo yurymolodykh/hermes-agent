@@ -31,11 +31,10 @@ SNAPSHOT_LOCK_TIMEOUT_SECONDS = 120.0
 NONBLOCKING = 0.0
 
 # A best-effort ledger append is bounded far tighter than a snapshot: it runs before every
-# write_file/patch, and stalling a turn for two minutes to record a hash is worse than losing it.
-LEDGER_LOCK_TIMEOUT_SECONDS = 15.0
-
-# (base, seconds held by us after waiting) of the most recent acquisition, for tests and notices.
-last_wait_seconds: float = 0.0
+# write_file/patch, and stalling a turn to record a hash is worse than losing it. Two seconds is
+# enough to wait out a sibling ledger write; anything longer is a snapshot, which will finish on
+# its own and the ledger mark can be dropped.
+LEDGER_LOCK_TIMEOUT_SECONDS = 2.0
 
 
 def store_lock_path(base: Path) -> Path:
@@ -52,7 +51,6 @@ def store_lock(base: Path, *, timeout: float | None = NONBLOCKING, purpose: str 
     interactive snapshot ride out a sibling snapshot. ``None`` waits forever and is reserved for
     callers that must eventually run.
     """
-    global last_wait_seconds
     from hermes_cli.runtime_state import _lock
 
     base.parent.mkdir(parents=True, exist_ok=True)
@@ -70,12 +68,10 @@ def store_lock(base: Path, *, timeout: float | None = NONBLOCKING, purpose: str 
             held = _lock(fd, wait=False)
         waited = time.monotonic() - started
         if not held:
-            last_wait_seconds = 0.0
             raise PruneError(
                 f"checkpoint store is busy: {base} "
                 f"(waited {waited:.1f}s for {purpose}; another process holds {store_lock_path(base)})"
             )
-        last_wait_seconds = waited
         if waited >= 0.5:
             # Honest record: a snapshot that took 12 s of someone else's ``git add`` is a fact the
             # operator needs, not a silent success.
