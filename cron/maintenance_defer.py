@@ -38,6 +38,7 @@ logger = logging.getLogger("cron.scheduler")
 #: The job's active deferral: ``{"at": <stamped instant>, "until": <retry instant>,
 #: "reason": <code>, "attempts": <n>}``. Absent/expired = inert (a stale marker never holds a job).
 STATE_KEY = "maintenance_defer"
+SCHEDULE_EXPR_KEY = "maintenance_defer_cron_expr"
 
 #: Retry once the pause should be over. An update's own drain is bounded by
 #: ``agent.restart_after_turn_timeout`` (default 30 min) and the marker itself is only honoured
@@ -99,6 +100,23 @@ def defer_active(job: dict[str, Any], now: Optional[datetime] = None) -> bool:
 
 def clear_state(job: dict[str, Any]) -> None:
     job.pop(STATE_KEY, None)
+    job.pop(SCHEDULE_EXPR_KEY, None)
+
+
+def is_defer_fire(job: dict[str, Any], next_run: str) -> bool:
+    """True for the exact off-lattice retry instant ``plan_deferral`` parked.
+
+    The deferred retry is deliberately off the cron lattice, so the stale-schedule guard would
+    otherwise "re-anchor" it — silently skipping the very occurrence the deferral preserved. The
+    expression fingerprint keeps a direct ``jobs.json`` schedule edit from inheriting the pass.
+    """
+    schedule = job.get("schedule") or {}
+    state = job.get(STATE_KEY) or {}
+    return (
+        bool(state)
+        and state.get("until") == next_run
+        and job.get(SCHEDULE_EXPR_KEY) == schedule.get("expr")
+    )
 
 
 def _window_end(seconds: float) -> datetime:
@@ -145,19 +163,18 @@ def plan_deferral(
                 completed = repeat.get("completed")
                 if isinstance(times, int) and times > 0 and isinstance(completed, int) and completed > 0:
                     repeat["completed"] = completed - 1
-        else:
-            # Keep the slot rather than skip a period: the pause is minutes, the cadence is hours.
-            natural = _parse_aware(job.get("next_run_at"))
-            if natural is None or natural < until:
-                job["next_run_at"] = until.isoformat()
-            if job.get("state") == "scheduled":
-                job["state"] = "scheduled"
+        # The tick advanced ``next_run_at`` to the NEXT occurrence BEFORE dispatching this one, so the
+        # occurrence this fire owned is already gone from the schedule. Put it back as a retry at the
+        # end of the window: for a nightly job the natural next instant is ~a day away, and leaving it
+        # there would silently skip a whole period — exactly the loss this module exists to prevent.
+        job["next_run_at"] = until.isoformat()
         job[STATE_KEY] = {
             "at": now.isoformat(),
             "until": until.isoformat(),
             "reason": reason,
             "attempts": attempts,
         }
+        job[SCHEDULE_EXPR_KEY] = (job.get("schedule") or {}).get("expr")
         # The attempt is over; a stale claim would block the retry's claim.
         job["fire_claim"] = None
         job.pop("pending_slot", None)
