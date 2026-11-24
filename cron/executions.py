@@ -36,11 +36,16 @@ HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
 # ``missed``: never started — one row books every occurrence the scheduler skipped past.
-_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
-_STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled','missed')"
+# ``deferred``: the fire hit a maintenance pause (install draining for an update) and was
+# rescheduled instead of run — booked so run history shows the hold, never as a failure.
+_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed", "deferred")
+_STATUS_CHECK = (
+    "('claimed','running','completed','failed','unknown','cancelled','missed','deferred')")
+_STATUS_LITERALS = (
+    "'claimed','running','completed','failed','unknown','cancelled','missed','deferred'")
 # Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
 # dead-owner sweep must treat these as final, never replay or re-book them.
-FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled", "deferred"})
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
 
@@ -106,24 +111,37 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
 
 
 def _widen_status_check(conn: sqlite3.Connection) -> None:
-    """Rebuild a ledger created before ``cancelled``/``missed`` existed: SQLite cannot alter a
-    CHECK constraint in place. Copies every column the old table has; runs once per file, and
+    """Rebuild a ledger created before ``cancelled``/``missed``/``deferred`` existed: SQLite cannot
+    alter a CHECK constraint in place. Copies every column the old table has; runs once per file, and
     re-reads the schema under the write lock so two processes opening it together rebuild once."""
     def current_sql() -> Optional[str]:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='executions'").fetchone()
         return row[0] if row is not None else None
 
-    if "'missed'" in (current_sql() or "'missed'"):
+    if "'deferred'" in (current_sql() or "'deferred'"):
         return
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        old_sql = current_sql() or "'missed'"
-        if "'missed'" not in old_sql:
+        old_sql = current_sql() or "'deferred'"
+        if "'deferred'" not in old_sql:
             columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(executions)"))
             conn.execute("ALTER TABLE executions RENAME TO executions_pre_widen")
-            conn.execute(old_sql.replace("'unknown')", "'unknown','cancelled','missed')", 1))
+            # Widen from whatever the old literals were: each anchor adds only the ones missing
+            # after it, so an OLD (``'unknown'``-only) ledger lands on the full set.
+            widened = old_sql
+            for anchor, tail in (
+                ("'unknown')", "'unknown','cancelled','missed','deferred')"),
+                ("'cancelled')", "'cancelled','missed','deferred')"),
+                ("'missed')", "'missed','deferred')"),
+            ):
+                if anchor in widened:
+                    widened = widened.replace(anchor, tail, 1)
+                    break
+            if "'deferred'" not in widened:  # nothing matched: take the canonical literal set
+                widened = old_sql.replace(")", ",'deferred')", 1) if old_sql.endswith(")") else old_sql
+            conn.execute(widened)
             conn.execute(
                 f"INSERT INTO executions ({columns}) SELECT {columns} FROM executions_pre_widen")
             conn.execute("DROP TABLE executions_pre_widen")
@@ -372,6 +390,35 @@ def finish_execution(
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
     record_cron_finish(record, delivery_outcome)
+    return record
+
+
+def record_deferred_execution(
+    execution_id: str, *, reason: str, retry_at: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Book a fire that hit a maintenance pause as terminal ``deferred`` — never as a failure.
+
+    Nothing ran: the owner refused the admission because the install was draining, so there is no
+    output, no delivery and no failure to count. The row exists only so run history shows the hold
+    (and the summary can list what is waiting) instead of showing the occurrence as lost.
+    """
+    now = _hermes_now().isoformat()
+    detail = reason if not retry_at else f"{reason} (retry from {retry_at})"
+    with _transaction() as conn:
+        owner = (_PROCESS_ID, os.getpid())
+        cur = conn.execute(
+            """UPDATE executions
+               SET status='deferred', finished_at=?, error=?, handoff_pending=0,
+                   handoff_started_at=NULL
+               WHERE id=? AND status IN ('claimed','running')
+                 AND process_id=? AND pid=?""",
+            (now, detail, execution_id, *owner),
+        )
+        if cur.rowcount != 1:
+            return None
+        record = _fetch(conn, execution_id)
+    _emit_execution_state(record)
+    record_cron_finish(record, None)
     return record
 
 
