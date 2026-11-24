@@ -60,7 +60,11 @@ def store_lock(base: Path, *, timeout: float | None = NONBLOCKING, purpose: str 
     fd = os.open(store_lock_path(base), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         started = time.monotonic()
-        if timeout and timeout > 0:
+        if timeout is None:
+            # Explicitly unbounded: a caller that must eventually run (a nested snapshot inside an
+            # operation that already holds the store for its own reason) waits as long as it takes.
+            held = _lock(fd, wait=True)
+        elif timeout > 0:
             held = _lock(fd, wait=True, timeout=timeout)
         else:
             held = _lock(fd, wait=False)

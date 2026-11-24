@@ -111,6 +111,18 @@ def test_snapshot_gives_up_at_the_bound_with_the_wait_in_the_message(tmp_path, h
     assert "1.0s" in error, error
 
 
+def test_unbounded_wait_is_honoured_when_timeout_is_none(tmp_path, held_store):
+    """``timeout=None`` means wait forever, not refuse at t=0 — the docstring's contract."""
+    base = tmp_path / "checkpoints"
+    held_store(1.5)
+
+    started = time.monotonic()
+    with checkpoint_pruning.store_lock(base, timeout=None, purpose="unbounded probe"):
+        waited = time.monotonic() - started
+
+    assert waited >= 1.2, f"timeout=None must wait for the holder, returned after {waited:.2f}s"
+
+
 def test_destructive_maintenance_does_not_queue_behind_a_writer(tmp_path, held_store):
     """``clear_all`` keeps grab-or-refuse: queueing there would delay a destructive op behind
     a routine snapshot for no benefit."""
