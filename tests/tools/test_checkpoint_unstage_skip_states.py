@@ -1,0 +1,177 @@
+"""A vanished workspace is a *skip*, a broken store is a *skip with another name*, a git
+refusal is a *failure* — three states, three outcomes (tools/checkpoint_manager.py).
+
+Why this file exists
+--------------------
+Cards carried ``unstage excluded failed — working directory not found`` notices: the card's
+workspace directory had already been removed (or was never created), the run went on, and at
+the unstage step ``_run_git`` refused to start because its ``cwd`` was gone.  That is *not* a
+lock defect and not a checkpoint refusal: there is no tree to snapshot, so no rollback point
+was ever possible, and "Checkpoints are NOT being taken ... not rollback-able until it is
+fixed" was a false alarm that masked nothing but itself.
+
+The fix names the state instead of collapsing it:
+
+* workspace gone  → ``skipped`` with reason ``workspace gone``, one journal line, no notice;
+* store not a git repository → ``skipped`` with reason ``not a repository``, no notice;
+* workspace and store fine, git refuses → ``failed`` with git's own stderr, notice as before.
+
+The third test is the one that matters for honesty: a skip must never swallow a real refusal.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import tools.checkpoint_manager as checkpoints
+from tools.checkpoint_locks import journal_path
+
+
+@pytest.fixture()
+def base(tmp_path, monkeypatch):
+    """Isolated checkpoint base — never writes to ~/.hermes/."""
+    root = tmp_path / "checkpoints"
+    monkeypatch.setattr(checkpoints, "CHECKPOINT_BASE", root)
+    return root
+
+
+@pytest.fixture()
+def manager(base):
+    mgr = checkpoints.CheckpointManager(enabled=True, max_snapshots=50, max_total_size_mb=0)
+    seen: list[str] = []
+    mgr.notice_callback = seen.append
+    mgr.notices = seen
+    return mgr
+
+
+@pytest.fixture()
+def project(tmp_path):
+    d = tmp_path / "project"
+    d.mkdir()
+    (d / "main.py").write_text("print('hello')\n", encoding="utf-8")
+    return d
+
+
+def _journal(base: Path) -> list[dict]:
+    path = journal_path(base)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+# =========================================================================
+# 1. Workspace directory gone → skip with a named reason, no traceback, no notice
+# =========================================================================
+
+def test_missing_workspace_is_a_named_skip_not_a_failure(base, manager, tmp_path, caplog):
+    gone = tmp_path / "never-created"
+
+    assert manager.ensure_checkpoint(str(gone), "card whose workspace is gone") is False
+
+    # Not a failure: nothing is recorded for the card notice channel.
+    assert manager._last_failure is None, manager._last_failure
+    assert manager.notices == [], manager.notices
+
+    # Exactly one journal line, and it says *why* — a bare "skipped" would be as unreadable
+    # as the old "working directory not found".
+    skips = [r for r in _journal(base) if r.get("action") == "skipped"]
+    assert len(skips) == 1, _journal(base)
+    assert skips[0]["reason"] == "workspace gone"
+    assert skips[0]["stage"] == "unstage excluded"
+    assert skips[0]["working_dir"] == str(gone)
+    # No traceback: the skip path returns before any git call could raise.
+    assert "Traceback" not in caplog.text
+
+
+def test_removed_workspace_is_skipped_too(base, manager, project):
+    """The card's directory existed when the run started and was deleted mid-run."""
+    manager.ensure_checkpoint(str(project), "first snapshot")
+    assert [r for r in _journal(base) if r.get("action")] == []  # nothing journalled for a normal take
+
+    import shutil
+    shutil.rmtree(project)
+    manager.new_turn()  # a later turn of the same run
+
+    assert manager.ensure_checkpoint(str(project), "after the directory vanished") is False
+    assert manager._last_failure is None
+    assert manager.notices == []
+    skips = [r for r in _journal(base) if r.get("action") == "skipped"]
+    assert [r["reason"] for r in skips] == ["workspace gone"]
+
+
+# =========================================================================
+# 2. Store is not a git repository → skip with its own reason
+# =========================================================================
+
+def test_store_that_is_not_a_repository_is_skipped_with_its_own_reason(
+    base, manager, project, monkeypatch,
+):
+    """A store without ``HEAD``/``objects`` cannot be staged into; that is not the workspace's fault."""
+    store = checkpoints._store_path(base)
+    store.mkdir(parents=True)
+    (store / "not-a-repo.txt").write_text("junk", encoding="utf-8")
+    # Stop the manager from initialising a real store over the broken one.
+    monkeypatch.setattr(checkpoints, "_init_store", lambda *a, **k: None)
+
+    assert manager.ensure_checkpoint(str(project), "broken store") is False
+
+    assert manager._last_failure is None, manager._last_failure
+    assert manager.notices == []
+    skips = [r for r in _journal(base) if r.get("action") == "skipped"]
+    assert [r["reason"] for r in skips] == ["not a repository"]
+
+
+def test_workspace_without_its_own_git_repository_still_snapshots(base, manager, tmp_path):
+    """A scratch card has no ``.git``; checkpoints stage through ``GIT_DIR=<store>``.
+
+    Turning "not a git repository *directory*" into a skip would silently stop snapshots for
+    every scratch card, so that case must keep working — only the *store* must be a repo.
+    """
+    scratch = tmp_path / "scratch-card"
+    scratch.mkdir()
+    (scratch / "note.md").write_text("work\n", encoding="utf-8")
+    assert not (scratch / ".git").exists()
+
+    assert manager.ensure_checkpoint(str(scratch), "scratch card") is True
+    assert [row["reason"] for row in manager.list_checkpoints(str(scratch))] == ["scratch card"]
+
+
+# =========================================================================
+# 3. A real git refusal is never suppressed
+# =========================================================================
+
+def test_real_git_refusal_still_fails_loudly(base, manager, project, monkeypatch):
+    """Workspace present, store a real repo, git refuses → failure with git's own stderr."""
+    original = checkpoints._run_git
+
+    def refuse_unstage(args, *rest, **kwargs):
+        if list(args)[:2] == ["ls-files", "--cached"] and any(
+            str(a).startswith("--exclude-from=") for a in args
+        ):
+            return False, "", "fatal: index file corrupt"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoints, "_run_git", refuse_unstage)
+
+    assert manager.ensure_checkpoint(str(project), "real refusal") is False
+
+    failure = manager._last_failure
+    assert failure is not None
+    assert failure["stage"] == "unstage excluded"
+    assert "index file corrupt" in failure["error"]
+    assert manager.notices and "unstage excluded failed" in manager.notices[0]
+    # And it is *not* journalled as a skip.
+    assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
+
+
+def test_skip_reason_helper_distinguishes_all_three_states(base, project, tmp_path):
+    """The three-way predicate itself, without going through a whole snapshot."""
+    store = checkpoints._store_path(base)
+    assert checkpoints._checkpoint_skip_reason(store, tmp_path / "absent") == "workspace gone"
+    # Store not yet initialised → not a repository.
+    assert checkpoints._checkpoint_skip_reason(store, project) == "not a repository"
+    # A real store, a real directory → proceed.
+    assert checkpoints._init_store(store, str(project)) is None
+    assert checkpoints._checkpoint_skip_reason(store, project) is None
