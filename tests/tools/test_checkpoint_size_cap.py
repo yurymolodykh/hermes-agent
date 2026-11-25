@@ -79,6 +79,55 @@ def test_auto_maintenance_stays_quiet_at_info_when_the_store_is_under_the_cap(hi
     assert "nothing to reclaim" in caplog.text  # (б) is still distinguishable at DEBUG
 
 
+def test_auto_maintenance_keeps_the_pruned_wording_when_entries_are_dropped(history, caplog):
+    """Backwards compatibility: a run that deletes entries keeps the ``pruned`` line the
+    status parsers key on, and does not emit the size-cap line."""
+    import json
+    import logging
+
+    base, project, _ = history
+    store = checkpoints._store_path(base)
+    meta = checkpoints._project_meta_path(store, checkpoints._project_hash(str(project)))
+    state = json.loads(meta.read_text(encoding="utf-8"))
+    state["last_touch"] = 1  # stale by any retention window
+    meta.write_text(json.dumps(state), encoding="utf-8")
+    caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
+
+    out = checkpoint_maintenance.maybe_auto_prune_checkpoints(
+        retention_days=1, min_interval_hours=0, delete_orphans=False,
+        checkpoint_base=base, max_total_size_mb=0,
+    )
+
+    result = out["result"]
+    assert result["deleted_stale"] == 1
+    assert "auto-maintenance: pruned 1 entry(ies)" in caplog.text
+    assert "reclaimed" in caplog.text
+    assert "size cap enforced" not in caplog.text
+
+
+def test_auto_maintenance_does_not_claim_the_cap_was_enforced_after_an_error(history, caplog, monkeypatch):
+    """A run that freed bytes but reported an error must not log a success-shaped line:
+    ``enforce_size`` returning False already logged its own warning."""
+    import logging
+
+    base, _, _ = history
+    caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
+    original = checkpoint_maintenance.prune_checkpoints
+
+    def erroring_prune(**kwargs):
+        result = original(**kwargs)
+        result["errors"] += 1
+        return result
+
+    monkeypatch.setattr(checkpoint_maintenance, "prune_checkpoints", erroring_prune)
+
+    checkpoint_maintenance.maybe_auto_prune_checkpoints(
+        retention_days=0, min_interval_hours=0, checkpoint_base=base, max_total_size_mb=1,
+    )
+
+    assert "size cap enforced" not in caplog.text
+
+
 def test_maintenance_size_cap_retains_every_snapshot_after_the_only_large_one(history):
     base, project, manager = history
     store = checkpoints._store_path(base)
