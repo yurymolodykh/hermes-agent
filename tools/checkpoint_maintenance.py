@@ -415,6 +415,26 @@ def maybe_auto_prune_checkpoints(
                 result["deleted_stale"],
                 result["bytes_freed"] / (1024 * 1024),
             )
+        elif result["bytes_freed"] > 0 and result["errors"] == 0:
+            # Space can be reclaimed without dropping an entry: the size cap trims refs,
+            # a gc-pending repack lands, or stranded tmp_pack_* debris is swept. Staying
+            # silent here made "chore never ran" indistinguishable from "chore freed
+            # gigabytes" in the journal (profile 09: 152.6 -> 139.5 MiB, no line at all).
+            # Only report when the run actually succeeded: a failed enforce_size already
+            # logged its own warning, and nothing about the cap should read as enforced.
+            logger.info(
+                "checkpoint auto-maintenance: size cap enforced, reclaimed %.1f MB "
+                "(no entries dropped)",
+                result["bytes_freed"] / (1024 * 1024),
+            )
+        else:
+            logger.debug(
+                "checkpoint auto-maintenance: nothing to reclaim (scanned %d entry(ies), "
+                "reclaimed %.1f MB, %d error(s))",
+                result["scanned"],
+                result["bytes_freed"] / (1024 * 1024),
+                result["errors"],
+            )
     except Exception as exc:
         logger.warning("checkpoint auto-maintenance failed: %s", exc)
         out["error"] = str(exc)

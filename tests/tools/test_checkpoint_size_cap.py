@@ -28,6 +28,57 @@ def history(tmp_path, monkeypatch):
     return base, project, manager
 
 
+def test_auto_maintenance_logs_a_size_cap_reclaim_without_dropping_entries(history, caplog, monkeypatch):
+    """A size-cap reclaim that deletes no project entry must still reach the journal.
+
+    ``enforce_size`` trims the oldest commit of an existing project and repacks: the store
+    shrinks, ``bytes_freed`` is positive, and both deletion counters stay zero. The old
+    ``if total > 0`` gate logged nothing at all there, so an operator could not tell "the
+    chore never ran" from "the chore freed megabytes" (profile 09: 152.6 -> 139.5 MiB).
+    """
+    import logging
+
+    base, project, _ = history
+    store = checkpoints._store_path(base)
+    caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
+    assert checkpoints._dir_size_bytes(store) > 1024 * 1024
+
+    out = checkpoint_maintenance.maybe_auto_prune_checkpoints(
+        retention_days=0, min_interval_hours=0, checkpoint_base=base, max_total_size_mb=1,
+    )
+
+    result = out["result"]
+    assert out["skipped"] is False
+    assert result["errors"] == 0
+    assert result["deleted_orphan"] == 0 and result["deleted_stale"] == 0  # nothing dropped
+    assert result["bytes_freed"] > 0                                      # but space was freed
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
+    assert "size cap enforced" in caplog.text
+    assert "no entries dropped" in caplog.text
+    # The deletion wording stays reserved for runs that actually dropped something.
+    assert "auto-maintenance: pruned" not in caplog.text
+
+
+def test_auto_maintenance_stays_quiet_at_info_when_the_store_is_under_the_cap(history, caplog):
+    """Negative control: a run with nothing to reclaim must not add INFO noise per tick."""
+    import logging
+
+    base, _, _ = history
+    caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
+
+    out = checkpoint_maintenance.maybe_auto_prune_checkpoints(
+        retention_days=0, min_interval_hours=0, checkpoint_base=base, max_total_size_mb=500,
+    )
+
+    result = out["result"]
+    assert result["errors"] == 0
+    assert result["deleted_orphan"] == 0 and result["deleted_stale"] == 0
+    assert result["bytes_freed"] == 0
+    info_records = [r for r in caplog.records if r.levelno >= logging.INFO]
+    assert info_records == []
+    assert "nothing to reclaim" in caplog.text  # (б) is still distinguishable at DEBUG
+
+
 def test_maintenance_size_cap_retains_every_snapshot_after_the_only_large_one(history):
     base, project, manager = history
     store = checkpoints._store_path(base)
