@@ -126,14 +126,41 @@ def _read(path: Path) -> list[dict]:
     return [e for e in raw if isinstance(e, dict) and e.get("path") and e.get("task_id")]
 
 
-def _write(path: Path, entries: list[dict]) -> None:
-    """Atomic replace so a crash mid-write cannot leave a truncated registry."""
+def _write(path: Path, entries: list[dict]) -> bool:
+    """Atomic replace so a crash mid-write cannot leave a truncated registry.
+
+    Returns whether the new file actually landed. Callers that delete a
+    directory's provenance on the strength of the rewritten file must know:
+    a failed ``os.replace`` (ENOSPC, a read-only board dir, ENOTDIR after the
+    parent was swapped, an NFS refusal) leaves the OLD registry in place, so the
+    entries it still names are not gone from the operator's view.
+    """
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(
-        json.dumps(sorted(entries, key=lambda e: (e["path"], e["task_id"])), indent=1),
-        encoding="utf-8",
-    )
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(
+            json.dumps(sorted(entries, key=lambda e: (e["path"], e["task_id"])), indent=1),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False
+    return True
+
+
+def _try_write(path: Path, entries: list[dict]) -> bool:
+    """``_write`` as a total function: True only when the file was replaced.
+
+    Callers decide what to keep based on this answer, so a raise (a patched
+    ``_write`` in a test, an unexpected error escaping the atomic replace) must
+    read as "not written" rather than abort the sweep that the other entries in
+    the same run do not depend on.
+    """
+    try:
+        return _write(path, entries)
+    except OSError:
+        return False
 
 
 def _event_paths(conn: sqlite3.Connection, task_id: str) -> list[str]:
@@ -202,8 +229,17 @@ def record(
             if (e["task_id"], e["path"]) != (task_id, entry["path"])
         ]
         entries.append(entry)
-        with contextlib.suppress(OSError):
-            _write(registry, entries)
+        if not _try_write(registry, entries):
+            # The event above still names the directory, and `adopt` restores the
+            # registry line from it, so this direction is recoverable — but an
+            # operator staring at a missing line deserves the reason.
+            from hermes_cli.kanban_db import _log
+
+            _log.warning(
+                "Preserved-workspace registry %s could not be rewritten for %s; "
+                "the retained event still names it and `adopt` restores the entry",
+                registry, path,
+            )
 
 
 def entries(conn: sqlite3.Connection) -> list[dict]:
@@ -372,8 +408,14 @@ def prune_gone(conn: sqlite3.Connection) -> list[dict]:
         if not gone:
             return []
         keep = [e for e in current if (e["task_id"], e["path"]) not in gone_keys]
-        with contextlib.suppress(OSError):
-            _write(registry, keep)
+        if not _try_write(registry, keep):
+            # The lock is held but the rewrite failed anyway (ENOSPC, read-only
+            # board dir, ENOTDIR, an NFS refusal). The registry still names these
+            # paths, so dropping their events would leave a printed path whose
+            # only pointer is gone — `adopt` cannot restore an event (Д-нов-2
+            # outcome, reached through a different door). Nothing is reaped;
+            # the next sweep retries once the write works again.
+            return []
     for entry in gone:
         with contextlib.suppress(sqlite3.Error):
             _forget_events(conn, entry["task_id"], entry["path"])

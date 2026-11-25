@@ -379,6 +379,58 @@ def test_gc_under_a_held_registry_lock_forgets_no_event(kanban_home, capsys, mon
 
 
 # ---------------------------------------------------------------------------
+# Д3.5 — a sweep whose registry rewrite FAILED drops nothing either
+# ---------------------------------------------------------------------------
+
+
+def test_gc_forgets_no_event_when_the_registry_write_fails(
+    kanban_home, capsys, monkeypatch
+):
+    """A failed rewrite must not delete the events it no longer has a line for.
+
+    Having the lock is only half the precondition: ``_write`` can still fail
+    (ENOSPC, a read-only board directory, ENOTDIR after the parent was swapped,
+    an NFS refusal). The old code swallowed that ``OSError`` and went on to
+    delete the retained events, leaving a registry line whose event — the only
+    source ``adopt`` can restore from — was gone. The next happy sweep does mend
+    that state, but a process killed inside the window leaves a registered path
+    with no event forever, which is exactly the Д-нов-2 outcome.
+    """
+    import shutil
+
+    from hermes_cli import kanban_preserved_workspaces as kpw
+
+    with kbc.connect_closing() as conn:
+        task_id, ws = _ws_with_unpushed_repo(conn)
+        assert kb.complete_task(conn, task_id, result="done")
+        assert kb.archive_task(conn, task_id)
+        registry = kpw.registry_path(conn)
+        assert registry is not None and registry.exists()
+    shutil.rmtree(ws)
+
+    def _failed_write(path, entries):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(kpw, "_write", _failed_write)
+    assert _gc() == 0
+
+    with kbc.connect_closing() as conn:
+        assert len(_events(conn, task_id)) == 1, (
+            "events were dropped although the registry could not be rewritten"
+        )
+        assert [e["path"] for e in kpw.entries(conn)] == [str(ws)], (
+            "precondition: the entry is still registered, so the sweep was partial"
+        )
+
+    # With the write working again the same sweep completes consistently.
+    monkeypatch.undo()
+    assert _gc() == 0
+    with kbc.connect_closing() as conn:
+        assert _events(conn, task_id) == []
+        assert kpw.entries(conn) == []
+
+
+# ---------------------------------------------------------------------------
 # Д3.2 — a card preserved BEFORE the registry existed still survives a delete
 # ---------------------------------------------------------------------------
 
