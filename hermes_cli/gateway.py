@@ -5512,13 +5512,57 @@ def _cmd_restart(args):
         _guard_named_profile_under_multiplexer(force=force)
     from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
     refuse_while_sessions_live("restart", args)
+
+    # PAST EVERY REFUSAL: this process is the one restarting, so it goes through the SINGLE
+    # planned entry (gateway/planned_restart.py): announce a maintenance window (cron stops
+    # reading due jobs, Kanban stops claiming cards), drain in-flight work within a bound, hand
+    # the stop+start to the service manager, verify the replacement's health AND code_sha, close
+    # the window. Any other restart path would reintroduce the false cron failures this closes.
+    from gateway.planned_restart import planned_restart
+
+    def _emit(msg: str) -> None:
+        print(msg)
+
+    outcome = planned_restart(
+        reason=getattr(args, "reason", None) or "gateway_restart",
+        principal="hermes gateway restart",
+        drain_timeout_s=getattr(args, "drain_timeout", None),
+        verify_timeout_s=getattr(args, "verify_timeout", None),
+        on_progress=_emit,
+        restart_fn=lambda: _perform_restart(args),
+        skip_restart_if=lambda: not _restart_is_pending(args),
+    )
+    print(outcome.summary_line())
+    if not outcome.ok:
+        sys.exit(1)
+
+
+def _restart_is_pending(args) -> bool:
+    """True when this invocation still has a stop+start to perform.
+
+    The s6 dispatcher and the external-supervisor hand-back restart the gateway from ANOTHER
+    process; announcing a window for them would hold cron for a restart that already happened.
+    """
+    from hermes_cli.service_manager import detect_service_manager
+    return detect_service_manager() != "s6"
+
+
+def _perform_restart(args) -> bool:
+    """The battle-tested stop+start ladder. Returns True iff a restart was actually issued.
+
+    Called only from :func:`_cmd_restart` through ``planned_restart`` so the maintenance window,
+    the bounded drain and the post-restart verification always wrap it.
+    """
+    system = getattr(args, "system", False)
+    restart_all = getattr(args, "all", False)
+    force = getattr(args, "force", False)
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
-        return
+        return True
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):
-        return
+        return True
     if restart_all:
         _restart_all(system, getattr(args, "detach", False))
-        return
+        return True
 
     # Reap orphans only past the refusal guards above (#125394): the Desktop backend used to reap
     # before spawning this command, so a refused restart still cost the profile its gateway. From
@@ -5536,7 +5580,7 @@ def _cmd_restart(args):
         swallow = (RuntimeError, OSError) if kind == "windows" else ()
         try:
             _service_call(kind, "restart", system)
-            return
+            return True
         except (subprocess.CalledProcessError, *swallow):
             pass
 
@@ -5553,7 +5597,7 @@ def _cmd_restart(args):
                 f"  Run:  sudo loginctl enable-linger {getpass.getuser()}", "",
                 "  Then restart the gateway:", "    hermes gateway restart",
             )
-            return
+            return False
 
     if service_configured:
         _print_lines(
@@ -5561,7 +5605,7 @@ def _cmd_restart(args):
             "  The service definition exists, but the service manager did not recover it.",
             "  Fix the service, then retry: hermes gateway start",
         )
-        sys.exit(1)
+        raise RuntimeError("gateway service restart failed; the service manager did not recover it")
 
     # A gateway that declares an external supervisor (custom launchd agent / unit running
     # `gateway run --external-supervisor`) restarts by exiting back to it: the stop + foreground
@@ -5574,7 +5618,7 @@ def _cmd_restart(args):
     supervised_pid = get_running_pid()
     if supervised_pid and gateway_declares_external_supervisor(supervised_pid):
         restart_externally_supervised_gateway(supervised_pid)
-        return
+        return True
     refuse_restart_of_service_managed_gateway(supervised_pid)
 
     if stop_profile_gateway():
@@ -5584,6 +5628,7 @@ def _cmd_restart(args):
     _forget_host_gateway_probe()
     print("Starting gateway...")
     start_restart_replacement(args, force=force)
+    return True
 
 
 # ``hermes gateway status`` hints for a manually-run / stopped gateway, keyed by host kind.
