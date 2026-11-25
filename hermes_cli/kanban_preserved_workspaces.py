@@ -230,16 +230,28 @@ def record(
         ]
         entries.append(entry)
         if not _try_write(registry, entries):
-            # The event above still names the directory, and `adopt` restores the
-            # registry line from it, so this direction is recoverable — but an
-            # operator staring at a missing line deserves the reason.
             from hermes_cli.kanban_db import _log
 
-            _log.warning(
-                "Preserved-workspace registry %s could not be rewritten for %s; "
-                "the retained event still names it and `adopt` restores the entry",
-                registry, path,
-            )
+            # Whether this direction is recoverable depends on the *event*, not
+            # on this call having tried to append one: the append above is
+            # itself best-effort and the row may have predated this run. Ask the
+            # table rather than restating the intent — a message that promises
+            # "`adopt` restores it" while nothing names the directory would be
+            # the very defect this registry exists to prevent.
+            if entry["path"] in _event_paths(conn, task_id):
+                _log.warning(
+                    "Preserved-workspace registry %s could not be rewritten for %s; "
+                    "the retained event still names it and `adopt` restores the entry",
+                    registry, path,
+                )
+            else:
+                _log.error(
+                    "Preserved-workspace registry %s could not be rewritten for %s "
+                    "and no retained event names it either: this directory has no "
+                    "recorded provenance left. Keep it on disk by hand and note the "
+                    "path; `adopt` cannot restore it",
+                    registry, path,
+                )
 
 
 def entries(conn: sqlite3.Connection) -> list[dict]:

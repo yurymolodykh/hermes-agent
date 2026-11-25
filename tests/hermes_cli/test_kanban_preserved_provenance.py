@@ -430,6 +430,59 @@ def test_gc_forgets_no_event_when_the_registry_write_fails(
         assert kpw.entries(conn) == []
 
 
+def test_record_does_not_claim_recoverability_when_both_halves_fail(
+    kanban_home, caplog, monkeypatch, tmp_path
+):
+    """Neither half landed → say so; never promise `adopt` can restore it.
+
+    ``record`` writes two things: the retained event and the registry line. Both
+    are best-effort (a full disk refuses both), and the warning used to state
+    that "the retained event still names it and `adopt` restores the entry" on
+    the strength of having *tried* to append the event. When the append fails
+    too, that message is the only trace of the directory and it is false — the
+    operator is told the provenance is recoverable while nothing names the path.
+    """
+    import logging
+    import sqlite3
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_preserved_workspaces as kpw
+
+    ws = tmp_path / "preserved-both-fail"
+    ws.mkdir()
+    (ws / "only-copy.txt").write_text("the only copy\n", encoding="utf-8")
+
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="preserved, unrecordable")
+
+        def _failed_write(path, entries):
+            raise OSError(28, "No space left on device")
+
+        def _failed_event(*args, **kwargs):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+        monkeypatch.setattr(kpw, "_write", _failed_write)
+        monkeypatch.setattr(kb, "_append_event", _failed_event)
+
+        with caplog.at_level(logging.WARNING):
+            kpw.record(conn, task_id, ws, ws, "preserved scratch workspace")
+
+        assert _events(conn, task_id) == [], "precondition: no event was written"
+        assert kpw.entries(conn) == [], "precondition: no registry line was written"
+
+    messages = [r.getMessage() for r in caplog.records if "Preserved-workspace" in r.getMessage()]
+    assert messages, "a directory left with no provenance at all must be reported"
+    assert not any("still names it" in m for m in messages), (
+        f"warning claims the provenance is recoverable although nothing names {ws}: {messages}"
+    )
+    assert any(str(ws) in m and "no recorded provenance" in m for m in messages), (
+        f"nothing told the operator that {ws} is left unrecorded: {messages}"
+    )
+
+    # The directory itself is the operator's to keep; nothing here touches it.
+    assert ws.is_dir()
+
+
 # ---------------------------------------------------------------------------
 # Д3.2 — a card preserved BEFORE the registry existed still survives a delete
 # ---------------------------------------------------------------------------
