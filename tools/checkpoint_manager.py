@@ -298,15 +298,19 @@ _UNSTAGE_SKIPPED = "skipped"
 _UNSTAGE_FAILED = "failed"
 
 
-def _checkpoint_skip_reason(store: Path, working_dir) -> Optional[str]:
+def _checkpoint_skip_reason(store: Path, working_dir, *, require_store: bool = True) -> Optional[str]:
     """Why this snapshot is a *skip* rather than a failure, or ``None`` to proceed.
 
-    Three states used to collapse into one ``unstage excluded failed — working directory not
+    Two states used to collapse into one ``unstage excluded failed — working directory not
     found`` card notice: a card whose workspace directory was already removed (nothing to
-    snapshot — there is no tree, and no rollback point was ever possible), and a store that
-    is not a git repository (a different defect with a different owner).  Naming the state
-    keeps a genuine git refusal from hiding behind a routine skip, which is why the reason is
+    snapshot — there is no tree, and no rollback point was ever possible) and a store that is
+    not a git repository (a different defect with a different owner).  Naming the state keeps
+    a genuine git refusal from hiding behind a routine skip, which is why the reason is
     returned instead of a bare bool.
+
+    ``require_store=False`` is the pre-flight form: it runs *before* the store is created, so
+    a not-yet-existing store must not be reported as broken (and the workspace check is the
+    one that has to happen before the first git call).
 
     A workspace that is merely *not* a git repository is **not** a skip: checkpoints stage
     through ``GIT_DIR=<store>``/``GIT_WORK_TREE=<dir>``, so scratch cards with no ``.git``
@@ -318,6 +322,8 @@ def _checkpoint_skip_reason(store: Path, working_dir) -> Optional[str]:
             return "workspace gone"
     except OSError:
         return "workspace gone"
+    if not require_store:
+        return None
     if not _store_has_head(store) or not (store / "objects").is_dir():
         return "not a repository"
     return None
@@ -1662,6 +1668,15 @@ class CheckpointManager(LockHygiene):
         """Take a snapshot.  Returns True on success."""
         store = _store_path()
         self._last_failure = None
+
+        # Preflight: a workspace that no longer exists (or a store that is not a repository)
+        # is a named skip, not a failure. Checking before the first git call keeps the skip
+        # from leaving a "working directory not found" error line behind — the whole point is
+        # that the card must finish without that record.
+        skip = _checkpoint_skip_reason(store, working_dir, require_store=False)
+        if skip:
+            _note_skip(store, "snapshot", working_dir, skip)
+            return False
 
         err = _init_store(store, working_dir)
         if err:

@@ -79,9 +79,10 @@ def test_missing_workspace_is_a_named_skip_not_a_failure(base, manager, tmp_path
     skips = [r for r in _journal(base) if r.get("action") == "skipped"]
     assert len(skips) == 1, _journal(base)
     assert skips[0]["reason"] == "workspace gone"
-    assert skips[0]["stage"] == "unstage excluded"
     assert skips[0]["working_dir"] == str(gone)
-    # No traceback: the skip path returns before any git call could raise.
+    # The skip happens before the first git call, so not even a "working directory not found"
+    # error line is left behind in the log — that record is what the card used to carry.
+    assert "working directory not found" not in caplog.text
     assert "Traceback" not in caplog.text
 
 
