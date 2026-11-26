@@ -36,6 +36,11 @@ OWNER_LOST_EXIT_CODE = 69
 # the card's failure budget for a host watchdog kill or an OOM (23.11.2026, run 708: 42 minutes of
 # work booked ``crashed``). 71 == BSD EX_OSERR; the crash sweep requeues without counting a failure.
 WORKER_LOST_EXIT_CODE = 71
+# Exit code of a submitter whose code on disk is not the code the running gateway serves: every
+# ``worker.persist`` would be refused (a split RPC contract) and the turn would die ~60 s in, so the
+# gate refuses up front (26.11.2026). 76 == BSD EX_PROTOCOL; the crash sweep requeues WITHOUT
+# counting a failure and parks the card with the actionable message.
+CODE_SKEW_EXIT_CODE = 76
 
 
 def owner_wait_seconds():
@@ -469,6 +474,15 @@ def _submit():
         params = {'board': os.environ['HERMES_KANBAN_BOARD'], 'task_id': os.environ['HERMES_KANBAN_TASK'],
             'run_id': int(os.environ['HERMES_KANBAN_RUN_ID']), 'claim_lock': os.environ['HERMES_KANBAN_CLAIM_LOCK']}
         board_db = os.environ['HERMES_KANBAN_DB']
+        # Refuse before a single RPC when this subprocess boots off a checkout the running owner does
+        # not serve: every persist would be refused and the turn would die ~60 s in, burning the
+        # card's retry budget for a host condition (26.11.2026, five cards blocked). The gate reads
+        # only what the owner advertises; it never starts or restarts anything.
+        from hermes_cli.code_skew_gate import check_code_skew
+        skew = check_code_skew()
+        if skew is not None:
+            print(f'✗ {skew.message}', file=sys.stderr)
+            return CODE_SKEW_EXIT_CODE
         # Owner startup must never inherit this worker's task/tool/goal identity.
         for key in list(os.environ):
             # The busy timeout and the owner-silence budget are host tuning knobs, not task identity:

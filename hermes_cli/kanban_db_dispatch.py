@@ -342,6 +342,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("owner_lost", code)
     if code == _kb.KANBAN_WORKER_LOST_EXIT_CODE:
         return ("worker_lost", code)
+    if code == _kb.KANBAN_CODE_SKEW_EXIT_CODE:
+        return ("code_skew", code)
     return ("nonzero_exit", code)
 
 
@@ -1221,6 +1223,12 @@ class _DeadWorker:
     """``KANBAN_WORKER_LOST_EXIT_CODE``: the owner lost the execution it admitted and no
     ``worker_result`` exists (a host watchdog kill, an OOM, a manual kill). A platform loss, not
     the card's fault — requeued WITHOUT counting a failure, run outcome ``interrupted`` (OPS-16)."""
+    code_skew: bool = False
+    """``KANBAN_CODE_SKEW_EXIT_CODE``: the worker refused to start because the checkout on disk
+    is not the commit the running gateway serves (26.11.2026). A retry cannot heal it — the tree
+    still holds other code — so the card is parked blocked on the FIRST occurrence with the
+    actionable message, exactly like a terminal provider error, instead of spending
+    ``failure_limit`` identical spawns and blocking five cards the hard way."""
 
     @property
     def run_outcome(self) -> str:
@@ -1365,6 +1373,20 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code},
             worker_lost=True,
         )
+    if kind == "code_skew":
+        # The gate in the submitter refused before its first RPC: the checkout on disk is not the
+        # commit the running owner serves. Nothing ran, and no retry can change the tree, so park the
+        # card blocked NOW with the fix in the message (26.11.2026: otherwise five cards each spent
+        # the whole retry budget on the same split-contract crash).
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} refused to start (exit {code}): the code on disk is not the code the running "
+            "gateway serves — restart the gateway onto this checkout (`hermes gateway restart`) or "
+            "move the checkout back to the gateway's commit, then unblock this card.",
+            "crashed",
+            {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "code_skew": True},
+            code_skew=True,
+        )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
@@ -1457,7 +1479,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "retry_status": retry_status,
             })
             if dead.rate_limited or dead.protocol_violation or dead.host_interrupted or dead.owner_lost \
-                    or dead.worker_lost:
+                    or dead.worker_lost or dead.code_skew:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
                 # a rate-limited requeue must show ``check_respawn_guard`` a quota
                 # blocker; a below-budget protocol violation never reaches
@@ -1555,6 +1577,21 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list, *,
                 release_claim=False,
                 end_run=False,
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
+            )
+        elif dead.code_skew:
+            # Same shape as a terminal provider error: the condition is the host's, retrying the
+            # very same tree cannot succeed, and the operator needs the card to surface (blocked,
+            # sticky) with the one action that clears it — restart the gateway or restore the
+            # checkout — instead of five cards quietly burning their retry budget.
+            tripped = _record_task_failure(
+                conn, tid,
+                error=error_text,
+                outcome="crashed",
+                failure_limit=failure_limit,
+                force_trip=True,
+                release_claim=False,
+                end_run=False,
+                event_payload_extra={"pid": pid, "claimer": claimer, "code_skew": True},
             )
         else:
             is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3
