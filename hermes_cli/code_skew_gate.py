@@ -95,26 +95,33 @@ def _endpoint_pid(endpoint) -> Optional[int]:
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
-def check_code_skew(home=None, *, disk_sha: Optional[str] = None,
-                    gateway_sha: Optional[str] = None) -> Optional[CodeSkew]:
-    """``CodeSkew`` when this worker's code is not the owner's, else ``None``.
+_UNKNOWN = ...
+
+
+def check_code_skew(home=None, *, disk_sha=..., gateway_sha=...):
+    """``CodeSkew`` when this worker's code diverged from the owner's, else ``None``.
 
     ``disk_sha``/``gateway_sha`` let a caller (a probe, a test) supply both sides; the default
-    reads the checkout and the advertised owner.
+    reads the checkout and the advertised owner. Pass ``None`` for either to state "unknown":
+    an unknown side is never skew.
     """
-    if disk_sha is None:
+    if disk_sha is ...:
         if os.environ.get("HERMES_SKIP_CODE_SKEW_GATE"):
             # An explicit, documented escape for a host that knows it is mid-update. It is an
             # env opt-out, never a silent fallback: the refusal is what a healthy host sees.
             return None
         disk_sha = disk_code_sha()
-    if gateway_sha is None:
+    if gateway_sha is ...:
         gateway_sha, pid = gateway_code_sha(home)
     else:
         pid = None
     if not disk_sha or not gateway_sha:
         return None
     if _same_commit(disk_sha, gateway_sha):
+        return None
+    # Different SHAs are the normal state between an ordinary forward commit and the next gateway
+    # restart. Only a DIVERGED history is skew: that is the one shape whose RPC contracts differ.
+    if _diverged(disk_sha, gateway_sha) is not True:
         return None
     return CodeSkew(disk_sha=disk_sha, gateway_sha=gateway_sha, gateway_pid=pid)
 
@@ -126,3 +133,43 @@ def _same_commit(left: str, right: str) -> bool:
         return True
     width = min(len(a), len(b))
     return a[:width] == b[:width]
+
+
+def _diverged(left: str, right: str) -> Optional[bool]:
+    """``True`` when the two commits sit on unrelated histories, ``None`` when unknowable.
+
+    Inequality alone is not skew. A checkout that simply moved forward on its own branch
+    (``da0f`` -> ``ec39`` on ``feature/multiuser-access``) is the normal picture between two
+    gateway restarts, and refusing it would block every worker on a healthy host. What broke
+    the host on 26.11.2026 was *divergence*: ``8fc03744473`` shares no ancestor with the
+    ``da0f60614069`` the gateway boots, so the two sides implement different RPC contracts.
+    An abbreviated SHA, a missing repo or a git error all answer ``None`` (fail open).
+    """
+    try:
+        from hermes_cli.version_info import _resolve_repo_dir  # noqa: PLC2701 — the one resolver
+
+        repo = _resolve_repo_dir()
+        if repo is None:
+            return None
+        import subprocess
+
+        def _is_ancestor(a: str, b: str) -> Optional[bool]:
+            r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b],
+                               capture_output=True, timeout=10)
+            if r.returncode == 0:
+                return True
+            if r.returncode == 1:
+                return False
+            return None  # unknown revision / broken repo
+
+        one_way = _is_ancestor(left, right)
+        if one_way is None:
+            return None
+        if one_way:
+            return False
+        other_way = _is_ancestor(right, left)
+        if other_way is None:
+            return None
+        return not other_way
+    except Exception:
+        return None
