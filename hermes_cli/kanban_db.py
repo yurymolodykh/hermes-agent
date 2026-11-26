@@ -330,6 +330,15 @@ KANBAN_OWNER_LOST_EXIT_CODE = 69
 # condition a gateway restart records for a turn it stopped.
 KANBAN_WORKER_LOST_EXIT_CODE = 71
 
+# Worker exit "code on disk is not the code the running gateway serves" (P0 26.11.2026): a worker
+# spawned after ``hermes update`` moved the checkout imported another history than the long-lived
+# gateway boots, so every ``worker.persist`` was refused (``usage.main`` + ``prompt_cache_clock`` ->
+# ``invalid_params``) and the turn died ~60 s in. Nothing about the card is wrong — a restart of the
+# gateway onto the checkout on disk fixes it — so this exit is requeued WITHOUT counting a failure
+# and parks the card blocked with the actionable message, instead of burning the retry limit.
+# 76 == BSD EX_PROTOCOL: the two sides do not speak the same protocol.
+KANBAN_CODE_SKEW_EXIT_CODE = 76
+
 
 def _resolve_crash_grace_seconds() -> int:
     """``HERMES_KANBAN_CRASH_GRACE_SECONDS`` (0 = immediate, for tests) else default."""
