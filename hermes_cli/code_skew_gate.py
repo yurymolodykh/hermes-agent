@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -95,23 +95,24 @@ def _endpoint_pid(endpoint) -> Optional[int]:
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
-_UNKNOWN = ...
+_UNSET: Any = object()
 
 
-def check_code_skew(home=None, *, disk_sha=..., gateway_sha=...):
+def check_code_skew(home=None, *, disk_sha: Any = _UNSET,
+                    gateway_sha: Any = _UNSET) -> Optional[CodeSkew]:
     """``CodeSkew`` when this worker's code diverged from the owner's, else ``None``.
 
     ``disk_sha``/``gateway_sha`` let a caller (a probe, a test) supply both sides; the default
     reads the checkout and the advertised owner. Pass ``None`` for either to state "unknown":
     an unknown side is never skew.
     """
-    if disk_sha is ...:
+    if disk_sha is _UNSET:
         if os.environ.get("HERMES_SKIP_CODE_SKEW_GATE"):
             # An explicit, documented escape for a host that knows it is mid-update. It is an
             # env opt-out, never a silent fallback: the refusal is what a healthy host sees.
             return None
         disk_sha = disk_code_sha()
-    if gateway_sha is ...:
+    if gateway_sha is _UNSET:
         gateway_sha, pid = gateway_code_sha(home)
     else:
         pid = None
