@@ -101,7 +101,8 @@ from hermes_cli.update_cmd_git import (
     _has_upstream_remote, _is_fork, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
+    _prune_orphan_rescue_refs, _push_synced_fork, _release_diverts_live_branch,
+    _should_skip_upstream_prompt, _sync_fork_with_upstream,
     _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
@@ -173,6 +174,13 @@ def _updates_config() -> dict:
     from hermes_cli.config import load_config
     section = (load_config() or {}).get("updates", {})
     return section if isinstance(section, dict) else {}
+
+
+def _release_detach_configured() -> bool:
+    """``updates.release_update_strategy: detach`` — this host tracks releases, not a branch."""
+    with _best_effort("Could not read updates.release_update_strategy: %s"):
+        return _updates_config().get("release_update_strategy", "keep_branch") == "detach"
+    return False
 
 
 def _map_ssl_cert_file_for_git(git_cmd) -> None:
@@ -1910,6 +1918,22 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 target_ref = held
                 held_message = f"✓ Holding at this build until a newer {channel} release ships."
         _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume)
+        # A release channel lands the tree detached; on a checkout parked on a maintained branch the
+        # release does not contain, that detaches the live code from its branch and hands new
+        # workers a different history than the running gateway (26.11.2026). Refuse before any move.
+        # Only a detached landing is checked: a branch-channel update of a parked branch is already
+        # governed by the parked-branch guard (switch / update_in_place).
+        if release_sha and not target_is_head:
+            _diverted = _release_diverts_live_branch(
+                git_cmd, _m().PROJECT_ROOT, _current_branch_name(git_cmd), target_ref,
+                allow_detach=bool(getattr(args, "allow_release_detach", False))
+                or _release_detach_configured())
+            if _diverted:
+                print(_diverted)
+                print("  No update was applied; your install is unchanged.")
+                _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+                _record_stop("release_diverts_branch")
+                sys.exit(1)
         _plan = _prepare_checkout_for_update(
             git_cmd, branch, current_branch, is_fork=is_fork, assume_yes=assume_yes,
             gateway_mode=gateway_mode, gw_input_fn=gw_input_fn, switch_branch=opts.switch_branch,

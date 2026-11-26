@@ -66,6 +66,13 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "under the default strategy (switch), which already switches. "
             "Still refuses to touch a dirty tree.")
     update_parser.add_argument(
+        "--allow-release-detach", action="store_true", default=False,
+        help="Land a release commit on a DETACHED HEAD even when the checkout is parked on a "
+            "maintained branch the release does not contain. By default hermes refuses that move: "
+            "it detaches the live tree from its branch, and a running gateway then serves different "
+            "code than the workers it spawns. Use on a host that tracks releases rather than a "
+            "branch. Equivalent to updates.release_update_strategy: detach in config.yaml.")
+    update_parser.add_argument(
         "--force", action="store_true", default=False,
         help="Windows: proceed with the update even when another hermes.exe is detected. The concurrent process will likely cause WinError 32 warnings. Does NOT bypass the venv-process guard (see --force-venv).",
     )

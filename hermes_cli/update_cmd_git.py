@@ -109,6 +109,49 @@ def _prune_orphan_rescue_refs(
             _git_run(git_cmd, ["update-ref", "-d", ref], cwd)
 
 
+def _release_diverts_live_branch(git_cmd, cwd, current_branch: str, target_ref: str,
+                                 *, allow_detach: bool = False) -> Optional[str]:
+    """Refuse a release update that would leave a maintained branch's commits behind.
+
+    ``hermes update`` on a release channel lands the tree **detached at the release commit**
+    (``_move_checkout_to`` → ``git checkout --detach``). On a checkout parked on a maintained
+    branch that release does not contain, that is not an update — it is a swap of the running
+    code onto another history: the long-lived gateway keeps the old modules in memory while
+    every newly spawned worker imports the other tree, and their RPC contract no longer agrees
+    (26.11.2026: ``feature/multiuser-access`` at ``da0f60614069`` was moved to ``8fc03744473``
+    at 02:45 — 714 commits the release did not contain, 10 972 it added — and every worker
+    died ~60 s in for the next 40 minutes).
+
+    Returns the refusal text when the move must not be made, else ``None``. An ancestor release
+    (a normal main checkout tracking releases) passes, a detached checkout passes (it has no
+    branch identity to lose), and ``allow_detach`` (``updates.release_update_strategy: detach``
+    or ``--allow-release-detach``) passes — that host has said it tracks releases, not a branch.
+    """
+    from hermes_cli.update_cmd import _git_run
+
+    if allow_detach or not current_branch or current_branch == "HEAD":
+        return None
+    head = (_git_run(git_cmd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd).stdout or "").strip()
+    if not head:
+        return None  # nothing checked out: no running code to strand
+    if _git_run(git_cmd, ["merge-base", "--is-ancestor", head, target_ref], cwd).returncode == 0:
+        return None  # the release contains this checkout: an ordinary forward update
+    ahead = (_git_run(git_cmd, ["rev-list", "--count", f"{target_ref}..{head}"], cwd).stdout or "").strip()
+    behind = (_git_run(git_cmd, ["rev-list", "--count", f"{head}..{target_ref}"], cwd).stdout or "").strip()
+    return (
+        f"✗ Refusing to move the checkout off '{current_branch}' onto release {target_ref[:10]}.\n"
+        f"  That release does not contain this branch: it would leave {ahead or 'the'} local commit(s) "
+        f"behind and land {behind or 'other'} commit(s) of unrelated history, detaching the live tree "
+        f"from '{current_branch}'.\n"
+        "  A running gateway keeps its modules in memory while new workers import the tree on disk: "
+        "the two then disagree and every worker turn dies.\n"
+        f"  Update the branch itself instead: git -C {cwd} merge --no-ff {target_ref[:10]} while on "
+        f"'{current_branch}', or set updates.parked_branch_strategy: update_in_place in config.yaml.\n"
+        "  A host that tracks releases rather than a branch may opt in with "
+        "updates.release_update_strategy: detach (or --allow-release-detach for one run)."
+    )
+
+
 def _park_detached_head(git_cmd, cwd, branch) -> None:
     """Keep commits made on a detached HEAD reachable before the update moves HEAD off it.
 
