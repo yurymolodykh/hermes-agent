@@ -329,8 +329,20 @@ def _checkpoint_skip_reason(store: Path, working_dir, *, require_store: bool = T
     return None
 
 
+_SKIPS_NOTED: set[tuple[str, str, str]] = set()
+
+
 def _note_skip(store: Path, stage: str, working_dir, reason: str) -> None:
-    """Record a skipped stage once: one journal line plus one log line, never a failure."""
+    """Record a skipped stage once per process: one journal line plus one log line.
+
+    Deduplicated by ``(stage, working_dir, reason)``: a card with a vanished workspace hits
+    this on *every* turn, and a journal line per turn would turn one honest fact into noise
+    that looks like a recurring failure.  Never a failure record either way.
+    """
+    key = (stage, str(working_dir), reason)
+    if key in _SKIPS_NOTED:
+        return
+    _SKIPS_NOTED.add(key)
     logger.info("Checkpoint stage %r skipped for %s: %s", stage, working_dir, reason)
     try:
         from tools.checkpoint_locks import journal_skip

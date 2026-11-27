@@ -34,6 +34,9 @@ def base(tmp_path, monkeypatch):
     """Isolated checkpoint base — never writes to ~/.hermes/."""
     root = tmp_path / "checkpoints"
     monkeypatch.setattr(checkpoints, "CHECKPOINT_BASE", root)
+    # The skip journal is deduplicated per process; a leftover key from an earlier test
+    # would silently swallow the line this test is asserting on.
+    monkeypatch.setattr(checkpoints, "_SKIPS_NOTED", set())
     return root
 
 
@@ -165,6 +168,27 @@ def test_real_git_refusal_still_fails_loudly(base, manager, project, monkeypatch
     assert manager.notices and "unstage excluded failed" in manager.notices[0]
     # And it is *not* journalled as a skip.
     assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
+
+
+def test_repeated_turns_journal_the_skip_once(base, manager, project):
+    """A vanished workspace is hit on every turn; the journal must not fill with it.
+
+    One fact, one line: a line per turn reads as a recurring failure and drowns the genuine
+    refusals the journal exists to surface.
+    """
+    manager.ensure_checkpoint(str(project), "first snapshot")
+    import shutil
+    shutil.rmtree(project)
+
+    for turn in range(3):
+        manager.new_turn()
+        assert manager.ensure_checkpoint(str(project), f"turn {turn}") is False
+
+    skips = [r for r in _journal(base) if r.get("action") == "skipped"]
+    assert len(skips) == 1, skips
+    assert skips[0]["reason"] == "workspace gone"
+    assert manager._last_failure is None
+    assert manager.notices == []
 
 
 def test_skip_reason_helper_distinguishes_all_three_states(base, project, tmp_path):
