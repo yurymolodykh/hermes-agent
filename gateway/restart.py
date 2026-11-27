@@ -1,13 +1,17 @@
 """Shared gateway restart constants and supervisor detection helpers."""
 
+import contextlib
+import logging
 import math
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Iterator
 
 from hermes_cli.config import DEFAULT_CONFIG
+
+logger = logging.getLogger(__name__)
 
 # EX_TEMPFAIL (sysexits.h): ask the service manager to restart after a graceful drain/reload.
 GATEWAY_SERVICE_RESTART_EXIT_CODE = 75
