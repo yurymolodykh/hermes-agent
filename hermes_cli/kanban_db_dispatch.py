@@ -187,6 +187,13 @@ class DispatchResult:
     """Task ids whose workers exceeded ``max_runtime_seconds``."""
     stale: list[str] = field(default_factory=list)
     """Task ids reclaimed for no heartbeat within ``dispatch_stale_timeout_seconds``."""
+    paused: Optional[str] = None
+    """Set when this tick was held back entirely because NEW dispatch is paused, naming
+    the cause: ``"restart_gate"`` (the gateway is stopping, see
+    :func:`gateway.restart.restart_gate_paused`) or ``"estop"`` (``hermes pause``).
+    Reclaim/stale/zombie sweeps still ran — they only ever REMOVE running work — but no
+    card was promoted to ``ready`` and none was claimed, so already-running workers can
+    finish instead of being replaced. NOT a failure: nothing is wrong with the board."""
     respawn_guarded: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` skipped by the respawn guard: ``"blocker_auth"``
     (quota/auth error — also auto-blocked), ``"recent_success"`` (completed run
@@ -2609,8 +2616,14 @@ def _run_reclaim_phase(
     failure_limit: int,
     reconcile_orphans: bool,
     board: Optional[str] = None,
+    promote: bool = True,
 ) -> None:
-    """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote."""
+    """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote.
+
+    ``promote=False`` skips the final ``recompute_ready`` so a paused tick can still
+    reap dead workers (which only ever REMOVES running work) without pulling new cards
+    into ``ready`` for a gateway that is about to stop.
+    """
     reap_worker_zombies()
     result.reaped_terminal_workers = reap_terminal_workers(conn)
     result.reclaimed = _kb.release_stale_claims(conn, failure_limit=failure_limit)
@@ -2636,7 +2649,8 @@ def _run_reclaim_phase(
         result.woken_by_timer = _kbschedule.wake_due_tasks(conn)
     except Exception:
         _kb._log.exception("dispatcher: timed wake phase failed")
-    result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
+    if promote:
+        result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 
 
 def _tick_spawn_budget(
@@ -2823,10 +2837,19 @@ def _dispatch_once_locked(
     the PID so later ticks catch crashes before the TTL. Cap semantics:
     :func:`_tick_spawn_budget`."""
     result = DispatchResult()
+    # ONE pause predicate for every dispatch entry (embedded watcher, standalone daemon,
+    # CLI `hermes kanban dispatch`) — asked HERE so no caller can spawn around it. The
+    # reclaim sweeps still run: they only ever remove running work, which is exactly what
+    # a restart gate is waiting for. Promotion and claims are what get held back.
+    pause_reason = _dispatch_pause_reason()
     _run_reclaim_phase(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
+        promote=pause_reason is None,
     )
+    if pause_reason is not None:
+        result.paused = pause_reason
+        return result
     # The auto-split phase is deliberately NOT here: its decomposer is an aux
     # LLM call (up to 180 s x 3 attempts) and this whole function runs under the
     # board's single-writer lock. ``dispatch_once`` runs it BEFORE taking that

@@ -373,3 +373,121 @@ def resolve_restart_exit_wait_budget(
     if not all(math.isfinite(_seconds(value)) for value in (drain_timeout, cron_drain_timeout)):
         return math.inf
     return _seconds(after_turn_timeout) + resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout) + _seconds(headroom)
+
+
+# ─── Restart gate: dispatch pause shared by the shutdown path and the dispatcher ───
+#
+# The gateway's shutdown path (``gateway/run_shutdown.py::_stop_impl``) pauses NEW
+# kanban dispatch before it drains, so ``running`` can actually fall instead of
+# being refilled while the drain counts down. The pause is ONE process-wide state
+# published to disk, not a second flag:
+#
+#   * the writer is the shutdown path (:func:`engage_restart_gate` /
+#     :func:`disengage_restart_gate`), so the CLI and any other process can see it;
+#   * the reader is the dispatcher's EXISTING pause predicate
+#     (``gateway.kanban_watchers_common._kanban_dispatch_allowed``), which already
+#     gates every auto-decompose / claim / promotion tick — this only adds a reason,
+#     it does not add a check site.
+#
+# The marker carries the writer's pid and the instantiation epoch so a marker left
+# behind by a killed gateway can never wedge dispatch forever: a dead pid or another
+# machine instantiation reads as not paused. A live gateway that is merely slow to
+# stop keeps the pause until it clears the marker itself.
+RESTART_GATE_FILENAME = ".restart_gate.json"
+#: A gate longer than its own ceiling plus this margin is an orphan, not a wait.
+RESTART_GATE_MAX_AGE_S = 6 * 3600.0
+
+
+def restart_gate_path(home=None):
+    """Path of the restart-gate marker (``$HERMES_HOME/.restart_gate.json``)."""
+    from hermes_constants import get_process_hermes_home
+
+    return (home or get_process_hermes_home()) / RESTART_GATE_FILENAME
+
+
+def engage_restart_gate(*, reason: str = "restart", home=None) -> None:
+    """Publish the dispatch pause for this restart. Best-effort: never raises.
+
+    A restart must never be blocked by its own bookkeeping, so a write failure costs
+    the pause (dispatch keeps running) rather than the restart.
+    """
+    import json
+    import time as _time
+
+    try:
+        from gateway.drain_control import current_instantiation_epoch
+
+        epoch = current_instantiation_epoch()
+    except Exception:  # health: allow BLE001 -- an epoch probe must not break the gate
+        epoch = ""
+    payload = {
+        "active": True,
+        "reason": reason,
+        "pid": os.getpid(),
+        "started_at": _time.time(),
+        "epoch": epoch,
+    }
+    try:
+        path = restart_gate_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=None), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:  # health: allow BLE001 -- best-effort marker, see docstring
+        logger.debug("restart gate: could not publish the dispatch pause", exc_info=True)
+
+
+def disengage_restart_gate(*, home=None) -> bool:
+    """Withdraw the pause (idempotent). Returns True when a marker was removed."""
+    try:
+        restart_gate_path(home).unlink()
+        return True
+    except OSError:
+        return False
+
+
+def read_restart_gate(*, home=None):
+    """The marker body when it is ACTIVE and live, else ``None``. Never raises.
+
+    Staleness (any one suffices) drops the pause: the writer pid is gone, the marker
+    belongs to another machine instantiation (the durable home survived a container
+    restart), or it is older than :data:`RESTART_GATE_MAX_AGE_S`. An unparseable
+    marker is ambiguous — it reads as stale so a corrupt file cannot stop dispatch
+    forever; the writer rewrites it on the next restart.
+    """
+    import json
+    import time as _time
+
+    path = restart_gate_path(home)
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    try:
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(body, dict) or not body.get("active"):
+        return None
+    try:
+        from gateway.drain_control import current_instantiation_epoch
+        from gateway.status import _pid_exists
+
+        current_epoch = current_instantiation_epoch()
+        marker_epoch = body.get("epoch") or ""
+        if current_epoch and marker_epoch and marker_epoch != current_epoch:
+            return None
+        pid = body.get("pid")
+        if isinstance(pid, int) and not _pid_exists(pid):
+            return None
+        started = body.get("started_at")
+        if isinstance(started, (int, float)) and (_time.time() - float(started)) > RESTART_GATE_MAX_AGE_S:
+            return None
+    except Exception:  # health: allow BLE001 -- a probe failure keeps the pause (fail safe for drain)
+        return body
+    return body
+
+
+def restart_gate_paused(*, home=None) -> bool:
+    """True while a live restart gate pauses NEW kanban dispatch."""
+    return read_restart_gate(home=home) is not None
