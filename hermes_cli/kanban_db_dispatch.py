@@ -2612,7 +2612,7 @@ def _apply_default_assignee(
     return True
 
 
-def _dispatch_pause_reason() -> Optional[str]:
+def _new_dispatch_hold_reason() -> Optional[str]:
     """Why NEW dispatch must be held back this tick, or ``None`` when it may proceed.
 
     ONE reader for the ONE pause state, and the reason the gate needs no second flag:
@@ -2875,7 +2875,7 @@ def _dispatch_once_locked(
     # CLI `hermes kanban dispatch`) — asked HERE so no caller can spawn around it. The
     # reclaim sweeps still run: they only ever remove running work, which is exactly what
     # a restart gate is waiting for. Promotion and claims are what get held back.
-    pause_reason = _dispatch_pause_reason()
+    pause_reason = _new_dispatch_hold_reason()
     _run_reclaim_phase(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,

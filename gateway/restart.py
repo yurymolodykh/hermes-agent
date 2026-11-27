@@ -401,9 +401,12 @@ RESTART_GATE_MAX_AGE_S = 6 * 3600.0
 
 def restart_gate_path(home=None):
     """Path of the restart-gate marker (``$HERMES_HOME/.restart_gate.json``)."""
+    from pathlib import Path
+
     from hermes_constants import get_process_hermes_home
 
-    return (home or get_process_hermes_home()) / RESTART_GATE_FILENAME
+    base = Path(home) if home else get_process_hermes_home()
+    return base / RESTART_GATE_FILENAME
 
 
 def engage_restart_gate(*, reason: str = "restart", home=None) -> None:
