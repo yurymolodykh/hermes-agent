@@ -301,20 +301,32 @@ _UNSTAGE_FAILED = "failed"
 def _checkpoint_skip_reason(store: Path, working_dir, *, require_store: bool = True) -> Optional[str]:
     """Why this snapshot is a *skip* rather than a failure, or ``None`` to proceed.
 
-    Two states used to collapse into one ``unstage excluded failed — working directory not
+    States used to collapse into one ``unstage excluded failed — working directory not
     found`` card notice: a card whose workspace directory was already removed (nothing to
-    snapshot — there is no tree, and no rollback point was ever possible) and a store that is
-    not a git repository (a different defect with a different owner).  Naming the state keeps
-    a genuine git refusal from hiding behind a routine skip, which is why the reason is
-    returned instead of a bare bool.
+    snapshot — there is no tree, and no rollback point was ever possible) and a store that
+    is not a git repository (a different defect with a different owner).  Naming the state
+    keeps a genuine git refusal from hiding behind a routine skip, which is why the reason
+    is returned instead of a bare bool.
 
-    ``require_store=False`` is the pre-flight form: it runs *before* the store is created, so
-    a not-yet-existing store must not be reported as broken (and the workspace check is the
-    one that has to happen before the first git call).
+    Only two states are skips, and both mean *there is nothing the checkpoint machinery
+    could legitimately do*:
 
-    A workspace that is merely *not* a git repository is **not** a skip: checkpoints stage
-    through ``GIT_DIR=<store>``/``GIT_WORK_TREE=<dir>``, so scratch cards with no ``.git``
-    snapshot normally.  Only the store has to be a repository.
+    * ``workspace gone`` — the directory to snapshot no longer exists;
+    * ``store not created`` — the store has no ``HEAD`` yet, i.e. ``_init_store`` has not
+      produced a repository here (``require_store=False`` is the pre-flight form that runs
+      before the store exists, so the workspace check is the one that must happen before
+      the first git call).
+
+    Everything else is *not* a skip: a store that exists but which git rejects (``objects/``
+    removed, corrupt ``HEAD``, unmounted volume, partial restore, any future breakage) is a
+    real failure and must reach the card.  Rather than enumerating breakage modes — a list
+    that goes stale the moment it is written — the decision is handed to git: with ``HEAD``
+    present the caller runs the command and git's own refusal becomes ``_UNSTAGE_FAILED``
+    with its stderr in the notice.
+
+    A workspace that is merely *not* a git repository is **not** a skip either: checkpoints
+    stage through ``GIT_DIR=<store>``/``GIT_WORK_TREE=<dir>``, so scratch cards with no
+    ``.git`` snapshot normally.  Only the store has to be a repository.
     """
     path = Path(working_dir)
     try:
@@ -324,8 +336,8 @@ def _checkpoint_skip_reason(store: Path, working_dir, *, require_store: bool = T
         return "workspace gone"
     if not require_store:
         return None
-    if not _store_has_head(store) or not (store / "objects").is_dir():
-        return "not a repository"
+    if not _store_has_head(store):
+        return "store not created"
     return None
 
 
@@ -360,8 +372,10 @@ def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[str, 
     every later snapshot.
 
     Returns ``(status, detail)`` with ``status`` one of ``_UNSTAGE_OK``, ``_UNSTAGE_SKIPPED``
-    (a named reason: workspace gone / not a repository) and ``_UNSTAGE_FAILED`` (real git
-    refusal, ``detail`` is its stderr).  A caller that only sees a bool cannot tell the human
+    (a named reason: ``workspace gone`` / ``store not created``) and ``_UNSTAGE_FAILED``
+    (real git refusal, ``detail`` is its stderr).  A store that exists but is rejected by
+    git is deliberately *not* a skip: it falls through to the git call so the refusal keeps
+    its stderr and reaches the card.  A caller that only sees a bool cannot tell the human
     *why* the checkpoint stopped, and this stage used to fail into ``agent.log`` alone.
     """
     skip = _checkpoint_skip_reason(store, working_dir)

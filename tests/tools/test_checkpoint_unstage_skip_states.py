@@ -1,4 +1,4 @@
-"""A vanished workspace is a *skip*, a broken store is a *skip with another name*, a git
+"""A vanished workspace is a *skip*, an uncreated store is a *skip with another name*, a git
 refusal is a *failure* — three states, three outcomes (tools/checkpoint_manager.py).
 
 Why this file exists
@@ -12,11 +12,14 @@ fixed" was a false alarm that masked nothing but itself.
 
 The fix names the state instead of collapsing it:
 
-* workspace gone  → ``skipped`` with reason ``workspace gone``, one journal line, no notice;
-* store not a git repository → ``skipped`` with reason ``not a repository``, no notice;
+* workspace gone                     → ``skipped`` / ``workspace gone``, one journal line, no notice;
+* store not created (no ``HEAD``)    → ``skipped`` / ``store not created``, no notice;
+* store exists but git rejects it    → ``failed`` with git's own stderr, notice as before;
 * workspace and store fine, git refuses → ``failed`` with git's own stderr, notice as before.
 
-The third test is the one that matters for honesty: a skip must never swallow a real refusal.
+The store cases are the ones that matter for honesty: a skip may cover only "there is
+nothing to do", never "something is broken" — a broken store used to vanish into a journal
+line no code path reads.
 """
 from __future__ import annotations
 
@@ -106,25 +109,19 @@ def test_removed_workspace_is_skipped_too(base, manager, project):
 
 
 # =========================================================================
-# 2. Store is not a git repository → skip with its own reason
+# 2. A store that has not been created yet → skip with its own reason
 # =========================================================================
 
-def test_store_that_is_not_a_repository_is_skipped_with_its_own_reason(
-    base, manager, project, monkeypatch,
-):
-    """A store without ``HEAD``/``objects`` cannot be staged into; that is not the workspace's fault."""
+def test_store_not_created_is_skipped_with_its_own_reason(base, manager, project):
+    """No ``HEAD`` yet means the store was never created here — nothing to stage into.
+
+    ``_init_store`` normally creates it; the skip only covers the window where a store is
+    absent as a repository, and it must not be mistaken for breakage.
+    """
     store = checkpoints._store_path(base)
-    store.mkdir(parents=True)
-    (store / "not-a-repo.txt").write_text("junk", encoding="utf-8")
-    # Stop the manager from initialising a real store over the broken one.
-    monkeypatch.setattr(checkpoints, "_init_store", lambda *a, **k: None)
+    assert not store.exists()
 
-    assert manager.ensure_checkpoint(str(project), "broken store") is False
-
-    assert manager._last_failure is None, manager._last_failure
-    assert manager.notices == []
-    skips = [r for r in _journal(base) if r.get("action") == "skipped"]
-    assert [r["reason"] for r in skips] == ["not a repository"]
+    assert checkpoints._checkpoint_skip_reason(store, project) == "store not created"
 
 
 def test_workspace_without_its_own_git_repository_still_snapshots(base, manager, tmp_path):
@@ -140,6 +137,45 @@ def test_workspace_without_its_own_git_repository_still_snapshots(base, manager,
 
     assert manager.ensure_checkpoint(str(scratch), "scratch card") is True
     assert [row["reason"] for row in manager.list_checkpoints(str(scratch))] == ["scratch card"]
+
+
+# =========================================================================
+# 2b. A store that exists but which git rejects is a FAILURE, not a skip
+# =========================================================================
+
+@pytest.mark.parametrize("damage", ["remove_objects", "corrupt_head"])
+def test_damaged_store_fails_loudly_instead_of_skipping(base, manager, project, damage):
+    """``HEAD`` present but the store unusable → git's own refusal reaches the card.
+
+    A store with ``HEAD`` was accepted by ``_init_store``, so every later rejection (objects
+    directory removed by a disk cleanup, corrupt ``HEAD``, unmounted volume, partial restore)
+    is a dead checkpoint stream that needs a human.  Enumerating breakage modes would go
+    stale, so the decision is handed to git: the refusal must land in ``_last_failure`` and
+    in the card notice, and must *not* be journalled as a routine skip — a skip line in a
+    write-only journal is exactly the silent death this stage exists to prevent.
+    """
+    import shutil
+
+    store = checkpoints._store_path(base)
+    assert checkpoints._init_store(store, str(project)) is None
+    assert manager.ensure_checkpoint(str(project), "first snapshot") is True
+    manager.new_turn()
+
+    if damage == "remove_objects":
+        shutil.rmtree(store / "objects")
+    else:
+        (store / "HEAD").write_text("not a ref\n", encoding="utf-8")
+    assert (store / "HEAD").exists()
+
+    assert manager.ensure_checkpoint(str(project), f"after {damage}") is False
+
+    failure = manager._last_failure
+    assert failure is not None, "a damaged store must not be reported as a routine skip"
+    assert failure["stage"] in {"unstage excluded", "git write-tree", "git update-ref"}, failure
+    assert failure["error"], failure
+    assert manager.notices, "the card must be told, not just the journal"
+    assert "Checkpoints are NOT being taken" in manager.notices[0], manager.notices
+    assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
 
 
 # =========================================================================
@@ -195,8 +231,12 @@ def test_skip_reason_helper_distinguishes_all_three_states(base, project, tmp_pa
     """The three-way predicate itself, without going through a whole snapshot."""
     store = checkpoints._store_path(base)
     assert checkpoints._checkpoint_skip_reason(store, tmp_path / "absent") == "workspace gone"
-    # Store not yet initialised → not a repository.
-    assert checkpoints._checkpoint_skip_reason(store, project) == "not a repository"
+    # Store not yet initialised → not created (still a skip, but with its own name).
+    assert checkpoints._checkpoint_skip_reason(store, project) == "store not created"
     # A real store, a real directory → proceed.
     assert checkpoints._init_store(store, str(project)) is None
     assert checkpoints._checkpoint_skip_reason(store, project) is None
+    # A store git will reject is NOT a skip here: the decision belongs to git's own refusal.
+    (store / "objects").rename(store / "objects-away")
+    assert checkpoints._checkpoint_skip_reason(store, project) is None
+    (store / "objects-away").rename(store / "objects")
