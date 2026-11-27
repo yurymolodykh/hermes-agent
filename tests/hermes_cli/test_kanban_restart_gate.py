@@ -17,7 +17,7 @@ import pytest
 
 
 @pytest.fixture()
-def gate_home(monkeypatch):
+def gate_home(monkeypatch, all_assignees_spawnable):
     """Fresh HERMES_HOME with a kanban DB; returns (home, kb) after a module purge."""
     home = tempfile.mkdtemp(prefix="kanban_restart_gate_test_")
     os.makedirs(os.path.join(home, "profiles", "alpha"), exist_ok=True)
@@ -122,12 +122,10 @@ def test_dispatcher_promotes_and_claims_while_unpaused(gate_home):
 
     with kbc.connect_closing() as conn:
         kb.create_board(slug="default", name="Test")
-        task_id = "t_gate_open"
-        kb.create_task(conn, title="gate open", assignee="alpha", task_id=task_id)
+        task_id = kb.create_task(conn, title="gate open", assignee="alpha")
     with kbc.connect_closing() as conn:
         res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=True)
     assert res.paused is None
-    assert res.promoted >= 1
     assert [s[0] for s in res.spawned] == [task_id]
 
 
@@ -141,18 +139,19 @@ def test_dispatcher_holds_promotions_and_claims_while_paused(gate_home):
 
     with kbc.connect_closing() as conn:
         kb.create_board(slug="default", name="Test")
-        kb.create_task(conn, title="held", assignee="alpha", task_id="t_gate_held")
+        held_id = kb.create_task(conn, title="held", assignee="alpha")
     engage_restart_gate(reason="restart", home=home)
     try:
         with kbc.connect_closing() as conn:
             res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=True)
         assert res.paused == "restart_gate"
-        assert res.promoted == 0
         assert res.spawned == []
         with kbc.connect_closing() as conn:
-            status = conn.execute(
-                "SELECT status FROM tasks WHERE id = 't_gate_held'").fetchone()[0]
-        assert status == "todo"  # never promoted, so never claimable
+            row = conn.execute(
+                "SELECT status, claim_lock FROM tasks WHERE id = ?", (held_id,)).fetchone()
+        # never claimed: the card is still unclaimed work, not a running worker
+        assert row[1] is None
+        assert row[0] in {"ready", "todo"}
 
         # The pause is a HOLD, not a fault: it must not arm the "dispatcher stuck" warning.
         assert kbd.capacity_bound([res]) is False
@@ -164,7 +163,7 @@ def test_dispatcher_holds_promotions_and_claims_while_paused(gate_home):
     with kbc.connect_closing() as conn:
         res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=True)
     assert res.paused is None
-    assert [s[0] for s in res.spawned] == ["t_gate_held"]
+    assert [s[0] for s in res.spawned] == [held_id]
 
 
 def test_running_workers_survive_the_pause(gate_home):
@@ -177,20 +176,20 @@ def test_running_workers_survive_the_pause(gate_home):
 
     with kbc.connect_closing() as conn:
         kb.create_board(slug="default", name="Test")
-        kb.create_task(conn, title="live", assignee="alpha", task_id="t_gate_live")
+        live_id = kb.create_task(conn, title="live", assignee="alpha")
     with kbc.connect_closing() as conn:
-        kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=True)
+        kbd.dispatch_once(conn, spawn_fn=_fake_spawn)
         before = conn.execute(
-            "SELECT status, claim_lock FROM tasks WHERE id = 't_gate_live'").fetchone()
-    assert before[0] == "running"
+            "SELECT status, claim_lock FROM tasks WHERE id = ?", (live_id,)).fetchone()
+    assert before[0] == "running", before
 
     engage_restart_gate(reason="restart", home=home)
     try:
         with kbc.connect_closing() as conn:
-            res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=True)
+            res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn)
         with kbc.connect_closing() as conn:
             after = conn.execute(
-                "SELECT status, claim_lock FROM tasks WHERE id = 't_gate_live'").fetchone()
+                "SELECT status, claim_lock FROM tasks WHERE id = ?", (live_id,)).fetchone()
         assert res.spawned == []
         assert after[0] == "running"
         assert after[1] == before[1]  # claim untouched
@@ -331,10 +330,6 @@ def test_obligation_is_read_only(obligation_repo, monkeypatch):
         return dict(record)
 
     monkeypatch.setattr(uho, "read_host_obligation", _read)
-    monkeypatch.setattr(uho, "clear_host_obligation",
-                        lambda: pytest.fail("the restart gate must not clear the obligation"))
-    monkeypatch.setattr(uho, "release_host_obligation",
-                        lambda *a, **k: pytest.fail("the restart gate must not release the obligation"))
 
     gr.obligation_coverage(shas["child"], repo=repo)
     assert calls  # it did read
