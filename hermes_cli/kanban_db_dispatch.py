@@ -2608,6 +2608,36 @@ def _apply_default_assignee(
     return True
 
 
+def _dispatch_pause_reason() -> Optional[str]:
+    """Why NEW dispatch must be held back this tick, or ``None`` when it may proceed.
+
+    ONE reader for the ONE pause state, and the reason the gate needs no second flag:
+    the gateway publishes its restart pause to disk (``gateway/restart.py``) and this
+    asks the same question the embedded watcher's predicate asks. Both pause sources are
+    reported distinctly so a test (and an operator reading ``DispatchResult.paused``) can
+    tell "the gateway is stopping" from "the user ran ``hermes pause``".
+
+    Fails OPEN: an unimportable or broken probe must never wedge the board — a stuck
+    dispatcher is strictly worse than a tick that starts one card too many.
+    """
+    try:
+        from gateway.restart import restart_gate_paused
+
+        if restart_gate_paused():
+            return "restart_gate"
+    except Exception:  # health: allow BLE001 -- dispatch must not depend on the probe
+        pass
+    try:
+        from agent.estop import check_paused
+        import logging as _logging
+
+        if check_paused("kanban", _logging.getLogger(__name__)):
+            return "estop"
+    except Exception:  # health: allow BLE001 -- dispatch must not depend on the probe
+        pass
+    return None
+
+
 def _run_reclaim_phase(
     conn: sqlite3.Connection,
     result: DispatchResult,
