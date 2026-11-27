@@ -57,6 +57,9 @@ def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
             pressure = res.memory_pressure
+        paused = getattr(res, "paused", None)
+        if paused:  # a deliberate hold, never a stall
+            counts[f"paused:{paused}"] = counts.get(f"paused:{paused}", 0) + 1
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
     if pressure:
         parts.append(f"memory_pressure={pressure}")

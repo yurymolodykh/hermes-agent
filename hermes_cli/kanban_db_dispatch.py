@@ -273,6 +273,10 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
             return False
         if res.skipped_locked or res.memory_pressure:
             return False
+        if getattr(res, "paused", None):
+            # A deliberate pause (restart gate / hermes pause) spawns nothing by design;
+            # it is neither a stall nor saturation, so it must not arm either warning.
+            return False
         if res.budget_hold:  # the cap stopped the tick before the lane loops
             saw_capacity = True
             continue

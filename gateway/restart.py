@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Iterator
+from dataclasses import dataclass
 
 from hermes_cli.config import DEFAULT_CONFIG
 
@@ -491,3 +492,180 @@ def read_restart_gate(*, home=None):
 def restart_gate_paused(*, home=None) -> bool:
     """True while a live restart gate pauses NEW kanban dispatch."""
     return read_restart_gate(home=home) is not None
+
+
+# ─── Restart gate settings ───
+
+#: ``restart_gate_poll_interval`` may not exceed this: the gate re-reads the running count
+#: while the service manager is counting down ``TimeoutStopSec``, so a slow poll spends the
+#: stop budget on supervision instead of teardown.
+RESTART_GATE_MAX_POLL_INTERVAL_S = 5.0
+
+
+@dataclass(frozen=True)
+class RestartGateSettings:
+    """Resolved ``kanban.restart_gate_*`` values for one gate run."""
+
+    max_running: int
+    timeout_s: float
+    poll_interval_s: float
+
+    @property
+    def wait_forever(self) -> bool:
+        return False
+
+
+def restart_gate_settings(cfg=None) -> RestartGateSettings:
+    """Read ``kanban.restart_gate_*`` with the documented defaults and their clamps.
+
+    ``max_running`` is floored at 0 (0 = wait for a fully idle board: the gate stops as soon
+    as nothing runs). ``timeout_s`` keeps ``0`` as a deliberate disable, matching
+    :func:`parse_restart_after_turn_timeout`. ``poll_interval_s`` is clamped into
+    ``(0, RESTART_GATE_MAX_POLL_INTERVAL_S]`` — a 0/negative/absent value would otherwise spin
+    the gate, and anything above 5s overshoots the ceiling by up to one interval.
+    """
+    if cfg is None:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            cfg = load_config_readonly()
+        except Exception:  # health: allow BLE001 -- defaults are a valid gate
+            cfg = {}
+    node = cfg.get("kanban") if isinstance(cfg, dict) else None
+    node = node if isinstance(node, dict) else {}
+
+    def _int(raw: object, default: int) -> int:
+        try:
+            return max(int(raw), 0)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return default
+
+    max_running = _int(node.get("restart_gate_max_running"), int(DEFAULT_CONFIG["kanban"]["restart_gate_max_running"]))
+    timeout_s = _parse_timeout_keeping_zero(
+        node.get("restart_gate_timeout"), float(DEFAULT_CONFIG["kanban"]["restart_gate_timeout"]), finite=True,
+    )
+    raw_poll = _parse_timeout_keeping_zero(
+        node.get("restart_gate_poll_interval"), float(DEFAULT_CONFIG["kanban"]["restart_gate_poll_interval"]),
+        finite=True,
+    )
+    poll_interval_s = raw_poll if raw_poll > 0 else 1.0
+    poll_interval_s = min(poll_interval_s, RESTART_GATE_MAX_POLL_INTERVAL_S)
+    return RestartGateSettings(
+        max_running=max_running, timeout_s=timeout_s, poll_interval_s=poll_interval_s,
+    )
+
+
+# ─── Host obligation coverage ───
+
+@dataclass(frozen=True)
+class ObligationCoverage:
+    """Whether a restart onto ``serviced_sha`` discharges the armed host obligation.
+
+    ``satisfied`` drives the gate; ``expected_sha``/``serviced_sha``/``detail`` are the
+    report the gate refuses with, so the operator learns WHICH sha is owed instead of
+    reading an endless "gateway restarted, but not on that code" warning. The record is
+    only ever READ here — the update procedure clears it, never the gate.
+    """
+
+    satisfied: bool
+    expected_sha: str = ""
+    serviced_sha: str = ""
+    detail: str = ""
+
+
+def _git_is_ancestor(ancestor: str, descendant: str, repo=None) -> Optional[bool]:
+    """``True``/``False`` when git can decide ancestry, ``None`` when it cannot.
+
+    Two different questions hide here: "is ``descendant`` on top of ``ancestor``" is what the
+    obligation means, but a shallow clone, a missing object or a bare checkout can make git
+    unable to answer. ``None`` (not ``False``) keeps an unknowable host from being refused.
+    """
+    root = repo
+    if root is None:
+        try:
+            from hermes_cli.code_skew_gate import _repo_dir
+
+            root = _repo_dir()
+        except Exception:  # health: allow BLE001 -- unknowable ancestry is None, not a refusal
+            root = None
+    if root is None:
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, descendant],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode == 0:
+        return True
+    if res.returncode == 1:
+        return False
+    return None
+
+
+def obligation_coverage(serviced_sha: Optional[str] = None, *, repo=None) -> ObligationCoverage:
+    """Does the code being serviced cover the armed obligation's ``expected_sha``?
+
+    The obligation names the commit an INTERRUPTED update should have produced. It routinely
+    lives on ``origin/main`` and not in the working branch, so comparing the restart against
+    HEAD alone gives two equally wrong answers: a false "all matched" (HEAD differs, nothing
+    checked) or an endless "restarted, but not on that code" warning (the expected sha never
+    becomes reachable by the gate's own state).
+
+    This asks the only question that matters — is the serviced code *equal to or descended
+    from* ``expected_sha`` — and reports a precise mismatch when it is not:
+
+    * unarmed record → satisfied (nothing is owed);
+    * unreadable record or unknown sha on either side → satisfied with a note, so an
+      unknowable host is never refused a restart it may legitimately need;
+    * equal → satisfied (the trivial descendant);
+    * git says ancestor → satisfied;
+    * git says NOT an ancestor → NOT satisfied, and ``detail`` names both shas so the
+      operator sees the debt instead of a mystery warning;
+    * git cannot answer (``None``) → satisfied with a note.
+    """
+    try:
+        from hermes_cli.update_host_obligation import read_host_obligation
+
+        record = read_host_obligation()
+    except Exception:  # health: allow BLE001 -- an unreadable record owes nothing provable
+        record = None
+    if not isinstance(record, dict):
+        return ObligationCoverage(satisfied=True, serviced_sha=serviced_sha or "")
+    expected = str(record.get("expected_sha") or "").strip()
+    if not expected:
+        return ObligationCoverage(satisfied=True, serviced_sha=serviced_sha or "",
+                                  detail="obligation record carries no expected_sha")
+
+    serviced = (serviced_sha or "").strip()
+    if not serviced:
+        try:
+            from hermes_cli.code_skew_gate import disk_code_sha
+
+            serviced = (disk_code_sha() or "").strip()
+        except Exception:  # health: allow BLE001 -- unknown service sha is not a refusal
+            serviced = ""
+    if not serviced:
+        return ObligationCoverage(satisfied=True, expected_sha=expected,
+                                  detail="cannot resolve the serviced commit; coverage unproven")
+
+    if serviced == expected or (len(serviced) >= 7 and serviced.startswith(expected[:len(serviced)])
+                               or len(expected) >= 7 and expected.startswith(serviced[:len(expected)])):
+        return ObligationCoverage(satisfied=True, expected_sha=expected, serviced_sha=serviced,
+                                  detail="serviced commit equals expected_sha")
+
+    ancestor = _git_is_ancestor(expected, serviced, repo)
+    if ancestor is True:
+        return ObligationCoverage(satisfied=True, expected_sha=expected, serviced_sha=serviced,
+                                  detail="serviced commit descends from expected_sha")
+    if ancestor is False:
+        return ObligationCoverage(
+            satisfied=False, expected_sha=expected, serviced_sha=serviced,
+            detail=(
+                f"serviced code {serviced[:12]} is not expected_sha {expected[:12]} and does not "
+                f"descend from it — restarting would NOT discharge the host update obligation"
+            ),
+        )
+    return ObligationCoverage(satisfied=True, expected_sha=expected, serviced_sha=serviced,
+                              detail="git cannot decide ancestry here; coverage unproven")
