@@ -115,13 +115,22 @@ def test_removed_workspace_is_skipped_too(base, manager, project):
 def test_store_not_created_is_skipped_with_its_own_reason(base, manager, project):
     """No ``HEAD`` yet means the store was never created here — nothing to stage into.
 
-    ``_init_store`` normally creates it; the skip only covers the window where a store is
-    absent as a repository, and it must not be mistaken for breakage.
+    ``_init_store`` normally creates the store, so an absent store is a *fresh* card, not a
+    skip: it must be snapshotted and must produce neither a failure nor a skip line.  The
+    predicate still names this state ("store not created") because the pre-flight form has to
+    answer for the window before ``_init_store`` runs; the honest requirement on the routine
+    path is the one asserted below.
     """
     store = checkpoints._store_path(base)
     assert not store.exists()
 
     assert checkpoints._checkpoint_skip_reason(store, project) == "store not created"
+
+    # Routine path: an absent store is created and snapshotted — no failure, no skip line.
+    assert manager.ensure_checkpoint(str(project), "first snapshot of a brand-new store") is True
+    assert manager._last_failure is None, manager._last_failure
+    assert manager.notices == [], manager.notices
+    assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
 
 
 def test_workspace_without_its_own_git_repository_still_snapshots(base, manager, tmp_path):
@@ -171,10 +180,13 @@ def test_damaged_store_fails_loudly_instead_of_skipping(base, manager, project, 
 
     failure = manager._last_failure
     assert failure is not None, "a damaged store must not be reported as a routine skip"
-    assert failure["stage"] in {"unstage excluded", "git write-tree", "git update-ref"}, failure
-    assert failure["error"], failure
+    assert failure["stage"] == "unstage excluded", failure
+    # git's own stderr, not a stand-in message: the card must be able to tell why.
+    assert "fatal:" in failure["error"], failure
     assert manager.notices, "the card must be told, not just the journal"
+    assert f"after {damage}" not in manager.notices[0]  # it is a failure notice, not a skip line
     assert "Checkpoints are NOT being taken" in manager.notices[0], manager.notices
+    assert failure["error"] in manager.notices[0], (failure, manager.notices)
     assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
 
 
