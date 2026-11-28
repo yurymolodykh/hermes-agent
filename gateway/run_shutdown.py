@@ -24,7 +24,7 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
-    effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
+    effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget, _seconds
 )
 from gateway.run_common import _UNSET
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
@@ -118,10 +118,25 @@ def _delivery_target_key(platform_value: str, chat_id, thread_id, *, profile: Op
 
 
 def _effective_watchdog_leash(runner: object) -> float:
-    """Thread-watchdog leash for the stop in progress: effective drain + grace, clamped under
+    """Thread-watchdog leash for the stop in progress: gate + effective drain + grace, clamped under
     launchd's live ``ExitTimeOut`` minus the dump margin. Lives here (not in gateway.restart)
-    because restart.py cannot import shutdown_watchdog without a cycle."""
-    return effective_stop_watchdog_delay(runner, resolve_shutdown_watchdog_delay(effective_stop_drain_timeout(runner)))
+    because restart.py cannot import shutdown_watchdog without a cycle.
+
+    The restart gate waits BEFORE the drain, so the leash must cover it too — a leash sized from the
+    drain alone would fire the watchdog in the middle of a legitimate gate wait and ``os._exit`` the
+    gateway with every live turn still running, which is the loss the gate exists to prevent.
+    """
+    from gateway.restart import restart_gate_settings
+
+    gate = getattr(runner, "_restart_gate_budget_override", None)
+    if gate is None:
+        try:
+            gate = restart_gate_settings().timeout_s
+        except Exception:  # health: allow BLE001 -- an unreadable config keeps the old leash
+            gate = 0.0
+    drain = effective_stop_drain_timeout(runner)
+    return effective_stop_watchdog_delay(
+        runner, resolve_shutdown_watchdog_delay(drain + _seconds(gate)))
 
 
 class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMixin, GatewaySessionEndMixin):

@@ -37,6 +37,7 @@ from gateway.status import terminate_pid
 from agent.deadline import poll_until
 from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
+    DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT,
     EXTERNAL_GATEWAY_SUPERVISOR_ENV,
     GATEWAY_FATAL_CONFIG_EXIT_CODE,
     GATEWAY_SERVICE_RESTART_EXIT_CODE,
@@ -3199,7 +3200,9 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         _append_node_dir_for_service(path_entries)
 
     # TimeoutStopSec must cover the full stop budget (cron drain + cleanup) or systemd SIGKILLs mid-drain.
-    restart_timeout = resolve_systemd_timeout_stop_sec(_get_restart_drain_timeout(), _get_cron_drain_timeout())
+    restart_timeout = resolve_systemd_timeout_stop_sec(
+        _get_restart_drain_timeout(), _get_cron_drain_timeout(),
+        restart_gate_timeout=_get_restart_gate_timeout())
 
     if system:
         username, group_name, home_dir, uid = _system_service_identity(run_as_user)
@@ -3528,6 +3531,21 @@ def _get_cron_drain_timeout() -> float:
     See #82161.
     """
     return _agent_timeout_setting("HERMES_CRON_DRAIN_TIMEOUT", "cron_drain_timeout", parse_cron_drain_timeout)
+
+
+def _get_restart_gate_timeout() -> float:
+    """``kanban.restart_gate_timeout`` — the pre-drain gate budget the unit must also cover.
+
+    Read from the same config the gateway itself reads at stop time, so the generated unit and the
+    gate that runs under it agree. An unreadable/missing value yields the shipped default; the gate
+    is what matters and a unit sized short would SIGKILL it mid-wait.
+    """
+    from gateway.restart import restart_gate_settings
+
+    try:
+        return float(restart_gate_settings().timeout_s)
+    except Exception:  # health: allow BLE001 -- a broken config must not produce a short unit
+        return DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT
 
 
 def _get_restart_exit_wait_budget() -> float:

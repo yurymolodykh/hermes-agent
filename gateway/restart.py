@@ -54,6 +54,10 @@ DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT = 5.0
 # ``restart_drain_timeout``, the force-interrupt budget once ``stop()`` runs (short under TimeoutStopSec).
 DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT = float(DEFAULT_CONFIG["agent"]["restart_after_turn_timeout"])
 
+# Pre-drain restart gate fuse (``kanban.restart_gate_timeout``): both the gate and the supervisors stop
+# envelope are sized from this one default, so they cannot drift apart.
+DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT = float(DEFAULT_CONFIG["kanban"]["restart_gate_timeout"])
+
 # Floor under the ``stop()`` drain for cron jobs and api_server (/v1) runs. ``restart_drain_timeout``
 # defaults to 0 because interrupting a *chat* turn is cheap and recoverable (user told, session
 # resume_pending); an interrupted *cron* run is a permanent failure in jobs.json and an interrupted
@@ -348,18 +352,28 @@ def resolve_cron_drain_budget(
 def resolve_systemd_timeout_stop_sec(
     drain_timeout: float, cron_drain_timeout: float = DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, *,
     cleanup_reserve_s: float = CRON_DRAIN_CLEANUP_RESERVE_S, headroom_s: float = SYSTEMD_STOP_HEADROOM_S,
-    floor_s: float = SYSTEMD_TIMEOUT_STOP_SEC_FLOOR,
+    floor_s: float = SYSTEMD_TIMEOUT_STOP_SEC_FLOOR, restart_gate_timeout: float = 0.0,
+    watchdog_grace_s: float = 60.0,
 ) -> int:
-    """Seconds systemd ``TimeoutStopSec`` must cover: the stop path may first wait
-    ``cron_drain_timeout`` + ``cleanup_reserve_s`` for cron and api_server work, so sizing from the chat drain
-    alone lets systemd SIGKILL an in-budget drain.  A zero cron timeout is an opt-out.
+    """Seconds systemd ``TimeoutStopSec`` must cover every phase the stop path can spend before exit.
 
-    ``restart_drain_timeout`` is only the chat-turn interrupt budget (default 0). See #94759.
+    The stop path is: restart gate (wait for live cards/turns) -> drain (chat turns, then the cron /
+    api_server floor + cleanup reserve) -> teardown. Sizing from the drain alone let systemd SIGKILL
+    an in-budget stop, first when the cron floor arrived (#94759), and again once the restart gate
+    started waiting before the drain: a gate firing under the old envelope spent its whole budget and
+    then had the drain killed behind it. ``watchdog_grace_s`` is the thread watchdog's own grace on
+    top of the drain — the leash must also land inside the envelope, or the watchdog's faulthandler
+    dump and ``os._exit`` never fire. 0 for a timeout keeps it a deliberate opt-out.
+
+    ``restart_drain_timeout`` is only the chat-turn interrupt budget (default 0).
     """
     drain = _seconds(drain_timeout)
     cron = _seconds(cron_drain_timeout)
     cron_budget = (cron + _seconds(cleanup_reserve_s)) if cron > 0.0 else 0.0
-    return int(max(_seconds(floor_s), max(drain, cron_budget) + _seconds(headroom_s)))
+    gate = _seconds(restart_gate_timeout)
+    grace = _seconds(watchdog_grace_s) if gate > 0.0 else 0.0
+    stop_budget = gate + max(drain, cron_budget) + grace + _seconds(headroom_s)
+    return int(max(_seconds(floor_s), stop_budget))
 
 
 def resolve_restart_exit_wait_budget(
