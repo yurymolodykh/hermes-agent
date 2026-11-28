@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import suppress
 from typing import Any
@@ -53,41 +54,91 @@ def _systemd_stop_envelope_s() -> float | None:
     Only the *supervised* case matters: outside systemd the parent does the timing and the shutdown
     watchdog (which covers the drain) is the only leash, so None is returned rather than a guess.
     """
-    global _ENVELOPE_CACHE
+    global _ENVELOPE_CACHE, _ENVELOPE_UNIT
     if _ENVELOPE_CACHE is _UNSET_ENVELOPE:
         _ENVELOPE_CACHE = None
+        _ENVELOPE_UNIT = None
         try:
             import os
 
             if os.environ.get("INVOCATION_ID"):  # set by systemd for every service start
                 from gateway.shutdown_forensics import _systemd_timeout_stop_us
 
-                unit = os.environ.get("HERMES_GATEWAY_UNIT") or _gateway_unit_name()
+                unit = _gateway_unit_name()
                 us = _systemd_timeout_stop_us(unit) if unit else None
                 if us:
                     _ENVELOPE_CACHE = us / 1_000_000.0
+                    _ENVELOPE_UNIT = unit
         except Exception:  # health: allow BLE001 -- an unreadable envelope keeps the watchdog leash
             _ENVELOPE_CACHE = None
     return _ENVELOPE_CACHE
 
 
+#: Per-user manager unit (``systemctl --user``): its ``TimeoutStopSec`` governs the manager, not the
+#: service started under it, and on user-systemd it is always the first ``*.service`` in the cgroup.
+_USER_MANAGER_UNIT = re.compile(r"^user@\d+\.service$")
+
+#: The gateway's own unit name — asked of systemd when the cgroup does not name a leaf service.
+_FALLBACK_UNIT_NAME = "hermes-gateway.service"
+
+
+def _leaf_service_unit(cgroup_text: str) -> str | None:
+    """The LEAF ``*.service`` segment of ``/proc/self/cgroup`` content; ``None`` when there is none.
+
+    A user-systemd cgroup looks like
+    ``0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway.service``: the FIRST
+    ``*.service`` segment is the per-user manager (``TimeoutStopSec=90s`` by default), the LAST is
+    the unit this process actually runs under. Reading the first sized the gate from a foreign
+    budget (28.11: gate clamped to 80s under a configured 600s). The manager itself is never
+    accepted as the answer — a session scope under it yields ``None``, so the caller asks systemd.
+    """
+    for line in cgroup_text.splitlines():
+        segments = [part for part in line.split("/") if part]
+        services = [
+            part for part in segments
+            if part.endswith(".service") and not _USER_MANAGER_UNIT.match(part)
+        ]
+        if services:
+            return services[-1]
+    return None
+
+
 def _gateway_unit_name() -> str | None:
-    """Best-effort ``<name>.service`` for this process, from the cgroup systemd placed us in."""
+    """Best-effort ``<name>.service`` for this process: the leaf unit, else systemd's own answer."""
     try:
-        import os
         from pathlib import Path
 
-        for line in Path("/proc/self/cgroup").read_text().splitlines():
-            for part in line.split("/"):
-                if part.endswith(".service"):
-                    return part
+        leaf = _leaf_service_unit(Path("/proc/self/cgroup").read_text())
+        if leaf:
+            return leaf
+    except Exception:  # health: allow BLE001 -- no cgroup readable means no unit from the path
+        pass
+    try:
+        import subprocess
+
+        for flag in (["--user"], []):
+            result = subprocess.run(
+                ["systemctl", *flag, "show", _FALLBACK_UNIT_NAME, "--property=Id"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.0,
+                check=False,
+            )
+            if result.returncode != 0:
+                continue
+            for line in result.stdout.splitlines():
+                if line.startswith("Id="):
+                    value = line.split("=", 1)[1].strip()
+                    if value.endswith(".service"):
+                        return value
+    except Exception:  # health: allow BLE001 -- systemd unreachable means no name at all
         return None
-    except Exception:  # health: allow BLE001 -- no cgroup readable means no unit to ask about
-        return None
+    return None
 
 
 _UNSET_ENVELOPE = object()
 _ENVELOPE_CACHE: Any = _UNSET_ENVELOPE
+#: Unit whose ``TimeoutStopSec`` produced ``_ENVELOPE_CACHE`` — named in the clamp warning so an
+#: operator can tell which envelope was read (a wrong name is visible instead of silent).
+_ENVELOPE_UNIT: str | None = None
 
 
 def running_task_count_all_boards() -> int:
@@ -205,9 +256,10 @@ class GatewayKanbanRunningGateMixin:
             ceiling = max(0.0, envelope - elapsed - _GATE_TAIL_RESERVE_S)
             logger.warning(
                 "kanban gate: ceiling clamped to %.0fs so the gate cannot outlive the live systemd "
-                "TimeoutStopSec=%.0fs (configured kanban.restart_gate_timeout=%.0fs); regenerate the "
-                "unit (`hermes gateway install`) to give the gate its full budget",
-                ceiling, envelope, configured,
+                "TimeoutStopSec=%.0fs of unit %s (configured kanban.restart_gate_timeout=%.0fs); "
+                "raise TimeoutStopSec of that unit (or lower kanban.restart_gate_timeout) to give "
+                "the gate its full budget",
+                ceiling, envelope, _ENVELOPE_UNIT or "unknown", configured,
             )
         return ceiling, configured
 

@@ -300,3 +300,104 @@ async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monk
     )
     assert gate_env["paused"] is False
 
+
+
+# ─── the unit that sizes the envelope: the leaf, never the per-user manager ───
+
+#: The live cgroup of the gateway under user-systemd (read 29.11 from /proc/3458713/cgroup).
+_LIVE_USER_CGROUP = (
+    "0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway.service"
+)
+
+
+def test_leaf_unit_is_the_service_under_the_user_manager():
+    """The FIRST ``*.service`` segment is ``user@1001.service``; the gate must read the LAST one.
+
+    Sizing from the manager cost the gate 8 clamps to 80s under a configured 600s (28.11): the
+    manager's own ``TimeoutStopSec`` is 90s and has nothing to do with this service's stop budget.
+    """
+    assert gate_mod._leaf_service_unit(_LIVE_USER_CGROUP) == "hermes-gateway.service"
+
+
+def test_leaf_unit_ignores_the_user_manager_alone():
+    """A session scope under the manager names no leaf service → ``None``, so systemd is asked."""
+    assert gate_mod._leaf_service_unit(
+        "0::/user.slice/user-1001.slice/user@1001.service/init.scope") is None
+
+
+def test_leaf_unit_survives_a_cgroup_without_any_service(tmp_path):
+    """A cgroup v2 line with no ``.service`` must not raise and must not invent a unit."""
+    assert gate_mod._leaf_service_unit("0::/\n") is None
+    assert gate_mod._leaf_service_unit("") is None
+
+
+def test_gateway_unit_name_reads_the_leaf_from_the_real_path(monkeypatch):
+    """End-to-end on the LIVE cgroup text: the name is the gateway's own unit, not the manager."""
+    import pathlib
+
+    real_read_text = pathlib.Path.read_text
+
+    def _fake_read_text(self, *args, **kwargs):
+        if str(self) == "/proc/self/cgroup":
+            return _LIVE_USER_CGROUP
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", _fake_read_text)
+    assert gate_mod._gateway_unit_name() == "hermes-gateway.service"
+
+
+def test_gateway_unit_name_falls_back_to_systemd_when_the_cgroup_has_no_leaf(monkeypatch):
+    """No leaf in the path → ask ``systemctl show -p Id`` (the card's required fallback)."""
+    import pathlib
+    import subprocess
+
+    real_read_text = pathlib.Path.read_text
+
+    def _fake_read_text(self, *args, **kwargs):
+        if str(self) == "/proc/self/cgroup":
+            return "0::/user.slice/user-1001.slice/user@1001.service/init.scope"
+        return real_read_text(self, *args, **kwargs)
+
+    class _Result:
+        returncode = 0
+        stdout = "Id=hermes-gateway.service\n"
+
+    monkeypatch.setattr(pathlib.Path, "read_text", _fake_read_text)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Result())
+    assert gate_mod._gateway_unit_name() == "hermes-gateway.service"
+
+
+def test_envelope_reads_the_leaf_unit_not_the_manager(monkeypatch):
+    """The clamp is driven by the gateway's 750s envelope, so a 600s gate is NOT clamped to 80s."""
+    import time as _time
+
+    from gateway import shutdown_forensics
+
+    asked: list[str] = []
+
+    def _fake_stop_us(unit):
+        asked.append(unit)
+        return {"hermes-gateway.service": 750_000_000, "user@1001.service": 90_000_000}.get(unit)
+
+    monkeypatch.setattr(gate_mod, "_gateway_unit_name", lambda: "hermes-gateway.service")
+    monkeypatch.setattr(shutdown_forensics, "_systemd_timeout_stop_us", _fake_stop_us)
+    monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+
+    assert gate_mod._systemd_stop_envelope_s() == 750.0
+    assert asked == ["hermes-gateway.service"], "the envelope must be read from the leaf unit"
+
+    def _settings():
+        from gateway.restart import RestartGateSettings
+
+        return RestartGateSettings(max_running=1, timeout_s=600.0, poll_interval_s=5.0)
+
+    monkeypatch.setattr("gateway.restart.restart_gate_settings", lambda cfg=None: _settings())
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic()
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert configured == 600.0
+    assert ceiling >= 600.0, f"a 750s envelope must not clamp a 600s gate (got {ceiling})"
+
+    monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
