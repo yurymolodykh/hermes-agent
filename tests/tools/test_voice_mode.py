@@ -1595,3 +1595,79 @@ class TestWSLAudioEnvironmentGate:
         assert any(
             "PulseAudio" in n and "WSL" in n for n in result["notices"]
         )
+
+# ============================================================================
+# voice.stt_model — live voice contour model split
+# ============================================================================
+
+class TestVoiceSttModel:
+    """``voice.stt_model`` drives the LIVE loop (push-to-talk, continuous voice, desktop
+    dictation) while ``stt.local.model`` stays the model for inbound voice attachments."""
+
+    @staticmethod
+    def _config(voice_model=...):
+        voice = {} if voice_model is ... else {"stt_model": voice_model}
+        return {"voice": voice, "stt": {"provider": "local", "local": {"model": "small"}}}
+
+    def test_live_path_uses_voice_stt_model(self, monkeypatch):
+        """voice.stt_model: base + stt.local.model: small -> backend receives ``base``."""
+        mock_transcribe = MagicMock(return_value={"success": True, "transcript": "привет"})
+        with patch("hermes_cli.config.load_config", return_value=self._config("base")), \
+             patch("tools.voice_mode._live_result", return_value=None), \
+             patch("tools.transcription_tools.transcribe_audio", mock_transcribe):
+            from tools.voice_mode import transcribe_recording
+            result = transcribe_recording("/tmp/test.wav")
+
+        assert result["success"] is True
+        assert result["transcript"] == "привет"
+        mock_transcribe.assert_called_once_with("/tmp/test.wav", model="base", source="voice_mode")
+
+    def test_attachment_path_keeps_stt_local_model(self, monkeypatch, sample_wav):
+        """A direct transcribe_audio() call (inbound voice note) still resolves stt.local.model."""
+        captured = {}
+
+        def _fake_local(file_path, model_name, **kwargs):
+            captured["model"] = model_name
+            return {"success": True, "transcript": "ok", "provider": "local"}
+
+        with patch("hermes_cli.config.load_config", return_value=self._config("base")), \
+             patch("tools.transcription_tools._load_stt_config",
+                   return_value={"provider": "local", "local": {"model": "small"}}), \
+             patch("tools.transcription_tools._get_provider", return_value="local"), \
+             patch("tools.transcription_tools._transcribe_local", _fake_local):
+            from tools.transcription_tools import transcribe_audio
+            result = transcribe_audio(sample_wav)
+
+        assert result["success"] is True
+        assert captured["model"] == "small", captured
+
+    def test_missing_key_preserves_current_behaviour(self):
+        """No voice.stt_model -> transcribe_recording passes no model, so the provider
+        config chain (stt.local.model = small) applies exactly as before."""
+        mock_transcribe = MagicMock(return_value={"success": True, "transcript": "ok"})
+        with patch("hermes_cli.config.load_config", return_value=self._config()), \
+             patch("tools.voice_mode._live_result", return_value=None), \
+             patch("tools.transcription_tools.transcribe_audio", mock_transcribe):
+            from tools.voice_mode import transcribe_recording
+            transcribe_recording("/tmp/test.wav")
+
+        mock_transcribe.assert_called_once_with("/tmp/test.wav", model=None, source="voice_mode")
+
+    @pytest.mark.parametrize("value", ["", "   ", None, 42, {"x": 1}])
+    def test_blank_or_malformed_key_is_ignored(self, value):
+        """Blank/malformed values fall through instead of reaching a backend as a model name."""
+        with patch("hermes_cli.config.load_config",
+                   return_value={"voice": {"stt_model": value}}):
+            from tools.voice_mode_transcript import voice_stt_model
+            assert voice_stt_model() is None
+
+    def test_explicit_call_argument_still_wins(self):
+        """A caller-supplied model is not overridden by the config key."""
+        mock_transcribe = MagicMock(return_value={"success": True, "transcript": "ok"})
+        with patch("hermes_cli.config.load_config", return_value=self._config("base")), \
+             patch("tools.voice_mode._live_result", return_value=None), \
+             patch("tools.transcription_tools.transcribe_audio", mock_transcribe):
+            from tools.voice_mode import transcribe_recording
+            transcribe_recording("/tmp/test.wav", model="medium")
+
+        mock_transcribe.assert_called_once_with("/tmp/test.wav", model="medium", source="voice_mode")
