@@ -80,7 +80,7 @@ def test_active_acquires_and_warms(client, monkeypatch):
     monkeypatch.setattr(
         stt_lease,
         "warm_stt_provider",
-        lambda cfg=None, provider=None: warmed.append(1)
+        lambda cfg=None, provider=None, model=None: warmed.append(1)
         or {"provider": "local", "warmed": True, "action": "loaded"},
     )
 
@@ -100,7 +100,7 @@ def test_inactive_releases_without_unloading(client, monkeypatch):
     from tools import stt_lease, transcription_tools
 
     monkeypatch.setattr(
-        stt_lease, "warm_stt_provider", lambda cfg=None, provider=None: {"action": "noop", "warmed": False, "provider": "openai"}
+        stt_lease, "warm_stt_provider", lambda cfg=None, provider=None, model=None: {"action": "noop", "warmed": False, "provider": "openai"}
     )
     client.post("/api/audio/stt-lease", json={"lease": "desktop:voice-input:a", "active": True})
     client.post("/api/audio/stt-lease", json={"lease": "desktop:voice-input:b", "active": True})
@@ -121,7 +121,7 @@ def test_inactive_releases_without_unloading(client, monkeypatch):
 def test_warm_failure_is_reported_not_an_http_error(client, monkeypatch):
     from tools import stt_lease
 
-    def _boom(cfg=None, provider=None):
+    def _boom(cfg=None, provider=None, model=None):
         raise RuntimeError("engine exploded")
 
     monkeypatch.setattr(stt_lease, "warm_stt_provider", _boom)

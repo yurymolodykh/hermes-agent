@@ -1671,3 +1671,70 @@ class TestVoiceSttModel:
             transcribe_recording("/tmp/test.wav", model="medium")
 
         mock_transcribe.assert_called_once_with("/tmp/test.wav", model="medium", source="voice_mode")
+
+
+class TestCliVoiceSttModel:
+    """The CLI's live contour resolves voice.stt_model first, then stt.local.model."""
+
+    @staticmethod
+    def _mixin():
+        from hermes_cli.cli_voice_mixin import CLIVoiceMixin
+        return CLIVoiceMixin()
+
+    def test_voice_stt_model_wins_over_stt_local_model(self):
+        config = {"voice": {"stt_model": "base"}, "stt": {"provider": "local", "local": {"model": "small"}}}
+        with patch("hermes_cli.config.load_config", return_value=config):
+            assert self._mixin()._voice_stt_model() == "base"
+
+    def test_falls_back_to_stt_local_model(self):
+        config = {"voice": {}, "stt": {"provider": "local", "local": {"model": "small"}}}
+        with patch("hermes_cli.config.load_config", return_value=config):
+            assert self._mixin()._voice_stt_model() == "small"
+
+    def test_local_provider_default_without_local_model(self):
+        config = {"voice": {}, "stt": {"provider": "local", "local": {}}}
+        with patch("hermes_cli.config.load_config", return_value=config):
+            assert self._mixin()._voice_stt_model() == "base"
+
+
+class TestWarmSttProviderModelOverride:
+    """Desktop dictation warms the model the live contour will actually request."""
+
+    def test_override_reaches_the_cache_slot(self, monkeypatch):
+        from tools import stt_lease
+
+        loaded = []
+        import tools.transcription_tools as tt
+        monkeypatch.setattr(tt, "_HAS_FASTER_WHISPER", True)
+        monkeypatch.setattr(tt, "_try_lazy_install_stt", lambda: True)
+        monkeypatch.setattr(tt, "_get_or_load_local_model",
+                            lambda name, cfg: loaded.append(name) or object())
+        monkeypatch.setattr(tt, "_touch_transcription_time", lambda: None)
+        monkeypatch.setattr(tt, "_get_idle_unload_seconds", lambda cfg: 0)
+        monkeypatch.setattr(tt, "_local_model", None)
+        monkeypatch.setattr(tt, "_local_model_name", None)
+
+        result = stt_lease.warm_stt_provider({"provider": "local", "local": {"model": "small"}},
+                                             model="base")
+
+        assert loaded == ["base"], loaded  # inbound-attachment model was NOT preloaded
+        assert result["model"] == "base"
+        assert result["warmed"] is True
+
+    def test_no_override_keeps_stt_local_model(self, monkeypatch):
+        from tools import stt_lease
+        import tools.transcription_tools as tt
+
+        loaded = []
+        monkeypatch.setattr(tt, "_HAS_FASTER_WHISPER", True)
+        monkeypatch.setattr(tt, "_try_lazy_install_stt", lambda: True)
+        monkeypatch.setattr(tt, "_get_or_load_local_model",
+                            lambda name, cfg: loaded.append(name) or object())
+        monkeypatch.setattr(tt, "_touch_transcription_time", lambda: None)
+        monkeypatch.setattr(tt, "_get_idle_unload_seconds", lambda cfg: 0)
+        monkeypatch.setattr(tt, "_local_model", None)
+        monkeypatch.setattr(tt, "_local_model_name", None)
+
+        stt_lease.warm_stt_provider({"provider": "local", "local": {"model": "small"}})
+
+        assert loaded == ["small"], loaded
