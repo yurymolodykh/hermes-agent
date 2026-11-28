@@ -45,6 +45,7 @@ def kanban_home(tmp_path, monkeypatch):
 @pytest.fixture
 def gate_seam(monkeypatch):
     """Give the gate deterministic inputs: no config file, no real control socket."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 1.0)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 1.5)
 
@@ -93,6 +94,7 @@ def test_gate_scales_with_core_count(gate_seam):
 
 
 def test_gate_disabled_ceiling_imposes_no_load_restriction(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
     allowed, reason = gate.spawn_gate(sample=gate.LoadSample(load1=99.0, cores=2))
@@ -137,6 +139,7 @@ def test_gate_ignores_a_probe_it_cannot_make(gate_seam):
 
 
 def test_gate_disabled_probe_is_not_called(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
     called = []
@@ -145,6 +148,7 @@ def test_gate_disabled_probe_is_not_called(monkeypatch):
 
 
 def test_gate_probe_timeout_string_names_the_pass_through(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
     seen = {}
 
@@ -173,6 +177,7 @@ def test_cpu_count_is_positive():
 
 
 def test_describe_gate_shows_measured_value_and_limit(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 0.5)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 2.0)
     text = gate.describe_gate(sample=gate.LoadSample(load1=3.0, cores=4))
@@ -196,6 +201,7 @@ def _deferring_gate(_reason="load 12.40 > ceiling 8.00 (8 cores x 1.00)"):
 def test_dispatch_defers_spawn_when_host_is_starved(
     kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
 ):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "spawn_gate", _deferring_gate())
     spawns = []
 
@@ -251,6 +257,7 @@ def test_deferred_tick_reads_as_saturation_not_a_stall(
     kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
 ):
     """A load-deferred tick must not trigger the 'dispatcher stuck' warning."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
 
     with kbc.connect() as conn:
@@ -267,6 +274,7 @@ def test_load_gate_runs_after_reclaim_so_bookkeeping_stays_live(
     kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
 ):
     """Promotion (todo -> ready) must still happen on a load-deferred tick."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "spawn_gate", _deferring_gate())
 
     with kbc.connect() as conn:

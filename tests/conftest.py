@@ -561,6 +561,10 @@ def _neutralize_kanban_load_gate(request, monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(_kbgate, "spawn_gate", lambda **_: (True, None), raising=False)
+    # Belt and braces: a test module that purges ``sys.modules`` re-imports the gate
+    # module and loses the attribute patch above, so the switch also lives in the
+    # environment where a re-import cannot drop it.
+    monkeypatch.setenv("HERMES_KANBAN_LOAD_GATE_DISABLED", "1")
 
 
 @pytest.fixture(autouse=True)

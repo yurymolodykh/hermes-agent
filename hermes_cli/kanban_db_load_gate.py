@@ -194,6 +194,14 @@ def spawn_gate(
     active_timeout = configured_probe_timeout() if probe_timeout is None else probe_timeout
     reading = sample_load() if sample is None else sample
 
+    # Test/CI escape hatch. A DISABLED env var rather than a monkeypatched function
+    # because test modules that purge ``sys.modules`` re-import this module and would
+    # silently lose an attribute patch — leaving every dispatch test at the mercy of
+    # the CI runner's live load average. Set by ``tests/conftest.py``; never set in
+    # production, where the configured ceiling is the only control.
+    if os.environ.get("HERMES_KANBAN_LOAD_GATE_DISABLED", "").strip() not in ("", "0", "false", "False"):
+        return True, None
+
     if active_ceiling is not None and reading is not None:
         limit = reading.cores * active_ceiling
         if reading.load1 > limit:
