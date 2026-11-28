@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from typing import Any
 
 logger = logging.getLogger("gateway.run")
 
@@ -78,7 +79,24 @@ def running_task_count_all_boards() -> int:
 class GatewayKanbanRunningGateMixin:
     """The kanban running-gate phase of ``_stop_impl`` (see the module docstring)."""
 
-    def _kanban_gate_ceiling_s(self, ctx: object) -> tuple[float, float]:
+    def _engage_kanban_gate(self) -> bool:
+        """Publish the ONE dispatch-pause marker; returns whether it is ours to withdraw.
+
+        Best-effort on purpose: a marker that cannot be written costs the pause (dispatch keeps
+        claiming) rather than the stop. That is the safe direction — the gate then never waits.
+        """
+        from gateway.restart import engage_restart_gate, restart_gate_paused
+
+        engage_restart_gate(reason="gateway-stop")
+        return restart_gate_paused()
+
+    def _disengage_kanban_gate(self) -> None:
+        """Withdraw the marker this stop published (idempotent; never raises)."""
+        from gateway.restart import disengage_restart_gate
+
+        disengage_restart_gate()
+
+    def _kanban_gate_ceiling_s(self, ctx: Any) -> tuple[float, float]:
         """``(ceiling_s, configured_s)`` — the wait budget after clamping under the watchdog leash.
 
         ``kanban.restart_gate_timeout`` is the operator's ceiling, but the shutdown watchdog
@@ -95,7 +113,7 @@ class GatewayKanbanRunningGateMixin:
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
 
-            elapsed = ctx.elapsed() if hasattr(ctx, "elapsed") else 0.0
+            elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
             leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
         except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the configured ceiling
             leash = None
@@ -108,7 +126,7 @@ class GatewayKanbanRunningGateMixin:
         )
         return ceiling, configured
 
-    async def _stop_kanban_running_gate(self, ctx: object) -> tuple[int, bool]:
+    async def _stop_kanban_running_gate(self, ctx: Any) -> tuple[int, bool]:
         """Wait (bounded) until the kanban ``running`` count is at or under the ceiling.
 
         Returns ``(last_count, timed_out)``. Logs exactly one journal line per count change plus one
