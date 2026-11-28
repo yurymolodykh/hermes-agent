@@ -184,7 +184,7 @@ export async function browserFetch(
     const text = await response.text()
 
     if (!response.ok) {
-      const verdict = classifyGatewayResponse(response, window.location.origin)
+      const verdict = classifyGatewayResponse({ status: response.status, text }, window.location.origin)
 
       // A starting or momentarily unavailable gateway is an EXPECTATION, not a failed request:
       // the caller backs off and asks again. Without this branch a cold boot surfaced as an error

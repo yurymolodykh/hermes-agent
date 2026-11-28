@@ -74,9 +74,12 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
  * Record one backend probe. `since` is the moment of the FIRST unsuccessful attempt, so the
  * seconds shown count the whole wait rather than the last poll.
  */
-export function setBackendProbe(probe: BackendProbe, since?: number) {
+export function setBackendProbe(
+  probe: Omit<BackendProbe, 'seconds'> & { seconds?: number },
+  since?: number
+) {
   const current = $desktopBoot.get()
-  const seconds = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : probe.seconds
+  const seconds = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : (probe.seconds ?? 0)
   $desktopBoot.set({ ...current, backendProbe: { ...probe, seconds } })
 }
 

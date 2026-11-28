@@ -10,10 +10,11 @@ import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
+import { HEALTH_PROBE_INTERVAL_MS, probeBackendHealth } from '@/lib/backend-health-probe'
 import { isSubmitEnter } from '@/lib/ime'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
-import { $desktopBoot, type DesktopBootState } from '@/store/boot'
+import { $desktopBoot, type DesktopBootState, setBackendProbe } from '@/store/boot'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -547,19 +548,71 @@ function ReasonNotice({ reason }: { reason: string }) {
   )
 }
 
+/**
+ * While the Preparing screen is up, ask the backend itself whether it is alive. The Electron boot
+ * channel never reports the renderer's own `503 gateway_not_ready`, so without this the screen had
+ * nothing to say and looked stuck. The first unsuccessful probe starts the clock the copy counts.
+ */
+function useBackendProbe(active: boolean) {
+  useEffect(() => {
+    if (!active) {
+      return
+    }
+
+    let cancelled = false
+    let since: number | null = null
+
+    const tick = async () => {
+      const result = await probeBackendHealth()
+
+      if (cancelled) {
+        return
+      }
+
+      if (result.status === 'ok') {
+        since = null
+      } else if (since === null) {
+        since = Date.now()
+      }
+
+      setBackendProbe({ at: Date.now(), state: result.state, status: result.status }, since ?? undefined)
+    }
+
+    void tick()
+    const timer = window.setInterval(() => void tick(), HEALTH_PROBE_INTERVAL_MS)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [active])
+}
+
 function Preparing({ boot }: { boot: DesktopBootState }) {
   const { t } = useI18n()
   const progress = Math.max(2, Math.min(100, Math.round(boot.progress)))
   const hasError = Boolean(boot.error)
   const installing = boot.phase.startsWith('runtime.')
+  const probe = boot.backendProbe
+
+  useBackendProbe(boot.running && !hasError)
+
+  // A backend that answers "still starting" is waiting, not failing: say what it is doing and for
+  // how long, so a slow cold boot never reads as a hung spinner.
+  const waitingOnBackend = !hasError && probe?.status === 'stale'
+  const statusLine = waitingOnBackend
+    ? probe.seconds >= 3
+      ? t.boot.backend.startingFor(probe.seconds)
+      : t.boot.backend.starting
+    : installing
+      ? t.onboarding.preparingInstall
+      : t.onboarding.starting
 
   return (
     <div className="grid gap-3" role="status">
-      <p className="text-sm text-muted-foreground">
-        {installing ? t.onboarding.preparingInstall : t.onboarding.starting}
-      </p>
+      <p className="text-sm text-muted-foreground">{statusLine}</p>
       <Progress
-        aria-label={installing ? t.onboarding.preparingInstall : t.onboarding.starting}
+        aria-label={statusLine}
         destructive={hasError}
         size="lg"
         value={progress / 100}
