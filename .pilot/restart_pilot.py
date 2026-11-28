@@ -21,7 +21,6 @@ import time
 
 import gateway.run as gw_mod
 import gateway.run_shutdown_kanban_gate as gate_mod
-from tests.gateway.test_shutdown_executor_quiesce import _FakeGateway
 
 
 def _set_running(db_path: str, value: int) -> None:
@@ -34,6 +33,28 @@ def _set_running(db_path: str, value: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _make_fake_gateway_class():
+    """The shared shutdown double, imported without pytest on the path (a pilot, not a test run)."""
+    import importlib.util
+    import types
+
+    src = open("tests/gateway/test_shutdown_executor_quiesce.py", encoding="utf-8").read()
+    body = src.split("class _FakeSessionDB")[1]
+    module = types.ModuleType("pilot_fake_gateway")
+    module.__dict__.update({
+        "asyncio": asyncio, "concurrent": __import__("concurrent.futures", fromlist=["futures"]),
+        "threading": threading, "OrderedDict": __import__("collections", fromlist=["OrderedDict"]).OrderedDict,
+        "gw_mod": gw_mod,
+    })
+    exec(compile("class _FakeSessionDB" + body.split("\nclass ")[0] + "\n", "<fake>", "exec"), module.__dict__)
+    exec(compile("class _FakeGateway" + body.split("class _FakeGateway")[1].split("\nclass ")[0] + "\n",
+                 "<fake>", "exec"), module.__dict__)
+    return module._FakeGateway
+
+
+_FakeGateway = _make_fake_gateway_class()
 
 
 class PilotGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
