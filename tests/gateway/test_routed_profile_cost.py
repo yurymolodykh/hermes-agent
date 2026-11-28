@@ -171,3 +171,111 @@ def test_routed_slot_finds_served_and_reserved(tmp_path, monkeypatch):
     assert Path(authority.profile_id).name == names[3]
     assert starting is None
     assert registry.routed_slot('nobody') == (None, None)
+
+
+# --- Root spelling must not decide whether a socket recognises its OWN profile ------------------
+#
+# The serve-record fast path compares a slot's home with ``_home_for_profile(name)``. Slots are filed
+# from resolved paths (``run_runtime.py``: ``Path(home).resolve()``) while the profile path is built
+# from the process root's *spelling*, so a raw ``Path`` comparison missed every slot whenever the
+# root or ``profiles/<name>`` is a symlink or carries a ``..``. A profile-bound socket then fell
+# through to ``profile_mismatch`` where it used to get its own home back. These tests pin the
+# spelling-independent answer, and the registry's key comparison (``hermes_home_key``) is what makes
+# them pass.
+
+SPELLINGS = ('clean', 'trailing-sep', 'dotdot', 'symlink-root', 'symlink-profile')
+
+
+def _fleet_with_spelling(tmp_path, monkeypatch, spelling, fleet=FLEET):
+    """A fleet filed the way ``run_runtime.py`` files it, under one root *spelling*."""
+    root = tmp_path / 'root'
+    (root / 'profiles').mkdir(parents=True)
+    (root / 'sub').mkdir()
+    names = [f'p{i:03d}' for i in range(fleet)]
+    for name in names:
+        (root / 'profiles' / name).mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    home_env = str(root)
+    if spelling == 'trailing-sep':
+        home_env = str(root) + os.sep
+    elif spelling == 'dotdot':
+        home_env = str(root / 'sub' / '..')
+    elif spelling == 'symlink-root':
+        link = tmp_path / 'link'
+        link.symlink_to(root)
+        home_env = str(link)
+    elif spelling == 'symlink-profile':
+        (root / 'profiles' / 'linked').symlink_to(outside)
+        names.append('linked')
+    monkeypatch.setenv('HERMES_HOME', home_env)
+    launch_home = (root if spelling != 'symlink-root' else tmp_path / 'link').resolve()
+    registry = SessionAuthorities(launch_home, multiplexed=True)
+    launch = SimpleNamespace(profile_id=str(launch_home), instance_id='inst-launch', events={},
+                             runner=None, name='default')
+    registry.add(launch_home, launch, name='default')
+    auths = {}
+    for name in names:
+        home = (Path(home_env) / 'profiles' / name).resolve()
+        auths[name] = SimpleNamespace(profile_id=str(home), instance_id=f'inst-{name}', events={},
+                                      runner=None, name=name)
+        registry.add(home, auths[name], name=name)
+    runner = SimpleNamespace(session_authorities=registry)
+    launch.runner = runner
+    for authority in auths.values():
+        authority.runner = runner
+    return launch, names, auths, registry
+
+
+@pytest.mark.parametrize('spelling', SPELLINGS)
+def test_a_bound_socket_recognises_its_own_profile_under_any_root_spelling(tmp_path, monkeypatch,
+                                                                         spelling):
+    """``profile_mismatch`` for our own profile would break every profile-bound socket."""
+    launch, names, auths, registry = _fleet_with_spelling(tmp_path, monkeypatch, spelling)
+    for name in names[:2] + names[-1:]:
+        connection = _connection(auths[name], BOUND_IDENTITY)
+        assert connection._sibling_for(name) is None, (spelling, name)
+    # The launch home is ``default``'s, so a bound socket on it self-routes too.
+    assert _connection(launch, BOUND_IDENTITY)._sibling_for('default') is None, spelling
+
+
+@pytest.mark.parametrize('spelling', SPELLINGS)
+def test_onboarding_self_fallback_survives_the_root_spelling(tmp_path, monkeypatch, spelling):
+    """``onboarding.start`` asks for ``default`` and falls back to itself; a refusal breaks first run."""
+    from gateway.session_onboarding import _onboarding_connection
+
+    launch, names, auths, _ = _fleet_with_spelling(tmp_path, monkeypatch, spelling)
+    connection = _connection(launch, BOUND_IDENTITY)
+    assert _onboarding_connection(connection) is connection, spelling
+    # A socket bound to one of the *named* profiles is refused, exactly as on the base revision: the
+    # onboarding chat belongs to default's home, and only a socket on that home may ask for it.
+    with pytest.raises(RuntimeStoreError) as exc:
+        _onboarding_connection(_connection(auths[names[1]], BOUND_IDENTITY))
+    assert exc.value.reason == 'profile_mismatch', spelling
+
+
+def test_the_bound_socket_still_refuses_a_foreign_profile(tmp_path, monkeypatch):
+    """Spelling tolerance must not become a way for one profile to reach another."""
+    launch, names, auths, _ = _fleet_with_spelling(tmp_path, monkeypatch, 'symlink-root')
+    connection = _connection(auths[names[0]], BOUND_IDENTITY)
+    with pytest.raises(RuntimeStoreError) as exc:
+        connection._sibling_for(names[1])
+    assert exc.value.reason == 'profile_mismatch'
+
+
+def test_a_served_name_still_costs_no_resolve_under_a_symlinked_root(tmp_path, monkeypatch):
+    """The fix must not reintroduce the fleet walk: the spelling tolerance is a dict key, not a resolve."""
+    launch, names, _, _ = _fleet_with_spelling(tmp_path, monkeypatch, 'symlink-root')
+    connection = _connection(launch)
+    for name in (names[0], names[-1], 'ghost-profile-xyz'):
+        try:
+            connection._sibling_for(name)
+        except RuntimeStoreError:
+            pass
+    counts = _count_resolves(monkeypatch)
+    for _ in range(3):
+        for name in (names[0], names[-1]):
+            assert connection._sibling_for(name) is not None
+        with pytest.raises(RuntimeStoreError):
+            connection._sibling_for('ghost-profile-xyz')
+    assert counts['n'] == 0, 'a symlinked root must not put realpath back on the frame'

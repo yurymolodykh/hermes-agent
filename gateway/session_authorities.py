@@ -29,10 +29,6 @@ class SessionAuthorities:
         self.launch_key = hermes_home_key(launch_home)
         self._by_key: dict[str, object] = {}
         self._names: dict[str, str | None] = {}
-        # The home each key was filed under, as the Path the caller passed: ``routed_slot`` matches a
-        # routed name against it without resolving anything (the registry key is normalized, so it
-        # only serves as the dict key).
-        self._homes: dict[str, Path] = {}
         # One event per slot reserved by ``add(home, None)`` while its authority is being built: set
         # when ``replace`` fills the slot or ``remove`` drops it (the build failed).
         self._starting: dict[str, asyncio.Event] = {}
@@ -49,7 +45,6 @@ class SessionAuthorities:
             raise RuntimeError(f'duplicate session authority for {home}')
         self._by_key[key] = authority
         self._names[key] = name
-        self._homes[key] = Path(home)
         if authority is None:
             self._starting[key] = asyncio.Event()
         if key != self.launch_key:
@@ -78,7 +73,6 @@ class SessionAuthorities:
         if key == self.launch_key:
             raise RuntimeError('the launch session authority cannot be removed')
         self._names.pop(key, None)
-        self._homes.pop(key, None)
         self._end_start(key)
         dropped = self._by_key.pop(key, None)
         self.version += 1
@@ -100,7 +94,7 @@ class SessionAuthorities:
         return next(((key, started) for key, started in list(self._starting.items())
                      if profile_matches_home(profile, Path(key), root_key=root_key)), None)
 
-    def routed_slot(self, canon):
+    def routed_slot(self, canon, *, root_key=None):
         """``(authority, reserved_event)`` for the slot a routed profile name is served under.
 
         *canon* is the normalized routed name (``normalize_profile_name``), never a path. Returns
@@ -112,14 +106,20 @@ class SessionAuthorities:
         recorded a name yet lives somewhere else — a profile served from a custom ``HERMES_HOME`` —
         must not answer here. Those keep the path comparison. ``reserved_event`` is the
         build-in-progress marker ``starting()`` exposes, found the same way.
+
+        The comparison is between ``hermes_home_key``\\ s — the same normalized, resolved form a slot's
+        key is filed under — and never raw ``Path`` equality. Slots are filed from
+        ``Path(home).resolve()`` while ``_home_for_profile`` builds its path from the process root's
+        *spelling*: with a symlinked root, a symlinked ``profiles/<name>`` or a ``..`` in
+        ``HERMES_HOME`` the raw strings differ for the same directory, so ``Path`` equality missed
+        every slot and a profile-bound socket stopped recognising its own profile. The key memo makes
+        the steady state two dict lookups with no filesystem call, and it is only reached for a name
+        some slot actually carries: a name nothing serves answers from the name record alone.
         """
         for key, name in list(self._names.items()):
             if name is None or name != canon:
                 continue
-            # Path equality is a string compare, no syscall: a slot recorded under some other home
-            # (a custom HERMES_HOME serving a profile, a symlinked profile dir) does not answer here
-            # and keeps the path comparison.
-            if self._homes.get(key) == _home_for_profile(canon):
+            if key == hermes_home_key(_home_for_profile(canon, root_key=root_key)):
                 return self._by_key.get(key), self._starting.get(key)
         return None, None
 
@@ -233,7 +233,7 @@ def local_bots(runner) -> list[LocalBot]:
     return bots
 
 
-def _home_for_profile(canon) -> Path:
+def _home_for_profile(canon, *, root_key=None) -> Path:
     """The home a routed profile name must live at: the default home, or ``profiles/<canon>``.
 
     Mirrors ``hermes_cli.profiles.get_profile_dir`` for a *valid* name without its exceptions — this
@@ -242,7 +242,7 @@ def _home_for_profile(canon) -> Path:
     ``hermes_home_key``, so the comparison stays in the same normalized form the slots were filed as.
     """
     from hermes_constants import get_default_hermes_root_str
-    root = Path(get_default_hermes_root_str())
+    root = Path(root_key if root_key is not None else get_default_hermes_root_str())
     return root if canon == 'default' else root / 'profiles' / canon
 
 

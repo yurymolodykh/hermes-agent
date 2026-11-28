@@ -276,8 +276,47 @@ def _comparable_spelling(path: str | Path) -> str:
     ``Path`` already folds ``/a//b/`` and ``/a/./b`` into one spelling and ``normcase`` folds the
     Windows case/separator difference, so the everyday variants of one path share a key. Any other
     alias (``..``, a symlink) gets its own key and one extra ``resolve``, then shares the answer.
+
+    ``expanduser`` is skipped unless the text actually carries a ``~``: it is the expensive half of
+    this function (4 µs against 1.6 µs for ``Path``) and it only ever rewrites a *leading* tilde, so
+    every other path would be built and thrown away for nothing. This runs on both operands of every
+    ``home_paths_match`` — the hot path of a routed frame.
+
+    A string that already carries no ``~``, no doubled or ``.`` separator segment and no trailing
+    separator needs no ``Path`` at all: for those, ``normcase`` of the text IS what ``str(Path(...))``
+    yields (``Path`` only folds ``//``, ``/./`` and a trailing ``/``; it never touches ``..``, and
+    that difference is load-bearing — a lexical ``normpath`` would merge ``/a/b/..`` with ``/a``,
+    which are different directories when ``b`` is a symlink). ``str(Path(...))`` costs 4.8 µs, so the
+    branch is worth taking; anything unusual falls back to ``Path`` and keeps its exact semantics.
     """
-    return os.path.normcase(str(Path(path).expanduser()))
+    text = os.fspath(path)
+    if '~' in text:
+        return os.path.normcase(str(Path(text).expanduser()))
+    if _spelling_needs_path_folding(text):
+        return os.path.normcase(str(Path(text)))
+    return os.path.normcase(text)
+
+
+def _spelling_needs_path_folding(text: str) -> bool:
+    """Whether ``str(Path(text))`` differs from *text* — i.e. *text* is not already a plain spelling.
+
+    ``Path`` folds exactly three things: a trailing separator, a doubled separator and a ``.``
+    segment (leading, inner or trailing). It never touches ``..`` — unlike ``normpath``, and that
+    difference is load-bearing: ``/a/b/..`` is not ``/a`` when ``b`` is a symlink.
+    """
+    if not text:
+        return True
+    if text in ('.', '..'):
+        return text == '.'
+    # A leading ``.`` segment (``./a`` → ``a``) and the empty path (``''`` → ``.``) are folded too.
+    if text.startswith('.') or text.startswith(os.sep + '.'):
+        return True
+    seps = (os.sep, os.altsep) if os.altsep else (os.sep,)
+    for sep in seps:
+        if (text.endswith(sep) or sep + sep in text or sep + '.' + sep in text
+                or text.endswith(sep + '.')):
+            return True
+    return False
 
 
 def _resolved_spelling(path: str | Path, root_key: str) -> str:

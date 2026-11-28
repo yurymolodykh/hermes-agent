@@ -231,8 +231,10 @@ class AuthorityConnection:
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
         canon = _canonical_profile_param(profile)
         sibling = starting = None
+        # One root lookup per frame: every comparison below keys its memo on the same spelling.
+        root_key = get_default_hermes_root_str()
         if registry is not None and canon is not None:
-            sibling, starting = registry.routed_slot(canon)
+            sibling, starting = registry.routed_slot(canon, root_key=root_key)
             if sibling is self.authority:
                 return None
         if not self.host_scoped:
@@ -248,9 +250,8 @@ class AuthorityConnection:
             raise RuntimeStoreError('profile_mismatch')
         # Rare fallthrough: a directory for the name exists but no slot carries that name (a symlink
         # alias of a served home, a profile created but not served, a slot chosen to be addressed by
-        # its file name only). The path comparisons are the only oracle there; the root is looked up
-        # once for the whole frame instead of once per comparison.
-        root_key = get_default_hermes_root_str()
+        # its file name only). The path comparisons are the only oracle there; the root is the one
+        # looked up for the whole frame instead of once per comparison.
         if profile_matches_home(profile, Path(self.authority.profile_id), root_key=root_key):
             return None
         for candidate in registry:
