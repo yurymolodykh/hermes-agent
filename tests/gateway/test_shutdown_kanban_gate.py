@@ -1,0 +1,302 @@
+"""Kanban running-gate phase in ``_stop_impl``: the drain waits for ``running`` to fall.
+
+The gateway pauses NEW kanban dispatch before it drains (parent card ``t_d0beb9c2`` built the pause
+state), then waits until the ``running`` count is at or under ``kanban.restart_gate_max_running``.
+These tests drive the real ``GatewayRunner.stop`` / ``_stop_impl`` over the same minimal runner
+double ``tests/gateway/test_shutdown_executor_quiesce.py`` uses, and prove:
+
+* the drain is NOT called while the gate is waiting, and the count sequence 3 → 2 → 1 opens it;
+* the gate runs on every stop path — planned SIGTERM, unplanned SIGTERM and in-band restart;
+* dispatch is paused for the whole wait and released afterwards (including on a teardown raise);
+* the ``kanban.restart_gate_timeout`` ceiling ends the wait and the ordinary drain still runs;
+* a count that never falls is waited out, never hard-interrupted before the ceiling.
+
+The board probe is replaced by a scripted count: these are contract tests for the phase ordering.
+``tests/hermes_cli/test_kanban_restart_gate.py`` covers the real DB counts.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+import gateway.run as gw_mod
+import gateway.run_shutdown_kanban_gate as gate_mod
+from tests.gateway.test_shutdown_executor_quiesce import _FakeGateway
+
+_STATE: dict = {}
+
+
+class _GateGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
+    """The shared shutdown double, recording the drain call and the probe count at that moment."""
+
+    # Real hooks the stop path calls: the double only omits the machinery they need.
+    _announce_termination = gw_mod.GatewayShutdownMixin._announce_termination
+    _termination_initiator = gw_mod.GatewayShutdownMixin._termination_initiator
+    # The gate phases call themselves through ``self`` after ``_stop_impl`` dispatches through
+    # ``GatewayRunner``; bind the real ones so the double exercises the production code.
+    _kanban_gate_ceiling_s = gate_mod.GatewayKanbanRunningGateMixin._kanban_gate_ceiling_s
+
+    def _kanban_running_count(self):
+        _STATE["probes"] = _STATE.get("probes", 0) + 1
+        counts = _STATE["counts"]
+        return counts.pop(0) if len(counts) > 1 else counts[0]
+
+    def __init__(self, events):
+        super().__init__(events)
+        self._stop_requested_by_signal = False
+        self._termination_announced = False
+        self._restart_command_source = None
+        self.drain_calls = 0
+        self.drain_probes_at_call = []
+
+    async def _drain_active_agents(self, timeout, cron_timeout=None):
+        self.drain_calls += 1
+        self.drain_probes_at_call.append(_STATE.get("probes", -1))
+        self._events.append("drain")
+        return {}, False
+
+
+@pytest.fixture()
+def gate_env(monkeypatch):
+    """Scripted running counts + a recording pause."""
+    state = {"counts": [3], "paused": False, "engaged": 0, "disengaged": 0,
+             "settings": {"max_running": 1, "timeout_s": 30.0, "poll_interval_s": 0.01}}
+    state["probes"] = 0
+    global _STATE
+    _STATE = state  # one object: the double's probe counter and the test's assertions agree
+
+    def _engage(*, reason="restart", home=None):
+        state["engaged"] += 1
+        state["paused"] = True
+
+    def _disengage(*, home=None):
+        state["disengaged"] += 1
+        state["paused"] = False
+        return True
+
+    monkeypatch.setattr("gateway.restart.engage_restart_gate", _engage)
+    monkeypatch.setattr("gateway.restart.disengage_restart_gate", _disengage)
+    monkeypatch.setattr("gateway.restart.restart_gate_paused", lambda home=None: state["paused"])
+    monkeypatch.setattr("gateway.restart.restart_gate_settings", lambda cfg=None: _settings(state))
+    return state
+
+
+def _settings(state):
+    from gateway.restart import RestartGateSettings
+
+    s = state["settings"]
+    return RestartGateSettings(
+        max_running=s["max_running"], timeout_s=s["timeout_s"], poll_interval_s=s["poll_interval_s"],
+    )
+
+
+# ─── the core contract: no drain while the gate waits ───
+
+@pytest.mark.asyncio
+async def test_gate_waits_for_three_two_one_and_the_drain_runs_only_after(gate_env):
+    """running 3 → 2 → 1: the drain is not called until the count is at or under max_running."""
+    gate_env["counts"] = [3, 2, 1]
+    gw = _GateGateway([])
+    paused_during_probe = []
+    counts_once = gw._kanban_running_count
+
+    def _next_count():
+        paused_during_probe.append(gate_env["paused"])
+        return counts_once()
+
+    gw._kanban_running_count = _next_count  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert gw.drain_calls == 1, "the drain must run exactly once"
+    assert gw.drain_probes_at_call == [3], (
+        "the drain started before the count fell to 1: probes at the drain call "
+        f"{gw.drain_probes_at_call} (expected 3, i.e. after the third probe)"
+    )
+    assert gate_env["probes"] == 3
+    assert all(paused_during_probe), "dispatch was not paused while the gate was waiting"
+    assert gate_env["engaged"] == 1 and gate_env["disengaged"] == 1
+    assert gate_env["paused"] is False, "the gate left dispatch paused after the stop"
+
+
+@pytest.mark.asyncio
+async def test_live_managed_turn_holds_the_gate_with_zero_cards(gate_env):
+    """The 14:04 incident shape: no card in ``running``, five live managed turns.
+
+    A card-only gate opens at once and the drain then interrupts every one of them, which is the
+    loss this gate exists to prevent. A live turn must hold the gate exactly like a card does.
+    """
+    gate_env["counts"] = [0]
+    gw = _GateGateway([])
+    turns = [3, 2, 0]
+
+    def _turn_count():
+        return turns.pop(0) if len(turns) > 1 else turns[0]
+
+    gw._awaitable_turn_count = _turn_count  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert gw.drain_calls == 1
+    assert gate_env["probes"] == 3, "the gate must re-read until the live turns end"
+    assert gate_env["engaged"] == 1 and gate_env["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_cards_and_turns_are_summed_not_alternatives(gate_env):
+    """One card plus one turn is 2 — over a ceiling of 1 — so neither count alone can open the gate."""
+    gate_env["counts"] = [1, 0]
+    gw = _GateGateway([])
+    turns = [1, 0]
+    gw._awaitable_turn_count = lambda: turns.pop(0) if len(turns) > 1 else turns[0]  # type: ignore[method-assign]
+
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert gate_env["probes"] == 2, "running must be cards+turns; the first probe reads 2 > 1"
+    assert gw.drain_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_gate_opens_immediately_when_already_idle(gate_env):
+    """A board already at or under max_running costs one probe and no wait."""
+    gate_env["counts"] = [0]
+    gw = _GateGateway([])
+    await gw_mod.GatewayRunner.stop(gw)
+    assert gate_env["probes"] == 1
+    assert gw.drain_calls == 1
+    assert gate_env["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_timeout_ceiling_ends_the_wait_and_the_drain_still_runs(gate_env):
+    """A count that never falls is waited out to the ceiling, then the ordinary drain runs."""
+    gate_env["counts"] = [5]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 0.05, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    await gw_mod.GatewayRunner.stop(gw)
+    assert gw.drain_calls == 1, "the timeout path must still reach the drain"
+    assert gate_env["probes"] > 1, "the gate must poll, not give up after one read"
+    assert gate_env["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_zero_timeout_reads_the_count_once_and_proceeds(gate_env):
+    """``kanban.restart_gate_timeout=0`` is the documented disable: one read, no wait."""
+    gate_env["counts"] = [7]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 0.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    await gw_mod.GatewayRunner.stop(gw)
+    assert gate_env["probes"] == 1
+    assert gw.drain_calls == 1
+
+
+# ─── entry points: every stop path goes through the gate ───
+
+@pytest.mark.asyncio
+async def test_planned_sigterm_stop_runs_the_gate(gate_env):
+    gate_env["counts"] = [2, 1]
+    gw = _GateGateway([])
+    gw._stop_requested_by_signal = True
+    await gw_mod.GatewayRunner.stop(gw)
+    assert gate_env["engaged"] == 1
+    assert gate_env["probes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_unplanned_sigterm_stop_runs_the_gate(gate_env):
+    gate_env["counts"] = [2, 1]
+    gw = _GateGateway([])
+    gw._stop_requested_by_signal = True
+    gw._restart_requested = False
+    await gw_mod.GatewayRunner.stop(gw)
+    assert gate_env["engaged"] == 1
+    assert gate_env["probes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_in_band_restart_runs_the_gate(gate_env):
+    """An in-band restart (``/restart`` after the turn) enters the same stop path."""
+    gate_env["counts"] = [2, 1]
+    gw = _GateGateway([])
+    await gw_mod.GatewayRunner.stop(gw, restart=True)
+    assert gate_env["engaged"] == 1
+    assert gw._restart_requested is True
+    assert gate_env["probes"] == 2
+
+
+# ─── the ceiling never outlives the shutdown watchdog ───
+
+def test_ceiling_is_clamped_under_the_watchdog_leash(gate_env, monkeypatch):
+    """The configured gate may not outlive the leash: past it the watchdog hard-exits mid-teardown."""
+    import time as _time
+
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 3600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic()
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 40.0)
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert configured == 3600.0
+    assert 0 < ceiling < configured
+
+
+@pytest.mark.asyncio
+async def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
+    """A failing teardown phase must not leave dispatch paused forever (``finally``)."""
+    gate_env["counts"] = [0]
+    gw = _GateGateway([])
+
+    def _boom(agents):
+        raise RuntimeError("teardown exploded")
+
+    gw._finalize_shutdown_agents = _boom  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        await gw_mod.GatewayRunner.stop(gw)
+    assert gate_env["paused"] is False
+    assert gate_env["disengaged"] >= 1
+
+
+# ─── the signal entry point: SIGTERM reaches the gate, not the drain ───
+
+@pytest.mark.asyncio
+async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monkeypatch):
+    """The regression this card exists for: ``systemctl stop|restart``/SIGTERM must not drain first.
+
+    The handler is the real one built by ``_start_gateway_make_shutdown_signal_handler``; it
+    schedules ``runner.stop()``. On the old code that went straight to ``_drain_active_agents``
+    with the flat ``agent.restart_drain_timeout``, so a live card paid the drain and was then
+    interrupted anyway. Here the drain may only run after the gate saw the count fall.
+    """
+    import signal as signal_mod
+
+    import gateway.run as run_mod
+    import gateway.shutdown_forensics as forensics
+    from gateway import status as status_mod
+
+    gate_env["counts"] = [3, 2, 1]
+    gw = _GateGateway([])
+    # The double has no bound ``stop``; the handler schedules ``runner.stop()`` and the real one is
+    # what would run in production, so bind it (the test awaits the coroutine the handler made).
+    gw.stop = lambda **kwargs: gw_mod.GatewayRunner.stop(gw, **kwargs)  # type: ignore[method-assign]
+
+    monkeypatch.setattr(status_mod, "consume_takeover_marker_for_self", lambda: False)
+    monkeypatch.setattr(status_mod, "consume_planned_stop_marker_for_self", lambda: False)
+    monkeypatch.setattr(forensics, "snapshot_shutdown_context", lambda *a, **k: None)
+
+    handler = run_mod._start_gateway_make_shutdown_signal_handler(gw, [False])
+    handler(signal_mod.SIGTERM)
+    # The handler schedules ``runner.stop()`` on the live loop; wait for the stop task it created.
+    for _ in range(200):
+        if getattr(gw, "_stop_task", None) is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert getattr(gw, "_stop_task", None) is not None, "the signal handler did not schedule a stop"
+    await gw._stop_task
+
+    assert gw._stop_requested_by_signal is True
+    assert gate_env["engaged"] == 1, "the signal path never engaged the gate"
+    assert gw.drain_calls == 1
+    assert gw.drain_probes_at_call == [3], (
+        f"the drain ran before the running count fell under the ceiling: {gw.drain_probes_at_call}"
+    )
+    assert gate_env["paused"] is False
+

@@ -1901,6 +1901,22 @@ DEFAULT_CONFIG = {
         "review_dispatch": True,
         # Seconds between dispatcher ticks. Lower = snappier pickup; higher = less SQL pressure.
         "dispatch_interval_seconds": 60,
+        # Restart gate: before the gateway drains for a restart it pauses new dispatch (claims and
+        # ready-promotions) and waits until the number of cards in ``running`` drops to this value.
+        # Running workers keep working; the gate only stops NEW work from entering the queue, so the
+        # running count can actually fall. 0 = gate for a fully idle board (stop as soon as nothing
+        # runs); raise it to tolerate N long cards through a restart.
+        "restart_gate_max_running": 1,
+        # Ceiling (seconds) on that wait — same semantic as ``agent.restart_after_turn_timeout``: a
+        # safety valve, not a target. On expiry the gate logs and the restart proceeds to the ordinary
+        # drain, so a wedged card can never hold the gateway open forever. Keep it under the service
+        # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
+        # entirely (gate reads the count once and proceeds).
+        "restart_gate_timeout": 1800,
+        # How often (seconds) the gate re-reads the kanban ``running`` count. Capped at 5s: a slower
+        # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
+        # SQLite reads to a path that is already stopping.
+        "restart_gate_poll_interval": 5,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,

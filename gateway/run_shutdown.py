@@ -12,7 +12,6 @@ import dataclasses
 import json
 import logging
 import os
-import shlex
 import sys
 import threading
 import time
@@ -25,11 +24,13 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
-    effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
+    effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget, _seconds
 )
 from gateway.run_common import _UNSET
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units
+from gateway.run_shutdown_kanban_gate import GatewayKanbanRunningGateMixin
+from gateway.run_shutdown_restart_launch import GatewayRestartLaunchMixin, _WINDOWS_RESTART_WATCHER  # noqa: F401 -- re-exported: tests and launchers import it from this facade
 from gateway.run_shutdown_session_end import GatewaySessionEndMixin
 from gateway.shutdown_watchdog import arm_shutdown_watchdog, resolve_shutdown_watchdog_delay
 
@@ -68,54 +69,6 @@ def _resolve_gateway_exit_verdict(runner, signal_initiated_shutdown: bool) -> bo
         raise SystemExit(GATEWAY_SERVICE_RESTART_EXIT_CODE)
     return True
 
-# Windows has no bash/setsid chain: a tiny detached Python watcher waits for the gateway PID to
-# exit (bounded), then spawns ``hermes gateway restart``.
-_WINDOWS_RESTART_WATCHER = """
-import os, subprocess, sys, time
-from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway
-pid = int(sys.argv[1])
-restart_after_s = float(sys.argv[2])
-cmd = sys.argv[3:]
-deadline = time.monotonic() + restart_after_s
-
-def _alive(p):
-    # On Windows, os.kill(pid, 0) is NOT a no-op — it maps to
-    # GenerateConsoleCtrlEvent(0, pid) (bpo-14484). Use the
-    # Win32 handle-based existence check instead.
-    if os.name == 'nt':
-        import ctypes
-        k32 = ctypes.windll.kernel32
-        k32.OpenProcess.restype = ctypes.c_void_p
-        k32.WaitForSingleObject.restype = ctypes.c_uint
-        k32.GetLastError.restype = ctypes.c_uint
-        h = k32.OpenProcess(0x1000 | 0x100000, False, int(p))
-        if not h:
-            return k32.GetLastError() != 87
-        try:
-            return k32.WaitForSingleObject(h, 0) == 0x102
-        finally:
-            k32.CloseHandle(h)
-    try:
-        os.kill(int(p), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-while time.monotonic() < deadline:
-    if not _alive(pid):
-        break
-    time.sleep(0.2)
-subprocess.Popen(
-    cmd,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    creationflags=windows_detach_flags_without_breakaway(),
-)
-""".strip()
 
 
 @contextmanager
@@ -165,13 +118,28 @@ def _delivery_target_key(platform_value: str, chat_id, thread_id, *, profile: Op
 
 
 def _effective_watchdog_leash(runner: object) -> float:
-    """Thread-watchdog leash for the stop in progress: effective drain + grace, clamped under
+    """Thread-watchdog leash for the stop in progress: gate + effective drain + grace, clamped under
     launchd's live ``ExitTimeOut`` minus the dump margin. Lives here (not in gateway.restart)
-    because restart.py cannot import shutdown_watchdog without a cycle."""
-    return effective_stop_watchdog_delay(runner, resolve_shutdown_watchdog_delay(effective_stop_drain_timeout(runner)))
+    because restart.py cannot import shutdown_watchdog without a cycle.
+
+    The restart gate waits BEFORE the drain, so the leash must cover it too — a leash sized from the
+    drain alone would fire the watchdog in the middle of a legitimate gate wait and ``os._exit`` the
+    gateway with every live turn still running, which is the loss the gate exists to prevent.
+    """
+    from gateway.restart import restart_gate_settings
+
+    gate = getattr(runner, "_restart_gate_budget_override", None)
+    if gate is None:
+        try:
+            gate = restart_gate_settings().timeout_s
+        except Exception:  # health: allow BLE001 -- an unreadable config keeps the old leash
+            gate = 0.0
+    drain = effective_stop_drain_timeout(runner)
+    return effective_stop_watchdog_delay(
+        runner, resolve_shutdown_watchdog_delay(drain + _seconds(gate)))
 
 
-class GatewayShutdownMixin(GatewaySessionEndMixin):
+class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMixin, GatewaySessionEndMixin):
     """Stop/drain/restart, scale-to-zero and active-work accounting methods for GatewayRunner."""
 
     @dataclasses.dataclass
@@ -1352,136 +1320,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
         # write-off-loop let two completing sessions rewrite each other's stale snapshot.
         await asyncio.to_thread(clear_restart_failure_count, path, session_key)
 
-    # Restart orchestration
-    @staticmethod
-    def _restart_watcher_env() -> dict:
-        """Watcher env minus ``_HERMES_GATEWAY`` (else the CLI's self-restart guard refuses; gateway stays down).
-
-        The host multiplexer is respawned with ``host_gateway_child_env`` (default-root
-        secrets via ``served_profile_child_env``, not ``os.environ.copy()``). A standalone
-        named-profile gateway keeps that profile's home — only a multiplexer, or a process
-        already on the default root, is the host.
-        """
-        from gateway.config_loader import drop_bridged_env
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        from tools.environments.local import host_gateway_child_env, served_profile_child_env
-
-        home = get_hermes_home()
-        try:
-            on_default = home.resolve() == get_default_hermes_root().resolve()
-        except Exception:
-            on_default = False
-        # ``resolve_multiplex_mode`` settles the default-on/unset decision before
-        # restart. Carry that runtime identity instead of re-reading raw config:
-        # ``None`` is the normal pre-resolution value for a named launcher.
-        from agent.secret_scope import is_multiplex_active
-        settled_multiplex = is_multiplex_active()
-        multiplex = False
-        if not on_default and not settled_multiplex:
-            # Second settled source: the live host gateway's OWN published record
-            # (its settled served set). Only when NO settled identity exists may the
-            # raw config re-read stand — it reads the UNSET flag as False, which is
-            # wrong exactly when this process IS the default-on host (#120305).
-            try:
-                from gateway import host_rendezvous as hr
-                record = hr.read_record(hr.ROLE_GATEWAY)
-                if record is not None and hr.record_names_live_owner(record) and len(record.profiles) > 1:
-                    multiplex = True
-            except Exception:
-                multiplex = False
-        if not on_default and not settled_multiplex and not multiplex:
-            try:
-                from gateway.config import load_gateway_config
-                multiplex = bool(load_gateway_config().multiplex_profiles)
-            except Exception:
-                multiplex = False
-        if on_default or settled_multiplex or multiplex:
-            watcher_env = host_gateway_child_env()
-        else:
-            watcher_env = served_profile_child_env(
-                target_home=home, inherit_credentials=True,
-            )
-        watcher_env = drop_bridged_env(watcher_env)
-        watcher_env.pop("_HERMES_GATEWAY", None)
-        return watcher_env
-
-    @staticmethod
-    def _spawn_windows_restart_watcher(hermes_cmd: list, current_pid: int, restart_after_s: float) -> None:
-        """Spawn the detached Windows watcher (``python -c``), retrying once without job breakaway."""
-        import subprocess
-        from hermes_cli._subprocess_compat import (
-            windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
-        )
-        watcher_env = GatewayShutdownMixin._restart_watcher_env()
-        # host_gateway_child_env does not copy the parent dotenv. The watcher
-        # still has to run inside the venv this process is using, or the
-        # respawn cannot import hermes.
-        if not watcher_env.get("VIRTUAL_ENV"):
-            inherited = os.environ.get("VIRTUAL_ENV")
-            if inherited:
-                watcher_env["VIRTUAL_ENV"] = inherited
-        project_root = Path(__file__).resolve().parent.parent
-        # Console python under CREATE_NO_WINDOW: nothing flashes. NOT pythonw.exe — a console-less
-        # watcher makes every console-subsystem descendant allocate a visible conhost (#54220/#56747).
-        # The watcher runs sys.executable (console python) under the CREATE_NO_WINDOW detach kwargs below:
-        # it owns one hidden console, inherited by the `hermes gateway restart` child, so nothing flashes.
-        # See #54220, #56747.
-        from hermes_cli._launchers import runtime_command
-        watcher_argv = runtime_command(project_root,
-            [str(current_pid), str(restart_after_s), *hermes_cmd, "gateway", "restart"],
-            code=_WINDOWS_RESTART_WATCHER)
-        watcher_python = watcher_argv[0]
-        popen_kwargs = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=watcher_env)
-        # Break away from the parent CLI's job object or be reaped when the CLI exits; a job without
-        # BREAKAWAY_OK rejects CREATE_BREAKAWAY_FROM_JOB (OSError) — retry once without the bit.
-        try:
-            subprocess.Popen(watcher_argv, **popen_kwargs, **windows_detach_popen_kwargs())  # detached-spawn: ok — restart watcher, must outlive the gateway it restarts
-        except OSError:
-            try:
-                subprocess.Popen(
-                    watcher_argv, **popen_kwargs, creationflags=windows_detach_flags_without_breakaway(),
-                )
-            except OSError as exc:
-                # Both spawns failed. Log only the interpreter basename and numeric errno — never
-                # argv, env, watcher source, or str(exc) (may carry a full path) — and return.
-                winerror = getattr(exc, "winerror", None)
-                logger.warning(
-                    "Detached restart watcher was not started after the "
-                    "no-breakaway retry (%s; %s=%r). The gateway will not "
-                    "be respawned by this restart attempt.", os.path.basename(watcher_python),
-                    "winerror" if winerror is not None else "errno",
-                    winerror if winerror is not None else exc.errno,
-                )
-
-    async def _launch_detached_restart_command(self) -> None:
-        from gateway.run import _resolve_hermes_bin
-        import shutil
-        import subprocess
-        hermes_cmd = _resolve_hermes_bin()
-        if not hermes_cmd:
-            logger.error("Could not locate hermes binary for detached /restart")
-            return
-        if self._detached_restart_helper_started:
-            return
-        self._detached_restart_helper_started = True
-        current_pid = os.getpid()
-        restart_after_s = max(float(getattr(self, "_restart_drain_timeout", 0.0) or 0.0) + 5.0, 5.0)
-        if sys.platform == "win32":
-            GatewayShutdownMixin._spawn_windows_restart_watcher(hermes_cmd, current_pid, restart_after_s)
-            return
-        cmd = " ".join(shlex.quote(part) for part in hermes_cmd)
-        shell_cmd = (
-            f"deadline=$(( $(date +%s) + {int(restart_after_s)} )); "
-            f"while kill -0 {current_pid} 2>/dev/null && [ $(date +%s) -lt $deadline ]; do sleep 0.2; done; "
-            f"{cmd} gateway restart"
-        )
-        setsid_bin = shutil.which("setsid")
-        argv = [setsid_bin, "bash", "-lc", shell_cmd] if setsid_bin else ["bash", "-lc", shell_cmd]
-        subprocess.Popen(  # noqa: ASYNC220 -- fire-and-forget spawn; Popen returns immediately and callers need the Popen object
-            argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env=GatewayShutdownMixin._restart_watcher_env(), start_new_session=True,  # detached-spawn: ok — restart watcher, must outlive the gateway it restarts
-        )
-
     def _wedged_agent_count(self) -> int:
         """Work units the restart wait may skip: chat agents idle past ``agent.gateway_timeout`` and
         cron runs older than the scheduler's stale-inflight allowance (#115469).
@@ -2286,8 +2124,15 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
                 _effective_watchdog_leash(self), done_event=_watchdog_done,
                 snapshot_fn=lambda: GatewayRunner._shutdown_watchdog_snapshot(self, ctx), exit_code=1,
             )
+        _gate_engaged = False
         try:
             await GatewayRunner._stop_begin_teardown(self, ctx)
+            # Kanban running gate: pause NEW dispatch and wait for the ``running`` count to fall
+            # BEFORE the drain. Without it the dispatcher keeps claiming cards while the drain
+            # counts down, so the wait is on work its own restarts keep refilling. All three stop
+            # paths (planned SIGTERM, unplanned SIGTERM, in-band restart) reach this line.
+            _gate_engaged = GatewayRunner._engage_kanban_gate(self)
+            await GatewayRunner._stop_kanban_running_gate(self, ctx)
             timeout = effective_stop_drain_timeout(self)
             if timeout < self._restart_drain_timeout:
                 logger.warning(
@@ -2305,6 +2150,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             GatewayRunner._stop_quiesce_and_close_session_dbs(self, timeout, ctx)
             await GatewayRunner._stop_persist_exit_state(self, ctx)
         finally:
+            if _gate_engaged:
+                GatewayRunner._disengage_kanban_gate(self)
             _watchdog_done.set()
 
     async def stop(

@@ -98,11 +98,25 @@ def _gc_retention_days() -> int:
 
 
 def _kanban_dispatch_allowed() -> bool:
-    """False while the global emergency stop (`hermes pause`) is engaged.
+    """False while NEW kanban dispatch must be held back.
 
-    Checked every tick before spawning, so a pause applies on the next tick;
-    in-flight workers are never touched. Fails open if estop is unimportable.
+    Two independent reasons, one predicate — the dispatcher has exactly one place to
+    ask "may I claim / promote this tick?":
+
+    * the global emergency stop (``hermes pause``), checked every tick so a pause
+      applies on the next tick; in-flight workers are never touched. Fails open if
+      estop is unimportable;
+    * the restart gate (``gateway/restart.py``), engaged by the shutdown path before
+      it drains, so the ``running`` count can fall instead of being refilled while
+      the drain counts down. Already-running workers keep working either way.
     """
+    try:
+        from gateway.restart import restart_gate_paused
+
+        if restart_gate_paused():
+            return False
+    except ImportError:
+        pass
     try:
         from agent.estop import check_paused
     except ImportError:
