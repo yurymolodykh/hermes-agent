@@ -79,6 +79,10 @@ def running_task_count_all_boards() -> int:
 class GatewayKanbanRunningGateMixin:
     """The kanban running-gate phase of ``_stop_impl`` (see the module docstring)."""
 
+    def _kanban_running_count(self) -> int:
+        """The one seam every wait iteration reads. Tests override this, never the module global."""
+        return running_task_count_all_boards()
+
     def _engage_kanban_gate(self) -> bool:
         """Publish the ONE dispatch-pause marker; returns whether it is ours to withdraw.
 
@@ -140,7 +144,7 @@ class GatewayKanbanRunningGateMixin:
         max_running = settings.max_running
         poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
         started = time.monotonic()
-        running = await asyncio.to_thread(running_task_count_all_boards)
+        running = await asyncio.to_thread(self._kanban_running_count)
         last_logged = None
         while True:
             elapsed = time.monotonic() - started
@@ -162,4 +166,4 @@ class GatewayKanbanRunningGateMixin:
                 )
                 return running, True
             await asyncio.sleep(min(poll_s, remaining))
-            running = await asyncio.to_thread(running_task_count_all_boards)
+            running = await asyncio.to_thread(self._kanban_running_count)

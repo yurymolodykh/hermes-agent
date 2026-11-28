@@ -35,6 +35,11 @@ class _GateGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
     # ``GatewayRunner``; bind the real ones so the double exercises the production code.
     _kanban_gate_ceiling_s = gate_mod.GatewayKanbanRunningGateMixin._kanban_gate_ceiling_s
 
+    def _kanban_running_count(self):
+        _STATE["probes"] = _STATE.get("probes", 0) + 1
+        counts = _STATE["counts"]
+        return counts.pop(0) if len(counts) > 1 else counts[0]
+
     def __init__(self, events):
         super().__init__(events)
         self._stop_requested_by_signal = False
@@ -53,16 +58,11 @@ class _GateGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
 @pytest.fixture()
 def gate_env(monkeypatch):
     """Scripted running counts + a recording pause."""
-    state = {"counts": [3], "paused": False, "engaged": 0, "disengaged": 0, "probes": 0,
+    state = {"counts": [3], "paused": False, "engaged": 0, "disengaged": 0,
              "settings": {"max_running": 1, "timeout_s": 30.0, "poll_interval_s": 0.01}}
-    _STATE.clear()
-    _STATE.update(state)
-
-    def _next_count():
-        state["probes"] += 1
-        _STATE["probes"] = state["probes"]  # the double reads the live count off the module holder
-        counts = state["counts"]
-        return counts.pop(0) if len(counts) > 1 else counts[0]
+    state["probes"] = 0
+    global _STATE
+    _STATE = state  # one object: the double's probe counter and the test's assertions agree
 
     def _engage(*, reason="restart", home=None):
         state["engaged"] += 1
@@ -73,7 +73,6 @@ def gate_env(monkeypatch):
         state["paused"] = False
         return True
 
-    monkeypatch.setattr(gate_mod, "running_task_count_all_boards", _next_count)
     monkeypatch.setattr("gateway.restart.engage_restart_gate", _engage)
     monkeypatch.setattr("gateway.restart.disengage_restart_gate", _disengage)
     monkeypatch.setattr("gateway.restart.restart_gate_paused", lambda home=None: state["paused"])
@@ -98,17 +97,14 @@ async def test_gate_waits_for_three_two_one_and_the_drain_runs_only_after(gate_e
     gate_env["counts"] = [3, 2, 1]
     gw = _GateGateway([])
     paused_during_probe = []
-    real_next = gate_mod.running_task_count_all_boards
+    counts_once = gw._kanban_running_count
 
     def _next_count():
         paused_during_probe.append(gate_env["paused"])
-        return real_next()
+        return counts_once()
 
-    gate_mod.running_task_count_all_boards = _next_count
-    try:
-        await gw_mod.GatewayRunner.stop(gw)
-    finally:
-        gate_mod.running_task_count_all_boards = real_next
+    gw._kanban_running_count = _next_count  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
 
     assert gw.drain_calls == 1, "the drain must run exactly once"
     assert gw.drain_probes_at_call == [3], (
