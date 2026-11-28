@@ -2412,8 +2412,10 @@ def _record_run_outcome(
         job.pop("last_fire_error", None)
         job["failure_streak"] = 0
     elif not cancelled:
-        # Consecutive agent-failure streak; delivery failures do NOT count
-        # (scheduler._failure_streak_nudge).
+        # Consecutive failure streak. A delivery failure counts too (t_0ff4e7a7): the run may be
+        # healthy but the user never got the result, and an escalation ladder that keys off this
+        # counter (cron_retry_transient.py) must be able to climb. ``delivery_failure_streak``
+        # keeps the delivery-only view for diagnostics.
         job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
         # failure_streak, which erases the only job-level trace that a run ever failed —
