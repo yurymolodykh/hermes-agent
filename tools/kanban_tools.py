@@ -443,7 +443,6 @@ def _text_or_path_opt(args: dict, name: str = "body") -> Optional[str]:
     return _text_or_path(args, name)
 
 
-
 _BOOL_WORDS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
 
