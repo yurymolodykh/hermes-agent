@@ -116,33 +116,50 @@ class GatewayKanbanRunningGateMixin:
         disengage_restart_gate()
 
     def _kanban_gate_ceiling_s(self, ctx: Any) -> tuple[float, float]:
-        """``(ceiling_s, configured_s)`` — the wait budget after clamping under the watchdog leash.
+        """``(ceiling_s, configured_s)`` — the wait budget after clamping under every hard leash.
 
-        ``kanban.restart_gate_timeout`` is the operator's ceiling, but the shutdown watchdog
-        (drain + grace) is the process's real one: waiting past it means ``os._exit`` in the middle
-        of teardown, which is worse than draining early. When the clamp bites it is logged once so
-        the mismatch between the configured gate and the supervisor budget is visible.
+        ``kanban.restart_gate_timeout`` is the operator's ceiling, but two foreign budgets can end
+        the process first, and waiting past either is worse than draining early:
+
+        * the live systemd ``TimeoutStopSec`` — past it systemd SIGKILLs the whole cgroup, taking the
+          drain and every worker with it. The shipped unit is sized from the drain alone, so a gate
+          of 1800s under a 120s envelope would spend 120s waiting and then die with the work still
+          running: the exact loss the gate exists to prevent, only slower.
+        * the shutdown watchdog (drain + grace) — past it the thread ``os._exit``s mid-teardown.
+
+        Each clamp is logged once, so a unit that no longer covers its gate is visible instead of
+        silent. A generated unit sizes ``TimeoutStopSec`` from this same key (``hermes_cli.gateway``),
+        so the warning appears only for units written before the gate existed.
         """
         from gateway.restart import restart_gate_settings
 
         configured = restart_gate_settings().timeout_s
         if configured <= 0:  # deliberate disable: read the count once, proceed
             return 0.0, configured
+        elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
+        ceiling = configured
         leash = None
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
 
-            elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
             leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
         except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the configured ceiling
             leash = None
-        if leash is None or leash >= configured:
-            return configured, configured
-        ceiling = max(0.0, leash)
-        logger.warning(
-            "kanban gate: ceiling clamped to %.0fs (configured kanban.restart_gate_timeout=%.0fs) "
-            "so the gate cannot outlive the shutdown watchdog", ceiling, configured,
-        )
+        if leash is not None and leash < ceiling:
+            ceiling = max(0.0, leash)
+            logger.warning(
+                "kanban gate: ceiling clamped to %.0fs (configured kanban.restart_gate_timeout=%.0fs) "
+                "so the gate cannot outlive the shutdown watchdog", ceiling, configured,
+            )
+        envelope = _systemd_stop_envelope_s()
+        if envelope is not None and envelope - elapsed - _GATE_TAIL_RESERVE_S < ceiling:
+            ceiling = max(0.0, envelope - elapsed - _GATE_TAIL_RESERVE_S)
+            logger.warning(
+                "kanban gate: ceiling clamped to %.0fs so the gate cannot outlive the live systemd "
+                "TimeoutStopSec=%.0fs (configured kanban.restart_gate_timeout=%.0fs); regenerate the "
+                "unit (`hermes gateway install`) to give the gate its full budget",
+                ceiling, envelope, configured,
+            )
         return ceiling, configured
 
     async def _stop_kanban_running_gate(self, ctx: Any) -> tuple[int, bool]:
