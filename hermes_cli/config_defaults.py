@@ -1926,6 +1926,22 @@ DEFAULT_CONFIG = {
         # global caps allow; blocked tasks defer to the next tick. Unset (None) means "no per-profile
         # cap" — backward-compatible; use it when fan-out would saturate one profile's quota. #21582
         "max_in_progress_per_profile": None,
+        # Host-load gate: before spawning a worker the dispatcher reads the 1-minute load average and
+        # defers the spawn when it exceeds `cores * spawn_load_ceiling`. The concurrency caps bound how
+        # MANY workers exist, which says nothing about whether the host can run them: on 28.11 six
+        # workers plus their heavy children (tsc, compileall, RAG indexing) pushed load to 14.4 on 8
+        # cores, the gateway sat at 77 % CPU, and its event loop stopped answering its own workers'
+        # internal requests — a turn died with `NRestarts=0` and a live port, i.e. CPU starvation, not
+        # a restart. 0.80 keeps a fifth of the host for the owner and for interactive work. The deferred
+        # card stays `ready` and costs no failure; the reason is logged as `spawn deferred: load ...`.
+        # 0 disables the gate; unset keeps the shipped 0.80 (K=1.0 is the documented upper bound).
+        "spawn_load_ceiling": 0.80,
+        # Owner-liveness probe run by the same gate: one `identify` round-trip on the home's gateway
+        # control socket must answer within this many seconds. Measured healthy latency is ~1.5 ms, so
+        # 1.5 s only trips on a genuinely wedged event loop — exactly the starvation that kills workers.
+        # Only a timeout counts against the spawn; no control socket (a dispatcher outside a gateway)
+        # imposes no restriction. 0 disables the probe.
+        "spawn_probe_timeout": 1.5,
         # Daytime layer over max_in_progress: inside `day_window` (in `day_window_tz`) the host cap
         # becomes min(max_in_progress, day_max_in_progress); outside it the base cap applies
         # unchanged. Re-read on EVERY dispatcher tick, so 08:00 and 18:00 take effect without a

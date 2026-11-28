@@ -543,6 +543,27 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _neutralize_kanban_load_gate(request, monkeypatch):
+    """Pin the kanban dispatcher's host-load gate to "no restriction" for every test.
+
+    The dispatcher now reads the host's 1-minute load average and probes the owner's
+    control socket before spawning (a starved host must not get another worker). Left
+    live, every dispatch test would pass or fail on how loaded the CI runner happens to
+    be, and a test host with no gateway would spend a probe timeout per tick. Pinning
+    ``spawn_gate`` to "allowed" reproduces the pre-gate behaviour every existing test
+    was written against. Tests of the gate itself opt out with
+    ``@pytest.mark.real_load_gate`` or patch the seam directly.
+    """
+    if request.node.get_closest_marker("real_load_gate"):
+        return
+    try:
+        from hermes_cli import kanban_db_load_gate as _kbgate
+    except Exception:
+        return
+    monkeypatch.setattr(_kbgate, "spawn_gate", lambda **_: (True, None), raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_git_safe_directory_read(request, monkeypatch):
     """Skip the ``git config --get-all safe.directory`` pre-read in ``noninteractive_git_env()``.
 
@@ -1373,6 +1394,12 @@ def pytest_configure(config):
         "real_memory_guard: bypass the autouse fixture that pins the kanban "
         "dispatcher's memory guard to 'no data' — only for tests that "
         "exercise the guard itself with their own patched samples.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_load_gate: bypass the autouse fixture that pins the kanban "
+        "dispatcher's host-load gate to 'allowed' — only for tests that "
+        "exercise the gate itself with their own patched samples.",
     )
     config.addinivalue_line(
         "markers",
