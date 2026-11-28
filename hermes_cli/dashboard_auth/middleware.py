@@ -32,10 +32,11 @@ from hermes_cli.dashboard_auth.cookies import (
 from hermes_cli.dashboard_auth.prefix import prefix_from_request
 from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
 from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced
+from hermes_cli.dashboard_auth.base import IdentityStoreUnavailable
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
     cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path,
-    scan_session_providers, unreachable_response)
+    provider_outage_response, scan_session_providers, unreachable_response)
 
 _log = logging.getLogger(__name__)
 
@@ -271,11 +272,15 @@ async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitab
     try:
         bearer_session = _verify_access_token(request, access_token=bearer, audit=False)
     except ProviderError as e:
-        return unreachable_response(str(e))
+        return provider_outage_response(e)
     if bearer_session is not None:
         request.state.session = bearer_session
         return await call_next(request)
-    revoked = _revoked_detail(request, access_token=bearer, provider_hint=None)
+    try:
+        revoked = _revoked_detail(request, access_token=bearer, provider_hint=None)
+    except IdentityStoreUnavailable as e:
+        # Our own store could not be read: the session was not rejected.
+        return provider_outage_response(e)
     if revoked:
         return _revoked_response(request, revoked)
     return _unauth_response(request, reason="invalid_or_expired_session")
@@ -321,10 +326,16 @@ def _revoked_detail(request: Request, *, access_token: str | None, provider_hint
             continue
         try:
             verdict, detail = status(access_token)
+        except IdentityStoreUnavailable:
+            raise
         except Exception:  # health: allow BLE001 -- a provider that cannot answer must fall through
             # to the ordinary expiry response, not turn every request into a 500.
             _log.debug("credential_status raised for provider %r", provider.name, exc_info=True)
             continue
+        if verdict == "unavailable":
+            # The provider's identity store cannot be read: an outage, not a revocation. Reported
+            # as a 503 so no cookie is cleared and no healthy session is sent to a login page.
+            raise IdentityStoreUnavailable(provider.name)
         if verdict == "revoked":
             return detail or "revoked"
     return ""
@@ -389,7 +400,7 @@ async def gated_auth_middleware(
         try:
             session = _verify_access_token(request, access_token=at, provider_hint=provider_hint)
         except ProviderError as e:
-            return unreachable_response(str(e))
+            return provider_outage_response(e)
     if session is None:
         # Rotate via the refresh token before forcing re-login; on success the request is
         # served transparently with the rotated cookies re-set.
@@ -398,9 +409,12 @@ async def gated_auth_middleware(
                 _attempt_refresh, request, refresh_token=_rt, provider_hint=provider_hint)
         except ProviderError as e:
             # Uncertain (provider unreachable), not rejected: keep the cookies.
-            return unreachable_response(str(e))
+            return provider_outage_response(e)
         if refreshed is None:
-            raised = _revoked_detail(request, access_token=at, provider_hint=provider_hint)
+            try:
+                raised = _revoked_detail(request, access_token=at, provider_hint=provider_hint)
+            except IdentityStoreUnavailable as e:
+                return provider_outage_response(e)
             if raised:
                 return _revoked_response(request, raised)
             return _session_expired_response(request)
