@@ -32,6 +32,10 @@ NOT_FOUND = "Session not found"
 
 logger = logging.getLogger(__name__)
 
+# The store a process launches with when nobody named a profile: ``default``. It belongs to no
+# registry record, so it is the one name that a person's own roots may replace.
+LAUNCH_STORE = "default"
+
 
 def session_scope(request: Optional[Request]) -> Optional[list[str]]:
     """The caller's owner stamps for this request; ``None`` = unscoped (``acl.enabled`` false)."""
@@ -50,18 +54,36 @@ def session_profile(request: Optional[Request], profile: Optional[str]) -> Optio
     appeared, and their sidebar read somebody else's ``state.db`` (scoped to their stamps, so the
     page came back empty rather than foreign — the store was simply the wrong one).
 
-    * a NAMED profile — returned as given, unchanged: this seam only supplies a default;
-    * ``acl.multi_user`` off, or the host OWNER — unchanged (the launch profile, as always);
+    * a named profile — returned as given, unchanged: this seam only supplies a default;
+    * ``acl.multi_user`` off — unchanged (the launch profile, as always);
     * nobody verified on the request — unchanged: the store scope already fails closed for it;
     * a person whose registry record names no profile, or names one that is not on disk —
       unchanged, for the same reason (a broken registry must not turn a sidebar into a 404);
     * a person with their own orchestrator root — that root, which is what the profiles and
       results surfaces already answer for the same caller (``hermes_acl_results.resolve_profile``).
 
+    The OWNER is a person too once their record names roots of their own (a host owner who works
+    in ``01-orchestrator`` next to a personal root). They keep the admin roster and every store,
+    but a list that names NONE — or names the launch store, which is ``default`` and theirs by no
+    record — opens their registry's first root. Without this, a phone or web session kept reading
+    whatever the app last selected, so the owner's own desktop conversations stayed out of sight.
+    Naming a foreign or second root stays honoured: only the launch default is replaced.
+
     The redirect only ever NARROWS: it replaces the launch store with a store the caller owns,
     never with somebody else's, and it never widens what ``acl.enabled``'s row scope admits.
     """
-    if str(profile or "").strip():
+    named = str(profile or "").strip()
+    if named:
+        from hermes_acl_results import _is_owner, profile_names
+
+        subject = request_subject(request)
+        owns = profile_names(subject)
+        if not (owns and _is_owner(subject) and named == LAUNCH_STORE):
+            return profile
+        if named not in owns:
+            from hermes_cli.profiles import profile_exists
+
+            return owns[0] if profile_exists(owns[0]) else profile
         return profile
     from hermes_acl_results import profile_names, request_subject, scoped
 
