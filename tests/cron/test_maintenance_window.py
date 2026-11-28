@@ -205,13 +205,16 @@ def test_planned_restart_refuses_to_restart_without_announcing(home, monkeypatch
     def boom(**kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(mw, "write_window", boom)
+    # planned_restart imports the name at module import time, so patch its binding.
+    monkeypatch.setattr(pr, "write_window", boom)
     called = {"restart": False}
+    clock, sleep = _fast_clock()
 
     out = pr.planned_restart(
-        reason="gateway_restart", home=home,
+        reason="gateway_restart", home=home, drain_timeout_s=1, verify_timeout_s=1,
         restart_fn=lambda: called.__setitem__("restart", True),
-        snapshot=lambda: _snap(),
+        snapshot=lambda: _snap(), clock=clock, sleep=sleep,
+        probe=lambda h: ("ready", None), disk_sha=lambda: None,
     )
     assert out.window_opened is False
     assert out.restart_error and "maintenance window" in out.restart_error
