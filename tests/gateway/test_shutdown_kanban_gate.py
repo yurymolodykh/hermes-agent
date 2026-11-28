@@ -251,3 +251,55 @@ async def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
         await gw_mod.GatewayRunner.stop(gw)
     assert gate_env["paused"] is False
     assert gate_env["disengaged"] >= 1
+
+
+# ─── the signal entry point: SIGTERM reaches the gate, not the drain ───
+
+@pytest.mark.asyncio
+async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monkeypatch):
+    """The regression this card exists for: ``systemctl stop|restart``/SIGTERM must not drain first.
+
+    The handler is the real one built by ``_start_gateway_make_shutdown_signal_handler``; it
+    schedules ``runner.stop()``. On the old code that went straight to ``_drain_active_agents``
+    with the flat ``agent.restart_drain_timeout``, so a live card paid the drain and was then
+    interrupted anyway. Here the drain may only run after the gate saw the count fall.
+    """
+    import signal as signal_mod
+
+    import gateway.run as run_mod
+    import gateway.shutdown_forensics as forensics
+    from gateway import status as status_mod
+
+    gate_env["counts"] = [3, 2, 1]
+    gw = _GateGateway([])
+
+    monkeypatch.setattr(status_mod, "consume_takeover_marker_for_self", lambda: False)
+    monkeypatch.setattr(status_mod, "consume_planned_stop_marker_for_self", lambda: False)
+    monkeypatch.setattr(forensics, "snapshot_shutdown_context", lambda *a, **k: None)
+
+    scheduled = []
+
+    def _capture(coro):
+        scheduled.append(coro)
+
+        class _Handle:
+            def cancel(self):
+                coro.close()
+
+        return _Handle()
+
+    monkeypatch.setattr(run_mod.asyncio, "create_task", _capture)
+    handler = run_mod._start_gateway_make_shutdown_signal_handler(gw, [False])
+    handler(signal_mod.SIGTERM)
+
+    assert scheduled, "the signal handler did not schedule a stop"
+    await scheduled[0]
+
+    assert gw._stop_requested_by_signal is True
+    assert gate_env["engaged"] == 1, "the signal path never engaged the gate"
+    assert gw.drain_calls == 1
+    assert gw.drain_probes_at_call == [3], (
+        f"the drain ran before the running count fell under the ceiling: {gw.drain_probes_at_call}"
+    )
+    assert gate_env["paused"] is False
+
