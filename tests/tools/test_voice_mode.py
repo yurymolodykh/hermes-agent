@@ -1738,3 +1738,40 @@ class TestWarmSttProviderModelOverride:
         stt_lease.warm_stt_provider({"provider": "local", "local": {"model": "small"}})
 
         assert loaded == ["small"], loaded
+
+
+class TestVoiceSttModelEndToEnd:
+    """The full chain (transcribe_recording -> transcribe_audio -> local backend) honours the split."""
+
+    @staticmethod
+    def _stub_backend(monkeypatch, sample_wav):
+        import tools.transcription_tools as tt
+
+        seen = []
+
+        def _fake_local(file_path, model_name, **kwargs):
+            seen.append(model_name)
+            return {"success": True, "transcript": "ok", "provider": "local"}
+
+        monkeypatch.setattr(tt, "_load_stt_config", lambda: {
+            "enabled": True, "provider": "local", "local": {"model": "small", "language": ""}})
+        monkeypatch.setattr(tt, "_get_provider", lambda cfg: "local")
+        monkeypatch.setattr(tt, "_prepare_audio_for_transcription",
+                            lambda p: (p, None, None))
+        monkeypatch.setattr(tt, "_transcribe_local", _fake_local)
+        return seen
+
+    def test_live_loop_hits_base_while_attachment_hits_small(self, monkeypatch, sample_wav):
+        seen = self._stub_backend(monkeypatch, sample_wav)
+        from tools.transcription_tools import transcribe_audio
+        from tools.voice_mode import transcribe_recording
+
+        with patch("hermes_cli.config.load_config",
+                   return_value={"voice": {"stt_model": "base"}}), \
+             patch("tools.voice_mode._live_result", return_value=None):
+            assert transcribe_recording(sample_wav)["success"] is True
+            assert seen == ["base"], seen
+
+            # An inbound voice attachment never routes through transcribe_recording.
+            assert transcribe_audio(sample_wav)["success"] is True
+            assert seen == ["base", "small"], seen

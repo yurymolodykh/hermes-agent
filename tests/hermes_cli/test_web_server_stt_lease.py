@@ -179,6 +179,7 @@ def test_warm_reports_cached_when_model_already_resident(monkeypatch):
         "provider": "local",
         "warmed": True,
         "action": "cached",
+        "model": "tiny",
         "elapsed_ms": result["elapsed_ms"],
     }
 
