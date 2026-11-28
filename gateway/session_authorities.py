@@ -29,6 +29,10 @@ class SessionAuthorities:
         self.launch_key = hermes_home_key(launch_home)
         self._by_key: dict[str, object] = {}
         self._names: dict[str, str | None] = {}
+        # The home each key was filed under, as the Path the caller passed: ``routed_slot`` matches a
+        # routed name against it without resolving anything (the registry key is normalized, so it
+        # only serves as the dict key).
+        self._homes: dict[str, Path] = {}
         # One event per slot reserved by ``add(home, None)`` while its authority is being built: set
         # when ``replace`` fills the slot or ``remove`` drops it (the build failed).
         self._starting: dict[str, asyncio.Event] = {}
@@ -45,6 +49,7 @@ class SessionAuthorities:
             raise RuntimeError(f'duplicate session authority for {home}')
         self._by_key[key] = authority
         self._names[key] = name
+        self._homes[key] = Path(home)
         if authority is None:
             self._starting[key] = asyncio.Event()
         if key != self.launch_key:
@@ -73,6 +78,7 @@ class SessionAuthorities:
         if key == self.launch_key:
             raise RuntimeError('the launch session authority cannot be removed')
         self._names.pop(key, None)
+        self._homes.pop(key, None)
         self._end_start(key)
         dropped = self._by_key.pop(key, None)
         self.version += 1
@@ -99,13 +105,21 @@ class SessionAuthorities:
 
         *canon* is the normalized routed name (``normalize_profile_name``), never a path. Returns
         ``(None, None)`` when no slot carries it, which is the caller's cue to fall back to the path
-        comparisons. A directory that exists on disk but is not served here is NOT a match: only a
-        slot the runtime actually holds can receive a frame, so the answer stays a serve-record
-        lookup instead of a ``realpath`` walk over the fleet. ``reserved_event`` is the
+        comparisons.
+
+        The name alone is not enough: the old oracle asked whether ``canon``'s home (the default home
+        for ``default``, ``profiles/<canon>`` otherwise) is the directory a slot serves, so a slot that
+        recorded a name yet lives somewhere else — a profile served from a custom ``HERMES_HOME`` —
+        must not answer here. Those keep the path comparison. ``reserved_event`` is the
         build-in-progress marker ``starting()`` exposes, found the same way.
         """
         for key, name in list(self._names.items()):
-            if name is not None and name == canon:
+            if name is None or name != canon:
+                continue
+            # Path equality is a string compare, no syscall: a slot recorded under some other home
+            # (a custom HERMES_HOME serving a profile, a symlinked profile dir) does not answer here
+            # and keeps the path comparison.
+            if self._homes.get(key) == _home_for_profile(canon):
                 return self._by_key.get(key), self._starting.get(key)
         return None, None
 
@@ -217,6 +231,19 @@ def local_bots(runner) -> list[LocalBot]:
         bots.append(LocalBot(name, Path(authority.profile_id), authority, problem,
                              bool(getattr(authority, 'retiring', False))))
     return bots
+
+
+def _home_for_profile(canon) -> Path:
+    """The home a routed profile name must live at: the default home, or ``profiles/<canon>``.
+
+    Mirrors ``hermes_cli.profiles.get_profile_dir`` for a *valid* name without its exceptions — this
+    runs on the routed-frame path, so it must not raise or stat for a name already known to be
+    well-formed. ``default`` is the root itself; the registry key of both comes from
+    ``hermes_home_key``, so the comparison stays in the same normalized form the slots were filed as.
+    """
+    from hermes_constants import get_default_hermes_root_str
+    root = Path(get_default_hermes_root_str())
+    return root if canon == 'default' else root / 'profiles' / canon
 
 
 def served_profile_name(home) -> str:

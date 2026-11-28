@@ -441,13 +441,25 @@ def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
     return _default_hermes_root_entry(home)[0]
 
 
+# The function as this module defines it. A test or plugin that replaces ``get_default_hermes_root``
+# means to change every answer that goes through it, so the cached str form below must follow the
+# replacement instead of serving a spelling computed from the memo.
+_ORIGINAL_GET_DEFAULT_HERMES_ROOT = get_default_hermes_root
+
+
 def get_default_hermes_root_str(*, home: str | Path | None = None) -> str:
     """``str(get_default_hermes_root())``, remembered with it.
 
     The cache keys that need the root as a string (``home_paths_match``,
     ``profile_name_for_home``) are on the routed-frame path; re-stringifying the Path there was a
     measurable share of a frame once the root lookup itself became a key probe.
+
+    ``get_default_hermes_root`` is patched by a lot of tests, and a patched resolver owes a spelling
+    of ITS answer, not of the memo's: when the module attribute is no longer this module's function
+    the call costs the string conversion, which is the pre-memo behavior and correct.
     """
+    if get_default_hermes_root is not _ORIGINAL_GET_DEFAULT_HERMES_ROOT:
+        return str(get_default_hermes_root(home=home))
     return _default_hermes_root_entry(home)[1]
 
 
