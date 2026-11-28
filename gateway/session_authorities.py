@@ -84,12 +84,30 @@ class SessionAuthorities:
         if started is not None:
             started.set()
 
-    def starting(self, profile):
+    def starting(self, profile, *, root_key=None):
         """``(key, started)`` for the reserved slot *profile* names while its authority is still being
-        built, else None. ``started`` is set once the build ends: filled, or dropped because it failed."""
+        built, else None. ``started`` is set once the build ends: filled, or dropped because it failed.
+
+        *root_key* is passed straight to ``profile_matches_home`` (see ``home_paths_match``): a caller
+        comparing one profile name against several homes pays the root lookup once."""
         from hermes_cli.profiles import profile_matches_home
         return next(((key, started) for key, started in list(self._starting.items())
-                     if profile_matches_home(profile, Path(key))), None)
+                     if profile_matches_home(profile, Path(key), root_key=root_key)), None)
+
+    def routed_slot(self, canon):
+        """``(authority, reserved_event)`` for the slot a routed profile name is served under.
+
+        *canon* is the normalized routed name (``normalize_profile_name``), never a path. Returns
+        ``(None, None)`` when no slot carries it, which is the caller's cue to fall back to the path
+        comparisons. A directory that exists on disk but is not served here is NOT a match: only a
+        slot the runtime actually holds can receive a frame, so the answer stays a serve-record
+        lookup instead of a ``realpath`` walk over the fleet. ``reserved_event`` is the
+        build-in-progress marker ``starting()`` exposes, found the same way.
+        """
+        for key, name in list(self._names.items()):
+            if name is not None and name == canon:
+                return self._by_key.get(key), self._starting.get(key)
+        return None, None
 
     def starting_homes(self) -> list[str]:
         """Keys of every slot whose authority is still being built (a snapshot, as in ``serving``)."""

@@ -306,7 +306,7 @@ def _resolved_spelling(path: str | Path, root_key: str) -> str:
     return resolved
 
 
-def home_paths_match(target: str | Path, home: str | Path) -> bool:
+def home_paths_match(target: str | Path, home: str | Path, *, root_key: str | None = None) -> bool:
     """True when *target* and *home* name the same directory once symlinks are followed.
 
     This is the ``realpath`` comparison behind ``hermes_cli.profiles.profile_matches_home``, which
@@ -318,12 +318,17 @@ def home_paths_match(target: str | Path, home: str | Path) -> bool:
     Both lookups share one lock acquisition on the steady-state path, so a routed frame pays one
     short critical section, not two.
 
+    *root_key* is ``str(get_default_hermes_root())``, the second half of every cache key here. A
+    caller that compares many pairs against one unchanged root (the routed frame walks the served
+    set) passes it once instead of paying the root lookup, and the ``str``, per comparison.
+
     Cleared by :func:`reset_hermes_home_key_cache` (profile switch, tests that move a home) and by
     :func:`forget_home_match_cache` (a served set changed), expired after ``_PROFILE_NAME_TTL``
     seconds. Known, accepted limit: a directory re-pointed on disk behind our back (a symlink
     swapped by something other than a profile connect) keeps its old verdict for up to that TTL.
     """
-    root_key = str(get_default_hermes_root())
+    if root_key is None:
+        root_key = get_default_hermes_root_str()
     target_key = (_comparable_spelling(target), root_key)
     home_key = (_comparable_spelling(home), root_key)
     now = time.monotonic()
@@ -390,24 +395,60 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
 # Where connector tool results save the files they return, under each profile's home.
 CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
 
-# get_default_hermes_root() memo keyed on (native home, expanded HERMES_HOME) so it stays
-# fresh when a test or plugin mutates either input; saves ~80us/call at 31+ sites.
-_default_hermes_root_memo: tuple[str, str, Path] | None = None
+# get_default_hermes_root()'s remembered answer: ``(memo_key, root, str(root))``. The key is built
+# from the RAW inputs that decide the root (see :func:`_root_memo_key`), so probing it costs a few
+# dict lookups instead of rebuilding two Path objects — this function sits under
+# ``home_paths_match``, which the WS request path reaches on every routed frame. The str form is
+# stored beside the Path because that is the shape the comparisons key their own caches on.
+_default_hermes_root_memo: tuple | None = None
+
+
+def _root_memo_key(home: str | Path | None) -> tuple:
+    """Cheap memo key for :func:`get_default_hermes_root`: the raw inputs, no Path, no resolve.
+
+    The two helpers the answer goes through are part of the key, so a test or plugin that swaps
+    either one (``_get_platform_default_hermes_home`` is monkeypatched widely) invalidates the
+    memo by itself. A ``$VAR``/``%VAR%`` reference in an explicit home expands from other
+    variables, so that (rare) case keys on the expanded spelling instead of the raw one.
+    """
+    explicit = None if home is None else str(home).strip()
+    env_home = explicit if explicit is not None else os.environ.get("HERMES_HOME", "").strip()
+    if env_home and ("$" in env_home or "%" in env_home):
+        env_home = str(_expand_hermes_home(env_home))
+    return (explicit, env_home, os.environ.get("HOME"), os.environ.get("LOCALAPPDATA"),
+            os.environ.get("HERMES_DATA_DIR_SUFFIX"), sys.platform,
+            _get_platform_default_hermes_home, _expand_hermes_home)
+
+
+def _default_hermes_root_entry(home: str | Path | None) -> tuple[Path, str]:
+    """``(root, str(root))`` for *home*, memoized on the raw inputs."""
+    global _default_hermes_root_memo
+    key = _root_memo_key(home)
+    memo = _default_hermes_root_memo
+    if memo is not None and memo[0] == key:
+        return memo[1], memo[2]
+    native_home = _get_platform_default_hermes_home()
+    env_home = key[1]
+    env_path = _expand_hermes_home(env_home) if env_home else None
+    result = _hermes_root_of(native_home, env_path)
+    entry = (result, str(result))
+    _default_hermes_root_memo = (key, *entry)
+    return entry
 
 
 def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
     """Root of an explicit home, or the process home when none is supplied."""
-    global _default_hermes_root_memo
-    native_home = _get_platform_default_hermes_home()
-    env_home = str(home).strip() if home is not None else os.environ.get("HERMES_HOME", "").strip()
-    env_path = _expand_hermes_home(env_home) if env_home else None
-    memo_key = (str(native_home), str(env_path) if env_path is not None else "")
-    memo = _default_hermes_root_memo
-    if memo is not None and memo[:2] == memo_key:
-        return memo[2]
-    result = _hermes_root_of(native_home, env_path)
-    _default_hermes_root_memo = (*memo_key, result)
-    return result
+    return _default_hermes_root_entry(home)[0]
+
+
+def get_default_hermes_root_str(*, home: str | Path | None = None) -> str:
+    """``str(get_default_hermes_root())``, remembered with it.
+
+    The cache keys that need the root as a string (``home_paths_match``,
+    ``profile_name_for_home``) are on the routed-frame path; re-stringifying the Path there was a
+    measurable share of a frame once the root lookup itself became a key probe.
+    """
+    return _default_hermes_root_entry(home)[1]
 
 
 # Tombstone lives beside the profile dir (not inside) so a stale mkdir or rmtree cannot erase it.

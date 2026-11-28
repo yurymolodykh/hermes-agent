@@ -466,7 +466,7 @@ def profile_exists(name: str) -> bool:
     return named_profile_is_live(profile_dir)
 
 
-def profile_matches_home(name: str, home: Path | None = None) -> bool:
+def profile_matches_home(name: str, home: Path | None = None, *, root_key: str | None = None) -> bool:
     """True when *name* refers to the profile served from *home* (default: current home).
 
     Lets single-profile gateways decide whether a ``/p/<profile>/`` URL prefix is
@@ -475,7 +475,9 @@ def profile_matches_home(name: str, home: Path | None = None) -> bool:
 
     The comparison itself (``hermes_constants.home_paths_match``) is memoized: the WS request path
     reaches this on every routed request, and resolving two paths per call put ``realpath``
-    syscalls on the gateway's main thread.
+    syscalls on the gateway's main thread. *root_key* is ``str(get_default_hermes_root())``, passed
+    by a caller that compares one profile name against many homes (the routed frame walks the
+    served set) so the root lookup is paid once per frame, not once per comparison.
     """
     try:
         target = get_profile_dir(name)
@@ -483,7 +485,7 @@ def profile_matches_home(name: str, home: Path | None = None) -> bool:
             from hermes_constants import get_hermes_home
             home = get_hermes_home()
         from hermes_constants import home_paths_match
-        return home_paths_match(target, home)
+        return home_paths_match(target, home, root_key=root_key)
     except Exception:
         return False
 
