@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from hermes_cli import kanban_db_capacity as _kbcap
 from hermes_cli import kanban_auto_continue as _kac
 from hermes_cli import kanban_db_day_window as _kbday
+from hermes_cli import kanban_db_load_gate as _kbgate
 from hermes_cli import kanban_db_schedule as _kbschedule
 from hermes_cli import kanban_db_worker_env as _kbenv
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
@@ -214,6 +215,13 @@ class DispatchResult:
     (per-board cap). The tick returns with an otherwise EMPTY result in that
     case — no skipped bucket is filled — which is why :func:`capacity_bound`
     needs this marker: a full host cap is saturation, not a stall."""
+    load_deferred: Optional[str] = None
+    """Why the host-load gate deferred this tick's spawns, or ``None`` when it let
+    them through: ``"load 12.40 > ceiling 6.40 (8 cores x 0.80)"`` or
+    ``"owner probe timed out after 1.50 s (load 3.10)"``. The card stays
+    ``ready`` — the host is the blocker, not the card, and a later tick retries
+    without spending a failure. The same string goes to the journal, so a
+    deferred tick explains itself instead of looking idle."""
     auto_split: list[str] = field(default_factory=list)
     """Cards this tick split into child cards after burning their retry counter
     twice in one generation (``kanban.auto_continue``)."""
@@ -267,6 +275,9 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
         if res.skipped_locked or res.memory_pressure:
             return False
         if res.budget_hold:  # the cap stopped the tick before the lane loops
+            saw_capacity = True
+            continue
+        if res.load_deferred:  # the HOST is the blocker: deferral, not a stall
             saw_capacity = True
             continue
         if res.skipped_unassigned or res.skipped_nonspawnable or res.auto_blocked \
@@ -2705,6 +2716,19 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
+
+    # Host-load gate: the concurrency caps bound HOW MANY workers exist, which says
+    # nothing about whether the host can run them. On 28.11 six workers plus their
+    # heavy children drove load to 14.4 on 8 cores and the gateway (77 % CPU) could no
+    # longer answer its own workers' internal requests — a turn died "при живом шлюзе"
+    # with ``NRestarts=0``. Deferring the spawn here keeps the owner responsive; the
+    # card stays ``ready`` and the reason is logged so the tick explains itself.
+    allowed, gate_reason = _kbgate.spawn_gate()
+    if not allowed:
+        result.load_deferred = gate_reason
+        _kb._log.warning("kanban dispatch: spawn deferred: %s", gate_reason)
+        return False, None
+
     return True, spawn_budget
 
 
