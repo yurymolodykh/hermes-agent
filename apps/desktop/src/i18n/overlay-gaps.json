@@ -166,6 +166,8 @@
   "billingBlock.openBilling": ["ar"],
   "billingBlock.titleNous": ["ar"],
   "billingBlock.titleProvider": ["ar"],
+  "boot.backend.starting": ["ar","de","es","fr","ja","zh","zh-hant"],
+  "boot.backend.startingFor": ["ar","de","es","fr","ja","zh","zh-hant"],
   "boot.causes.diskFull": ["ar","ja","ru","zh","zh-hant"],
   "boot.causes.exitedEarly": ["ar","ja","ru","zh","zh-hant"],
   "boot.causes.installMissing": ["ar","ja","ru","zh","zh-hant"],
