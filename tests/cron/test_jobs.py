@@ -781,7 +781,9 @@ class TestMarkJobRun:
         assert updated["last_status"] == "delivery_failed"
         assert updated["last_error"] is None
         assert updated["last_delivery_error"] == "send failed: 502"
-        assert updated["failure_streak"] == 0
+        # A delivery failure DOES count toward failure_streak (t_0ff4e7a7): a ladder that keys off
+        # this counter must be able to climb. The delivery-only view lives in delivery_failure_streak.
+        assert updated["failure_streak"] == 1
 
     def test_success_without_delivery_error_stays_ok(self, tmp_cron_dir):
         """A fully successful run is still plain "ok"."""
@@ -826,11 +828,18 @@ class TestMarkJobRun:
         mark_job_run(job["id"], success=True)
         assert get_job(job["id"])["failure_streak"] == 0
 
-    def test_failure_streak_ignores_delivery_errors(self, tmp_cron_dir):
-        """A successful run with a delivery error must not count as a failure."""
+    def test_failure_streak_counts_delivery_errors(self, tmp_cron_dir):
+        """A delivery failure keeps the streak climbing (t_0ff4e7a7).
+
+        The run is healthy but the user never received the result. Leaving the counter at 0 made
+        the retry ladder's backoff permanently flat, which is exactly how one job re-fired every
+        15 minutes forever. A good delivery still resets it.
+        """
         job = create_job(prompt="Report", schedule="every 1h")
         mark_job_run(job["id"], success=False, error="timeout")
         mark_job_run(job["id"], success=True, delivery_error="send failed: 502")
+        assert get_job(job["id"])["failure_streak"] == 1
+        mark_job_run(job["id"], success=True)
         assert get_job(job["id"])["failure_streak"] == 0
 
     def test_failure_streak_backcompat_missing_field(self, tmp_cron_dir):
