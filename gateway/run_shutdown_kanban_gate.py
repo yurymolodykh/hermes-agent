@@ -1,0 +1,147 @@
+"""Kanban running-gate phase for the gateway stop path.
+
+Before the gateway drains, it stops NEW kanban dispatch and waits until the number of cards in
+``running`` falls to ``kanban.restart_gate_max_running``. Without the gate the dispatcher keeps
+claiming cards while the drain counts down, so the drain waits on work that its own restarts keep
+refilling; the gate makes the count monotonically fall instead.
+
+Two pieces, one state each:
+
+* the pause is the SINGLE marker owned by :mod:`gateway.restart`
+  (:func:`~gateway.restart.engage_restart_gate` / ``disengage_restart_gate``), published here once
+  per stop and read by the dispatcher's existing predicate — this module adds no second flag;
+* the count is a direct ``SELECT COUNT(*) ... WHERE status='running'`` per board, run off the event
+  loop, over the boards the dispatcher serves (``kanban_db.list_boards``), NOT over one board: a
+  worker running on a secondary board is live work just the same.
+
+The wait never starts the drain. It ends on the count, on the ``kanban.restart_gate_timeout``
+ceiling, or when the shutdown watchdog's own leash leaves no room — the gate must never outlive the
+supervisor, or systemd SIGKILLs the gateway mid-teardown instead of the gate yielding to it.
+
+Split out of ``gateway/run_shutdown.py`` (bound onto ``GatewayRunner`` via the MRO) so the stop
+facade does not grow past its line cap.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+logger = logging.getLogger("gateway.run")
+
+#: Fallback poll interval when the resolved setting is unusable — the ceiling in
+#: ``gateway.restart.RESTART_GATE_MAX_POLL_INTERVAL_S`` already caps the real value at 5s.
+_FALLBACK_POLL_INTERVAL_S = 5.0
+#: Teardown still has to run after the gate opens (agents, adapters, executor quiesce, DB close), so
+#: the gate may not spend the whole watchdog leash. Kept small: the leash already carries a drain
+#: plus a 60s grace on top of the drain budget.
+_GATE_TAIL_RESERVE_S = 10.0
+
+
+def running_task_count_all_boards() -> int:
+    """Total ``running`` cards across every board the dispatcher serves.
+
+    Fails open per board (a board that cannot be opened contributes 0) for the same reason
+    ``hermes_cli.kanban_db_capacity`` does: an unreadable board must not wedge the stop path. A
+    board registry that cannot be enumerated degrades to the default board only.
+    """
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli import kanban_db_connect as _kbc
+    from hermes_cli.kanban_db_capacity import count_running_tasks
+
+    try:
+        boards = _kb.list_boards(include_archived=False)
+    except Exception:  # health: allow BLE001 -- a broken board registry must not wedge the stop
+        logger.warning("kanban gate: cannot enumerate boards; counting the default board only",
+                       exc_info=True)
+        boards = None
+    slugs = ([m.get("slug") or _kb.DEFAULT_BOARD for m in boards] if boards is not None
+             else [_kb.DEFAULT_BOARD])
+    total = 0
+    for slug in slugs:
+        try:
+            conn = _kbc.connect(board=slug)
+        except Exception:  # health: allow BLE001 -- one unreadable board is skipped, never fatal
+            logger.warning("kanban gate: skipping unreadable board %r", slug, exc_info=True)
+            continue
+        try:
+            total += count_running_tasks(conn)
+        finally:
+            try:
+                conn.close()
+            except Exception:  # health: allow BLE001 -- closing a doomed handle is best-effort
+                pass
+    return total
+
+
+class GatewayKanbanRunningGateMixin:
+    """The kanban running-gate phase of ``_stop_impl`` (see the module docstring)."""
+
+    def _kanban_gate_ceiling_s(self, ctx: object) -> tuple[float, float]:
+        """``(ceiling_s, configured_s)`` — the wait budget after clamping under the watchdog leash.
+
+        ``kanban.restart_gate_timeout`` is the operator's ceiling, but the shutdown watchdog
+        (drain + grace) is the process's real one: waiting past it means ``os._exit`` in the middle
+        of teardown, which is worse than draining early. When the clamp bites it is logged once so
+        the mismatch between the configured gate and the supervisor budget is visible.
+        """
+        from gateway.restart import restart_gate_settings
+
+        configured = restart_gate_settings().timeout_s
+        if configured <= 0:  # deliberate disable: read the count once, proceed
+            return 0.0, configured
+        leash = None
+        try:
+            from gateway.run_shutdown import _effective_watchdog_leash
+
+            elapsed = ctx.elapsed() if hasattr(ctx, "elapsed") else 0.0
+            leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
+        except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the configured ceiling
+            leash = None
+        if leash is None or leash >= configured:
+            return configured, configured
+        ceiling = max(0.0, leash)
+        logger.warning(
+            "kanban gate: ceiling clamped to %.0fs (configured kanban.restart_gate_timeout=%.0fs) "
+            "so the gate cannot outlive the shutdown watchdog", ceiling, configured,
+        )
+        return ceiling, configured
+
+    async def _stop_kanban_running_gate(self, ctx: object) -> tuple[int, bool]:
+        """Wait (bounded) until the kanban ``running`` count is at or under the ceiling.
+
+        Returns ``(last_count, timed_out)``. Logs exactly one journal line per count change plus one
+        terminal line — ``kanban gate open:`` when the count is reached, ``kanban gate timeout:`` on
+        the ceiling — so an operator can reconstruct the wait from the journal alone.
+        """
+        from gateway.restart import restart_gate_settings
+
+        settings = restart_gate_settings()
+        ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
+        max_running = settings.max_running
+        poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
+        started = time.monotonic()
+        running = await asyncio.to_thread(running_task_count_all_boards)
+        last_logged = None
+        while True:
+            elapsed = time.monotonic() - started
+            if running != last_logged:
+                logger.info("kanban gate: running=%d (waiting)", running)
+                last_logged = running
+            if running <= max_running:
+                logger.info("kanban gate open: running=%d after %.0fs", running, elapsed)
+                return running, False
+            if ceiling_s <= 0:
+                # configured timeout 0 (or no leash left): the documented "read once and proceed".
+                logger.info("kanban gate open: running=%d after %.0fs (wait disabled)", running, elapsed)
+                return running, False
+            remaining = ceiling_s - elapsed
+            if remaining <= 0:
+                logger.warning(
+                    "kanban gate timeout: running=%d after %.0fs (ceiling %.0fs, configured %.0fs); "
+                    "proceeding to the ordinary drain", running, elapsed, ceiling_s, configured_s,
+                )
+                return running, True
+            await asyncio.sleep(min(poll_s, remaining))
+            running = await asyncio.to_thread(running_task_count_all_boards)
