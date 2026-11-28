@@ -837,8 +837,11 @@ class TestMarkJobRun:
         """
         job = create_job(prompt="Report", schedule="every 1h")
         mark_job_run(job["id"], success=False, error="timeout")
-        mark_job_run(job["id"], success=True, delivery_error="send failed: 502")
         assert get_job(job["id"])["failure_streak"] == 1
+        mark_job_run(job["id"], success=True, delivery_error="send failed: 502")
+        assert get_job(job["id"])["failure_streak"] == 2
+        mark_job_run(job["id"], success=True, delivery_error="send failed: 502")
+        assert get_job(job["id"])["failure_streak"] == 3
         mark_job_run(job["id"], success=True)
         assert get_job(job["id"])["failure_streak"] == 0
 
