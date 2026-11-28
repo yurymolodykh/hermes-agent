@@ -17,6 +17,19 @@ def _voice_config() -> dict:
     return {}
 
 
+def voice_stt_model() -> Optional[str]:
+    """``voice.stt_model`` — the STT model for the LIVE voice loop, or None.
+
+    The live contour (CLI push-to-talk, desktop dictation, continuous voice) may run a
+    faster model than ``stt.local.model``, which stays the model for inbound voice
+    attachments. Priority: this key > the provider's own config > the provider default,
+    so returning None keeps today's behaviour byte for byte. Blank/malformed values
+    fall through to None rather than reaching a backend as an empty model name.
+    """
+    value = _voice_config().get("stt_model")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 # Whisper commonly hallucinates these phrases on silent/near-silent audio
 # (matched with trailing '.'/'!' stripped, so the bare form suffices).
 WHISPER_HALLUCINATIONS = {

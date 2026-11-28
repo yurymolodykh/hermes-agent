@@ -1226,6 +1226,11 @@ DEFAULT_CONFIG = {
         "record_key": "ctrl+b",
         "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
         "max_recording_seconds": 120,
+        # STT model for the LIVE voice loop only (CLI push-to-talk, continuous voice, desktop
+        # dictation). Inbound voice ATTACHMENTS keep stt.local.model. "" = use that same chain
+        # (stt.local.model, then the provider default), so a faster model here does not cost
+        # accuracy on messenger voice notes.
+        "stt_model": "",
         "auto_tts": False,
         # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over
         # authenticated REST at session start) instead of relaying via the gateway.

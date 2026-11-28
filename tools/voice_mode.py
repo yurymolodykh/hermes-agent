@@ -26,7 +26,9 @@ logger = logging.getLogger(__name__)
 
 from hermes_constants import is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
-from tools.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
+from tools.voice_mode_transcript import (
+    _voice_config, is_voice_stop_phrase, is_whisper_hallucination, voice_stt_model,
+)
 
 # ── Recording parameters ──
 SAMPLE_RATE = 16000  # Whisper native rate
@@ -956,13 +958,18 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
 
 def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str, Any]:
     """Transcribe a WAV via ``transcribe_audio()``, filtering Whisper hallucinations;
-    returns ``{success, transcript[, error]}``."""
+    returns ``{success, transcript[, error]}``.
+
+    ``model`` overrides; when omitted the live-contour model (``voice.stt_model``) applies,
+    falling back to the provider's own config (``stt.local.model``) and then its default —
+    inbound voice ATTACHMENTS never come through here and keep ``stt.local.model``.
+    """
     from tools.transcription_tools import transcribe_audio
 
     result = _live_result(wav_path)
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
-        result = transcribe_audio(wav_path, model=model, source="voice_mode")
+        result = transcribe_audio(wav_path, model=model or voice_stt_model(), source="voice_mode")
     # A configured stop phrase always survives: "bye"/"okay" overlap the
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):
