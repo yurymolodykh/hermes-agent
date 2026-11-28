@@ -17,6 +17,42 @@ from hermes_state_runtime import RuntimeStoreError
 logger = logging.getLogger(__name__)
 
 
+def _canonical_profile_param(profile):
+    """Normalized profile id for a client-supplied ``profile`` param, or None if it cannot be one.
+
+    ``profile`` arrives from a WS/HTTP param, so it is whatever the client sent: not a string, empty,
+    a path, or a name that fails the profile-id regex. Every one of those is a name no home here can
+    be, so they answer None up front — before this path spends any filesystem work on them.
+    """
+    if not isinstance(profile, str):
+        return None
+    try:
+        from hermes_cli.profiles import normalize_profile_name
+        canon = normalize_profile_name(profile)
+    except Exception:  # noqa: BLE001 — a malformed param is "no profile", not a crash
+        return None
+    from hermes_constants import PROFILE_ID_RE
+    return canon if PROFILE_ID_RE.match(canon) else None
+
+
+def _profile_dir_exists(canon) -> bool:
+    """Whether ``profiles/<canon>`` (or the default home for ``default``) exists on disk.
+
+    One ``stat``, deliberately not a resolve: it asks whether any home could be named this way at
+    all. It gates the path comparisons, which are the only oracle for a slot that chose not to
+    record its name, and it must not run for every routed frame with a name nothing serves. A
+    ``default`` name is always a real directory (``get_profile_dir`` returns the home itself), so it
+    short-circuits without touching the disk.
+    """
+    if canon == 'default':
+        return True
+    try:
+        from hermes_constants import get_default_hermes_root_str
+        return (Path(get_default_hermes_root_str()) / 'profiles' / canon).is_dir()
+    except Exception:  # noqa: BLE001 — an unreadable home is "cannot exist", not a crash
+        return False
+
+
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
 # code, and this log line is what a report can quote when the client's copy is not enough.
 def _refusal_data(exc: RuntimeStoreError) -> dict:
@@ -168,6 +204,10 @@ class AuthorityConnection:
         self.reconnects = set()
         self.handed_back = set()  # sessions this live client detached without closing (the TUI's switcher)
         self._identity, self._operator, self._siblings = identity, operator, {}
+        # Our own home in the registry's normalized form, computed once per connection: the routed
+        # frame compares a client-supplied name against it, and that comparison must not cost a
+        # ``realpath`` per frame (see ``_sibling_for``).
+        self._home_key = None
         authority.events[self.actor.transport_id] = transport
 
     @property
@@ -176,33 +216,131 @@ class AuthorityConnection:
         every profile this process serves; any other grant is bound to its own profile."""
         return self._identity.get('profile_scope') == 'host'
 
+    @property
+    def home_key(self):
+        """``hermes_home_key`` of our own home: the normalized spelling a routed name is compared to."""
+        if self._home_key is None:
+            from hermes_constants import hermes_home_key
+            self._home_key = hermes_home_key(self.authority.profile_id)
+        return self._home_key
+
     def _sibling_for(self, profile):
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
         home. Only a host-scoped grant (the Desktop's shared-primary socket, the dashboard gate)
         reaches a sibling; a profile-bound ticket naming any other profile is a mismatch, exactly
-        like a profile nobody here serves. Never a fallback, never a rewritten profile_id."""
-        from hermes_cli.profiles import profile_matches_home
-        if profile_matches_home(profile, Path(self.authority.profile_id)):
-            return None
+        like a profile nobody here serves. Never a fallback, never a rewritten profile_id.
+
+        *profile* is client input (a WS/HTTP param), so the answer must not cost a resolve per served
+        home: 50 profiles meant 102 ``realpath`` calls and 6–15 ms per frame for a well-formed name
+        nothing here serves.
+
+        The answer is assembled in this order, and the order is load-bearing:
+
+        1. canonicalize the param (a name that cannot be a profile is refused before any filesystem
+           work);
+        2. our own home, by key (``name_key == self.home_key``) — **before** the registry and
+           **before** the ``host_scoped`` gate, so a socket recognises its own home with no serve
+           record at all (a bare single-profile runner, a launch slot not yet filed). This is the
+           base revision's first line, answered from two dictionary keys instead of two ``resolve``
+           calls: the home key is computed once per connection, and the name's key is memoized per
+           spelling, so a warm frame pays no syscall;
+        3. the registry's two records (below);
+        4. the ``host_scoped`` gate and the path-comparison fallthrough.
+
+        The served registry answers both halves of the old path comparison, so no per-frame
+        ``realpath`` walk is needed at all:
+
+        * the name record (``routed_slot(canon)``) — a slot filed under this name at the home the
+          name means: a dict scan, no filesystem call;
+        * the home record (``routed_slot(canon, by_home=True)``) — the slot filed at the home this
+          name resolves to, whatever name that slot recorded. That is the old ``profile_matches_home``
+          oracle answered from the registry's own keys, which is what lets a bound socket recognise
+          its own home under a second existing name (a symlink alias), and a host socket route to
+          such a home, exactly as before.
+
+        Step 2 and the home record both cost a home key, so both are gated on ``_profile_dir_exists``:
+        a well-formed name with no directory can name no home that exists here, and it must stay at
+        zero resolves.
+
+        The path comparisons stay as the last resort (a slot that serves a custom ``HERMES_HOME``, an
+        unnamed slot) — they run only after both records miss AND a directory for the name exists.
+        """
+        from hermes_cli.profiles import get_profile_dir, profile_matches_home
+        from hermes_constants import get_default_hermes_root_str, hermes_home_key
+        registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
+        canon = _canonical_profile_param(profile)
+        sibling = starting = root_key = None
+        # ``None`` = not asked yet. The ``stat`` runs only once the name record has missed, so a
+        # served name never pays it and a name with no directory (the measured defect) is answered
+        # without any resolve.
+        exists = None
+        if canon is not None:
+            # One root lookup per frame: every comparison below keys its memo on the same spelling.
+            root_key = get_default_hermes_root_str()
+            if registry is not None:
+                sibling, starting = registry.routed_slot(canon, root_key=root_key)
+                if sibling is self.authority:
+                    return None
+            if sibling is None:
+                exists = _profile_dir_exists(canon)
+                if exists:
+                    # No slot is filed under this name. A socket still recognises its own home under
+                    # a second existing name, and with no serve record at all (a bare single-profile
+                    # runner, the launch slot before it is filed) — the base revision's first check,
+                    # answered by one memoized home key instead of two ``resolve`` calls.
+                    try:
+                        named = get_profile_dir(canon, root=Path(root_key))
+                    except Exception:  # noqa: BLE001 — an invalid name cannot name our home either
+                        named = None
+                    if named is not None and hermes_home_key(named) == self.home_key:
+                        return None
+                    if registry is not None and starting is None:
+                        # The home record: the slot filed at the home this name resolves to, under
+                        # whatever name it recorded (a symlink alias of a served profile).
+                        sibling, starting = registry.routed_slot(canon, root_key=root_key, by_home=True)
+                        if sibling is self.authority:
+                            return None
         if not self.host_scoped:
             raise RuntimeStoreError('profile_mismatch')
-        registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
-        for sibling in (registry or ()):
-            if sibling is not self.authority and profile_matches_home(profile, Path(sibling.profile_id)):
-                connection = self._siblings.get(sibling.profile_id)
-                # A re-served profile is a new authority under the same id: never keep routing to
-                # the retired one (it refuses every admission for the rest of this socket's life).
-                if connection is None or connection.authority is not sibling:
-                    identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
-                    connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
-                    self._siblings[sibling.profile_id] = connection
-                return connection
-        if registry is not None and registry.starting(profile) is not None:
+        if sibling is not None:
+            return self._connection_for(sibling)
+        if starting is not None:
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.
             raise RuntimeStoreError('runtime_draining', field='profile', detail='the profile is still starting')
+        if exists is None:
+            exists = registry is not None and canon is not None and _profile_dir_exists(canon)
+        if not exists:
+            raise RuntimeStoreError('profile_mismatch')
+        # Rare fallthrough: a directory for the name exists but no served home's key names it (a
+        # profile served from a custom ``HERMES_HOME``, a slot chosen to be addressed by its file
+        # name only). The path comparisons are the only oracle there; the root is the one looked up
+        # for the whole frame instead of once per comparison.
+        if root_key is None:
+            root_key = get_default_hermes_root_str()
+        if profile_matches_home(profile, Path(self.authority.profile_id), root_key=root_key):
+            return None
+        if registry is not None:
+            for candidate in registry:
+                if candidate is not self.authority and profile_matches_home(
+                        profile, Path(candidate.profile_id), root_key=root_key):
+                    return self._connection_for(candidate)
+            if registry.starting(profile, root_key=root_key) is not None:
+                raise RuntimeStoreError('runtime_draining', field='profile',
+                                        detail='the profile is still starting')
         raise RuntimeStoreError('profile_mismatch')
+
+    def _connection_for(self, sibling):
+        """Our connection to *sibling*, reused while it still fronts that same authority."""
+        connection = self._siblings.get(sibling.profile_id)
+        # A re-served profile is a new authority under the same id: never keep routing to
+        # the retired one (it refuses every admission for the rest of this socket's life).
+        if connection is None or connection.authority is not sibling:
+            identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
+            connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
+            self._siblings[sibling.profile_id] = connection
+        return connection
 
     def awaits_profile_start(self, request, held=()):
         """Whether a shared socket holds *request* off its serial lane: ``(key, started)`` when a
