@@ -292,8 +292,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         if payload is None:
             return None
         user_id = str(payload.get("sub", ""))
-        from hermes_acl_identity import (
-            STORE_FAILURE_REASONS, credential_valid, identity_store_unavailable)
+        from hermes_acl_identity import credential_valid, identity_store_unavailable
 
         reasons: list = []
         if not credential_valid(user_id, payload.get("gen"), from_file=payload.get("src"),
