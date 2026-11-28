@@ -41,6 +41,55 @@ _FALLBACK_POLL_INTERVAL_S = 5.0
 _GATE_TAIL_RESERVE_S = 10.0
 
 
+def _systemd_stop_envelope_s() -> float | None:
+    """The live systemd ``TimeoutStopSec`` of this service, in seconds; None when unknowable.
+
+    A gate that waits past the envelope is worse than no gate: systemd SIGKILLs the whole cgroup at
+    the deadline, so the stop spends its entire budget waiting and then loses the drain *and* every
+    worker — the original loss, only slower. The gate therefore clamps to the envelope it is actually
+    running under, not to the value the config asks for. Reading it costs one ``systemctl show``;
+    the answer is cached per process because the unit cannot change under a running stop.
+
+    Only the *supervised* case matters: outside systemd the parent does the timing and the shutdown
+    watchdog (which covers the drain) is the only leash, so None is returned rather than a guess.
+    """
+    global _ENVELOPE_CACHE
+    if _ENVELOPE_CACHE is _UNSET_ENVELOPE:
+        _ENVELOPE_CACHE = None
+        try:
+            import os
+
+            if os.environ.get("INVOCATION_ID"):  # set by systemd for every service start
+                from gateway.shutdown_forensics import _systemd_timeout_stop_us
+
+                unit = os.environ.get("HERMES_GATEWAY_UNIT") or _gateway_unit_name()
+                us = _systemd_timeout_stop_us(unit) if unit else None
+                if us:
+                    _ENVELOPE_CACHE = us / 1_000_000.0
+        except Exception:  # health: allow BLE001 -- an unreadable envelope keeps the watchdog leash
+            _ENVELOPE_CACHE = None
+    return _ENVELOPE_CACHE
+
+
+def _gateway_unit_name() -> str | None:
+    """Best-effort ``<name>.service`` for this process, from the cgroup systemd placed us in."""
+    try:
+        import os
+        from pathlib import Path
+
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            for part in line.split("/"):
+                if part.endswith(".service"):
+                    return part
+        return None
+    except Exception:  # health: allow BLE001 -- no cgroup readable means no unit to ask about
+        return None
+
+
+_UNSET_ENVELOPE = object()
+_ENVELOPE_CACHE: Any = _UNSET_ENVELOPE
+
+
 def running_task_count_all_boards() -> int:
     """Total ``running`` cards across every board the dispatcher serves.
 
