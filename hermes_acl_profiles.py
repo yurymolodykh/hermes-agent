@@ -321,6 +321,26 @@ def request_subject(request: Any) -> Optional[str]:
     return subject or None
 
 
+def personal_profiles_of(subject: Any) -> tuple[str, ...]:
+    """The personal profiles *subject*'s OWN record holds, in registry order (``()`` = none).
+
+    Exposed as policy rather than left to each caller so a client can pick a startup profile from
+    the same record the visibility rule uses: the first name is the person's primary orchestrator
+    root. The host OWNER answers ``()`` — the admin view has no single own root, and a legacy
+    single-user host must keep launching on ``default``.
+    """
+    if not multi_user_enabled() or is_owner(subject):
+        return ()
+    try:
+        registry = _load_registry()
+    except _bindings_errors() as exc:
+        logger.warning("acl profiles: registry unusable — no personal profile (%s)", exc)
+        return ()
+    if registry is None:
+        return ()
+    return _personal_profiles_for(registry, subject)
+
+
 def scope_for_names(subject: Any, names: Iterable[str]) -> Optional[tuple[str, ...]]:
     """The visible subset of *names* for a SUBJECT; ``None`` means "unscoped, all of them"."""
     if not multi_user_enabled():
