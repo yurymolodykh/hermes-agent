@@ -10,6 +10,7 @@ imports ``agent.conversation_loop`` at module level (cycle)."""
 from __future__ import annotations
 
 import logging
+import os
 import random
 import subprocess
 import sys
@@ -198,6 +199,11 @@ def prepare_iteration(
         except Exception as _step_err:
             logger.debug("step_callback error (iteration %s): %s", api_call_count, _step_err)
 
+    # Model-free progress trail (OPS-17). A SIGKILLed/timed-out/reclaimed worker never gets to
+    # write PROGRESS.md itself, so the PROCESS records the step anchor here, once per iteration,
+    # throttled by time/step delta. Best-effort; the card's own board is the only writer target.
+    _maybe_record_progress(agent, messages, api_call_count)
+
     # Tool-calling iterations for the skill nudge; resets whenever skill_manage is used.
     if agent._skill_nudge_interval > 0 and "skill_manage" in agent.valid_tool_names:
         agent._iters_since_skill += 1
@@ -292,6 +298,42 @@ def prepare_iteration(
         action="fallthrough", messages=messages, request_logger=request_logger,
         current_turn_user_idx=current_turn_user_idx,
     )
+
+
+def _maybe_record_progress(agent: Any, messages: Any, api_call_count: Any) -> None:
+    """Record the model-free step anchor for this attempt (OPS-17).
+
+    The PROCESS writes it, not the model: a worker killed by SIGKILL, a duration cap or a
+    reclaim never reaches a turn end, so a trail that depends on the model naming its own
+    step simply does not exist for exactly the interruptions it is meant to survive.
+    Throttling lives in ``agent.kanban_progress`` so this call costs one timestamp compare
+    per iteration. Never raises: a card without a workspace, a read-only tree or an absent
+    board is "no trail this tick", never a failed turn.
+    """
+    from agent.delegation_context import owned_kanban_task
+
+    task_id = owned_kanban_task()
+    if not task_id:
+        return
+    workspace = (getattr(agent, "workspace", None) or os.environ.get("HERMES_KANBAN_WORKSPACE") or "").strip()
+    if not workspace:
+        return
+    try:
+        from agent.kanban_progress import maybe_record_progress
+        run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+        round_ = _previous_tool_round(messages)
+        tools = ", ".join(
+            str(tc.get("name")) for tc in round_ if isinstance(tc, dict) and tc.get("name")
+        )
+        maybe_record_progress(
+            workspace=workspace,
+            task_id=str(task_id),
+            run_id=int(run_id) if run_id.isdigit() else None,
+            step=int(api_call_count or 0),
+            last_tool=tools or None,
+        )
+    except Exception:
+        logger.debug("kanban progress trail failed for %s", task_id, exc_info=True)
 
 
 def _previous_tool_round(messages: Any) -> list:
