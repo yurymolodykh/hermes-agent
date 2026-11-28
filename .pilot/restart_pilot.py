@@ -73,11 +73,9 @@ class PilotGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
         self._card_thread = threading.Thread(target=_work, name="pilot-card", daemon=True)
         self._card_thread.start()
 
-    async def _stop_kanban_running_gate(self, ctx):
-        started = time.monotonic()
-        result = await gate_mod.GatewayKanbanRunningGateMixin._stop_kanban_running_gate(self, ctx)
-        self.gate_waited_s = time.monotonic() - started
-        return result
+    # NB: ``_stop_impl`` calls this as ``GatewayRunner._stop_kanban_running_gate(self, ctx)``, an
+    # unbound lookup on GatewayRunner — a subclass override here would be bypassed, so the timing
+    # wrapper is installed on the mixin itself in main().
 
     def _write_report(self):
         payload = {
@@ -109,12 +107,25 @@ def main() -> int:
     gw.stop = lambda **kw: gw_mod.GatewayRunner.stop(gw, **kw)  # type: ignore[method-assign]
     gw.start_card()
 
+    # Time the real gate phase as production reaches it (unbound call on GatewayRunner).
+    _real_gate = gate_mod.GatewayKanbanRunningGateMixin._stop_kanban_running_gate
+
+    async def _timed_gate(self, ctx):
+        started = time.monotonic()
+        try:
+            return await _real_gate(self, ctx)
+        finally:
+            self.gate_waited_s = time.monotonic() - started
+
+    gate_mod.GatewayKanbanRunningGateMixin._stop_kanban_running_gate = _timed_gate
+    gw_mod.GatewayRunner._stop_kanban_running_gate = _timed_gate
+
     handler = gw_mod._start_gateway_make_shutdown_signal_handler(gw, [False])
-    loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, handler, signal.SIGTERM)
-    print(f"pilot ready pid={os.getpid()} db={args.db} card_seconds={args.card_seconds}", flush=True)
 
     async def _wait():
+        loop = asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGTERM, handler, signal.SIGTERM)
+        print(f"pilot ready pid={os.getpid()} db={args.db} card_seconds={args.card_seconds}", flush=True)
         # Wait until the stop task the handler created has finished.
         while getattr(gw, "_stop_task", None) is None:
             await asyncio.sleep(0.05)
