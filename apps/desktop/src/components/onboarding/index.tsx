@@ -10,11 +10,11 @@ import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
-import { HEALTH_PROBE_INTERVAL_MS, probeBackendHealth } from '@/lib/backend-health-probe'
+import { useBackendProbe } from '@/hooks/use-backend-probe'
 import { isSubmitEnter } from '@/lib/ime'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
-import { $desktopBoot, type DesktopBootState, setBackendProbe } from '@/store/boot'
+import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -546,46 +546,6 @@ function ReasonNotice({ reason }: { reason: string }) {
       {reason}
     </div>
   )
-}
-
-/**
- * While the Preparing screen is up, ask the backend itself whether it is alive. The Electron boot
- * channel never reports the renderer's own `503 gateway_not_ready`, so without this the screen had
- * nothing to say and looked stuck. The first unsuccessful probe starts the clock the copy counts.
- */
-function useBackendProbe(active: boolean) {
-  useEffect(() => {
-    if (!active) {
-      return
-    }
-
-    let cancelled = false
-    let since: number | null = null
-
-    const tick = async () => {
-      const result = await probeBackendHealth()
-
-      if (cancelled) {
-        return
-      }
-
-      if (result.status === 'ok') {
-        since = null
-      } else if (since === null) {
-        since = Date.now()
-      }
-
-      setBackendProbe({ at: Date.now(), state: result.state, status: result.status }, since ?? undefined)
-    }
-
-    void tick()
-    const timer = window.setInterval(() => void tick(), HEALTH_PROBE_INTERVAL_MS)
-
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [active])
 }
 
 function Preparing({ boot }: { boot: DesktopBootState }) {
