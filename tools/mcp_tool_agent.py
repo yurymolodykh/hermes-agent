@@ -265,6 +265,25 @@ def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
     return True, _frozen_tool_names(registered)
 
 
+def _deferred_tool_names() -> frozenset:
+    """Names the active Tool Search config defers — a pin must not carry these back.
+
+    ``_config_permitted_names`` resolves *toolsets* and is blind to ``defer``, so before this
+    a pinned tool whose toolset stayed enabled re-entered ``agent.tools`` verbatim and was sent
+    eager on every later turn even though a fresh build defers it (a 36-name pin plus a fresh
+    30-tool desktop build merged to 47 tools / ~19.9k tokens). Fail-soft: any error (no config,
+    a broken section) means "nothing deferred", which keeps the pre-existing behavior.
+    """
+    try:
+        from tools.tool_search import load_config as _ts_load
+        cfg = _ts_load()
+        if cfg.enabled == "off":
+            return frozenset()
+        return frozenset(cfg.effective_defer_tools)
+    except Exception:
+        return frozenset()
+
+
 def _config_permitted_names(agent) -> set:
     """Tool names this agent's toolset selection allows before ``check_fn``: all a pin may carry
     forward. A client-surface toolset counts as allowed (only its client can add it, so its absence
@@ -343,6 +362,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     registered_names = {entry.name for entry in registry.get_all_entries()}
     carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh and _def_name(d) in registered_names}
     carried &= _config_permitted_names(agent) if carried else set()
+    carried -= _deferred_tool_names() if carried else set()
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
         from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
