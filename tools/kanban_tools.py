@@ -402,6 +402,47 @@ def _require_text(args: dict, name: str, message: Optional[str] = None) -> Any:
     return value
 
 
+BODY_PATH_MAX_BYTES = 64 * 1024
+
+
+def _text_or_path(args: dict, name: str = "body") -> str:
+    """``args[name]``, or the contents of ``args[name + '_path']`` when the text was
+    written to a file first.
+
+    The argument budget is the reason this exists: a long card body or comment is
+    re-generated token by token as a JSON string, and the same text usually already
+    sits in a file on disk. ``*_path`` lets the model pay for a path instead of the
+    whole text. Inline ``name`` always wins when both are given; an unreadable path
+    is a structured rejection, never a silent empty body.
+    """
+    inline = args.get(name)
+    path = args.get(name + "_path")
+    if inline is not None and str(inline).strip():
+        return str(inline)
+    if path is None or not str(path).strip():
+        raise _Reject(f"{name} or {name}_path is required")
+    p = os.path.expanduser(str(path).strip())
+    _check(os.path.isabs(p), f"{name}_path must be an absolute path, got {p!r}")
+    _check(os.path.exists(p), f"{name}_path does not exist: {p}")
+    _check(os.path.isfile(p), f"{name}_path is not a regular file: {p}")
+    _check(os.path.getsize(p) <= BODY_PATH_MAX_BYTES,
+           f"{name}_path is larger than {BODY_PATH_MAX_BYTES} bytes: {p}")
+    try:
+        text = open(p, encoding="utf-8").read()
+    except OSError as e:
+        raise _Reject(f"{name}_path could not be read: {e}") from e
+    _check(text.strip(), f"{name}_path file is empty: {p}")
+    return text
+
+
+def _text_or_path_opt(args: dict, name: str = "body") -> Optional[str]:
+    """``_text_or_path`` for optional fields: ``None`` when neither is given."""
+    inline, path = args.get(name), args.get(name + "_path")
+    if (inline is None or not str(inline).strip()) and (path is None or not str(path).strip()):
+        return None
+    return _text_or_path(args, name)
+
+
 _BOOL_WORDS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
 
@@ -978,7 +1019,7 @@ def _handle_comment(args: dict, **kw) -> str:
             "task_id is required: comments are per-task and this session has no "
             "dispatcher-assigned task to default to. Discover task ids with "
             "kanban_list, or pass the task id you mean.")
-    body = _redact(_require_text(args, "body"))
+    body = _redact(_text_or_path(args, "body"))
     # Author comes from the worker's runtime identity (``_persisted_identity``), never
     # caller args: comments are injected into future workers' system prompts, so an
     # args["author"] override could forge a directive from ``hermes-system``.
@@ -1173,8 +1214,11 @@ def _handle_create(args: dict, **kw) -> str:
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     requested_wall = _opt_int(args.get("max_runtime_seconds"))
+    body = _text_or_path_opt(args, "body")
+    if body is not None:
+        body = _redact(body)
     sizing_note, estimated_minutes = _card_sizing(
-        str(assignee), args.get("body"), requested_wall,
+        str(assignee), body, requested_wall,
     )
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
@@ -1194,7 +1238,7 @@ def _handle_create(args: dict, **kw) -> str:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
-            conn, title=str(title).strip(), body=args.get("body"), assignee=str(assignee),
+            conn, title=str(title).strip(), body=body, assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
