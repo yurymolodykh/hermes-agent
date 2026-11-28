@@ -2,6 +2,7 @@ import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from 
 
 import type { HermesApiRequest } from '@/global'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { classifyGatewayResponse } from '@/lib/gateway-response-verdict'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -88,6 +89,7 @@ function reauthError(
   response: Response,
   text: string
 ): BrowserReauthRequiredError | null {
+  // 401 only: a 5xx may carry a login_url too, and following it would log a healthy user out.
   if (!bootstrap.authRequired || response.status !== 401) {return null}
 
   let payload: { detail?: unknown; error?: unknown; login_url?: unknown } = {}
@@ -119,6 +121,25 @@ function reauthError(
     `${String(payload.error)}: ${String(payload.detail || 'Unauthorized')}`,
     target.href
   )
+}
+
+/**
+ * The gateway is starting (`503 gateway_not_ready`) or is momentarily unable to serve (`5xx`).
+ *
+ * Neither is a failure of the request and NEITHER may open a login page: the caller waits and
+ * asks again, showing "the server is starting (N s)" instead of an error. Kept a distinct class so
+ * retry loops can branch on it without sniffing message text.
+ */
+export class BackendUnavailableError extends Error {
+  readonly kind: 'outage' | 'starting'
+  readonly state: string
+
+  constructor(kind: 'outage' | 'starting', state: string, message: string) {
+    super(message)
+    this.name = 'BackendUnavailableError'
+    this.kind = kind
+    this.state = state
+  }
 }
 
 export function navigateToBrowserLogin(error: BrowserReauthRequiredError): void {
@@ -163,6 +184,19 @@ export async function browserFetch(
     const text = await response.text()
 
     if (!response.ok) {
+      const verdict = classifyGatewayResponse(response, window.location.origin)
+
+      // A starting or momentarily unavailable gateway is an EXPECTATION, not a failed request:
+      // the caller backs off and asks again. Without this branch a cold boot surfaced as an error
+      // and the boot screen spun forever waiting for a progress event that never came.
+      if (verdict.kind === 'starting') {
+        throw new BackendUnavailableError('starting', verdict.state, `gateway starting (${verdict.state})`)
+      }
+
+      if (verdict.kind === 'outage') {
+        throw new BackendUnavailableError('outage', verdict.code, `${verdict.status}: ${text || response.statusText}`)
+      }
+
       if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
 
       const authError = reauthError(bootstrap, response, text)

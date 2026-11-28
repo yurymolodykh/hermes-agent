@@ -1,6 +1,11 @@
 // The boot screen's string surface (including the update-hold screen); `Translations.boot`.
 export interface BootTranslations {
   ready: string
+  /** The gateway is up but still starting; `seconds` counts from the first failed attempt. */
+  backend: {
+    starting: string
+    startingFor: (seconds: number) => string
+  }
   desktopBootFailedWithMessage: (message: string) => string
   steps: {
     connectingGateway: string

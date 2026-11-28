@@ -4,7 +4,27 @@ import type { DesktopBootProgress, UpdateHoldWire } from '@/global'
 import { translateNow } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
+/**
+ * A live look at the backend while the boot screen is up.
+ *
+ * The Electron boot channel reports the steps the MAIN process knows about; it says nothing when
+ * the renderer's own requests meet a gateway that is still starting (`503 gateway_not_ready`).
+ * Without this the `Preparing` screen had no signal to show, so a cold boot looked like an
+ * infinite spinner. Filled from `/api/health` polling, never from a guess.
+ */
+export interface BackendProbe {
+  /** `ok` — /api/health answered 200; `stale` — it answered "still starting" or failed; `unknown` — not asked yet. */
+  status: 'ok' | 'stale' | 'unknown'
+  /** Seconds since the first unsuccessful attempt, 0 when healthy or never tried. */
+  seconds: number
+  /** The gateway's own phase (`gateway_not_ready`'s `state`), or `''`. */
+  state: string
+  /** When the last probe finished (ms epoch), 0 when never. */
+  at: number
+}
+
 export interface DesktopBootState extends DesktopBootProgress {
+  backendProbe?: BackendProbe
   visible: boolean
 }
 
@@ -48,6 +68,21 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
     progress: mergedProgress,
     visible: progress.running || mergedProgress < 100 || Boolean(error)
   })
+}
+
+/**
+ * Record one backend probe. `since` is the moment of the FIRST unsuccessful attempt, so the
+ * seconds shown count the whole wait rather than the last poll.
+ */
+export function setBackendProbe(probe: BackendProbe, since?: number) {
+  const current = $desktopBoot.get()
+  const seconds = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : probe.seconds
+  $desktopBoot.set({ ...current, backendProbe: { ...probe, seconds } })
+}
+
+/** A window that never touched the boot screen still gets a probe for the overlay. */
+export function backendProbeOf(boot: DesktopBootState): BackendProbe {
+  return boot.backendProbe ?? { at: 0, seconds: 0, state: '', status: 'unknown' }
 }
 
 /** The blocked-update screen's hold alone, outside the boot steps (R8 M6). */
