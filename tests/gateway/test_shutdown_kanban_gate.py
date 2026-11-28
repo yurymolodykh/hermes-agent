@@ -16,6 +16,8 @@ The board probe is replaced by a scripted count: these are contract tests for th
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 import gateway.run as gw_mod
@@ -272,28 +274,23 @@ async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monk
 
     gate_env["counts"] = [3, 2, 1]
     gw = _GateGateway([])
+    # The double has no bound ``stop``; the handler schedules ``runner.stop()`` and the real one is
+    # what would run in production, so bind it (the test awaits the coroutine the handler made).
+    gw.stop = lambda **kwargs: gw_mod.GatewayRunner.stop(gw, **kwargs)  # type: ignore[method-assign]
 
     monkeypatch.setattr(status_mod, "consume_takeover_marker_for_self", lambda: False)
     monkeypatch.setattr(status_mod, "consume_planned_stop_marker_for_self", lambda: False)
     monkeypatch.setattr(forensics, "snapshot_shutdown_context", lambda *a, **k: None)
 
-    scheduled = []
-
-    def _capture(coro):
-        scheduled.append(coro)
-
-        class _Handle:
-            def cancel(self):
-                coro.close()
-
-        return _Handle()
-
-    monkeypatch.setattr(run_mod.asyncio, "create_task", _capture)
     handler = run_mod._start_gateway_make_shutdown_signal_handler(gw, [False])
     handler(signal_mod.SIGTERM)
-
-    assert scheduled, "the signal handler did not schedule a stop"
-    await scheduled[0]
+    # The handler schedules ``runner.stop()`` on the live loop; wait for the stop task it created.
+    for _ in range(200):
+        if getattr(gw, "_stop_task", None) is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert getattr(gw, "_stop_task", None) is not None, "the signal handler did not schedule a stop"
+    await gw._stop_task
 
     assert gw._stop_requested_by_signal is True
     assert gate_env["engaged"] == 1, "the signal path never engaged the gate"
