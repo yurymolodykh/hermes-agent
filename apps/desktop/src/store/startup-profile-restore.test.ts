@@ -29,7 +29,8 @@ it.each([
 it.each([
   { name: 'a person boots on their own root, not the launch home', active: 'default', want: '01-bob' },
   { name: 'a stale memory does not fall back to default', active: 'gone', remembered: 'gone-too', want: '01-bob' },
-  { name: 'their own root still wins over a stale default memory', active: 'gone', remembered: 'default', want: 'default' }
+  { name: 'a remembered default is the launch home, not a workspace', active: 'gone', remembered: 'default', want: '01-bob' },
+  { name: 'a remembered workspace the person uses is kept', active: 'gone', remembered: 'lab', want: 'lab' }
 ])('$name', ({ active, remembered, want }: { active: string; remembered?: string; want: string }) => {
   expect(startupProfileForConnection(active, remembered, owned, null)).toBe(want)
 })

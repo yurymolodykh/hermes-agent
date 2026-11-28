@@ -68,19 +68,21 @@ export function startupProfileForConnection(
 ): string | null {
   const names = profiles.map(profile => profile.name).filter(name => served === null || served.has(name))
   const servable = new Set(names)
+  // The caller's own root, when the roster names one. `default` is the launch home, not a person's
+  // workspace: a person whose active profile is `default` (the value every pre-fix boot recorded)
+  // or who has no usable memory lands on their own root instead.
+  const personal = personalStartupProfile(profiles, served)
 
-  if (servable.has(active)) {
+  if (servable.has(active) && (!personal || active !== 'default')) {
     return null
   }
 
-  if (remembered && servable.has(remembered)) {
+  if (remembered && servable.has(remembered) && (!personal || remembered !== 'default')) {
     return remembered
   }
 
   // A per-machine memory that is no longer served must not drop a person on
   // `default`: their own root is where their conversations live.
-  const personal = personalStartupProfile(profiles, served)
-
   if (personal) {
     return personal
   }

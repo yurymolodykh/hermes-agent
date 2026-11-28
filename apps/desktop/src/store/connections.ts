@@ -12,7 +12,7 @@ import {
   withTimeout
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
+import { $defaultProfileRoute, refreshDefaultProfile, setDefaultProfile } from '@/store/default-profile'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
 import {
@@ -433,6 +433,16 @@ async function reconcileStartupProfile(
 
   if (target) {
     await restoreConnection(connectionId, { profile: target, userOpenSince, yieldToOpenedSession: true })
+    // The reconcile is the boot's only chance to land a person on their own root, but it runs
+    // after the default-route step, so the launch home must not stay recorded as the explicit
+    // default: the next launch would take that route and skip this reconcile. The route is
+    // rewritten only while it still names the launch home this reconcile just left.
+    const recorded = $defaultProfileRoute.get()
+    const recordedConnection = recorded?.connectionId?.trim() || null
+
+    if (recorded && recorded.profile === profile && recordedConnection === (connectionId.trim() || null)) {
+      await setDefaultProfile({ connectionId: recorded.connectionId, profile: target }).catch(() => undefined)
+    }
   } else if (
     roster.profiles.some(candidate => candidate.name === profile) &&
     (served === null || served.has(profile))
