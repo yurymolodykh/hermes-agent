@@ -24,7 +24,7 @@ import gateway.run as gw_mod
 from gateway import run_shutdown_kanban_gate as gate_mod
 
 
-class _RecordingGateway:
+class _RecordingGateway(gate_mod.GatewayKanbanRunningGateMixin):
     """Minimal stop-path double: records the phase order, no real adapters/agents."""
 
     def __init__(self, events):
