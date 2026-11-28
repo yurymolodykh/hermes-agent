@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 # CLI paste scrubbing.
 _SURROGATE_RE = re.compile(r'[\ud800-\udfff]')
 
+# Memo for ``_sanitize_surrogates``: the same history strings are re-sanitized on every loop
+# iteration, and the function is pure. Bounded and cleared wholesale (memory stays flat).
+_SURROGATE_SAFE_CACHE: dict[str, str] = {}
+_SURROGATE_SAFE_CACHE_MAX = 4096
+
 # Keys handled explicitly by _sanitize_messages; every OTHER key is swept generically.
 # The durable snapshot is an immutable compare-and-swap version, not message payload.
 _MESSAGE_CORE_KEYS = frozenset({"content", "name", "tool_calls", "role", DB_ROW_SNAPSHOT})
@@ -35,7 +40,18 @@ def _sanitize_surrogates(text: str) -> str:
     # regex scan only runs for the (rare) non-ASCII leaf.
     if text.isascii():
         return text
-    return _SURROGATE_RE.sub('\ufffd', text)
+    # Non-ASCII leaves are the COMMON case on this host (Cyrillic content), and the same history
+    # strings are re-sanitized on every loop iteration. The function is pure (str -> str), so a
+    # memo is exactly equivalent and turns "scan the whole history every iteration" into
+    # "scan each distinct string once". Bounded + cleared wholesale to stay memory-flat.
+    cached = _SURROGATE_SAFE_CACHE.get(text)
+    if cached is not None:
+        return cached
+    fixed = _SURROGATE_RE.sub('\ufffd', text)
+    if len(_SURROGATE_SAFE_CACHE) >= _SURROGATE_SAFE_CACHE_MAX:
+        _SURROGATE_SAFE_CACHE.clear()
+    _SURROGATE_SAFE_CACHE[text] = fixed
+    return fixed
 
 
 # OpenAI / Anthropic / Responses all bound ``function.name`` to this; one poisoned stored name
