@@ -118,6 +118,42 @@ async def test_gate_waits_for_three_two_one_and_the_drain_runs_only_after(gate_e
 
 
 @pytest.mark.asyncio
+async def test_live_managed_turn_holds_the_gate_with_zero_cards(gate_env):
+    """The 14:04 incident shape: no card in ``running``, five live managed turns.
+
+    A card-only gate opens at once and the drain then interrupts every one of them, which is the
+    loss this gate exists to prevent. A live turn must hold the gate exactly like a card does.
+    """
+    gate_env["counts"] = [0]
+    gw = _GateGateway([])
+    turns = [3, 2, 0]
+
+    def _turn_count():
+        return turns.pop(0) if len(turns) > 1 else turns[0]
+
+    gw._awaitable_turn_count = _turn_count  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert gw.drain_calls == 1
+    assert gate_env["probes"] == 3, "the gate must re-read until the live turns end"
+    assert gate_env["engaged"] == 1 and gate_env["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_cards_and_turns_are_summed_not_alternatives(gate_env):
+    """One card plus one turn is 2 — over a ceiling of 1 — so neither count alone can open the gate."""
+    gate_env["counts"] = [1, 0]
+    gw = _GateGateway([])
+    turns = [1, 0]
+    gw._awaitable_turn_count = lambda: turns.pop(0) if len(turns) > 1 else turns[0]  # type: ignore[method-assign]
+
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert gate_env["probes"] == 2, "running must be cards+turns; the first probe reads 2 > 1"
+    assert gw.drain_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_gate_opens_immediately_when_already_idle(gate_env):
     """A board already at or under max_running costs one probe and no wait."""
     gate_env["counts"] = [0]

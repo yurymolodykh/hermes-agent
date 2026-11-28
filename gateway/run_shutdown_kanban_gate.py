@@ -82,6 +82,22 @@ class GatewayKanbanRunningGateMixin:
         """The one seam every wait iteration reads. Tests override this, never the module global."""
         return running_task_count_all_boards()
 
+    def _awaitable_turn_count(self) -> int:
+        """Live chat/managed turns — the other half of the work a stop can destroy.
+
+        The incident shape this gate exists for was ``active_work=10`` with ``5`` of them
+        ``managed:*``: a card count alone would open the gate and let the drain interrupt every one
+        of those turns. The in-band restart already waits on this same number
+        (``_await_active_work_before_restart`` → ``_awaitable_work_count``), which is exactly why the
+        signal path must read it too — one wait, both paths. It already excludes wedged chat agents
+        and restart-starved managed turns, so the gate cannot wait on a count that never falls.
+        """
+        counter = getattr(self, "_awaitable_work_count", None)
+        try:
+            return int(counter()) if callable(counter) else 0  # type: ignore[arg-type]
+        except Exception:  # health: allow BLE001 -- an unreadable count must not wedge the stop
+            return 0
+
     def _engage_kanban_gate(self) -> bool:
         """Publish the ONE dispatch-pause marker; returns whether it is ours to withdraw.
 
@@ -130,11 +146,16 @@ class GatewayKanbanRunningGateMixin:
         return ceiling, configured
 
     async def _stop_kanban_running_gate(self, ctx: Any) -> tuple[int, bool]:
-        """Wait (bounded) until the kanban ``running`` count is at or under the ceiling.
+        """Wait (bounded) until live work is at or under its ceiling on BOTH senses of ``running``.
 
-        Returns ``(last_count, timed_out)``. Logs exactly one journal line per count change plus one
-        terminal line — ``kanban gate open:`` when the count is reached, ``kanban gate timeout:`` on
-        the ceiling — so an operator can reconstruct the wait from the journal alone.
+        Returns ``(last_count, timed_out)``. The count is ``cards + turns``: a card in ``running``
+        and a live chat/managed turn are the same thing to a stop — work whose interruption is a lost
+        run. Waiting on cards alone would open the gate and then let the drain kill every managed turn
+        (the 2026-11-28 14:04 shape: ``active_work=10``, 5 of them ``managed:*``).
+
+        Logs exactly one journal line per count change plus one terminal line — ``kanban gate open:``
+        when the ceiling is reached, ``kanban gate timeout:`` on the ceiling — so an operator can
+        reconstruct the wait from the journal alone.
         """
         from gateway.restart import restart_gate_settings
 
@@ -142,13 +163,20 @@ class GatewayKanbanRunningGateMixin:
         ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
         max_running = settings.max_running
         poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
+
+        def _live_count() -> tuple[int, int]:
+            """``(cards, turns)`` — ONE probe of each, so a logged line costs no extra read."""
+            return self._kanban_running_count(), self._awaitable_turn_count()
+
         started = time.monotonic()
-        running = await asyncio.to_thread(self._kanban_running_count)
+        cards, turns = await asyncio.to_thread(_live_count)
+        running = cards + turns
         last_logged = None
         while True:
             elapsed = time.monotonic() - started
             if running != last_logged:
-                logger.info("kanban gate: running=%d (waiting)", running)
+                logger.info(
+                    "kanban gate: running=%d (cards=%d, turns=%d) waiting", running, cards, turns)
                 last_logged = running
             if running <= max_running:
                 logger.info("kanban gate open: running=%d after %.0fs", running, elapsed)
@@ -165,4 +193,5 @@ class GatewayKanbanRunningGateMixin:
                 )
                 return running, True
             await asyncio.sleep(min(poll_s, remaining))
-            running = await asyncio.to_thread(self._kanban_running_count)
+            cards, turns = await asyncio.to_thread(_live_count)
+            running = cards + turns
