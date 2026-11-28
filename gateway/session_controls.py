@@ -220,21 +220,41 @@ class AuthorityConnection:
 
         *profile* is client input (a WS/HTTP param), so the answer must not cost a resolve per served
         home: 50 profiles meant 102 ``realpath`` calls and 6–15 ms per frame for a well-formed name
-        nothing here serves. The registry records the name a slot is served under (``add``) and the
-        routed name is looked up there first — a dict scan, no filesystem call. The path comparisons
-        (the only oracle for a symlinked alias, a profile created but not served, or an unnamed slot)
-        run only when no slot carries the name AND a directory for it exists at all: a name with no
-        directory cannot name any home that exists here.
+        nothing here serves.
+
+        The served registry answers both halves of the old path comparison, so no per-frame
+        ``realpath`` walk is needed at all:
+
+        * the name record (``routed_slot(canon)``) — a slot filed under this name at the home the
+          name means: a dict scan, no filesystem call;
+        * the home record (``routed_slot(canon, by_home=True)``) — the slot filed at the home this
+          name resolves to, whatever name that slot recorded. That is the old ``profile_matches_home``
+          oracle answered from the registry's own keys, which is what lets a bound socket recognise
+          its own home under a second existing name (a symlink alias), and a host socket route to
+          such a home, exactly as before. It costs one memoized home key (one ``realpath`` the first
+          time that spelling is seen), so it only runs for a name whose directory exists at all: a
+          name with no directory cannot name any home that exists here.
+
+        The path comparisons stay as the last resort (a slot that serves a custom ``HERMES_HOME``, an
+        unnamed slot) — they run only after both records miss AND a directory for the name exists.
         """
         from hermes_cli.profiles import profile_matches_home
         from hermes_constants import get_default_hermes_root_str
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
         canon = _canonical_profile_param(profile)
-        sibling = starting = None
-        # One root lookup per frame: every comparison below keys its memo on the same spelling.
-        root_key = get_default_hermes_root_str()
+        sibling = starting = root_key = None
+        # ``None`` = not asked yet: a name the serve record answers never pays the ``stat``.
+        exists = None
         if registry is not None and canon is not None:
+            # One root lookup per frame: every comparison below keys its memo on the same spelling.
+            root_key = get_default_hermes_root_str()
             sibling, starting = registry.routed_slot(canon, root_key=root_key)
+            if sibling is None and starting is None:
+                exists = _profile_dir_exists(canon)
+                if exists:
+                    # No slot is filed under this name; if the name still resolves to a served home
+                    # (a second existing name for that directory) the home record answers for it.
+                    sibling, starting = registry.routed_slot(canon, root_key=root_key, by_home=True)
             if sibling is self.authority:
                 return None
         if not self.host_scoped:
@@ -246,12 +266,16 @@ class AuthorityConnection:
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.
             raise RuntimeStoreError('runtime_draining', field='profile', detail='the profile is still starting')
-        if registry is None or canon is None or not _profile_dir_exists(canon):
+        if exists is None:
+            exists = registry is not None and canon is not None and _profile_dir_exists(canon)
+        if not exists:
             raise RuntimeStoreError('profile_mismatch')
-        # Rare fallthrough: a directory for the name exists but no slot carries that name (a symlink
-        # alias of a served home, a profile created but not served, a slot chosen to be addressed by
-        # its file name only). The path comparisons are the only oracle there; the root is the one
-        # looked up for the whole frame instead of once per comparison.
+        # Rare fallthrough: a directory for the name exists but no served home's key names it (a
+        # profile served from a custom ``HERMES_HOME``, a slot chosen to be addressed by its file
+        # name only). The path comparisons are the only oracle there; the root is the one looked up
+        # for the whole frame instead of once per comparison.
+        if root_key is None:
+            root_key = get_default_hermes_root_str()
         if profile_matches_home(profile, Path(self.authority.profile_id), root_key=root_key):
             return None
         for candidate in registry:

@@ -94,32 +94,44 @@ class SessionAuthorities:
         return next(((key, started) for key, started in list(self._starting.items())
                      if profile_matches_home(profile, Path(key), root_key=root_key)), None)
 
-    def routed_slot(self, canon, *, root_key=None):
+    def routed_slot(self, canon, *, root_key=None, by_home=False):
         """``(authority, reserved_event)`` for the slot a routed profile name is served under.
 
         *canon* is the normalized routed name (``normalize_profile_name``), never a path. Returns
-        ``(None, None)`` when no slot carries it, which is the caller's cue to fall back to the path
+        ``(None, None)`` when no slot answers, which is the caller's cue to fall back to the path
         comparisons.
 
-        The name alone is not enough: the old oracle asked whether ``canon``'s home (the default home
-        for ``default``, ``profiles/<canon>`` otherwise) is the directory a slot serves, so a slot that
-        recorded a name yet lives somewhere else — a profile served from a custom ``HERMES_HOME`` —
-        must not answer here. Those keep the path comparison. ``reserved_event`` is the
-        build-in-progress marker ``starting()`` exposes, found the same way.
+        This is the ONE oracle for "which served home does this routed name mean"; the answer is read
+        off the registry's own key set, never by comparing paths per frame. *by_home* picks which of
+        the registry's two records answers:
 
-        The comparison is between ``hermes_home_key``\\ s — the same normalized, resolved form a slot's
-        key is filed under — and never raw ``Path`` equality. Slots are filed from
-        ``Path(home).resolve()`` while ``_home_for_profile`` builds its path from the process root's
-        *spelling*: with a symlinked root, a symlinked ``profiles/<name>`` or a ``..`` in
-        ``HERMES_HOME`` the raw strings differ for the same directory, so ``Path`` equality missed
-        every slot and a profile-bound socket stopped recognising its own profile. The key memo makes
-        the steady state two dict lookups with no filesystem call, and it is only reached for a name
-        some slot actually carries: a name nothing serves answers from the name record alone.
+        * ``by_home=False`` — the name record: a slot filed under *canon* whose home is the home
+          ``canon`` means. No filesystem call at all (both sides are ``hermes_home_key`` strings, and
+          a slot's key is already that form).
+        * ``by_home=True`` — the home record: the slot filed at the home *canon* means, whatever name
+          that slot recorded. This is what makes a bound socket recognise its own home addressed by
+          a second existing name (``profiles/alias`` → ``profiles/alpha``): the key of the resolved
+          alias equals the key of the slot's home, so the caller's ``sibling is self.authority`` test
+          answers SELF exactly as the old per-frame ``profile_matches_home`` did. It costs one
+          ``hermes_home_key`` (memoized per spelling, one ``realpath`` the first time), so the caller
+          only asks when a directory for the name exists: a well-formed name with no directory cannot
+          name any served home and answers from the name record alone.
+
+        A slot that recorded a name yet lives somewhere else — a profile served from a custom
+        ``HERMES_HOME`` — answers neither step: ``_home_for_profile`` names ``<root>/profiles/<canon>``
+        and the custom home is a different key. Those keep the path comparison, as before.
+        ``reserved_event`` is the build-in-progress marker ``starting()`` exposes, found the same way.
         """
+        if by_home:
+            target = hermes_home_key(_home_for_profile(canon, root_key=root_key))
+            return self._by_key.get(target), self._starting.get(target)
+        target = None
         for key, name in list(self._names.items()):
             if name is None or name != canon:
                 continue
-            if key == hermes_home_key(_home_for_profile(canon, root_key=root_key)):
+            if target is None:
+                target = hermes_home_key(_home_for_profile(canon, root_key=root_key))
+            if key == target:
                 return self._by_key.get(key), self._starting.get(key)
         return None, None
 
