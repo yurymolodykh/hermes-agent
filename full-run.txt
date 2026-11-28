@@ -1,0 +1,156 @@
+
+==================================== ERRORS ====================================
+__________ ERROR collecting tests/cron/test_codex_execution_paths.py ___________
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_codex_execution_paths.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_codex_execution_paths.py:11: in <module>
+    import run_agent
+run_agent.py:92: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+_____ ERROR collecting tests/cron/test_context_from_response_extraction.py _____
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_context_from_response_extraction.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_context_from_response_extraction.py:14: in <module>
+    import run_agent
+run_agent.py:92: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+_____ ERROR collecting tests/cron/test_cron_bot_chat_create_if_missing.py ______
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_bot_chat_create_if_missing.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_bot_chat_create_if_missing.py:16: in <module>
+    from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
+tests/gateway/fixtures/local_recovery_probe.py:15: in <module>
+    from websockets.asyncio.client import connect
+E   ModuleNotFoundError: No module named 'websockets'
+___________ ERROR collecting tests/cron/test_cron_direct_api_call.py ___________
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_direct_api_call.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_direct_api_call.py:14: in <module>
+    from agent.chat_completion_helpers import (
+agent/chat_completion_helpers.py:40: in <module>
+    from agent.gemini_native_adapter import is_native_gemini_base_url
+agent/gemini_native_adapter.py:20: in <module>
+    import httpx
+E   ModuleNotFoundError: No module named 'httpx'
+______ ERROR collecting tests/cron/test_cron_direct_api_call_watchdog.py _______
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_direct_api_call_watchdog.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_direct_api_call_watchdog.py:33: in <module>
+    import run_agent
+run_agent.py:92: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+________ ERROR collecting tests/cron/test_cron_manage_profile_scope.py _________
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_manage_profile_scope.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_manage_profile_scope.py:12: in <module>
+    from tui_gateway import server
+tui_gateway/server.py:33: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+________ ERROR collecting tests/cron/test_cron_recover_after_commit.py _________
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_recover_after_commit.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_recover_after_commit.py:12: in <module>
+    from tests.cron.test_cron_recovery import _owner
+tests/cron/test_cron_recovery.py:7: in <module>
+    from gateway import run, session_cron
+gateway/run.py:1569: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+______________ ERROR collecting tests/cron/test_cron_recovery.py _______________
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_recovery.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_recovery.py:7: in <module>
+    from gateway import run, session_cron
+gateway/run.py:1569: in <module>
+    from hermes_cli.env_loader import load_hermes_dotenv
+hermes_cli/env_loader.py:17: in <module>
+    import dotenv
+E   ModuleNotFoundError: No module named 'dotenv'
+_____ ERROR collecting tests/cron/test_cron_relay_media_upload_failure.py ______
+ImportError while importing test module '/home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_cron_relay_media_upload_failure.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../tools/python-3.14.9+20261021-linux-x64/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/cron/test_cron_relay_media_upload_failure.py:25: in <module>
+    from tests.gateway.relay.fake_connector import FakeConnector, proxy_403
+tests/gateway/relay/fake_connector.py:32: in <module>
+    import websockets
+E   ModuleNotFoundError: No module named 'websockets'
+=============================== warnings summary ===============================
+tests/cron/test_estop.py:167
+  /home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_estop.py:167: PytestUnknownMarkWarning: Unknown pytest.mark.asyncio - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.asyncio
+
+tests/cron/test_estop.py:180
+  /home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_estop.py:180: PytestUnknownMarkWarning: Unknown pytest.mark.asyncio - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.asyncio
+
+tests/cron/test_estop.py:275
+  /home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_estop.py:275: PytestUnknownMarkWarning: Unknown pytest.mark.asyncio - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.asyncio
+
+tests/cron/test_estop.py:308
+  /home/hermes/.hermes/hermes-agent/.worktrees/t_0ff4e7a7/tests/cron/test_estop.py:308: PytestUnknownMarkWarning: Unknown pytest.mark.asyncio - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.asyncio
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+ERROR tests/cron/test_codex_execution_paths.py
+ERROR tests/cron/test_context_from_response_extraction.py
+ERROR tests/cron/test_cron_bot_chat_create_if_missing.py
+ERROR tests/cron/test_cron_direct_api_call.py
+ERROR tests/cron/test_cron_direct_api_call_watchdog.py
+ERROR tests/cron/test_cron_manage_profile_scope.py
+ERROR tests/cron/test_cron_recover_after_commit.py
+ERROR tests/cron/test_cron_recovery.py
+ERROR tests/cron/test_cron_relay_media_upload_failure.py
+!!!!!!!!!!!!!!!!!!! Interrupted: 9 errors during collection !!!!!!!!!!!!!!!!!!!!
+4 skipped, 4 warnings, 9 errors in 2.86s
