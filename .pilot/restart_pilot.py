@@ -19,6 +19,10 @@ import sys
 import threading
 import time
 
+# NB: import the test double BEFORE gateway.run: gateway.run rebuilds ``sys.path`` for the runtime
+# environment and drops the interpreter's own site-packages, so a later import loses pytest.
+from tests.gateway.test_shutdown_executor_quiesce import _FakeGateway
+
 import gateway.run as gw_mod
 import gateway.run_shutdown_kanban_gate as gate_mod
 
@@ -33,9 +37,6 @@ def _set_running(db_path: str, value: int) -> None:
         conn.commit()
     finally:
         conn.close()
-
-
-from tests.gateway.test_shutdown_executor_quiesce import _FakeGateway
 
 
 class PilotGateway(_FakeGateway, gate_mod.GatewayKanbanRunningGateMixin):
