@@ -33,6 +33,42 @@ LOSS_RECORD_WAIT_S = 10
 # detached-spawn: ok — covered: the worker kills its own group when its owner dies (_die_with_owner)
 WORKER_POPEN = {'start_new_session': True, 'close_fds': True}
 
+# A managed turn is the gateway's own work, so systemd's cgroup teardown at the end of a restart
+# killed it mid-turn: the 2026-11-28 14:04 stop had ``active_work=10`` and five of them were
+# ``managed:*``. The gate now waits for those turns, but a wait cannot outlive ``TimeoutStopSec``,
+# so the turn must also survive the teardown itself. Scope-wrapping buys that; the worker already
+# kills its own process group when its owner goes away (``managed_worker._die_with_owner`` on stdin
+# EOF after ORPHAN_GRACE_SECONDS), so escaping the cgroup cannot orphan it.
+_MANAGED_SCOPE_MODE: str | None = None
+
+
+def _restart_safe_managed_argv(argv: list[str], session_id: str) -> list[str]:
+    """Wrap the manager's argv so the turn runs outside the gateway's service cgroup.
+
+    Deliberately degrades (``require_restart_safe_scope=False``): a host without a user D-Bus
+    session cannot create a scope, and refusing to spawn would turn "no restart survival" into "no
+    chat at all". The degradation is warned once by the shared helper, so the operator still learns
+    that restart now means interrupting this turn — the gate is then the only protection, exactly as
+    before. The verdict is memoised: the probe costs a D-Bus round trip and every turn would pay it.
+    """
+    global _MANAGED_SCOPE_MODE
+    from tools.process_registry import restart_safe_gateway_child_argv
+
+    if _MANAGED_SCOPE_MODE == "degraded":
+        return argv
+    try:
+        dispatch = restart_safe_gateway_child_argv(
+            argv,
+            unit_suffix=f"managed-{session_id[:32]}",
+            require_restart_safe_scope=False,
+            outlives_parent=True,
+        )
+    except Exception:  # health: allow BLE001 -- scope trouble must never fail the user's turn
+        _MANAGED_SCOPE_MODE = "degraded"
+        return argv
+    _MANAGED_SCOPE_MODE = dispatch.mode
+    return list(dispatch.argv)
+
 
 class ManagedExecutionUnknown(RuntimeError):
     """The committed unknown verdict stops the FIFO without forging failed settlement."""
@@ -617,7 +653,8 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
+        argv = [sys.executable, '-m', 'agent.managed_worker']
+        process = await acquire_process(subprocess.Popen, _restart_safe_managed_argv(argv, ref.session_id),
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
     except asyncio.CancelledError:
