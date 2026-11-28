@@ -435,6 +435,14 @@ def _text_or_path(args: dict, name: str = "body") -> str:
     return text
 
 
+def _text_or_path_opt(args: dict, name: str = "body") -> Optional[str]:
+    """``_text_or_path`` for optional fields: ``None`` when neither is given."""
+    inline, path = args.get(name), args.get(name + "_path")
+    if (inline is None or not str(inline).strip()) and (path is None or not str(path).strip()):
+        return None
+    return _text_or_path(args, name)
+
+
 
 _BOOL_WORDS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
@@ -1207,8 +1215,11 @@ def _handle_create(args: dict, **kw) -> str:
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     requested_wall = _opt_int(args.get("max_runtime_seconds"))
+    body = _text_or_path_opt(args, "body")
+    if body is not None:
+        body = _redact(body)
     sizing_note, estimated_minutes = _card_sizing(
-        str(assignee), args.get("body"), requested_wall,
+        str(assignee), body, requested_wall,
     )
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
@@ -1228,7 +1239,7 @@ def _handle_create(args: dict, **kw) -> str:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
-            conn, title=str(title).strip(), body=args.get("body"), assignee=str(assignee),
+            conn, title=str(title).strip(), body=body, assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
