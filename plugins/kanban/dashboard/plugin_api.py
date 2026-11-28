@@ -733,7 +733,19 @@ def _apply_status(conn, task_id: str, s: str, p, unknown_detail: str) -> bool:
 
 
 def _set_priority(conn, task_id: str, priority: int, board: Optional[str]) -> None:
-    kanban_db.edit_task(conn, task_id, priority=int(priority), board=board)
+    """Set the card's priority; a DB guard's refusal (e.g. the priority band trigger's
+    ``RAISE(ABORT)``) surfaces as ``ValueError`` — a domain refusal the callers already
+    map to 400 / a per-id bulk error — not as a 500 with a stack in the log."""
+    try:
+        kanban_db.edit_task(conn, task_id, priority=int(priority), board=board)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError(_refusal_text(exc)) from exc
+
+
+def _refusal_text(exc: sqlite3.IntegrityError) -> str:
+    """The trigger's own words without the ``kanban: `` prefix the CLI layer adds back."""
+    message = str(exc).strip() or "constraint refused"
+    return message[len("kanban: "):] if message.startswith("kanban: ") else message
 
 
 def _apply_model_override(conn, task_id: str, p) -> bool:
@@ -826,7 +838,8 @@ def update_task(task_id: str, payload: UpdateTaskBody, request: Request, board: 
                     ok = apply(conn, task_id, payload)
                 _require_ok(ok)
         if payload.priority is not None:
-            _set_priority(conn, task_id, payload.priority, board)
+            with _value_error_400():
+                _set_priority(conn, task_id, payload.priority, board)
         if payload.title is not None or payload.body is not None:
             _patch_title_body(conn, task_id, payload, board)
         updated = kanban_db.get_task(conn, task_id)

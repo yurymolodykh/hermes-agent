@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import shlex
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -256,6 +257,19 @@ def _ok_or_err(ok, fail: str, done: str) -> int:
         return _err(fail)
     print(done)
     return 0
+
+
+def _integrity_refusal(prefix: str, exc: sqlite3.IntegrityError) -> int:
+    """One readable line for a DB-level refusal (a trigger's ``RAISE(ABORT, …)``).
+
+    SQLite raises such refusals as ``sqlite3.IntegrityError``; unhandled they reach the
+    user as a traceback from ``kanban_db``. The transaction is already rolled back by the
+    time this runs, so the refusal is reported, never repaired.
+    """
+    message = str(exc).strip() or "constraint refused"
+    if message.startswith("kanban: "):
+        message = message[len("kanban: "):]
+    return _err(f"{prefix}: {message}")
 
 
 def _bulk_ids(args: argparse.Namespace) -> list[str]:
@@ -1118,10 +1132,15 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     if rc:
         return rc
     with kbc.connect_closing() as conn:
-        ok = kb.edit_task(
-            conn, args.task_id, title=title, body=body, priority=priority,
-            result=result, summary=summary, metadata=metadata, max_retries=max_retries,
-        )
+        try:
+            ok = kb.edit_task(
+                conn, args.task_id, title=title, body=body, priority=priority,
+                result=result, summary=summary, metadata=metadata, max_retries=max_retries,
+            )
+        except sqlite3.IntegrityError as exc:
+            # A DB guard (e.g. the priority-band trigger's RAISE(ABORT)) is a refusal,
+            # not a crash: one line, rc=1, and the transaction is already rolled back.
+            return _integrity_refusal("kanban edit", exc)
     return _ok_or_err(
         ok,
         f"cannot edit {args.task_id} (unknown id, or --result used on a task that is not done)",
