@@ -114,6 +114,19 @@ def emit_execution_state(record: Optional[dict[str, Any]], *, delivery_outcome: 
         logger.debug("cron execution telemetry emit failed", exc_info=True)
 
 
+def _defer_active(job: dict[str, Any]) -> bool:
+    """True while the job carries an unexpired maintenance deferral.
+
+    The deferral state is the authority (``last_status`` is deliberately left alone: a night job
+    must not look broken because an update landed on its slot).
+    """
+    try:
+        from cron.maintenance_defer import defer_active
+        return bool(defer_active(job))
+    except Exception:
+        return False
+
+
 def _is_overdue(job: dict[str, Any], now: datetime) -> bool:
     if not job.get("enabled", True):
         return False
@@ -136,11 +149,10 @@ def _job_metrics(metrics: list[GatewayMetric]) -> None:
     enabled = [job for job in load_jobs() if job.get("enabled", True)]
     metrics.append(GatewayMetric("hermes.cron.jobs.enabled", len(enabled), {}))
     metrics.append(GatewayMetric("hermes.cron.jobs.overdue", sum(1 for job in enabled if _is_overdue(job, _now())), {}))
-    # Discrete label, not a sampled gauge: a job whose LAST fire was held by a maintenance window
-    # is visibly deferred rather than looking healthy or broken.
+    # A deferral leaves ``last_status`` untouched on purpose (a night job must not look broken
+    # because an update landed on its slot), so the count reads the live deferral state instead.
     metrics.append(GatewayMetric(
-        "hermes.cron.jobs.deferred",
-        sum(1 for job in enabled if str(job.get("last_status") or "") == "deferred"), {}))
+        "hermes.cron.jobs.deferred", sum(1 for job in enabled if _defer_active(job)), {}))
 
 
 def _hold_metric(metrics: list[GatewayMetric]) -> None:
@@ -154,8 +166,9 @@ def _hold_metric(metrics: list[GatewayMetric]) -> None:
     if detail:
         metrics.append(GatewayMetric(
             "hermes.cron.dispatch_hold_reason",
-            str(detail.get("reason") or "maintenance_window"),
-            {"source": str(detail.get("source") or ""),
+            1,
+            {"reason": str(detail.get("reason") or "maintenance_window"),
+             "source": str(detail.get("source") or ""),
              "until": str(detail.get("until") or "")}))
 
 

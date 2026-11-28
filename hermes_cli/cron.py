@@ -212,14 +212,19 @@ def cron_list(show_all: bool = False):
 
 
 def _last_run_display(job: dict[str, Any]) -> str:
+    # A maintenance deferral leaves ``last_status`` alone by design (no run happened, nothing
+    # failed), so it is shown from the deferral state, ahead of last_status.
+    try:
+        from cron.maintenance_defer import defer_active, STATE_KEY
+        if defer_active(job):
+            until = str((job.get(STATE_KEY) or {}).get("until") or "")
+            reason = str((job.get(STATE_KEY) or {}).get("reason") or "maintenance")
+            return color(f"deferred after maintenance ({reason}); retrying at {until}", Colors.YELLOW)
+    except Exception:
+        pass
     last_status = job["last_status"]
     if last_status == "ok":
         return color("ok", Colors.GREEN)
-    if last_status == "deferred":
-        # The fire hit a maintenance window and re-runs on the first tick after it closes. NOT a
-        # failure — show it yellow with the pause reason so a nightly job does not look broken.
-        reason = _short_reason(job.get("last_defer_reason") or job.get("last_error"))
-        return color(f"deferred to the next tick after maintenance ({reason})", Colors.YELLOW)
     if last_status == "delivery_queued":
         return color("finished; delivery is still in progress", Colors.YELLOW)
     if last_status == "delivery_failed":
