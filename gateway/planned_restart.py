@@ -62,6 +62,7 @@ class RestartOutcome:
     waited_s: float = 0.0
     still_running: dict[str, Any] = field(default_factory=dict)
     restarted: bool = False
+    restart_delegated: bool = False
     restart_error: Optional[str] = None
     healthy: bool = False
     code_sha_boot: Optional[str] = None
@@ -71,8 +72,14 @@ class RestartOutcome:
 
     @property
     def ok(self) -> bool:
-        """A restart is a success only when the replacement is up on the intended code."""
-        return bool(self.restarted and self.healthy and self.code_sha_match is not False)
+        """A restart is a success only when the replacement is up on the intended code.
+
+        ``restart_delegated`` counts the same as ``restarted``: under s6 / an external supervisor
+        the stop+start is performed by ANOTHER process, but this entry still announced the window,
+        drained within the bound and verified what came back — which is the whole contract.
+        """
+        return bool((self.restarted or self.restart_delegated) and self.healthy
+                    and self.code_sha_match is not False)
 
     def as_dict(self) -> dict[str, Any]:
         body = dict(self.__dict__)
@@ -86,7 +93,10 @@ class RestartOutcome:
             parts.append(
                 f"left-running=cron:{len(self.still_running.get('cron') or [])}"
                 f"/kanban:{len(self.still_running.get('kanban') or [])}")
-        parts.append(f"restarted={'yes' if self.restarted else 'no'}")
+        if self.restart_delegated:
+            parts.append("restarted=delegated")
+        else:
+            parts.append(f"restarted={'yes' if self.restarted else 'no'}")
         parts.append(f"healthy={'yes' if self.healthy else 'no'}")
         if self.code_sha_match is None:
             parts.append("code_sha=unknown")
@@ -161,7 +171,8 @@ def planned_restart(
     verify_timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
     window_s: Optional[float] = None,
     home: str | Path | None = None,
-    restart_fn: Optional[Callable[[], None]] = None,
+    restart_fn: Optional[Callable[[], Any]] = None,
+    skip_restart_if: Optional[Callable[[], bool]] = None,
     on_progress: Optional[Callable[[str], None]] = None,
     snapshot: Callable[[], dict[str, Any]] = in_flight_snapshot,
     clock: Callable[[], float] = time.monotonic,
@@ -223,13 +234,26 @@ def planned_restart(
         outcome.still_running = drained.get("remaining") or {}
 
         try:
-            if restart_fn is None:
-                from hermes_cli.gateway import restart_via_service_manager
-
-                restart_fn = restart_via_service_manager
-            say("Handing the stop+start to the service manager")
-            restart_fn()
-            outcome.restarted = True
+            if skip_restart_if is not None and skip_restart_if():
+                # s6 / external supervisor: the stop+start already happened (or is happening) from
+                # another process. We keep the announced window, the drain and the verification —
+                # only the hand-off is skipped.
+                outcome.restart_delegated = True
+                say("Restart is delegated to the service manager/supervisor — verifying the replacement")
+            else:
+                if restart_fn is None:
+                    # No default ladder here on purpose: the real stop+start lives in
+                    # hermes_cli/gateway.py's battle-tested rungs. A caller that wants a restart
+                    # must hand one in, so there is never a second implementation of it.
+                    raise RuntimeError("planned_restart needs a restart_fn when the restart is not delegated")
+                say("Handing the stop+start to the service manager")
+                issued = restart_fn()
+                # A ladder that ran to completion but issued no restart (external-supervisor
+                # hand-back) is still a delegated restart, not a failure.
+                if issued is False:
+                    outcome.restart_delegated = True
+                else:
+                    outcome.restarted = True
         except Exception as exc:
             outcome.restart_error = f"{type(exc).__name__}: {exc}"
             say(f"Restart failed: {outcome.restart_error}")

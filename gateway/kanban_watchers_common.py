@@ -98,11 +98,20 @@ def _gc_retention_days() -> int:
 
 
 def _kanban_dispatch_allowed() -> bool:
-    """False while the global emergency stop (`hermes pause`) is engaged.
+    """False while a maintenance window is open or the global emergency stop is engaged.
 
-    Checked every tick before spawning, so a pause applies on the next tick;
-    in-flight workers are never touched. Fails open if estop is unimportable.
+    Checked every tick before spawning, so a hold applies on the next tick;
+    in-flight workers are never touched — they drain on their own. Fails open if a
+    probe is unimportable, so a partial tree cannot silently stop the dispatcher.
     """
+    try:
+        from cron.maintenance_window import effective_hold
+        if effective_hold() is not None:
+            return False
+    except ImportError:
+        pass
+    except Exception:
+        logger.debug("maintenance-window probe failed", exc_info=True)
     try:
         from agent.estop import check_paused
     except ImportError:

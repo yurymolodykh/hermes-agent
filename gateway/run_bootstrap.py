@@ -433,8 +433,19 @@ def _start_gateway_start_cron_and_housekeeping(runner):
 
     # Only the in-process ticker polls local due jobs, so only it gets the external-drain dispatch gate.
     if isinstance(cron_provider, InProcessCronScheduler):
-        cron_start_kwargs["can_dispatch"] = lambda: not (
-            runner._draining or runner._external_drain_active)
+        def _cron_can_dispatch() -> bool:
+            # A planned stop (restart/update/drain) is announced through the install-wide hold
+            # predicate: while it is live the ticker does not even READ due jobs, so no slot is
+            # consumed and nothing is booked. cron/maintenance_defer.py still turns a fire that
+            # races the stop into a `deferred` row rather than a failure.
+            if runner._draining or runner._external_drain_active:
+                return False
+            try:
+                from cron.maintenance_window import effective_hold
+                return effective_hold() is None
+            except Exception:
+                return True  # never let the hold probe stop the ticker
+        cron_start_kwargs["can_dispatch"] = _cron_can_dispatch
     # Supervised: a ticker that dies without a stop request is respawned by housekeeping (#111010).
     from cron.scheduler_thread import SupervisedTickerThread
     cron_thread = SupervisedTickerThread(

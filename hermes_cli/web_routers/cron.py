@@ -340,10 +340,13 @@ def _execution_contains(
 
 
 # A cancelled or missed attempt's ``error`` is its reason ("job removed while running",
-# "missed ×3 (...)"), the row's whole point — show it like a failure's.
-_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED"})
+# "missed ×3 (...)"), the row's whole point — show it like a failure's. ``deferred`` carries its
+# pause reason the same way, but it is NOT a failure: it re-runs after the window closes.
+_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED", "DEFERRED"})
 # Terminal attempts that carry a real outcome (``unknown`` is an owner that vanished).
-_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed")
+# ``deferred`` is terminal for the occurrence and must be visible in run history: without it a
+# fire held by a maintenance window would read as "no run happened at all".
+_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed", "deferred")
 
 
 def _execution_status_title(status: str, error: str, fallback: str) -> str:
