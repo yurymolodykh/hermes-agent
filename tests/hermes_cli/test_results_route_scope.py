@@ -211,26 +211,46 @@ class TestFileRoots:
         assert results_acl.file_roots(_request_as("alice")) is None
 
     def test_person_gets_exactly_their_own_home(self, multi_user, registry, profile_homes):
+        """The person's home plus their OWN delivery inbox — the handover drop-off (Д2).
+
+        The inbox is ``{HERMES_HOME}/delivery/<slug of this subject>``, so it is a root for
+        this person alone: a neighbour's slug is a different directory and still answers 403.
+        """
         roots = results_acl.file_roots(_request_as("alice"))
-        assert roots == (profile_homes[ALICE_ROOT].resolve(),)
+        inbox = results_acl.delivery_dir_for("person/alice")
+        assert roots == (profile_homes[ALICE_ROOT].resolve(), inbox)
+        assert results_acl.delivery_dir_for("person/bob") not in roots
 
     def test_second_person_gets_a_different_root(self, multi_user, registry, profile_homes):
         alice = results_acl.file_roots(_request_as("alice"))
         bob = results_acl.file_roots(_request_as("bob"))
         assert alice and bob and alice != bob
+        # Neither person's inbox is reachable from the other's root set.
+        assert results_acl.delivery_dir_for("person/bob") not in alice
+        assert results_acl.delivery_dir_for("person/alice") not in bob
 
     def test_owner_keeps_the_host_view(self, multi_user, registry, profile_homes):
         assert results_acl.file_roots(_owner_request()) is None
 
-    def test_absent_registry_fails_closed(self, multi_user, profile_homes):
-        assert results_acl.file_roots(_request_as("alice")) == ()
+    def test_absent_registry_grants_only_the_subjects_own_inbox(self, multi_user, profile_homes):
+        """No registry = no profile root (nothing of the installation is readable).
 
-    def test_corrupt_registry_fails_closed(self, multi_user, _isolated_home, profile_homes):
+        The one root that survives is the subject's OWN inbox, and it is derived from the
+        subject string, not from the registry: it can only ever name ``delivery/<this slug>``,
+        so a broken registry cannot widen it to somebody else's directory.
+        """
+        roots = results_acl.file_roots(_request_as("alice"))
+        assert roots == (results_acl.delivery_dir_for("person/alice"),)
+
+    def test_corrupt_registry_grants_only_the_subjects_own_inbox(
+        self, multi_user, _isolated_home, profile_homes,
+    ):
         path = _isolated_home / "acl" / "profile-bindings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json", encoding="utf-8")
         hb.reset_cache()
-        assert results_acl.file_roots(_request_as("alice")) == ()
+        roots = results_acl.file_roots(_request_as("alice"))
+        assert roots == (results_acl.delivery_dir_for("person/alice"),)
 
     def test_identityless_request_gets_no_root(self, multi_user, registry, profile_homes):
         assert results_acl.file_roots(_anonymous_request()) == ()
