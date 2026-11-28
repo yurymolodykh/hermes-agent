@@ -37,7 +37,8 @@ _stt_leases: set = set()
 
 
 def warm_stt_provider(
-    stt_config: Optional[dict[str, Any]] = None, provider: Optional[str] = None
+    stt_config: Optional[dict[str, Any]] = None, provider: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> dict[str, Any]:
     """Pre-load the configured STT engine so the next transcription starts hot.
 
@@ -45,8 +46,11 @@ def warm_stt_provider(
     anything resident: it fills the same cache slot ``_transcribe_local``
     reads (including first-use download and lazy install). ``local_command``
     shells out to an external binary and cloud providers are remote, so both
-    are ``action: "noop"``. The result carries ``provider`` / ``warmed`` /
-    ``action`` / ``error``.
+    are ``action: "noop"``. ``model`` overrides the local model name — the
+    desktop live contour passes ``voice.stt_model``, which differs from the
+    ``stt.local.model`` inbound attachments use, and warming the wrong one
+    would pay the cold cost inside the request anyway. The result carries
+    ``provider`` / ``warmed`` / ``action`` / ``model`` / ``error``.
     """
     from tools import transcription_tools
     from tools.transcription_local import _normalize_local_model
@@ -64,17 +68,18 @@ def warm_stt_provider(
         result.update(action="error", error="faster-whisper not installed")
         return result
     local_cfg = stt_config.get("local") or {}
-    # Same name transcription itself resolves (config > default, cloud-only
-    # names normalized) so warm-up fills the slot the next request reads.
-    model_name = _normalize_local_model(local_cfg.get("model"))
+    # Same name transcription itself resolves (caller override > config > default,
+    # cloud-only names normalized) so warm-up fills the slot the next request reads.
+    model_name = _normalize_local_model(model or local_cfg.get("model"))
     hot_before = (
         transcription_tools._local_model is not None
         and transcription_tools._local_model_name == model_name
     )
     started = time.monotonic()
+    result["model"] = model_name
     try:
-        model = transcription_tools._get_or_load_local_model(model_name, local_cfg)
-        if model is None:  # defensive: load failed without raising
+        loaded = transcription_tools._get_or_load_local_model(model_name, local_cfg)
+        if loaded is None:  # defensive: load failed without raising
             result.update(action="error", error="Local whisper model failed to load")
             return result
         # A just-warmed model counts as activity: the idle-unload watcher must
@@ -99,16 +104,20 @@ def warm_stt_provider(
     return result
 
 
-def acquire_stt_lease(lease: str, stt_config: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def acquire_stt_lease(
+    lease: str, stt_config: Optional[dict[str, Any]] = None, model: Optional[str] = None,
+) -> dict[str, Any]:
     """Register ``lease`` (e.g. ``"desktop:voice-input:abcd1234"``) and warm the engine.
 
     Re-acquiring is idempotent but still re-warms (cheap on a cache hit; heals
-    a cache the idle-unload watcher cleared meanwhile).
+    a cache the idle-unload watcher cleared meanwhile). ``model`` is the live
+    contour's model (``voice.stt_model``) so the slot filled here is the one the
+    next transcription reads.
     """
     with _stt_lease_lock:
         _stt_leases.add(lease)
         holders = len(_stt_leases)
-    return {**warm_stt_provider(stt_config), "leases": holders}
+    return {**warm_stt_provider(stt_config, model=model), "leases": holders}
 
 
 def release_stt_lease(lease: str) -> dict[str, Any]:

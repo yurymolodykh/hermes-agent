@@ -155,11 +155,16 @@ class CLIVoiceMixin:
                 pass
 
     def _voice_stt_model(self) -> Optional[str]:
-        """STT model override from config, or None for the provider default.
+        """STT model for the CLI's live voice contour, or None for the provider default.
 
-        For the local provider, prefer stt.local.model (default ``base``) so the CLI passes
-        a real model name into the local STT backend.
+        Priority: ``voice.stt_model`` (live-loop override) > ``stt.local.model`` for the local
+        provider (a real model name, default ``base``) > the provider's own configured model.
+        Inbound voice attachments never use this — they keep ``stt.local.model``.
         """
+        from tools.voice_mode_transcript import voice_stt_model
+        override = voice_stt_model()
+        if override:
+            return override
         stt_config = _config_section("stt")
         if str(stt_config.get("provider") or "").strip().lower() == "local":
             local_config = stt_config.get("local") or {}
