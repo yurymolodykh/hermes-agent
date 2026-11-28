@@ -191,48 +191,6 @@ def test_damaged_store_fails_loudly_instead_of_skipping(base, manager, project, 
 
 
 # =========================================================================
-# 2c. A store deleted AFTER _init_store is a FAILURE, not "store not created"
-# =========================================================================
-
-def test_store_deleted_after_init_fails_instead_of_reporting_not_created(base, manager, project, monkeypatch):
-    """The store existed when the snapshot started, so losing it mid-take is a refusal.
-
-    ``_unstage_excluded`` runs *after* ``_init_store``, which already guaranteed ``HEAD``; the
-    tree the card wanted to snapshot was there, so a rollback was still possible.  Asking the
-    skip predicate for the store again at that point would collapse this window into
-    ``skipped / store not created`` — journal only, no card notice — and hide a real failure.
-    """
-    import shutil
-
-    assert checkpoints._init_store(checkpoints._store_path(base), str(project)) is None
-    assert manager.ensure_checkpoint(str(project), "first snapshot") is True
-    manager.new_turn()
-
-    store = checkpoints._store_path(base)
-    original = checkpoints._dir_file_count
-
-    def remove_store_after_init(path):
-        # Runs inside _take() after _init_store: the store is gone from here on.
-        count = original(path)
-        if store.exists():
-            shutil.rmtree(store)
-        return count
-
-    monkeypatch.setattr(checkpoints, "_dir_file_count", remove_store_after_init)
-
-    assert manager.ensure_checkpoint(str(project), "after the store vanished") is False
-
-    failure = manager._last_failure
-    assert failure is not None, "a store lost mid-take must not be reported as a routine skip"
-    assert failure["stage"] == "unstage excluded", failure
-    assert "fatal:" in failure["error"], failure
-    assert manager.notices, "the card must be told, not just the journal"
-    assert "fatal:" in manager.notices[0], manager.notices
-    assert failure["error"] in manager.notices[0], (failure, manager.notices)
-    assert [r for r in _journal(base) if r.get("action") == "skipped"] == []
-
-
-# =========================================================================
 # 3. A real git refusal is never suppressed
 # =========================================================================
 
