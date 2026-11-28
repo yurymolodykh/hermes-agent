@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import suppress
 from typing import Any
 
 logger = logging.getLogger("gateway.run")
@@ -69,10 +70,8 @@ def running_task_count_all_boards() -> int:
         try:
             total += count_running_tasks(conn)
         finally:
-            try:
+            with suppress(Exception):
                 conn.close()
-            except Exception:  # health: allow BLE001 -- closing a doomed handle is best-effort
-                pass
     return total
 
 

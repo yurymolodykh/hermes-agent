@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Iterator
 from dataclasses import dataclass
+from typing import Optional
 
 from hermes_cli.config import DEFAULT_CONFIG
 
