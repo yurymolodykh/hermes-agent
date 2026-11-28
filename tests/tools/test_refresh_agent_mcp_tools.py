@@ -463,10 +463,14 @@ def test_resume_on_another_surface_restores_the_pinned_tool_bytes(monkeypatch, t
 def test_a_pin_never_re_adds_a_tool_this_sessions_config_excludes(monkeypatch):
     """A pin from a surface where ``terminal`` was allowed must not hand it back where config
     disables it, nor ``browser_exec`` (host Python) once ``terminal`` is gone. A client-surface
-    tool (``focus_pane``) is still carried: no config choice removed it here."""
+    tool (``focus_pane``) is still carried: no *toolset* choice removed it here.
+
+    ``defer`` is pinned empty: what a config defers is the separate rule below, and reading the
+    ambient profile config here would make this test depend on the operator's ``defer`` list."""
     import model_tools
 
     monkeypatch.setattr(_mcp_agent, "persist_agent_tool_names", lambda agent: None)
+    monkeypatch.setattr(_mcp_agent, "_deferred_tool_names", lambda: frozenset())
     pin = {"version": _mcp_agent.tool_pin_version(),
            "tools": [_tool(n) for n in ("read_file", "terminal", "browser_exec", "focus_pane")]}
     agent = _agent(["read_file"], enabled=["hermes-cli"], disabled=["terminal"])
@@ -475,6 +479,24 @@ def test_a_pin_never_re_adds_a_tool_this_sessions_config_excludes(monkeypatch):
 
     assert [t["function"]["name"] for t in agent.tools] == ["read_file", "focus_pane"]
     assert agent.valid_tool_names == {"read_file", "focus_pane"}
+
+
+def test_a_pin_never_re_adds_a_tool_the_tool_search_config_defers(monkeypatch):
+    """A tool whose toolset is still enabled but which the live Tool Search config now defers
+    must not be carried back from the pin: that was how a desktop session kept sending 48 eager
+    schemas (~20.7k tokens) while a fresh build already deferred 18 of them."""
+    monkeypatch.setattr(_mcp_agent, "persist_agent_tool_names", lambda agent: None)
+    monkeypatch.setattr(_mcp_agent, "_deferred_tool_names", lambda: frozenset({"focus_pane", "set_theme"}))
+    pin = {"version": _mcp_agent.tool_pin_version(),
+           "tools": [_tool(n) for n in ("read_file", "focus_pane", "set_theme", "desktop_project")]}
+    agent = _agent(["read_file"], enabled=["hermes-cli"])
+
+    changed = _mcp_agent.restore_agent_tool_prefix(agent, pin)
+
+    # focus_pane/set_theme are deferred away; desktop_project is not deferred and stays carried.
+    assert [t["function"]["name"] for t in agent.tools] == ["read_file", "desktop_project"]
+    assert agent.valid_tool_names == {"read_file", "desktop_project"}
+    assert changed is True
 
 
 def test_reprobe_tool_availability_drops_cached_check_fn_verdicts(monkeypatch):
