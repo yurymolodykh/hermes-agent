@@ -372,13 +372,19 @@ def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[str, 
     every later snapshot.
 
     Returns ``(status, detail)`` with ``status`` one of ``_UNSTAGE_OK``, ``_UNSTAGE_SKIPPED``
-    (a named reason: ``workspace gone`` / ``store not created``) and ``_UNSTAGE_FAILED``
-    (real git refusal, ``detail`` is its stderr).  A store that exists but is rejected by
-    git is deliberately *not* a skip: it falls through to the git call so the refusal keeps
-    its stderr and reaches the card.  A caller that only sees a bool cannot tell the human
-    *why* the checkpoint stopped, and this stage used to fail into ``agent.log`` alone.
+    (a named reason: ``workspace gone``) and ``_UNSTAGE_FAILED`` (real git refusal, ``detail``
+    is its stderr).  A store that exists but is rejected by git is deliberately *not* a skip:
+    it falls through to the git call so the refusal keeps its stderr and reaches the card.  A
+    caller that only sees a bool cannot tell the human *why* the checkpoint stopped, and this
+    stage used to fail into ``agent.log`` alone.
+
+    ``require_store=False`` is required here: this runs *after* ``_init_store``, which already
+    guaranteed ``HEAD``.  Asking for the store again would let a store deleted in that window
+    report ``store not created`` — a silent skip (journal only, no notice) for a project whose
+    tree still existed and whose rollback was still possible.  The store was there when the
+    snapshot started, so its disappearance is a failure git must name.
     """
-    skip = _checkpoint_skip_reason(store, working_dir)
+    skip = _checkpoint_skip_reason(store, working_dir, require_store=False)
     if skip:
         return _UNSTAGE_SKIPPED, skip
     ok, out, err = _run_git(
