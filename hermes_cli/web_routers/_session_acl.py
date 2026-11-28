@@ -74,7 +74,7 @@ def session_profile(request: Optional[Request], profile: Optional[str]) -> Optio
     """
     named = str(profile or "").strip()
     if named:
-        from hermes_acl_results import _is_owner, profile_names
+        from hermes_acl_results import _is_owner, profile_names, request_subject
 
         subject = request_subject(request)
         owns = profile_names(subject)
