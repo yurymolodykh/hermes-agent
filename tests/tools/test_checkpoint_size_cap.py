@@ -35,6 +35,8 @@ def test_auto_maintenance_logs_a_size_cap_reclaim_without_dropping_entries(histo
     shrinks, ``bytes_freed`` is positive, and both deletion counters stay zero. The old
     ``if total > 0`` gate logged nothing at all there, so an operator could not tell "the
     chore never ran" from "the chore freed megabytes" (profile 09: 152.6 -> 139.5 MiB).
+    The line is causally neutral on purpose: a deferred ``.gc-pending`` reclaim frees bytes
+    too, so the wording must not claim the size cap ran.
     """
     import logging
 
@@ -53,8 +55,10 @@ def test_auto_maintenance_logs_a_size_cap_reclaim_without_dropping_entries(histo
     assert result["deleted_orphan"] == 0 and result["deleted_stale"] == 0  # nothing dropped
     assert result["bytes_freed"] > 0                                      # but space was freed
     assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
-    assert "size cap enforced" in caplog.text
+    assert "auto-maintenance: reclaimed" in caplog.text
     assert "no entries dropped" in caplog.text
+    # The cause is not asserted: neither the cap nor a gc may be claimed by name.
+    assert "size cap enforced" not in caplog.text
     # The deletion wording stays reserved for runs that actually dropped something.
     assert "auto-maintenance: pruned" not in caplog.text
 
@@ -77,6 +81,44 @@ def test_auto_maintenance_stays_quiet_at_info_when_the_store_is_under_the_cap(hi
     info_records = [r for r in caplog.records if r.levelno >= logging.INFO]
     assert info_records == []
     assert "nothing to reclaim" in caplog.text  # (б) is still distinguishable at DEBUG
+
+
+def test_auto_maintenance_does_not_blame_the_cap_for_a_deferred_gc(history, caplog):
+    """A reclaim that lands a deferred ``.gc-pending`` repack freed bytes, but no cap ran.
+
+    Live profiles 02 and 08 sit *under* their cap with a stranded ``.gc-pending`` and still
+    shrink on the next chore; the journal must not report that as an enforced size cap.
+    """
+    import logging
+
+    from tools.checkpoint_pruning import GC_PENDING_NAME
+
+    base, _, _ = history
+    store = checkpoints._store_path(base)
+    # A deferred repack only frees something when loose objects are waiting to be pruned:
+    # a killed ``git gc`` strands the replaced objects and marks the store.
+    loose = store / "unreferenced.bin"
+    loose.write_bytes(os.urandom(2_000_000))
+    ok, _, err = checkpoints._run_git(["hash-object", "-w", "-t", "blob", str(loose)],
+                                      store, str(base))
+    assert ok, err
+    loose.unlink()
+    (store / GC_PENDING_NAME).touch()
+    caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
+
+    out = checkpoint_maintenance.maybe_auto_prune_checkpoints(
+        retention_days=0, min_interval_hours=0, checkpoint_base=base,
+        max_total_size_mb=0,  # the cap is off entirely
+    )
+
+    result = out["result"]
+    assert result["errors"] == 0
+    assert result["deleted_orphan"] == 0 and result["deleted_stale"] == 0
+    assert not (store / GC_PENDING_NAME).exists()  # the deferred gc did run
+    assert result["bytes_freed"] > 0
+    assert "auto-maintenance: reclaimed" in caplog.text
+    assert "no entries dropped" in caplog.text
+    assert "size cap" not in caplog.text
 
 
 def test_auto_maintenance_keeps_the_pruned_wording_when_entries_are_dropped(history, caplog):
@@ -102,6 +144,8 @@ def test_auto_maintenance_keeps_the_pruned_wording_when_entries_are_dropped(hist
     assert result["deleted_stale"] == 1
     assert "auto-maintenance: pruned 1 entry(ies)" in caplog.text
     assert "reclaimed" in caplog.text
+    # The no-drop line is a different state: it must not appear next to a deletion.
+    assert "no entries dropped" not in caplog.text
     assert "size cap enforced" not in caplog.text
 
 
@@ -125,7 +169,12 @@ def test_auto_maintenance_does_not_claim_the_cap_was_enforced_after_an_error(his
         retention_days=0, min_interval_hours=0, checkpoint_base=base, max_total_size_mb=1,
     )
 
+    # Neither the cap nor a reclaim is claimed: the run failed, and "nothing to reclaim"
+    # would be a lie when bytes did move.
     assert "size cap enforced" not in caplog.text
+    assert "no entries dropped" not in caplog.text
+    assert "nothing to reclaim" not in caplog.text
+    assert "reclaim incomplete" in caplog.text
 
 
 def test_maintenance_size_cap_retains_every_snapshot_after_the_only_large_one(history):

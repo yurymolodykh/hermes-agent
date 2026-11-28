@@ -432,9 +432,9 @@ def maybe_auto_prune_checkpoints(
             )
         elif result["errors"]:
             # Bytes may or may not have moved, but the run failed: never read as "nothing
-            # to reclaim" (the warnings above say what broke).
+            # to reclaim" and never as a clean reclaim (the warnings above say what broke).
             logger.debug(
-                "checkpoint auto-maintenance: no entries dropped (scanned %d entry(ies), "
+                "checkpoint auto-maintenance: reclaim incomplete (scanned %d entry(ies), "
                 "reclaimed %.1f MB, %d error(s))",
                 result["scanned"],
                 result["bytes_freed"] / (1024 * 1024),
