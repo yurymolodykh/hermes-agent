@@ -326,10 +326,12 @@ def personal_profiles_of(subject: Any) -> tuple[str, ...]:
 
     Exposed as policy rather than left to each caller so a client can pick a startup profile from
     the same record the visibility rule uses: the first name is the person's primary orchestrator
-    root. The host OWNER answers ``()`` — the admin view has no single own root, and a legacy
-    single-user host must keep launching on ``default``.
+    root. The host OWNER answers with their record's roots too: the admin ROSTER has no single own
+    root, but an owner who works in ``01-orchestrator`` next to a personal root wants their phone
+    and web surfaces to open where they actually work. A legacy single-user host (no registry
+    record, or the flag off) still answers ``()`` and launches on ``default``.
     """
-    if not multi_user_enabled() or is_owner(subject):
+    if not multi_user_enabled():
         return ()
     try:
         registry = _load_registry()

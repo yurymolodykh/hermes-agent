@@ -957,8 +957,12 @@ async def list_profiles_endpoint(request: Request):
     ``personal_profiles`` names the caller's OWN orchestrator roots in registry order, so a client
     that has to pick a startup profile can land on the person's own one instead of the launch home
     (`default`), which is where their conversations would otherwise accumulate unseen from the
-    profile their other surfaces open. Empty for the host owner, with ``acl.multi_user`` off, and
-    for a caller the registry does not name — every one of them keeps the launch home.
+    profile their other surfaces open. Empty with ``acl.multi_user`` off and for a caller the
+    registry does not name — every one of them keeps the launch home.
+
+    The host OWNER gets it too as soon as their record names roots of their own: they keep the
+    admin roster, but their phone and web surfaces should open where they actually work instead of
+    the launch home. Their roster keeps every profile; only the startup hint changes.
     """
     payload = await _read_profiles()
     subject = acl_profiles.request_subject(request)
@@ -975,11 +979,11 @@ async def list_profiles_endpoint(request: Request):
 
 
 def _personal_profile_names(subject: Optional[str]) -> list[str]:
-    """The profiles *subject* owns (registry order), or ``[]`` for the owner / a scoped-off host."""
+    """The profiles *subject* owns (registry order), or ``[]`` for a scoped-off host / unnamed caller."""
     if not subject:
         return []
     try:
-        if not acl_profiles.multi_user_enabled() or acl_profiles.is_owner(subject):
+        if not acl_profiles.multi_user_enabled():
             return []
         return list(acl_profiles.personal_profiles_of(subject))
     except Exception:
