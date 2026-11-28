@@ -1220,6 +1220,10 @@ export interface ProfileInfo {
   model: null | string
   name: string
   path: string
+  /** The caller's OWN orchestrator roots, in registry order (first = their primary).
+   *  Empty for the host owner and when `acl.multi_user` is off; the Desktop lands
+   *  a signed-in person's startup route here instead of on `default`. */
+  personal_profiles?: string[]
   provider: null | string
   skill_count: number
 }

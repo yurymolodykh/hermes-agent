@@ -953,9 +953,38 @@ async def list_profiles_endpoint(request: Request):
 
     МПД Т2/Т4: the roster used to be host-wide, so one login enumerated every orchestrator on the
     box. See :mod:`hermes_acl_profiles` for the rule; with the flag off this is the old answer.
+
+    ``personal_profiles`` names the caller's OWN orchestrator roots in registry order, so a client
+    that has to pick a startup profile can land on the person's own one instead of the launch home
+    (`default`), which is where their conversations would otherwise accumulate unseen from the
+    profile their other surfaces open. Empty for the host owner, with ``acl.multi_user`` off, and
+    for a caller the registry does not name — every one of them keeps the launch home.
     """
     payload = await _read_profiles()
-    return _scoped_profile_view(payload, acl_profiles.request_subject(request))
+    subject = acl_profiles.request_subject(request)
+    view = _scoped_profile_view(payload, subject)
+    personal = _personal_profile_names(subject)
+    if not personal:
+        return view
+    rows = list(view.get("profiles") or [])
+    reported = {str(row.get("name") or "") for row in rows}
+    present = [name for name in personal if name in reported]
+    if not present:
+        return view
+    return {**view, "profiles": [{**row, "personal_profiles": present} for row in rows]}
+
+
+def _personal_profile_names(subject: Optional[str]) -> list[str]:
+    """The profiles *subject* owns (registry order), or ``[]`` for the owner / a scoped-off host."""
+    if not subject:
+        return []
+    try:
+        if not acl_profiles.multi_user_enabled() or acl_profiles.is_owner(subject):
+            return []
+        return list(acl_profiles.personal_profiles_of(subject))
+    except Exception:
+        _log.debug("GET /api/profiles: personal profile lookup failed", exc_info=True)
+        return []
 
 
 @router.post("/api/profiles")
