@@ -1181,6 +1181,7 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
         from hermes_acl_results import require_path
 
         require_path(request, target)
+<<<<<<< Updated upstream
     from hermes_acl_results import (
         exchange_write_target,
         record_exchange_authorship,
@@ -1200,6 +1201,12 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
                 detail=f"Create the folder {redirected.parent} first; the exchange is writable "
                        "only inside your own folder")
         target = redirected
+=======
+    from hermes_acl_results import record_exchange_authorship, require_exchange_authorship
+
+    # The exchange has no OS-level owner (L2-c): the spot editor is a write like any other, so a
+    # colleague's file is not saved over. No-op outside the exchange and when unscoped.
+>>>>>>> Stashed changes
     require_exchange_authorship(request, target)
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
