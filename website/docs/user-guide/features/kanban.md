@@ -1055,6 +1055,10 @@ All commands are also available as a slash command in the interactive CLI and in
 |------------|---------|--------------|
 | `kanban.max_in_progress` | unset (unlimited) | Caps the number of simultaneously running tasks. When the board already has N running, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Invalid or below-1 values log a warning and behave as unlimited. |
 | `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-profile variant of `max_in_progress` — caps how many tasks any single assignee profile may run concurrently. Useful when one profile is slow or rate-limited but others should keep flowing. Applies alongside the board-wide `max_in_progress`; both must allow a spawn for it to proceed. |
+| `kanban.day_max_in_progress` | unset (no daytime layer) | Daytime layer over `max_in_progress`: inside `kanban.day_window` (in `kanban.day_window_tz`) the host cap becomes `min(max_in_progress, day_max_in_progress)`; outside it the base cap applies unchanged. Re-read on every dispatcher tick, so the window edges move the cap without a restart. Unset = no daytime layer at all. |
+| `kanban.day_window` | unset | `["HH:MM", "HH:MM"]`, start inclusive and end exclusive — the hours `day_max_in_progress` covers. A window that wraps past midnight is rejected with a warning and the base cap applies. |
+| `kanban.day_window_tz` | `Europe/Moscow` | IANA zone the window is expressed in. An unknown zone warns once and falls back to UTC+3 instead of disabling the window. |
+| `kanban.day_window_days` | `["mon", "tue", "wed", "thu", "fri"]` | Weekdays the daytime window applies to: `"mon"`…`"sun"` and/or `0`…`6` with Monday as 0. On any other weekday the base `max_in_progress` applies for the whole day, so a weekend can run at full width while business days stay narrow. The Mon–Fri list is the **shipped default**, so a home whose `config.yaml` predates the key (every profile config, for instance) still gets the weekday rule — the dispatcher reads whichever `HERMES_HOME` it was started with. An explicit `[]` or `null` is the off switch (the window applies to no day); an unusable non-empty list warns once and keeps the every-day window, because a typo must never widen the business-hours cap. |
 | `kanban.dispatch_profiles` | unset (any existing profile) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing profile". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
@@ -1064,6 +1068,12 @@ kanban:
   max_in_progress: 2
   auto_promote_children: false
   default_workdir: ~/work/active-project
+  # Narrow lane on business days only: at most 1 worker Mon–Fri 08:00–20:00 Moscow,
+  # the full 6 everywhere else (nights and weekends).
+  day_max_in_progress: 1
+  day_window: ["08:00", "20:00"]
+  day_window_tz: Europe/Moscow
+  day_window_days: ["mon", "tue", "wed", "thu", "fri"]
 ```
 
 ### Scheduled task starts (`scheduled_at`)
