@@ -57,6 +57,11 @@ from typing import Optional
 
 DEFAULT_DAY_WINDOW_TZ = "Europe/Moscow"
 
+# Kept in lockstep with ``config_defaults.DEFAULT_CONFIG["kanban"]["day_window_days"]``
+# (asserted by a test): the weekday rule is the shipped behaviour, so an absent
+# key must resolve to these days rather than to "every day of the week".
+DEFAULT_DAY_WINDOW_DAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri")
+
 # UTC+3 — Moscow has no DST, so a fixed offset is a faithful fallback when the
 # platform has no tz database (and it keeps the window meaningful instead of
 # silently disabling it).
@@ -126,21 +131,21 @@ def _parse_day_of_week(raw: Any) -> Optional[int]:
 def _parse_days(raw: Any) -> Optional[frozenset[int]]:
     """``kanban.day_window_days`` -> the weekdays the window applies to.
 
-    Three outcomes, deliberately distinguishable:
+    Four outcomes, deliberately distinguishable:
 
     * ``frozenset({...})`` — only the listed weekdays get the narrow lane;
     * ``frozenset()`` — *no* weekday gets it: the explicit off switch. That is
-      what an empty list and an explicit ``null`` mean. An absent key never
-      reaches here as ``None``: ``DEFAULT_CONFIG`` ships the Mon–Fri list, so
-      the merged config the dispatcher reads carries it (a profile without the
-      key behaves exactly like the host one — the whole point of the shipped
-      default, since a profile started dispatcher must not lose the weekday
-      rule);
+      what an explicit empty list, an explicit ``null`` and a present-but-blank
+      key all mean (an owner's decision, not a typo, so no warning);
     * ``None`` — "every day", kept for an unusable non-empty list and for the
       legacy 3-element settings tuple. A broken list keeps the window running
       every day on purpose: falling back to "no day limit at all" would
       silently hand the owner the wide cap on business days, the exact opposite
       of the misconfiguration's likely intent.
+
+    An ABSENT key never reaches this function: :func:`_load_settings` resolves
+    it to the shipped Mon–Fri default, so a dispatcher started from a home
+    whose ``config.yaml`` predates the key keeps the weekday rule.
     """
     if raw is None:
         return frozenset()
@@ -189,7 +194,14 @@ def _load_settings(
     raw_cap = kanban_cfg.get("day_max_in_progress")
     raw_window = kanban_cfg.get("day_window")
     raw_tz = kanban_cfg.get("day_window_tz")
-    raw_days = kanban_cfg.get("day_window_days")
+    # An ABSENT key must mean the shipped default, not "every day": the
+    # dispatcher reads whichever HERMES_HOME it was started with, and a profile
+    # config.yaml written before this key existed would otherwise turn the
+    # weekday rule off seven days a week. `load_config_readonly()` already
+    # merges DEFAULT_CONFIG under the file, but a dict from another backend (or
+    # a test double) may not carry it — so the default is applied here too.
+    # An explicit `null`, `[]` or blank key is present and stays "off".
+    raw_days = kanban_cfg.get("day_window_days", DEFAULT_DAY_WINDOW_DAYS)
 
     day_cap: Optional[int] = None
     if raw_cap is not None:
