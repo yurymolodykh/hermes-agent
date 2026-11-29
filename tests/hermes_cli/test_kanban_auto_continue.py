@@ -439,7 +439,8 @@ def test_plan_modes_are_pure_and_ordered(conn, monkeypatch):
 def _burn_review_attempt(conn, task_id: str, *, attempt: int, error: str) -> bool:
     """One review-lane attempt that dies: the card sits in ``review``, not ``ready``."""
     conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (task_id,))
-    claimed = kb.claim_task(conn, task_id, claimer=f"{kb._claimer_id().split(':')[0]}:reviewer")
+    claimed = kb.claim_review_task(
+        conn, task_id, claimer=f"{kb._claimer_id().split(':')[0]}:reviewer")
     assert claimed is not None, "review lane must claim its own card"
     kbd._set_worker_pid(conn, task_id, 970_000 + attempt)
     return kbd._record_task_failure(
@@ -462,7 +463,7 @@ def test_review_lane_failure_continues_within_its_budget(conn, monkeypatch):
     assert row["status"] == "review", "the card returns to its review lane"
     payload = _payload(conn, tid, "auto_continued")
     assert payload["reason"] == "review_lane"
-    assert payload.get("attempt") == 1
+    assert payload.get("attempt") == 1, "first review continuation"
 
 
 def test_review_lane_respawn_is_bounded_and_parks_for_a_human(conn, monkeypatch):
@@ -486,7 +487,7 @@ def test_review_lane_respawn_is_bounded_and_parks_for_a_human(conn, monkeypatch)
     error = "pid 4050811 exited with code 76 Worker's last output: \"— usa\""
     assert _burn_review_attempt(conn, tid, attempt=3, error=error) is False
     assert _burn_review_attempt(conn, tid, attempt=4, error=error) is False
-    assert kac.read_state(conn, tid).continuations == 2
+    assert kac.read_state(conn, tid).review_continuations == 2
 
     fired = _burn_review_attempt(conn, tid, attempt=5, error=error)
     assert fired is True, "the third review failure must stop the loop"
@@ -499,5 +500,9 @@ def test_review_lane_respawn_is_bounded_and_parks_for_a_human(conn, monkeypatch)
 
     # No further respawn: the card is no longer claimable in either lane.
     assert kb.claim_task(conn, tid, claimer="late:worker") is None
-    crashed = [e for e in kb.list_events(conn, tid) if e.kind == "crashed"]
-    assert len(crashed) == 3, "three crashes, not sixteen"
+    assert kb.claim_review_task(conn, tid, claimer="late:reviewer") is None
+    review_continues = [
+        e for e in kb.list_events(conn, tid)
+        if e.kind == "auto_continued" and (e.payload or {}).get("reason") == "review_lane"
+    ]
+    assert len(review_continues) == 2, "two review respawns, then the loop is closed"

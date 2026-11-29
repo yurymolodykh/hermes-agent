@@ -278,6 +278,10 @@ class AutoState:
 
     generation: int = 0
     continuations: int = 0
+    review_continuations: int = 0
+    """Continuations whose reason is ``review_lane``: a failed REVIEW run was
+    respawned. Kept apart from ``continuations`` because the review lane never
+    splits, so it needs its own bound (see ``plan_for_trip``)."""
     split_pending: bool = False
     split_failures: int = 0
     split_failure_class: str = ""
@@ -307,6 +311,7 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
     ).fetchall()
     generation = 0
     continuations = 0
+    review_continuations = 0
     split_failures = 0
     split_failure_class = ""
     split_pending = False
@@ -323,6 +328,8 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
             if count_continuations:
                 continuations += 1
                 payload = _json_dict(row["payload"])
+                if payload.get("reason") == "review_lane":
+                    review_continuations += 1
                 if payload.get("reason") == "split_unavailable":
                     split_failures += 1
                     if not split_failure_class:
@@ -332,6 +339,7 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
             split_pending = True
     return AutoState(
         generation=generation, continuations=continuations,
+        review_continuations=review_continuations,
         split_pending=split_pending, split_failures=split_failures,
         split_failure_class=split_failure_class,
     )
@@ -383,7 +391,7 @@ def plan_for_trip(
         # ended differently.
         settings = resolve_settings()
         limit = settings.review_lane_max_continuations
-        if state.continuations >= limit:
+        if state.review_continuations >= limit:
             return FailurePlan(
                 "block",
                 EXHAUSTED_REASON,
@@ -391,12 +399,13 @@ def plan_for_trip(
                     **dict(plan.payload),
                     "review_lane": True,
                     "exhausted": True,
-                    "attempts_continued": state.continuations,
+                    "attempts_continued": state.review_continuations,
                     "review_lane_max_continuations": limit,
                 },
             )
         return FailurePlan("continue", "review_lane",
-                           {**dict(plan.payload), "attempt": state.continuations + 1})
+                           {**dict(plan.payload),
+                            "attempt": state.review_continuations + 1})
     return plan
 
 
