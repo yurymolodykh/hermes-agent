@@ -102,10 +102,11 @@ def test_gate_disabled_ceiling_imposes_no_load_restriction(monkeypatch):
     assert reason is None
 
 
-def test_gate_fails_open_when_load_is_unknowable(gate_seam):
-    allowed, reason = gate.spawn_gate(sample=None, probe=lambda _t: 0.0)
-    # sample=None means "read the host"; patch that read to unknowable.
-    assert allowed in (True, False)  # never raises
+def test_gate_fails_open_when_load_is_unknowable(gate_seam, monkeypatch):
+    """No loadavg (macOS/Windows/odd container): nothing to measure, so nothing is imposed."""
+    monkeypatch.setattr(gate, "sample_load", lambda: None)
+    allowed, reason = gate.spawn_gate(probe=lambda _t: 0.0)
+    assert (allowed, reason) == (True, None)
 
 
 # ---------------------------------------------------------------------------
