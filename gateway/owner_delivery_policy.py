@@ -1,14 +1,26 @@
-"""Owner-facing kanban delivery policy: decisions and final deliverables only.
+"""Owner-facing delivery policy: three message classes, one classifier.
 
-The owner's Telegram chat carries exactly three kinds of messages: the assistant's
-own reply inside a conversation, the finished deliverables of a card, and requests
-that need the owner's decision. Everything else the notifier can observe — a card
-crashing, timing out, being commented on, moving through review — is machine flow
-and stays on the board.
+The owner's Telegram chat carries exactly three kinds of messages:
 
-This module is the pure decision layer: no I/O except the best-effort suppression
-journal, so the notifier (and its tests) can ask "would this event reach the owner?"
-without an adapter, a database or a clock.
+* ``session_reply``   — the assistant's reply inside a conversation that started in
+  that chat (delivered by the chat loop, never by this policy's callers);
+* ``final_artifact``  — the finished deliverables of a card/mission, from ANY origin
+  channel (a mission's result belongs to the owner whoever started it);
+* ``needs_attention`` — an alert, a question, a block that only a human can lift, a
+  confirmation without which the work stands still.
+
+Everything else — a card crashing, timing out, being commented on, moving through
+review, a duty monitor's "nothing changed, here is what I looked at" digest, a
+duplicate of a digest already sent — is machine flow: ``suppressed:<reason>``.
+
+ONE seam (:func:`classify_message`) decides this for both producers — the Kanban
+notifier and cron delivery — so the two can no longer disagree. Artifacts and
+alerts are checked BEFORE every suppression rule: an extension whitelist or a
+routine-digest rule must never be able to eat a deliverable or a question.
+
+This module is the pure decision layer: no I/O except the best-effort journals and
+the digest ledger, so callers (and their tests) can ask "would this reach this
+recipient?" without an adapter, a database or a clock.
 """
 
 from __future__ import annotations
@@ -32,17 +44,38 @@ _DECISION_BLOCK_KINDS = frozenset({"needs_input", "capability"})
 
 _SUPPRESSION_LOG_NAME = "delivery-policy-suppressed.log"
 _DELIVERY_LOG_NAME = "delivery-journal.log"
+_DIGEST_LEDGER_NAME = "cron-digest-seen.json"
+
+#: The three classes a chat is allowed to receive. Anything else is ``suppressed:<reason>``.
+CLASS_SESSION_REPLY = "session_reply"
+CLASS_FINAL_ARTIFACT = "final_artifact"
+CLASS_NEEDS_ATTENTION = "needs_attention"
+CLASS_SUPPRESSED = "suppressed"
+
+#: Machine-readable suppression reasons the owner's observability contract names.
+REASON_ROUTINE_DIGEST = "routine_digest"
+REASON_NO_ARTIFACT_COMPLETION = "no_artifact_completion"
+REASON_DUPLICATE = "duplicate"
+REASON_FOREIGN_USER = "foreign_user"
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class OwnerDeliveryConfig:
-    """``kanban.owner_delivery_policy`` — enabled by default, Telegram only."""
+    """``kanban.owner_delivery_policy`` — applies to every covered chat, owner or not.
+
+    ``platforms`` is the whole scoping rule: the policy is not tied to one chat id,
+    so every Telegram user gets the same three classes and nobody's events leak into
+    another chat. ``deliver_summary_only_completion`` is the escape hatch for a card
+    that finishes with a text handoff and no file (off by default: that is the
+    "step done" chatter rule 3 removes).
+    """
 
     enabled: bool = True
     platforms: tuple[str, ...] = ("telegram",)
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
+    deliver_summary_only_completion: bool = False
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -54,7 +87,13 @@ class OwnerDeliveryConfig:
         enabled = bool(enabled) if isinstance(enabled, bool) else True
         platforms = _string_tuple(raw.get("platforms"), cls.platforms)
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
-        return cls(enabled=enabled, platforms=platforms, artifact_extensions=extensions)
+        summary_only = raw.get("deliver_summary_only_completion", False)
+        return cls(
+            enabled=enabled,
+            platforms=platforms,
+            artifact_extensions=extensions,
+            deliver_summary_only_completion=(summary_only if isinstance(summary_only, bool) else False),
+        )
 
     def covers(self, platform: str) -> bool:
         """Whether this policy governs ``platform`` (case-insensitive)."""
@@ -144,34 +183,103 @@ def classify_kanban_event(
     has_open_ancestor: bool = False,
     artifacts: Optional[Iterable[Any]] = None,
     extensions: Optional[Sequence[str]] = None,
+    deliver_summary_only: bool = False,
 ) -> tuple[Optional[str], str]:
-    """``(category, reason)`` for one kanban event; category ∈ ``decision|final|None``.
+    """``(category, reason)`` for one kanban event; category ∈ ``final_artifact|needs_attention|None``.
 
+    Kept as the notifier's entry point; the decision itself lives in
+    :func:`classify_message`, so a cron report and a card event answer to one rule set.
     ``reason`` is the machine-readable why, written to the suppression journal for every
     event that returns ``None`` so nothing disappears silently.
     """
     kind = (kind or "").strip()
     payload = payload or {}
     block_kind = _block_kind(payload)
+    decision, reason = classify_message(
+        source="kanban", kind=kind, payload=payload, task=task,
+        has_open_ancestor=has_open_ancestor, artifacts=artifacts,
+        extensions=extensions, deliver_summary_only=deliver_summary_only,
+    )
+    return (None, reason) if decision is None else (decision, reason)
 
+
+def classify_message(
+    *,
+    source: str,
+    kind: str = "",
+    payload: Optional[Mapping[str, Any]] = None,
+    task: Any = None,
+    has_open_ancestor: bool = False,
+    artifacts: Optional[Iterable[Any]] = None,
+    extensions: Optional[Sequence[str]] = None,
+    deliver_summary_only: bool = False,
+    text: str = "",
+    is_digest: bool = False,
+    digest_key: Optional[str] = None,
+    already_delivered: Optional[bool] = None,
+) -> tuple[Optional[str], str]:
+    """THE classifier: ``(class, reason)`` for one message on its way to a chat.
+
+    ``class`` is ``final_artifact`` or ``needs_attention`` when the message must go,
+    ``None`` when it must be suppressed (with ``reason`` saying why). ``session_reply``
+    is returned for a conversational turn so the caller can recognise it, but this
+    function is never the delivery path for one.
+
+    ``source`` selects the shape of the input:
+
+    * ``"kanban"`` — a card event (``kind``/``payload``/``task``);
+    * ``"cron"``   — a finished job's report (``text``/``is_digest``/``digest_key``).
+
+    ORDER IS THE SAFETY CONTRACT. Alerts and artifacts are tested before any
+    suppression rule, so no digest heuristic, dedupe key or extension list can eat a
+    question or a deliverable.
+    """
+    src = (source or "").strip().lower()
+    if src == "cron":
+        return _classify_cron_message(
+            text=text, is_digest=is_digest, digest_key=digest_key,
+            already_delivered=already_delivered,
+        )
+    return _classify_kanban_message(
+        kind=kind, payload=payload, task=task, has_open_ancestor=has_open_ancestor,
+        artifacts=artifacts, extensions=extensions,
+        deliver_summary_only=deliver_summary_only,
+    )
+
+
+def _classify_kanban_message(
+    *,
+    kind: str,
+    payload: Mapping[str, Any],
+    task: Any,
+    has_open_ancestor: bool,
+    artifacts: Optional[Iterable[Any]],
+    extensions: Optional[Sequence[str]],
+    deliver_summary_only: bool,
+) -> tuple[Optional[str], str]:
+    """Card-event half of :func:`classify_message` (unchanged decisions, new names)."""
+    kind = (kind or "").strip()
+    block_kind = _block_kind(payload)
+
+    # --- needs_attention first: a question never depends on anything below. ---
     if kind == "blocked":
         if block_kind in _DECISION_BLOCK_KINDS:
-            return "decision", f"blocked:{block_kind}"
+            return CLASS_NEEDS_ATTENTION, f"blocked:{block_kind}"
         if not block_kind:
             # Untyped block (legacy generic ``kanban_block()``): nothing auto-continues it.
             # Only ``dependency`` is re-queued by the core (``_route_block`` in
             # hermes_cli/kanban_db.py sends it back to ``todo``); every other block —
             # including one with no kind at all — waits for a human. That is a decision.
-            return "decision", "blocked:untyped"
+            return CLASS_NEEDS_ATTENTION, "blocked:untyped"
         return None, f"service:blocked:{block_kind}"
     if kind == "block_loop_detected":
         if block_kind == "needs_input":
-            return "decision", "block_loop_detected:needs_input"
+            return CLASS_NEEDS_ATTENTION, "block_loop_detected:needs_input"
         return None, "service:block_loop_detected"
     if kind == "status":
         status = _payload_value(payload, "status").lower()
         if status == "blocked" and block_kind in _DECISION_BLOCK_KINDS:
-            return "decision", f"status:blocked:{block_kind}"
+            return CLASS_NEEDS_ATTENTION, f"status:blocked:{block_kind}"
         return None, f"service:status:{status or 'unknown'}"
     if kind == "gave_up":
         if payload.get("sticky") is True:
@@ -179,42 +287,156 @@ def classify_kanban_event(
             # ``sticky`` when it applied its own policy) and ``recompute_ready`` holds it
             # for an operator forever. ``spawn_auto_blocked`` lands here too. Nobody
             # resumes it automatically — the owner has to.
-            return "decision", "gave_up:sticky_park"
+            return CLASS_NEEDS_ATTENTION, "gave_up:sticky_park"
         return None, "service:gave_up"
     if kind in {"crashed", "timed_out"}:
+        # A crash is not silently swallowed: it is a *machine* failure the dispatcher
+        # retries. When retries are exhausted the card lands as ``gave_up``/sticky, which
+        # IS delivered. So a bare crash/timed-out row stays on the board.
         return None, f"service:{kind}"
+
+    # --- final_artifact: a completed card with files OUTRANKS every suppression rule. ---
     if kind == "completed":
-        if has_open_ancestor:
-            return None, "service:intermediate_card"
         raw_artifacts = artifacts
         if raw_artifacts is None:
             # Accept the paths straight off the event payload: that is where the handoff
             # writes them, and a caller that has the payload must not also have to unwrap it.
             raw_artifacts = (payload or {}).get("artifacts") or ()
+        paths = raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else ()
         # An artifact's SUFFIX is not a delivery gate: the card's script/log/JSON is team
         # material exactly as a PDF is. The owner's extension list no longer decides whether a
         # completion carries a deliverable; it only annotates the journal (:func:`offlist_artifacts`).
-        kept = artifact_paths(
-            raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else ())
-        summary = _payload_value(payload, "summary")
-        if not summary and task is not None:
-            summary = str(getattr(task, "result", "") or "").strip()
+        kept = artifact_paths(paths)
         if kept:
-            offlist = offlist_artifacts(raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else (),
-                                        extensions)
+            offlist = offlist_artifacts(paths, extensions)
             reason = f"final:{len(kept)}_artifact(s)"
             if offlist:
                 # Not a drop — the file still rides out — but the journal should say that the
                 # owner's "deliverables only" list would have hidden it, so a future tightening
                 # has the evidence rather than silence.
                 reason = f"{reason}:offlist={len(offlist)}"
-            return "final", reason
-        if summary:
-            return "final", "final:summary"
-        return None, "service:empty_completed"
+            # An intermediate card's file is still a result the origin asked for; the
+            # ancestor rule only silences empty/text-only handoffs.
+            return CLASS_FINAL_ARTIFACT, reason
+        summary = _payload_value(payload, "summary")
+        if not summary and task is not None:
+            summary = str(getattr(task, "result", "") or "").strip()
+        if has_open_ancestor:
+            return None, "service:intermediate_card"
+        if summary and deliver_summary_only:
+            return CLASS_FINAL_ARTIFACT, "final:summary"
+        # Rule 3: a card that finished without producing a file and without asking for a
+        # decision is exactly the "step done" chatter the owner removed.
+        return None, f"{REASON_NO_ARTIFACT_COMPLETION}:empty_completed" if not summary \
+            else f"{REASON_NO_ARTIFACT_COMPLETION}:summary_only"
+
     if kind in {"review_requested", "changes_requested", "commented", "archived", "unblocked"}:
         return None, f"service:{kind}"
     return None, f"service:{kind or 'unknown'}"
+
+
+# --- cron-report classification -------------------------------------------------------
+
+#: A report that announces its own failure/alert is ``needs_attention`` regardless of shape.
+_CRON_ALERT_MARKERS = (
+    "[cron_failure]",
+    "⚠",
+    "failed",
+    "failure",
+    "провал",
+    "ошибка",
+    "не удалось",
+    "alert",
+    "требует внимания",
+)
+
+#: Phrases a duty monitor writes when it looked and found nothing needing a human.
+_CRON_NOACTION_MARKERS = (
+    "changed: false",
+    '"changed": false',
+    "hard: []",
+    '"hard": []',
+    "ничего не изменил",
+    "ничего не делал",
+    "без действий",
+    "no change",
+    "ничего не найдено",
+)
+
+#: Machine extension list — a cron report that is only a file path with these suffixes is a
+#: deliverable, and the whitelist gate must not be able to call it a digest.
+_CRON_ARTIFACT_SUFFIXES = DEFAULT_ARTIFACT_EXTENSIONS
+
+
+def _text_has_any(text: str, markers: Iterable[str]) -> bool:
+    low = (text or "").lower()
+    return any(marker in low for marker in markers)
+
+
+def _report_names_artifact(text: str) -> bool:
+    """True when the report itself is (or explicitly hands over) a deliverable file."""
+    low = (text or "").lower()
+    return any(f".{ext.lstrip('.')}" in low for ext in _CRON_ARTIFACT_SUFFIXES)
+
+
+def _classify_cron_message(
+    *, text: str, is_digest: bool, digest_key: Optional[str],
+    already_delivered: Optional[bool],
+) -> tuple[Optional[str], str]:
+    """Cron half of :func:`classify_message`.
+
+    A finished job's report reaches the chat only when it (a) asks for a decision or
+    announces a failure — ``needs_attention`` — or (b) hands over a final artifact.
+    A digest of an unchanged state, or a report that says in its own words that it took
+    no action, is a routine digest: it stays in ``cron/output/``. A digest key that was
+    already delivered is a duplicate.
+    """
+    body = (text or "").strip()
+    if not body:
+        return None, f"{REASON_ROUTINE_DIGEST}:empty"
+
+    # (a) An alert always wins, digest flag or not.
+    if _text_has_any(body, _CRON_ALERT_MARKERS):
+        return CLASS_NEEDS_ATTENTION, "cron:alert"
+
+    # (b) A deliverable handed over by the report itself.
+    if _report_names_artifact(body):
+        return CLASS_FINAL_ARTIFACT, "cron:artifact"
+
+    # (c) Dedupe AFTER the two allowed classes: the same digest must not go twice, but a
+    # repeat of a real alarm is not a duplicate to hide.
+    if digest_key and already_delivered:
+        return None, f"{REASON_DUPLICATE}:{digest_key}"
+
+    # (d) Everything else that is a digest, or admits it changed nothing, is routine.
+    if is_digest or _text_has_any(body, _CRON_NOACTION_MARKERS):
+        return None, REASON_ROUTINE_DIGEST
+
+    # (e) A short, substantive report with no artifact and no alert is still the
+    # "here is what I looked at" class the owner removed — suppress and name it.
+    return None, f"{REASON_ROUTINE_DIGEST}:report_without_artifact"
+
+
+def digest_key_for(job_id: str, text: str) -> str:
+    """Stable key of one cron report's *content* — dedupe by digest, not by run.
+
+    The key is the job id plus the normalized-digest hash of the report, so a rerun that
+    produces a byte-identical report collides (``duplicate``) while a materially changed
+    report does not. Caller passes the stored ``digest_key`` back in as
+    ``already_delivered`` once it has actually sent it.
+    """
+    import hashlib
+    import re
+    norm = re.sub(r"\s+", " ", (text or "").strip())
+    return f"{job_id}:{hashlib.sha256(norm.encode('utf-8', 'replace')).hexdigest()[:16]}"
+
+
+def digest_ledger_path() -> Path:
+    """``<HERMES_HOME>/cron/cron-digest-seen.json`` — what was already delivered, per job."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "cron" / _DIGEST_LEDGER_NAME
+
 
 
 # --- suppression journal -------------------------------------------------------------
