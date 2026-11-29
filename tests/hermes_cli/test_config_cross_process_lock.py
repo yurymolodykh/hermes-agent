@@ -57,8 +57,9 @@ def race_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
     home.mkdir()
     (home / ".env").write_text("", encoding="utf-8")
+    # ``_config_version`` and the witness section are load-bearing state no writer may drop.
     (home / "config.yaml").write_text(
-        "witness:\n  keep: true\n", encoding="utf-8")
+        "_config_version: 1\nwitness:\n  keep: true\n", encoding="utf-8")
     return home
 
 
@@ -95,7 +96,7 @@ def test_two_processes_writing_the_same_config_lose_nothing(race_home: Path):
         missing = written.keys() - providers[name].keys()
         assert not missing, f"{name}: lost writes {sorted(missing)}"
     assert on_disk["witness"] == {"keep": True}
-    assert "_config_version" in on_disk
+    assert on_disk["_config_version"] == 1
 
 
 def test_wide_window_two_processes_reading_before_either_writes(race_home: Path):
@@ -155,11 +156,12 @@ def test_held_lock_by_another_process_times_out_with_the_config_path(race_home: 
     try:
         assert proc.stdout is not None
         assert proc.stdout.readline().strip() == "held"
-        from hermes_cli.auth import _file_lock
+        from hermes_cli.config_write_lock import config_write_lock
 
-        import threading as _threading
+        # Through the writer's own wrapper, so the message the CLI shows is the one asserted;
+        # the wait is ~1 s (``_file_lock`` floors the timeout) rather than the 15 s a live run uses.
         with pytest.raises(TimeoutError) as excinfo:
-            with _file_lock(race_home / "config.yaml.lock", _threading.local(), 0.5, "config lock"):
+            with config_write_lock(race_home / "config.yaml", timeout_seconds=0.2):
                 pass
         assert "config.yaml.lock" in str(excinfo.value)
     finally:
