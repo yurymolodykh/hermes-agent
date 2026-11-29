@@ -106,6 +106,82 @@ class TestSearXNGSearchProviderSearch:
         assert calls[0] == "http://localhost:8080/search", f"Got: {calls[0]}"
 
 
+class TestSearXNGUnusableRowsAndDegradation:
+    """Audit A N1/N3: hostless links must never reach the caller, and an empty list
+    must say WHY — otherwise "no data" and "channel is down" look identical."""
+
+    def _mock(self, payload):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = payload
+        mock_resp.raise_for_status = MagicMock()
+        return mock_resp
+
+    def test_hostless_rows_dropped_and_relative_rows_absolutized(self, monkeypatch):
+        monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        payload = {"results": [
+            {"title": "Broken", "url": "http:///go/v1/abc", "content": "", "score": 0.99},
+            {"title": "Relative", "url": "/go/v1/xyz", "content": "", "score": 0.95},
+            {"title": "Good", "url": "https://good.example.com/a", "content": "", "score": 0.5},
+        ]}
+        with patch("httpx.get", return_value=self._mock(payload)):
+            result = SearXNGWebSearchProvider().search("query", limit=5)
+
+        assert result["success"] is True
+        urls = [row["url"] for row in result["data"]["web"]]
+        assert "http:///go/v1/abc" not in urls
+        assert urls == ["http://localhost:8080/go/v1/xyz", "https://good.example.com/a"]
+
+    def test_broken_rows_do_not_consume_the_limit(self, monkeypatch):
+        monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        payload = {"results": [
+            {"title": f"Broken {i}", "url": f"http:///go/v1/{i}", "content": "", "score": 0.9}
+            for i in range(5)
+        ] + [
+            {"title": f"Good {i}", "url": f"https://g{i}.example.com", "content": "", "score": 0.1}
+            for i in range(3)
+        ]}
+        with patch("httpx.get", return_value=self._mock(payload)):
+            result = SearXNGWebSearchProvider().search("query", limit=3)
+
+        assert result["success"] is True
+        assert [row["title"] for row in result["data"]["web"]] == ["Good 0", "Good 1", "Good 2"]
+
+    def test_empty_result_reports_failed_upstreams_instead_of_silent_success(self, monkeypatch):
+        monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        payload = {
+            "results": [],
+            "unresponsive_engines": [["google cse", "too many requests"], ["brave", "CAPTCHA"]],
+        }
+        with patch("httpx.get", return_value=self._mock(payload)):
+            result = SearXNGWebSearchProvider().search("query", limit=5)
+
+        assert result["success"] is False
+        assert "google cse" in result["error"] and "brave" in result["error"]
+
+    def test_empty_result_without_failed_upstreams_still_explains_itself(self, monkeypatch):
+        monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        with patch("httpx.get", return_value=self._mock({"results": []})):
+            result = SearXNGWebSearchProvider().search("query", limit=5)
+
+        assert result["success"] is False
+        assert "no results" in result["error"].lower()
+
+    def test_all_rows_unusable_is_reported_as_such(self, monkeypatch):
+        monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        payload = {"results": [{"title": "x", "url": "http:///go/v1/z", "content": ""}]}
+        with patch("httpx.get", return_value=self._mock(payload)):
+            result = SearXNGWebSearchProvider().search("query", limit=5)
+
+        assert result["success"] is False
+        assert "openable url" in result["error"].lower()
+
+
 # ---------------------------------------------------------------------------
 # Integration: _is_backend_available recognizes "searxng"
 # ---------------------------------------------------------------------------
