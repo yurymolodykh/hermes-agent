@@ -59,15 +59,19 @@ def race_home(tmp_path: Path) -> Path:
     (home / ".env").write_text("", encoding="utf-8")
     # ``_config_version`` and the witness section are load-bearing state no writer may drop.
     (home / "config.yaml").write_text(
-        "_config_version: 1\nwitness:\n  keep: true\n", encoding="utf-8")
+        "_config_version: 1\nwitness:\n  keep: true\n", encoding="utf-8"
+    )
     return home
 
 
 def _env(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
     env.update(
-        HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home),
-        PYTHONPATH=str(REPO_ROOT), PYTHONDONTWRITEBYTECODE="1",
+        HOME=str(home),
+        USERPROFILE=str(home),
+        HERMES_HOME=str(home),
+        PYTHONPATH=str(REPO_ROOT),
+        PYTHONDONTWRITEBYTECODE="1",
     )
     return env
 
@@ -75,8 +79,11 @@ def _env(home: Path) -> dict[str, str]:
 def _spawn(name: str, home: Path, mode: str = "plain") -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, "-c", _WORKER, name, str(SETS_PER_PROCESS), mode],
-        cwd=str(REPO_ROOT), env=_env(home),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=str(REPO_ROOT),
+        env=_env(home),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
 
 
@@ -102,7 +109,10 @@ def test_two_processes_writing_the_same_config_lose_nothing(race_home: Path):
 def test_wide_window_two_processes_reading_before_either_writes(race_home: Path):
     """The preload mode reads the document up front, so both processes hold the same stale base:
     without the lock the second replace erases everything the first wrote."""
-    procs = [_spawn("proc_a", race_home, "preload"), _spawn("proc_b", race_home, "preload")]
+    procs = [
+        _spawn("proc_a", race_home, "preload"),
+        _spawn("proc_b", race_home, "preload"),
+    ]
     for proc in procs:
         _out, err = proc.communicate(timeout=300)
         assert proc.returncode == 0, err
@@ -150,8 +160,11 @@ def test_held_lock_by_another_process_times_out_with_the_config_path(race_home: 
     )
     proc = subprocess.Popen(
         [sys.executable, "-c", holder, str(race_home / "config.yaml.lock")],
-        cwd=str(REPO_ROOT), env=_env(race_home),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=str(REPO_ROOT),
+        env=_env(race_home),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
         assert proc.stdout is not None
@@ -172,7 +185,7 @@ def test_held_lock_by_another_process_times_out_with_the_config_path(race_home: 
 def test_write_still_works_without_a_kernel_lock(race_home: Path, monkeypatch):
     """On a filesystem without ``flock`` (or an interpreter without ``fcntl``/``msvcrt``)
     ``_file_lock`` degrades to the depth-only guard — a write must still succeed, not raise."""
-    import hermes_cli.auth as auth
+    from hermes_cli import auth
 
     monkeypatch.setenv("HERMES_HOME", str(race_home))
     monkeypatch.setattr(auth, "fcntl", None)

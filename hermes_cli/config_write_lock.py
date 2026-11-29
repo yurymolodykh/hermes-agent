@@ -18,6 +18,7 @@ depth-only re-entry, never a self-deadlock.
 The lock file is never deleted: unlinking it would let a second process flock a fresh inode while
 the first still holds the old one, which is exactly the guarantee this lock exists to give.
 """
+
 from __future__ import annotations
 
 import threading
@@ -33,7 +34,7 @@ _HOLDERS: dict[str, Any] = {}
 _HOLDERS_GUARD = threading.Lock()
 
 
-def config_lock_path(config_path: Union[str, "Path"]) -> Path:
+def config_lock_path(config_path: str | Path) -> Path:
     """``<config_path>.lock`` — beside the config, so profiles and homes never share one."""
     path = Path(config_path)
     return path.with_name(path.name + ".lock")
@@ -47,7 +48,9 @@ def _holder_for(lock_path: Path) -> Any:
 
 @contextmanager
 def config_write_lock(
-    config_path: Union[str, "Path"], *, timeout_seconds: float = CONFIG_WRITE_LOCK_TIMEOUT_SECONDS,
+    config_path: str | Path,
+    *,
+    timeout_seconds: float = CONFIG_WRITE_LOCK_TIMEOUT_SECONDS,
 ) -> Iterator[None]:
     """Serialize every writer of one config file, across threads AND processes.
 
