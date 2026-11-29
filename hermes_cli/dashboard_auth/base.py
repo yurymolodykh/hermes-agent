@@ -48,6 +48,17 @@ class ProviderError(Exception):
     """IDP unreachable / transient failure. Middleware -> HTTP 503."""
 
 
+class IdentityStoreUnavailable(ProviderError):
+    """The provider cannot read its own identity store (users file unreadable, wrong mode, corrupt).
+
+    Distinct from :class:`ProviderError` so the gate answers ``503 {"error":
+    "identity_store_unavailable"}`` instead of a transport-outage 503: a client must retry and
+    must never treat it as an expired session (a 401 would force a needless re-login while the
+    server is healthy). Subclasses ProviderError so every existing ``except ProviderError`` still
+    catches it and still answers 5xx, never 401.
+    """
+
+
 class InvalidCodeError(Exception):
     """A code, state or token failed validation (not an outage): the OAuth callback answers 400,
     ``verify_session`` returns ``None``."""

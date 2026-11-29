@@ -22,6 +22,8 @@ class _TickResult(Protocol):
     memory_pressure: Optional[str]
     skipped_per_profile_capped: Optional[list]
     budget_hold: Optional[str]
+    load_deferred: Optional[str]
+    paused: Optional[str]
 
 
 def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
@@ -36,6 +38,7 @@ def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
     """
     counts: dict[str, int] = {}
     pressure: Optional[str] = None
+    load_hold: Optional[str] = None
     for res in results:
         if res is None:
             continue
@@ -60,9 +63,14 @@ def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
         paused = getattr(res, "paused", None)
         if paused:  # a deliberate hold, never a stall
             counts[f"paused:{paused}"] = counts.get(f"paused:{paused}", 0) + 1
+        deferred_by_load = getattr(res, "load_deferred", None)
+        if deferred_by_load:  # the HOST is saturated: name the measured value
+            load_hold = deferred_by_load
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
     if pressure:
         parts.append(f"memory_pressure={pressure}")
+    if load_hold:
+        parts.append(f"load_deferred[{load_hold}]")
     return ", ".join(parts)
 
 

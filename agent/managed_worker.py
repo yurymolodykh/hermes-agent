@@ -24,6 +24,10 @@ import threading
 logger = logging.getLogger(__name__)
 
 MAX_FRAME = 4 * 1024 * 1024
+# Priority this managed worker drops itself to before doing any work (``nice``); the owner
+# stays at 0, so the event loop that must answer workers wins CPU against them and their
+# children. See ``_own_priority_nice`` for the override and the reason it lives here.
+DEFAULT_WORKER_CPU_NICE = 5
 BOOTSTRAP_FIELDS = {'version', 'home', 'scope', 'policy', 'api_key', 'text', 'route', 'user_id', 'chat_id',
                     'turn_author', 'safe_mode', 'ignore_user_config'}
 # The bounded run_conversation fields a turn receipt keeps (outcome, exit reason, tokens, cost,
@@ -493,7 +497,42 @@ def _record_close_failure(store, surface, operation=None):
     return None
 
 
+def _own_priority_nice():
+    """The ``nice`` this worker lowers itself to, or None to stay at the owner's level.
+
+    Under CPU starvation the owner (the gateway's event loop) and its six workers ran at the
+    same priority, so the loop that must answer those workers competed with them on equal
+    terms — the starvation this card is about. Lowering the *worker's* priority here, in the
+    worker, gives the owner a consistent advantage without editing the service unit (which
+    would need a restart) and without root: a process may always make itself nicer.
+
+    ``HERMES_WORKER_CPU_NICE`` overrides (``0`` disables). Tool children inherit the value,
+    so ``tsc``/``compileall``/RAG indexing spawned by this worker are covered too.
+    """
+    if not hasattr(os, "nice"):  # Windows has no nice; nothing to lower
+        return None
+    raw = os.environ.get("HERMES_WORKER_CPU_NICE", "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_WORKER_CPU_NICE
+    except ValueError:
+        value = DEFAULT_WORKER_CPU_NICE
+    return value if 0 < value <= 19 else None
+
+
+def _lower_own_priority():
+    """Lower this process's scheduling priority once, before it does any real work."""
+    nice = _own_priority_nice()
+    if nice is None or os.nice(0) >= nice:
+        return None
+    try:
+        return os.nice(nice - os.nice(0))
+    except OSError:
+        return None
+
+
 def main():
+    # Before any real work: the owner must win the CPU against this worker and its children.
+    _lower_own_priority()
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     # This process's own stderr only, never the channel. The owner drains it into the profile's
