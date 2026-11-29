@@ -35,26 +35,49 @@ def installs_root() -> Path:
 
 
 def install_state_dir(project_root: Path) -> Path:
-    """The dependency state this checkout uses: its own, or the parent checkout's.
+    """Where this checkout's OWN dependency state lives: ``<root>/installs/<install_key>``.
 
-    A linked git worktree (every card tree, ``hermes -w``) is the same product tree at another
-    ``HEAD``: its path-derived key names no state of its own, so a launch there would look
-    "stale", take the checkout's update lock and rebuild the whole environment — minutes of
-    ``uv sync`` under a marker that fences every other launch on the machine. When the tree
-    has no state of its own (no facts, no provisioned symlink) it borrows the state of the
-    checkout whose ``.git/worktrees/<name>`` admin dir it links to, which is exactly what
-    ``card-worktree-provision`` used to publish by hand.
+    The key is the tree's realpath, so a linked worktree (every card tree, ``hermes -w``) names
+    state of its own — including when nothing is provisioned under it yet. That is deliberate:
+    this path is also where a sync WRITES (``facts.json``, ``environments/``, ``inputs/``,
+    publication and repair markers), so answering with another checkout's directory would let a
+    worktree at a different ``HEAD`` rewrite the live checkout's dependency record under it.
+
+    A worktree that should run on its parent's dependencies says so with a SYMLINK under its own
+    key (:func:`ensure_worktree_install_link`, the dispatcher's spawn-path bridge). Borrowing is
+    therefore always explicit and inspectable, never inferred here.
+    """
+    return installs_root() / install_key(project_root)
+
+
+def ensure_worktree_install_link(project_root: Path) -> Path | None:
+    """Point this tree's own install key at its parent checkout's state; ``None`` if it cannot.
+
+    The bridge a linked worktree needs to boot without syncing: a launch there must read the
+    parent's committed environment, and a sync there would rewrite it under the shared checkout
+    lock (fencing every sibling launch). Stdlib only — this runs before any dependency is
+    importable — and idempotent: an existing link, a real directory or a tree with no parent
+    checkout is reported by its current path and left untouched.
+
+    Returns the tree's own state directory (the link) on success, ``None`` when the tree is not a
+    linked worktree, its parent has no committed environment, or the link cannot be made.
     """
     root = Path(project_root)
-    own = installs_root() / install_key(root)
-    if (own / "facts.json").is_file():  # own install (or the provisioned symlink to another one)
-        return own
+    own = install_state_dir(root)
+    if (own / "facts.json").is_file():
+        return own  # already bridged, or an install of its own
     parent = linked_worktree_parent(root)
-    if parent is not None:
-        shared = installs_root() / install_key(parent)
-        if (shared / "facts.json").is_file():
-            return shared
-    return own
+    if parent is None:
+        return None
+    shared = install_state_dir(parent)
+    if not (shared / "facts.json").is_file():
+        return None
+    try:
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.symlink_to(shared.resolve(), target_is_directory=True)
+    except OSError:
+        return None
+    return own if (own / "facts.json").is_file() else None
 
 
 def linked_worktree_parent(project_root: Path) -> Path | None:
