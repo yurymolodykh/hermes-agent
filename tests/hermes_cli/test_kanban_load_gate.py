@@ -300,22 +300,40 @@ def test_gate_ignores_a_probe_that_means_no_socket_of_ours(gate_seam):
 
 
 @pytest.fixture
-def private_home(tmp_path, monkeypatch):
-    """A HERMES_HOME whose ``gateway.sock`` the discovery layer will accept as ours."""
-    home = tmp_path / ".hermes"
-    home.mkdir(mode=0o700)
-    home.chmod(0o700)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
+def private_home(monkeypatch):
+    """A HERMES_HOME whose ``gateway.sock`` the discovery layer will accept as ours.
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda *a, **k: home)
-    return home
+    The home is deliberately created in a short base directory instead of under ``tmp_path``:
+    an ``AF_UNIX`` path is capped at 108 bytes, and a deeply nested ``TMPDIR`` would make
+    ``bind()`` raise ``OSError`` here — a fixture artefact that reads as a gate failure. The
+    socket still sits at ``<home>/gateway.sock`` (the direct branch discovery validates); only
+    the base is short. The base is removed in ``finally``.
+    """
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    base = Path(tempfile.mkdtemp(prefix="lg", dir="/tmp"))
+    home = base / "h"
+    try:
+        home.mkdir(mode=0o700)
+        home.chmod(0o700)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        import hermes_constants
+
+        monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda *a, **k: home)
+        yield home
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def _bind_gateway_socket(home, *, listen: bool):
     import socket as _socket
 
     path = home / "gateway.sock"
+    encoded = str(path).encode()
+    if len(encoded) > 100:
+        pytest.skip(f"AF_UNIX limit 108 bytes: socket path is {len(encoded)} bytes ({path})")
     srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
     srv.bind(str(path))
     path.chmod(0o600)
