@@ -65,7 +65,7 @@ def test_root_completion_with_deliverable_and_source_files():
 def test_root_completion_without_artifacts_or_summary_is_silent():
     category, reason = classify_kanban_event(kind="completed", payload={}, has_open_ancestor=False)
     assert category is None
-    assert reason == "service:empty_completed"
+    assert reason == "no_artifact_completion:empty_completed"
 
 
 def test_root_completion_with_summary_only_is_final():
@@ -78,7 +78,7 @@ def test_root_completion_with_summary_only_is_final():
 def test_source_only_artifacts_still_make_a_completion_final():
     """A card's script/log/JSON is a mission result, exactly as a PDF is.
 
-    The owner's extension list used to reject these outright (``service:empty_completed``), so a
+    The owner's extension list used to reject these outright (``no_artifact_completion``), so a
     software engineer's ``.py`` deliverable never left the disk. The list now only annotates the
     journal; the completion carries the files.
     """
@@ -384,7 +384,7 @@ def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
     assert adapter.sent == []
-    assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
+    assert [r["reason"] for r in run_tick.rows()] == ["no_artifact_completion:empty_completed"]
 
 
 def test_a_py_script_artifact_reaches_the_chat_and_is_journalled(run_tick, tmp_path):
