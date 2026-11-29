@@ -10,7 +10,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from hermes_cli.dashboard_auth import list_session_providers
-from hermes_cli.dashboard_auth.base import DashboardAuthProvider, ProviderError
+from hermes_cli.dashboard_auth.base import (
+    DashboardAuthProvider, IdentityStoreUnavailable, ProviderError)
 
 # Paths a post-login redirect must never land on: the auth flow itself (would loop) and any
 # ``/api/*`` target (raw JSON in the address bar, indistinguishable from a weaponised redirect).
@@ -108,9 +109,37 @@ def access_token_max_age(session) -> int:
     return max(60, int(session.expires_at) - int(time.time()))
 
 
-def unreachable_response(provider_name: str) -> JSONResponse:
-    """503 for a transient IDP/backing-store outage (never a forced re-login)."""
-    return JSONResponse({"detail": f"Auth provider {provider_name!r} unreachable"}, status_code=503)
+IDENTITY_STORE_UNAVAILABLE = "identity_store_unavailable"
+
+
+def unreachable_response(provider_name: str, *, error: Optional[str] = None,
+                         detail: Optional[str] = None) -> JSONResponse:
+    """503 for a transient IDP/backing-store outage (never a forced re-login).
+
+    ``error`` puts a machine-readable cause in the body. The one that matters to clients is
+    :data:`IDENTITY_STORE_UNAVAILABLE`: the server is up and the session may still be valid, its
+    own identity store merely cannot be read, so the answer is "retry", never "sign in again".
+    """
+    body: dict = {"detail": detail or f"Auth provider {provider_name!r} unreachable"}
+    if error:
+        body["error"] = error
+    return JSONResponse(body, status_code=503)
+
+
+def provider_outage_response(exc: BaseException) -> JSONResponse:
+    """503 for *exc* (:class:`ProviderError` or a subclass), naming the cause when it is ours.
+
+    An unreadable identity store is reported as :data:`IDENTITY_STORE_UNAVAILABLE`; everything
+    else stays the plain "provider unreachable" 503. Both are 5xx on purpose: a client must retry
+    and must not be sent to a login page because the server could not read a file.
+    """
+    if isinstance(exc, IdentityStoreUnavailable):
+        return unreachable_response(
+            getattr(exc, "provider", "") or "identity-store",
+            error=IDENTITY_STORE_UNAVAILABLE,
+            detail="Identity store unavailable; the session was not rejected",
+        )
+    return unreachable_response(str(exc))
 
 
 def scan_session_providers(
@@ -130,12 +159,24 @@ def scan_session_providers(
     if provider_hint:
         providers.sort(key=lambda provider: provider.name != provider_hint)
     unreachable: Optional[str] = None
+    store_unavailable: Optional[str] = None
     for provider in providers:
         try:
             result = call(provider)
         except swallow:
             if on_swallow is not None:
                 on_swallow(provider)
+            continue
+        except IdentityStoreUnavailable as e:
+            # The server is up; only its own identity store could not be read. Remembered
+            # separately so the caller can answer 503 identity_store_unavailable (retry), never
+            # a 401 that would force a re-login.
+            log.warning("dashboard-auth: provider %r identity store unavailable during %s: %s",
+                        provider.name, phase, e)
+            if on_unreachable is not None:
+                on_unreachable(provider)
+            if store_unavailable is None:
+                store_unavailable = provider.name
             continue
         except ProviderError as e:
             log.warning("dashboard-auth: provider %r unreachable during %s: %s",
@@ -147,6 +188,8 @@ def scan_session_providers(
             continue
         if result is not None:
             return result
+    if store_unavailable is not None:
+        raise IdentityStoreUnavailable(store_unavailable)
     if unreachable is not None:
         raise ProviderError(unreachable)
     return None

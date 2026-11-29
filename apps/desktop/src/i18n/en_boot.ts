@@ -4,6 +4,10 @@ import type { Translations } from './types'
 export const enBoot = {
   boot: {
     ready: 'Hermes Desktop is ready',
+    backend: {
+      starting: 'The Hermes backend is starting…',
+      startingFor: seconds => `The Hermes backend is starting — ${seconds}s`
+    },
     desktopBootFailedWithMessage: message => `Desktop boot failed: ${message}`,
     steps: {
       connectingGateway: 'Connecting live desktop gateway',

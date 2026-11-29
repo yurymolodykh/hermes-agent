@@ -1,6 +1,11 @@
 import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { blobToDataUrl } from '@/lib/base64'
-import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import {
+  type BrowserBootstrap,
+  BackendUnavailableError,
+  browserFetch,
+  endpointUrl
+} from '@/lib/browser-transport'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
 
@@ -138,12 +143,30 @@ async function stageBrowserFile(
   const form = new FormData()
   form.append('file', file, file.name || 'attachment')
 
-  const { response, text } = await browserFetch(bootstrap, {
-    body: form,
-    method: 'POST',
-    path: '/api/chat/file-upload',
-    profile
-  })
+  let answer: Awaited<ReturnType<typeof browserFetch>>
+
+  try {
+    answer = await browserFetch(bootstrap, {
+      body: form,
+      method: 'POST',
+      path: '/api/chat/file-upload',
+      profile
+    })
+  } catch (error) {
+    // The transport reports any 5xx as an outage before this route can read the body. An upload is
+    // not a gateway boot: a proxy's 502 must reach the user as "File upload failed (502)", not as
+    // the proxy's raw HTML error page.
+    // Only a momentary outage is reported as a failed upload. A starting gateway keeps its
+    // BackendUnavailableError so the boot wait above still sees `kind: 'starting'`, and the
+    // server's own reason (a JSON `detail`) survives the trip through the transport message.
+    if (error instanceof BackendUnavailableError && error.kind === 'outage') {
+      throw new Error(uploadFailure(error.status, stageResponse(error.message.replace(/^\d+:\s*/, '')).detail))
+    }
+
+    throw error
+  }
+
+  const { response, text } = answer
 
   const payload = stageResponse(text)
 

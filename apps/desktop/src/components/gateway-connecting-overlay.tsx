@@ -7,6 +7,7 @@ import { DecodeText } from '@/components/ui/decode-text'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { useBackendProbe } from '@/hooks/use-backend-probe'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
@@ -62,6 +63,8 @@ interface ConnectingOverlayViewProps {
   decoding: boolean
   onExit: (() => void) | null
   phase: Phase
+  /** Seconds the backend has been saying "still starting"; 0 when it is not. */
+  waitingSeconds: number
 }
 
 /** The first-run start outlasted the boot budget: it keeps waiting, and the person may go on without setup. */
@@ -79,7 +82,8 @@ function SlowSetupStart({ onExit }: { onExit: () => void }) {
   )
 }
 
-function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayViewProps) {
+function ConnectingOverlayView({ decoding, onExit, phase, waitingSeconds }: ConnectingOverlayViewProps) {
+  const { t } = useI18n()
   const leaving = phase !== 'live'
   const overlayHidden = phase === 'overlay-out' || phase === 'gone'
 
@@ -97,6 +101,7 @@ function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayVie
       {onExit ? (
         <SlowSetupStart onExit={onExit} />
       ) : (
+        <div className="grid justify-items-center gap-4">
         <DecodeText
           active={decoding}
           className={cn(
@@ -108,6 +113,13 @@ function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayVie
           prefix={4}
           text={TEXT}
         />
+        {/* A cold boot that outlasts a moment says so instead of looking hung. */}
+        {waitingSeconds >= 3 ? (
+          <p className="text-xs text-(--ui-text-tertiary)" role="status">
+            {t.boot.backend.startingFor(waitingSeconds)}
+          </p>
+        ) : null}
+        </div>
       )}
     </div>
   )
@@ -158,6 +170,12 @@ export function GatewayConnectingOverlay() {
   }
 
   const connecting = isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
+  const probe = boot.backendProbe
+  const waitingSeconds = probe?.status === 'stale' ? probe.seconds : 0
+
+  // The overlay is up while the backend is not: ask it directly rather than wait for a boot
+  // progress event that never arrives on a cold start.
+  useBackendProbe(boot.running && !boot.error)
 
   // Latches once we've actually shown the overlay, so the brief frame where
   // gatewayState flips to "open" (connecting -> false) before the exit phase
@@ -234,6 +252,11 @@ export function GatewayConnectingOverlay() {
   }
 
   return (
-    <ConnectingOverlayView decoding={phase === 'live' && (previewing || connecting)} onExit={onExit} phase={phase} />
+    <ConnectingOverlayView
+      decoding={phase === 'live' && (previewing || connecting)}
+      onExit={onExit}
+      phase={phase}
+      waitingSeconds={waitingSeconds}
+    />
   )
 }

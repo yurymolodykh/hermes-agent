@@ -352,6 +352,18 @@ def _load_for(login: str, reason_out: Optional[list]):
     return loaded
 
 
+#: Refusal reasons that mean "the store could not be read", NOT "this credential is dead".
+#: A caller must answer 503 + retry for these, never a 401 (which forces a re-login).
+STORE_FAILURE_REASONS = ("users_file_unusable", "users_file_invalid")
+
+
+def identity_store_unavailable(reason: Optional[str]) -> bool:
+    """Whether *reason* names an unreadable identity store rather than a rejected credential."""
+    if not reason:
+        return False
+    return any(bad in str(reason) for bad in STORE_FAILURE_REASONS)
+
+
 def revoke_reason(login: Any, generation: Any, *, from_file: Optional[bool] = None) -> str:
     """One-line audit form of :func:`credential_valid`'s verdict (never credential material)."""
     reasons: list = []
