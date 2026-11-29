@@ -242,6 +242,22 @@ def journal_decision(base: Path, decision: LockDecision) -> Optional[str]:
     return _append_journal(base, [decision.as_dict()])
 
 
+def journal_skip(base: Path, *, stage: str, working_dir: str, reason: str) -> Optional[str]:
+    """Journal a stage that was skipped for a named reason instead of failing.
+
+    A skip used to be indistinguishable from a refusal in the journal (and before that it was
+    not recorded at all): ``action: "skipped"`` plus the reason keeps "workspace gone" from
+    ever being read as "the checkpoint broke".
+    """
+    return _append_journal(base, [{
+        "ts": round(time.time(), 3),
+        "action": "skipped",
+        "stage": stage,
+        "working_dir": working_dir,
+        "reason": reason,
+    }])
+
+
 def release_dead_lock(lock: Path, store: Optional[Path] = None, *, journal: bool = True) -> bool:
     """Drop ``lock`` if (and only if) nothing holds it; ignore the age gate.
 
