@@ -47,7 +47,7 @@ def install_state_dir(project_root: Path) -> Path:
     """
     root = Path(project_root)
     own = installs_root() / install_key(root)
-    if own.exists() or own.is_symlink():  # own install, or the provisioned link to another one
+    if (own / "facts.json").is_file():  # own install (or the provisioned symlink to another one)
         return own
     parent = linked_worktree_parent(root)
     if parent is not None:
