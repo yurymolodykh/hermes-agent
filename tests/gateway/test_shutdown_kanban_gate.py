@@ -379,6 +379,10 @@ def test_envelope_reads_the_leaf_unit_not_the_manager(monkeypatch):
         asked.append(unit)
         return {"hermes-gateway.service": 750_000_000, "user@1001.service": 90_000_000}.get(unit)
 
+    # The envelope is read only under systemd (``INVOCATION_ID``), so the test must say it is
+    # supervised itself: inheriting the runner's environment made this pass under systemd and fail
+    # in a plain shell/CI (D1, card t_a8fd61a9).
+    monkeypatch.setenv("INVOCATION_ID", "test-invocation")
     monkeypatch.setattr(gate_mod, "_gateway_unit_name", lambda: "hermes-gateway.service")
     monkeypatch.setattr(shutdown_forensics, "_systemd_timeout_stop_us", _fake_stop_us)
     monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
@@ -401,3 +405,39 @@ def test_envelope_reads_the_leaf_unit_not_the_manager(monkeypatch):
     assert ceiling >= 600.0, f"a 750s envelope must not clamp a 600s gate (got {ceiling})"
 
     monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+
+
+def test_envelope_is_unknown_outside_systemd(monkeypatch):
+    """Without ``INVOCATION_ID`` the parent does the timing: the envelope is ``None``, never a guess.
+
+    The counterpart of the leaf-unit test above. Outside systemd no ``TimeoutStopSec`` governs this
+    process, so the gate falls back to ``kanban.restart_gate_timeout`` instead of clamping to a
+    foreign budget — and it must not even ask systemd for one.
+    """
+    from gateway import shutdown_forensics
+
+    asked: list[str] = []
+
+    def _fake_stop_us(unit):
+        asked.append(unit)
+        return 750_000_000
+
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    monkeypatch.setattr(shutdown_forensics, "_systemd_timeout_stop_us", _fake_stop_us)
+    monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+
+    assert gate_mod._systemd_stop_envelope_s() is None
+    assert asked == [], "systemd must not be asked at all when this process is not supervised"
+
+    # Cached per process on purpose: a stop cannot change units under itself, so the second read
+    # costs nothing and still answers None.
+    assert gate_mod._systemd_stop_envelope_s() is None
+    assert asked == [], "the unsupervised answer is cached, not re-probed"
+
+    # Same process, now supervised: with the cache released the real envelope is read from the leaf.
+    monkeypatch.setenv("INVOCATION_ID", "test-invocation")
+    monkeypatch.setattr(gate_mod, "_gateway_unit_name", lambda: "hermes-gateway.service")
+    monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+    assert gate_mod._systemd_stop_envelope_s() == 750.0
+    assert asked == ["hermes-gateway.service"]
+
