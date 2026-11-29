@@ -293,22 +293,106 @@ def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
         )
 
 
-def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[bool, str]:
+_UNSTAGE_OK = "ok"
+_UNSTAGE_SKIPPED = "skipped"
+_UNSTAGE_FAILED = "failed"
+
+
+def _checkpoint_skip_reason(store: Path, working_dir, *, require_store: bool = True) -> Optional[str]:
+    """Why this snapshot is a *skip* rather than a failure, or ``None`` to proceed.
+
+    States used to collapse into one ``unstage excluded failed — working directory not
+    found`` card notice: a card whose workspace directory was already removed (nothing to
+    snapshot — there is no tree, and no rollback point was ever possible) and a store that
+    is not a git repository (a different defect with a different owner).  Naming the state
+    keeps a genuine git refusal from hiding behind a routine skip, which is why the reason
+    is returned instead of a bare bool.
+
+    Only two states are skips, and both mean *there is nothing the checkpoint machinery
+    could legitimately do*:
+
+    * ``workspace gone`` — the directory to snapshot no longer exists;
+    * ``store not created`` — the store has no ``HEAD`` yet, i.e. ``_init_store`` has not
+      produced a repository here (``require_store=False`` is the pre-flight form that runs
+      before the store exists, so the workspace check is the one that must happen before
+      the first git call).
+
+    Everything else is *not* a skip: a store that exists but which git rejects (``objects/``
+    removed, corrupt ``HEAD``, unmounted volume, partial restore, any future breakage) is a
+    real failure and must reach the card.  Rather than enumerating breakage modes — a list
+    that goes stale the moment it is written — the decision is handed to git: with ``HEAD``
+    present the caller runs the command and git's own refusal becomes ``_UNSTAGE_FAILED``
+    with its stderr in the notice.
+
+    A workspace that is merely *not* a git repository is **not** a skip either: checkpoints
+    stage through ``GIT_DIR=<store>``/``GIT_WORK_TREE=<dir>``, so scratch cards with no
+    ``.git`` snapshot normally.  Only the store has to be a repository.
+    """
+    path = Path(working_dir)
+    try:
+        if not path.exists() or not path.is_dir():
+            return "workspace gone"
+    except OSError:
+        return "workspace gone"
+    if not require_store:
+        return None
+    if not _store_has_head(store):
+        return "store not created"
+    return None
+
+
+_SKIPS_NOTED: set[tuple[str, str, str]] = set()
+
+
+def _note_skip(store: Path, stage: str, working_dir, reason: str) -> None:
+    """Record a skipped stage once per process: one journal line plus one log line.
+
+    Deduplicated by ``(stage, working_dir, reason)``: a card with a vanished workspace hits
+    this on *every* turn, and a journal line per turn would turn one honest fact into noise
+    that looks like a recurring failure.  Never a failure record either way.
+    """
+    key = (stage, str(working_dir), reason)
+    if key in _SKIPS_NOTED:
+        return
+    _SKIPS_NOTED.add(key)
+    logger.info("Checkpoint stage %r skipped for %s: %s", stage, working_dir, reason)
+    try:
+        from tools.checkpoint_locks import journal_skip
+
+        journal_skip(store.parent, stage=stage, working_dir=str(working_dir), reason=reason)
+    except OSError:  # a journal must never turn a skip into a failure
+        logger.debug("Could not journal checkpoint skip", exc_info=True)
+
+
+def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[str, str]:
     """Drop paths the store's excludes now cover from an index re-seeded from an older checkpoint.
 
     ``add -A`` honours ``info/exclude`` only for paths it is not already tracking, so a
     directory excluded after it was first captured (browser profiles) would otherwise stay in
     every later snapshot.
 
-    Returns ``(ok, error)``: a caller that only sees a bool cannot tell the human *why* the
-    checkpoint stopped, and this stage used to fail into ``agent.log`` alone.
+    Returns ``(status, detail)`` with ``status`` one of ``_UNSTAGE_OK``, ``_UNSTAGE_SKIPPED``
+    (a named reason: ``workspace gone``) and ``_UNSTAGE_FAILED`` (real git refusal, ``detail``
+    is its stderr).  A store that exists but is rejected by git is deliberately *not* a skip:
+    it falls through to the git call so the refusal keeps its stderr and reaches the card.  A
+    caller that only sees a bool cannot tell the human *why* the checkpoint stopped, and this
+    stage used to fail into ``agent.log`` alone.
+
+    ``require_store=False`` is required here: this runs *after* ``_init_store``, which already
+    guaranteed ``HEAD``.  Asking for the store again would let a store deleted in that window
+    report ``store not created`` — a silent skip (journal only, no notice) for a project whose
+    tree still existed and whose rollback was still possible.  The store was there when the
+    snapshot started, so its disappearance is a failure git must name.
     """
+    skip = _checkpoint_skip_reason(store, working_dir, require_store=False)
+    if skip:
+        return _UNSTAGE_SKIPPED, skip
     ok, out, err = _run_git(
         ["ls-files", "--cached", "--ignored", "-z", f"--exclude-from={store / 'info' / 'exclude'}"],
         store, working_dir, index_file=index_file,
     )
     if not ok:
-        return False, err or "git ls-files --cached --ignored failed"
+        return _UNSTAGE_FAILED, err or "git ls-files --cached --ignored failed"
     paths = [p for p in out.split("\x00") if p]
     for i in range(0, len(paths), 200):
         ok, _, err = _run_git(
@@ -317,8 +401,8 @@ def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[bool,
             extra_env={"GIT_LITERAL_PATHSPECS": "1"},
         )
         if not ok:
-            return False, err or "git rm --cached failed"
-    return True, ""
+            return _UNSTAGE_FAILED, err or "git rm --cached failed"
+    return _UNSTAGE_OK, ""
 
 
 def _ledger_path(store: Path, dir_hash: str) -> Path:
@@ -1621,6 +1705,15 @@ class CheckpointManager(LockHygiene):
         store = _store_path()
         self._last_failure = None
 
+        # Preflight: a workspace that no longer exists (or a store that is not a repository)
+        # is a named skip, not a failure. Checking before the first git call keeps the skip
+        # from leaving a "working directory not found" error line behind — the whole point is
+        # that the card must finish without that record.
+        skip = _checkpoint_skip_reason(store, working_dir, require_store=False)
+        if skip:
+            _note_skip(store, "snapshot", working_dir, skip)
+            return False
+
         err = _init_store(store, working_dir)
         if err:
             logger.debug("Checkpoint store init failed: %s", err)
@@ -1667,9 +1760,16 @@ class CheckpointManager(LockHygiene):
         # Drop entries the old tree carries but this build excludes BEFORE staging: ``add -A``
         # re-reads every tracked path, and a locked browser-profile file would fail it each time.
         _unstage_store(store, working_dir, index_file)
-        ok, err = _unstage_excluded(store, working_dir, index_file)
-        if not ok:
-            self._record_failure(working_dir, "unstage excluded", err)
+        status, detail = _unstage_excluded(store, working_dir, index_file)
+        if status == _UNSTAGE_SKIPPED:
+            # A named skip, not a failure: say why once and stop here. The rest of _take()
+            # (stage, write-tree, commit) would hit the same missing tree, and a card notice
+            # claiming "checkpoints are NOT being taken" would be wrong — there was never
+            # anything to snapshot in a workspace that is already gone.
+            _note_skip(store, "unstage excluded", working_dir, detail)
+            return False
+        if status == _UNSTAGE_FAILED:
+            self._record_failure(working_dir, "unstage excluded", detail)
             return False
         ok, err = self._stage_with_oversize_preflight(store, working_dir, index_file)
         if not ok:
