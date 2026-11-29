@@ -1979,6 +1979,12 @@ DEFAULT_CONFIG = {
         # blocked with kind='needs_input' / reason='auto_continue_exhausted'. 0 = continue, then block.
         "auto_continue": True,
         "auto_continue_max_splits": 2,
+        # A card whose REVIEW run fails cannot split (the work product exists, only its verdict
+        # is missing), so it has its own budget: how many times the review lane may be respawned
+        # before the card is parked for a human with auto_continue_exhausted. Without it a
+        # deterministic review failure (worker exits non-zero on every attempt) respawns forever —
+        # measured: 16 identical `crashed` events in 16 minutes, each a real notification.
+        "review_lane_max_continuations": 3,
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

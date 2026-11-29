@@ -70,6 +70,14 @@ def _json_dict(value) -> dict:
 DEFAULT_AUTO_CONTINUE = True
 DEFAULT_AUTO_CONTINUE_MAX_SPLITS = 2
 
+# How many times a card whose REVIEW run failed may be respawned into the review
+# lane before a human is asked. The review lane can never split (the work product
+# already exists — only its verdict is missing), so without its own budget a
+# deterministic failure respawns forever. Three continuations still covers a
+# flaky provider or a transient host condition, and caps the noise at four
+# ``crashed`` events on a 60 s cadence instead of an unbounded stream.
+DEFAULT_REVIEW_LANE_MAX_CONTINUATIONS = 3
+
 # Outcomes whose trip is a card-internal budget/worker condition.
 _ELIGIBLE_OUTCOMES = frozenset({"timed_out", "crashed", "reclaimed"})
 
@@ -82,10 +90,12 @@ _STATE_EVENTS = ("auto_continued", "auto_split", "auto_split_queued", "unblocked
 
 @dataclass(frozen=True)
 class AutoContinueSettings:
-    """``kanban.auto_continue`` / ``kanban.auto_continue_max_splits``."""
+    """``kanban.auto_continue`` / ``kanban.auto_continue_max_splits`` /
+    ``kanban.review_lane_max_continuations``."""
 
     enabled: bool = DEFAULT_AUTO_CONTINUE
     max_splits: int = DEFAULT_AUTO_CONTINUE_MAX_SPLITS
+    review_lane_max_continuations: int = DEFAULT_REVIEW_LANE_MAX_CONTINUATIONS
 
 
 def resolve_settings() -> AutoContinueSettings:
@@ -128,7 +138,27 @@ def resolve_settings() -> AutoContinueSettings:
             raw_splits,
         )
         max_splits = 0
-    return AutoContinueSettings(enabled=bool(enabled), max_splits=max_splits)
+
+    raw_review = kanban_cfg.get(
+        "review_lane_max_continuations", DEFAULT_REVIEW_LANE_MAX_CONTINUATIONS)
+    try:
+        review_limit = int(raw_review)
+    except (TypeError, ValueError):
+        logger.warning(
+            "kanban auto-continue: kanban.review_lane_max_continuations=%r is not an int; using %d",
+            raw_review, DEFAULT_REVIEW_LANE_MAX_CONTINUATIONS,
+        )
+        review_limit = DEFAULT_REVIEW_LANE_MAX_CONTINUATIONS
+    if review_limit < 0:
+        logger.warning(
+            "kanban auto-continue: kanban.review_lane_max_continuations=%r is negative; using 0",
+            raw_review,
+        )
+        review_limit = 0
+    return AutoContinueSettings(
+        enabled=bool(enabled), max_splits=max_splits,
+        review_lane_max_continuations=review_limit,
+    )
 
 
 def ineligible_reason(outcome: str, extra: Optional[dict]) -> Optional[str]:
@@ -248,6 +278,10 @@ class AutoState:
 
     generation: int = 0
     continuations: int = 0
+    review_continuations: int = 0
+    """Continuations whose reason is ``review_lane``: a failed REVIEW run was
+    respawned. Kept apart from ``continuations`` because the review lane never
+    splits, so it needs its own bound (see ``plan_for_trip``)."""
     split_pending: bool = False
     split_failures: int = 0
     split_failure_class: str = ""
@@ -277,6 +311,7 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
     ).fetchall()
     generation = 0
     continuations = 0
+    review_continuations = 0
     split_failures = 0
     split_failure_class = ""
     split_pending = False
@@ -293,6 +328,8 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
             if count_continuations:
                 continuations += 1
                 payload = _json_dict(row["payload"])
+                if payload.get("reason") == "review_lane":
+                    review_continuations += 1
                 if payload.get("reason") == "split_unavailable":
                     split_failures += 1
                     if not split_failure_class:
@@ -302,6 +339,7 @@ def read_state(conn: sqlite3.Connection, task_id: str) -> AutoState:
             split_pending = True
     return AutoState(
         generation=generation, continuations=continuations,
+        review_continuations=review_continuations,
         split_pending=split_pending, split_failures=split_failures,
         split_failure_class=split_failure_class,
     )
@@ -339,8 +377,35 @@ def plan_for_trip(
     )
     if plan.mode == "split" and retry_status != "ready":
         # A review run failed: the work product exists and only its verdict is
-        # outstanding. There is nothing to subdivide, so continue the review.
-        return FailurePlan("continue", "review_lane", dict(plan.payload))
+        # outstanding. There is nothing to subdivide, so continue the review —
+        # but this branch must inherit a budget of its own, otherwise it is an
+        # unbounded retry loop whenever the failure is deterministic (the plan
+        # above cannot bound it: it never reaches its split budget, because a
+        # review lane never splits).
+        #
+        # The measured shape (t_658d8b53, 27.11.2026): the worker exits 76 in the
+        # review lane, the dispatcher respawns, the next attempt exits 76 again
+        # at ~60 s — 16 identical ``crashed`` events in 16 minutes. Each one is
+        # a real notification to the owner and a full agent turn, and nothing
+        # about the card changed between attempts, so attempt 17 could not have
+        # ended differently.
+        settings = resolve_settings()
+        limit = settings.review_lane_max_continuations
+        if state.review_continuations >= limit:
+            return FailurePlan(
+                "block",
+                EXHAUSTED_REASON,
+                {
+                    **dict(plan.payload),
+                    "review_lane": True,
+                    "exhausted": True,
+                    "attempts_continued": state.review_continuations,
+                    "review_lane_max_continuations": limit,
+                },
+            )
+        return FailurePlan("continue", "review_lane",
+                           {**dict(plan.payload),
+                            "attempt": state.review_continuations + 1})
     return plan
 
 
