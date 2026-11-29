@@ -155,15 +155,12 @@ class TestBraveFreeSearchOnlyErrors:
         _reset_for_tests()
 
     def test_web_extract_returns_search_only_error(self, monkeypatch):
-        """A search-only pin still tries the keyless ring; with the ring refusing, the
-        caller gets the precise typed error (audit A N2)."""
         import asyncio
         from tools import web_tools
 
         monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "brave-free"})
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "BSAkey123")
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
-        monkeypatch.setattr(web_tools, "search_only_pin_extract", lambda backend, urls: None)
         async def _allow_ssrf(_url: str) -> bool:
             return True
 
