@@ -441,14 +441,15 @@ def _classify_cron_message(
     if _text_has_any(body, _CRON_QUESTION_MARKERS) or _CRON_TRAILING_QUESTION_RE.search(body):
         return CLASS_NEEDS_ATTENTION, "cron:question"
 
-    # (b) A deliverable handed over by the report itself.
-    if _report_names_artifact(body):
-        return CLASS_FINAL_ARTIFACT, "cron:artifact"
-
-    # (c) Dedupe AFTER the two allowed classes: the same digest must not go twice, but a
-    # repeat of a real alarm is not a duplicate to hide.
+    # (b) Dedupe BEFORE the artifact class: a byte-identical report that already went out is a
+    # duplicate even when it names a file — the same file, delivered twice, is exactly the noise
+    # rule 5 removes. Real alarms (a) still repeat: they were matched above, before this gate.
     if digest_key and already_delivered:
         return None, f"{REASON_DUPLICATE}:{digest_key}"
+
+    # (c) A deliverable handed over by the report itself.
+    if _report_names_artifact(body):
+        return CLASS_FINAL_ARTIFACT, "cron:artifact"
 
     # (d) Everything else that is a digest, or admits it changed nothing, is routine.
     if is_digest or _text_has_any(body, _CRON_NOACTION_MARKERS):

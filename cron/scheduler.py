@@ -3140,11 +3140,15 @@ def _save_compose_deliver(
             category, reason, digest_key = "final_artifact", "policy_unavailable", ""
         if category is None:
             logger.info("Job '%s': suppressed as %s — staying in cron/output/", job["id"], reason)
+            # Journal the CONVERSATION the report would have landed in, not the raw ``deliver``
+            # spec: ``suppressed --hours 24`` groups by platform:chat, and "telegram:125805788"
+            # in the platform column would make that grouping a lie.
+            targets = _resolve_delivery_targets(job, for_failure=not d.success)
             record_suppressed(
                 task_id=str(job.get("id") or ""),
                 event_kind="cron_report",
-                platform=job.get("deliver", "") or "",
-                chat_id=str((job.get("origin") or {}).get("chat_id") or ""),
+                platform=str((targets[0] or {}).get("platform") or job.get("deliver") or "") if targets else "",
+                chat_id=str((targets[0] or {}).get("chat_id") or "") if targets else "",
                 reason=reason,
             )
             d.should_deliver = False
@@ -3177,6 +3181,16 @@ def _save_compose_deliver(
             queued = enqueue(execution_id, queued_job, deliver_content, for_failure=not d.success)
             # The queue owns this send even if subsequent bookkeeping fails.
             d.delivery_attempted = True
+        # Book the digest key here too: the queued row IS the send, and the synchronous
+        # ``finally`` below is not reached from this branch. Without this a repeated digest
+        # would be enqueued and delivered every run.
+        pending = job.pop("_digest_key_pending", "")
+        if pending:
+            try:
+                from gateway.owner_delivery_policy import mark_digest_delivered
+                mark_digest_delivered(pending)
+            except Exception:
+                logger.debug("Job '%s': cannot book digest key", job.get("id"), exc_info=True)
         job['last_delivery_queued'] = {'canonical': {'status': queued['status'], 'execution_id': execution_id}}
         return
     try:
