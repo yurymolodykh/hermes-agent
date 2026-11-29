@@ -25,8 +25,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Union
 
-PathLike = Union[str, "Path.__mro__[0]"]
-
 # Long enough for a slow-but-live writer (a multiplexed gateway saving a large document) to finish
 # and short enough that a CLI never looks hung; a whole-cycle holder is a few ms of YAML work.
 CONFIG_WRITE_LOCK_TIMEOUT_SECONDS = 15.0

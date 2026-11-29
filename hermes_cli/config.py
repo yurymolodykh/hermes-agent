@@ -1933,25 +1933,30 @@ def _write_config_state(
 ) -> None:
     """Shared comment-preserving config writer; omission policy is selected by the public wrapper."""
     _refuse_failed_read(config_path, data)
-    if not allow_omissions:
-        # A guard read, not the caller's read: *data* came from the caller's own earlier read, so a
-        # Remote Config save must still be diffed against THAT read, not a poll that landed since.
-        from hermes_cli.config_backend import keeping_read_base
-        existing = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        omitted = _omitted_config_paths(existing, data)
-        if omitted:
-            shown = ", ".join(omitted[:12])
-            if len(omitted) > 12:
-                shown += f", +{len(omitted) - 12} more"
-            exc = ValueError(f"omitted config paths: {shown}")
-            raise _refuse_overwrite(
-                config_path,
-                "would lose settings omitted by this write",
-                exc,
-                "Pass the complete current config, or use atomic_config_replace() only when "
-                "deletion by omission is deliberate.",
-            ) from exc
-    write_config_document(config_path, data, extra_content_on_create=extra_content_on_create)
+    # Every writer of this file — the two public wrappers below, save_config's cycle (a reentrant
+    # re-entry from this thread) and the backend single-key seams — serializes on one cross-process
+    # lock, so a document cannot land over a newer one. ``_CONFIG_LOCK`` still guards the in-process
+    # caches and threads; this only adds the inter-process half (lost update, #115002).
+    with config_write_lock(config_path):
+        if not allow_omissions:
+            # A guard read, not the caller's read: *data* came from the caller's own earlier read, so a
+            # Remote Config save must still be diffed against THAT read, not a poll that landed since.
+            from hermes_cli.config_backend import keeping_read_base
+            existing = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+            omitted = _omitted_config_paths(existing, data)
+            if omitted:
+                shown = ", ".join(omitted[:12])
+                if len(omitted) > 12:
+                    shown += f", +{len(omitted) - 12} more"
+                exc = ValueError(f"omitted config paths: {shown}")
+                raise _refuse_overwrite(
+                    config_path,
+                    "would lose settings omitted by this write",
+                    exc,
+                    "Pass the complete current config, or use atomic_config_replace() only when "
+                    "deletion by omission is deliberate.",
+                ) from exc
+        write_config_document(config_path, data, extra_content_on_create=extra_content_on_create)
 
 
 def atomic_config_write(
@@ -2377,36 +2382,41 @@ def save_config(
             return
 
         config_path = get_config_path()
-        _refuse_failed_read(config_path, config)
-        config = _strip_managed_keys_for_save(config)
+        # The cross-process half: hold ``<config>.lock`` across the WHOLE read-modify-write below,
+        # not just the replace — two ``hermes config set`` processes otherwise both snapshot the
+        # pre-write file and the loser's replace drops the winner's key. Reentrant, so the nested
+        # take inside ``atomic_config_replace`` is a no-op (same thread, same lock path).
+        with config_write_lock(config_path):
+            _refuse_failed_read(config_path, config)
+            config = _strip_managed_keys_for_save(config)
 
-        ensure_hermes_home()
-        # Explicit user paths come from the RAW dict BEFORE normalisation (which may inject
-        # agent.max_turns) so _strip_default_values keeps exactly what the user set. The
-        # fail-closed read is the single authority here: ``read_raw_config()`` is cached and
-        # swallows transient stat/open errors into ``{}``, and a ``{}`` at this point makes the
-        # strip pass drop every user section whose value matches a default (#113301).
-        from hermes_cli.config_backend import keeping_read_base
-        _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
-        config = rebase_for_save(config, _raw_for_paths, merge_existing)
+            ensure_hermes_home()
+            # Explicit user paths come from the RAW dict BEFORE normalisation (which may inject
+            # agent.max_turns) so _strip_default_values keeps exactly what the user set. The
+            # fail-closed read is the single authority here: ``read_raw_config()`` is cached and
+            # swallows transient stat/open errors into ``{}``, and a ``{}`` at this point makes the
+            # strip pass drop every user section whose value matches a default (#113301).
+            from hermes_cli.config_backend import keeping_read_base
+            _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+            from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
+            config = rebase_for_save(config, _raw_for_paths, merge_existing)
 
-        normalized = current_normalized = _canonicalize_config(config)
-        if _raw_for_paths:
-            normalized = _preserve_env_ref_templates(
-                normalized, _canonicalize_config(_raw_for_paths),
-                _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+            normalized = current_normalized = _canonicalize_config(config)
+            if _raw_for_paths:
+                normalized = _preserve_env_ref_templates(
+                    normalized, _canonicalize_config(_raw_for_paths),
+                    _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
-        if strip_defaults:
-            # ``_strip_default_values`` always preserves ``_config_version`` itself.
-            effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
-            normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
+            if strip_defaults:
+                # ``_strip_default_values`` always preserves ``_config_version`` itself.
+                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
-        note_first_stamp(config_path.parent, _raw_for_paths, normalized)
-        atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
-        _secure_file(config_path)
-        _RAW_CONFIG_CACHE.pop(str(config_path), None)
-        _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+            atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
+            _secure_file(config_path)
+            _RAW_CONFIG_CACHE.pop(str(config_path), None)
+            _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)
 
