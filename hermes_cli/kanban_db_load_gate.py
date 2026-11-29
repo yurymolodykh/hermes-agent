@@ -14,13 +14,19 @@ load before each spawn, and the same tick asks the owner one cheap question over
 control socket: if the owner cannot answer within ``kanban.spawn_probe_timeout``, it is
 starved, and starting another worker would only make it worse.
 
-Both checks fail OPEN by design: a host where ``/proc/loadavg`` is unreadable (macOS,
-Windows) or where the dispatcher runs outside a gateway imposes no new restriction — the
-gate must never be the reason a healthy board stops dispensing work.
+Both checks fail OPEN where the gate genuinely has nothing to measure: a host where
+``/proc/loadavg`` is unreadable (macOS, Windows), or a dispatcher running outside a
+gateway (no control socket at all). They do NOT fail open when the socket exists but does
+not serve — a refused dial, a full accept backlog, a silent peer — because that is exactly
+the starved-owner mode the gate exists for: under CPU starvation the owner's event loop
+stops calling ``accept()``, the kernel fills the backlog and ``connect()`` returns
+``EAGAIN``/``ECONNREFUSED``. Reading those as "not applicable" would let the very spawn
+that must be deferred go ahead.
 """
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import time
@@ -137,38 +143,89 @@ def configured_probe_timeout() -> Optional[float]:
     return value if value > 0 else None
 
 
+class OwnerUnavailable(RuntimeError):
+    """The control socket exists but did not serve the probe: the owner is too busy.
+
+    Distinct from a *missing* socket (``None`` from :func:`probe_owner`), which means the
+    gate has nothing to measure. This one means the gate measured a non-answering owner.
+    """
+
+
+# errno values whose meaning is "the socket is there, nobody is accepting on it".
+_BUSY_ERRNOS = {
+    errno.ECONNREFUSED,
+    errno.EAGAIN,
+    errno.EWOULDBLOCK,
+    errno.ETIMEDOUT,
+    errno.ECONNRESET,
+    errno.EPIPE,
+}
+
+
+def _busy_reason(exc: BaseException) -> Optional[str]:
+    """Short phrase when *exc* means "the owner exists but cannot answer", else None.
+
+    ``None`` is the honest "not applicable": no socket at all, or a path/peer the gate is
+    not allowed to measure. Everything else that reaches this point happened *after* a
+    dial to this home's own socket, so it is evidence about the owner, not about the gate.
+    """
+    if isinstance(exc, (TimeoutError, OwnerUnavailable)):
+        return "timed out"
+    if isinstance(exc, (ConnectionRefusedError, BlockingIOError)):
+        return "refused" if isinstance(exc, ConnectionRefusedError) else "backlog full (EAGAIN)"
+    name = type(exc).__name__
+    if name == "GatewayClientError":  # a dial that got nowhere, a silent or broken peer
+        return "timed out" if "timed out" in str(exc).lower() else "no valid answer"
+    if isinstance(exc, OSError):
+        if exc.errno in _BUSY_ERRNOS:
+            return "refused" if exc.errno == errno.ECONNREFUSED else f"dial failed ({errno.errorcode.get(exc.errno, exc.errno)})"
+        if "timed out" in str(exc).lower():
+            return "timed out"
+    return None
+
+
 def probe_owner(timeout: float) -> Optional[float]:
     """Round-trip seconds for one ``identify`` on this home's gateway control socket.
 
-    Returns the measured latency, or None when no probe could be made at all (no control
-    socket — a dispatcher running outside a gateway, a crash-only CLI path). A None is a
-    *not applicable*, never a failure: only a probe that TIMED OUT or was refused counts
-    against the spawn.
+    Returns the measured latency, or None when no probe could be made **at all** — there is
+    no control socket, or the pointer/peer fails validation (a dispatcher running outside a
+    gateway, a crash-only CLI path). A None is a *not applicable*, never a failure.
+
+    Where the socket exists but does not serve — the dial is refused, the accept backlog is
+    full (``EAGAIN``), or the peer accepts and then says nothing — this raises
+    :class:`OwnerUnavailable` (or lets the timeout through). That is the starved-owner mode
+    the gate exists for: under CPU starvation the owner's event loop stops calling
+    ``accept()``, so reading it as "not applicable" would let exactly the spawn that must be
+    deferred go ahead.
     """
     from pathlib import Path
 
     try:
         from hermes_cli.gateway_client import private_control_query
         from hermes_constants import get_hermes_home
+    except Exception as exc:  # pragma: no cover — a broken install is not starvation
+        raise OwnerUnavailable(f"gateway client unavailable: {type(exc).__name__}") from exc
 
+    try:
         request = b'{"protocol":1,"verb":"identify","id":1}\n'
         started = time.monotonic()
         answer = private_control_query(Path(get_hermes_home()), request, timeout=timeout)
         elapsed = time.monotonic() - started
     except FileNotFoundError:
-        return None
+        return None  # no socket: the gate has nothing to measure
     except OSError as exc:
-        if isinstance(exc, (TimeoutError,)) or "timed out" in str(exc).lower():
-            raise
-        # No socket, a refused dial, a stale pointer: nothing to measure.
-        return None
-    except Exception as exc:  # discovery failures name missing/unsafe sockets
+        if exc.errno in _BUSY_ERRNOS or "timed out" in str(exc).lower():
+            raise  # the socket is there and the owner did not serve it
+        return None  # ENOENT/ENOTDIR on a stale pointer, permission on the directory
+    except Exception as exc:
         name = type(exc).__name__
-        if name in {"DiscoveryError", "GatewayClientError"}:
-            return None
+        if name == "DiscoveryError":
+            return None  # a foreign/unsafe socket: not ours to measure, not starvation
+        if name == "GatewayClientError":
+            raise
         raise
     if not answer or not answer.strip():
-        raise TimeoutError("gateway control socket answered nothing")
+        raise OwnerUnavailable("gateway control socket answered nothing")
     return elapsed
 
 
@@ -186,9 +243,15 @@ def spawn_gate(
 
         ``load 12.40 > ceiling 6.40 (8 cores x 0.80)``
         ``owner probe timed out after 1.50 s (load 3.10)``
+        ``owner probe refused after 1.50 s (load 3.10)``
+        ``owner probe backlog full (EAGAIN) after 1.50 s (load 3.10)``
 
     ``allowed=False`` means "defer this tick", never "fail the card": the caller leaves
     the card in ``ready`` and a later tick tries again.
+
+    A probe that raised a *busy* failure (refused dial, full backlog, a peer that accepted
+    and said nothing, a client-side timeout) defers the spawn. Only a probe with nothing to
+    measure — ``None``, or a failure that means "no socket of ours here" — passes through.
     """
     active_ceiling = configured_load_ceiling() if ceiling is None else ceiling
     active_timeout = configured_probe_timeout() if probe_timeout is None else probe_timeout
@@ -214,42 +277,28 @@ def spawn_gate(
         probe_fn = probe if probe is not None else probe_owner
         try:
             probe_fn(active_timeout)
-        except TimeoutError:
-            load_text = f"load {reading.load1:.2f}" if reading is not None else "load unknown"
-            return False, f"owner probe timed out after {active_timeout:.2f} s ({load_text})"
-        except Exception:  # an unmeasurable probe is not evidence of starvation
-            log.debug("kanban dispatch: owner probe unusable, ignoring", exc_info=True)
+        except Exception as exc:
+            busy = _busy_reason(exc)
+            if busy is None:  # genuinely unmeasurable, not evidence of starvation
+                log.debug("kanban dispatch: owner probe unusable, ignoring", exc_info=True)
+            elif busy == "timed out":
+                load_text = f"load {reading.load1:.2f}" if reading is not None else "load unknown"
+                return False, f"owner probe timed out after {active_timeout:.2f} s ({load_text})"
+            else:
+                load_text = f"load {reading.load1:.2f}" if reading is not None else "load unknown"
+                return False, f"owner probe {busy} after {active_timeout:.2f} s ({load_text})"
 
     return True, None
-
-
-def describe_gate(sample: Optional[LoadSample] = None) -> str:
-    """One-line operator view of the gate's current verdict (``hermes kanban`` diagnostics)."""
-    reading = sample_load() if sample is None else sample
-    ceiling = configured_load_ceiling()
-    timeout = configured_probe_timeout()
-    parts = []
-    if reading is not None and ceiling is not None:
-        parts.append(
-            f"load {reading.load1:.2f} / ceiling {reading.cores * ceiling:.2f} "
-            f"({reading.cores} cores x {ceiling:.2f})"
-        )
-    elif ceiling is None:
-        parts.append("load gate disabled")
-    else:
-        parts.append("load unknown")
-    parts.append("owner probe disabled" if timeout is None else f"owner probe {timeout:.2f} s")
-    return "; ".join(parts)
 
 
 __all__ = [
     "DEFAULT_SPAWN_LOAD_CEILING",
     "DEFAULT_SPAWN_PROBE_TIMEOUT_S",
     "LoadSample",
+    "OwnerUnavailable",
     "configured_load_ceiling",
     "configured_probe_timeout",
     "cpu_count",
-    "describe_gate",
     "probe_owner",
     "read_load1",
     "sample_load",
