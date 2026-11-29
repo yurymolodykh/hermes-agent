@@ -188,6 +188,14 @@ def planned_restart(
     from cron.maintenance_window import root_home
 
     root = root_home(home)
+    # Callers that read an optional CLI flag pass the flag's value straight through, so an absent
+    # flag arrives as an explicit ``None`` and would shadow the signature default. Normalise here
+    # rather than in every caller: ``None + None`` in the span arithmetic below aborted every
+    # restart with a TypeError before the window was even written.
+    if drain_timeout_s is None:
+        drain_timeout_s = 300.0
+    if verify_timeout_s is None:
+        verify_timeout_s = DEFAULT_VERIFY_TIMEOUT_S
     outcome = RestartOutcome(reason=str(reason or "maintenance_window"),
                              principal=str(principal or "cli"))
 
