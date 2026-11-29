@@ -286,6 +286,39 @@ describe('browser staged attachment transport', () => {
     }
   })
 
+  // A STARTING gateway is an EXPECTATION the boot wait consumes, never a failed upload; and a
+  // server's JSON 5xx keeps its own words instead of degrading to a bare status number.
+  it.each([
+    {
+      body: JSON.stringify({ error: 'gateway_not_ready', state: 'plugins' }),
+      message: /^gateway starting \(plugins\)$/,
+      name: 'BackendUnavailableError',
+      status: 503
+    },
+    {
+      body: JSON.stringify({ detail: 'attachment store is full' }),
+      message: /^attachment store is full$/,
+      name: 'Error',
+      status: 500
+    },
+    {
+      body: JSON.stringify({ error: 'identity_store_unavailable', detail: 'users file unreadable' }),
+      message: /^users file unreadable$/,
+      name: 'Error',
+      status: 503
+    }
+  ])('keeps the reason of a $status answer: $name', async ({ body, message, name, status }) => {
+    seedWebappSession('test-token')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status })))
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    const failure: unknown = await window.hermesDesktop.stageFileForAttach!(file()).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).name).toBe(name)
+    expect((failure as Error).message).toMatch(message)
+  })
+
   it('names the staging failure in the drop warning instead of a bare "Could not attach"', async () => {
     seedWebappSession('test-token')
     const nginx413 = '<html><head><title>413 Request Entity Too Large</title></head><body>nginx</body></html>'

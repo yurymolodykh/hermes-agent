@@ -156,8 +156,11 @@ async function stageBrowserFile(
     // The transport reports any 5xx as an outage before this route can read the body. An upload is
     // not a gateway boot: a proxy's 502 must reach the user as "File upload failed (502)", not as
     // the proxy's raw HTML error page.
-    if (error instanceof BackendUnavailableError) {
-      throw new Error(uploadFailure(error.status, ''))
+    // Only a momentary outage is reported as a failed upload. A starting gateway keeps its
+    // BackendUnavailableError so the boot wait above still sees `kind: 'starting'`, and the
+    // server's own reason (a JSON `detail`) survives the trip through the transport message.
+    if (error instanceof BackendUnavailableError && error.kind === 'outage') {
+      throw new Error(uploadFailure(error.status, stageResponse(error.message.replace(/^\d+:\s*/, '')).detail))
     }
 
     throw error
