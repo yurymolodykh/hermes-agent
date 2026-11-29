@@ -474,7 +474,17 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     from hermes_cli.update_lock import UpdateLock, read_live_update
 
     current = pm.venv_is_current(project_root=root)
-    from pm.environments import owning_home_root
+    from pm.environments import linked_worktree_parent, owning_home_root
+
+    if not current and linked_worktree_parent(root) is not None:
+        # A linked worktree must never sync: the dependency state it reads is its parent
+        # checkout's, so a sync here would rewrite the live gateway's environment under the
+        # shared checkout lock, publish .hermes-update-in-progress and fail every sibling
+        # worker's launch ("source-update completion failed"). Boot on the committed
+        # generation and leave the sync to `hermes pm install` in the parent checkout.
+        print("hermes: this worktree uses its parent checkout's dependencies; run "
+              "`hermes pm install` in the parent checkout to update them", file=sys.stderr, flush=True)
+        return None
 
     owner = owning_home_root(root)
     if owner is not None:

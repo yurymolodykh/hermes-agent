@@ -35,7 +35,48 @@ def installs_root() -> Path:
 
 
 def install_state_dir(project_root: Path) -> Path:
-    return installs_root() / install_key(project_root)
+    """The dependency state this checkout uses: its own, or the parent checkout's.
+
+    A linked git worktree (every card tree, ``hermes -w``) is the same product tree at another
+    ``HEAD``: its path-derived key names no state of its own, so a launch there would look
+    "stale", take the checkout's update lock and rebuild the whole environment — minutes of
+    ``uv sync`` under a marker that fences every other launch on the machine. When the tree
+    has no state of its own (no facts, no provisioned symlink) it borrows the state of the
+    checkout whose ``.git/worktrees/<name>`` admin dir it links to, which is exactly what
+    ``card-worktree-provision`` used to publish by hand.
+    """
+    root = Path(project_root)
+    own = installs_root() / install_key(root)
+    if (own / "facts.json").is_file():  # own install (or the provisioned symlink to another one)
+        return own
+    parent = linked_worktree_parent(root)
+    if parent is not None:
+        shared = installs_root() / install_key(parent)
+        if (shared / "facts.json").is_file():
+            return shared
+    return own
+
+
+def linked_worktree_parent(project_root: Path) -> Path | None:
+    """The checkout that owns this linked worktree, or ``None`` for a normal checkout.
+
+    Reads the ``gitdir:`` pointer of a worktree's ``.git`` file (stdlib only: this runs before
+    any dependency is importable) and answers only for ``<parent>/.git/worktrees/<name>``.
+    """
+    root = Path(project_root)
+    dot = root / ".git"
+    if not dot.is_file():
+        return None
+    try:
+        text = dot.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    admin = Path(os.path.normpath(root / text[len("gitdir:"):].strip()))
+    if admin.parent.name != "worktrees" or admin.parent.parent.name != ".git":
+        return None
+    return admin.parent.parent.parent
 
 
 def owning_home_root(project_root: Path) -> Path | None:
