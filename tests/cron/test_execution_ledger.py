@@ -520,16 +520,15 @@ def _backdate(db_path, rows, *, days_ago):
     """Age the given execution ids by rewriting both timestamps (age is the retention key)."""
     from datetime import timedelta
 
+    from hermes_time import now as _now
+
+    stamp = (_now() - timedelta(days=days_ago)).isoformat()
     conn = sqlite3.connect(db_path)
     try:
         for execution_id in rows:
             conn.execute(
                 "UPDATE executions SET claimed_at=?, finished_at=? WHERE id=?",
-                (
-                    (datetime.now().astimezone() - timedelta(days=days_ago)).isoformat(),
-                    (datetime.now().astimezone() - timedelta(days=days_ago)).isoformat(),
-                    execution_id,
-                ),
+                (stamp, stamp, execution_id),
             )
         conn.commit()
     finally:
