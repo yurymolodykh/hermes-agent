@@ -28,9 +28,16 @@ def isolated_kanban_home_with_profiles(monkeypatch):
             del sys.modules[mod]
     from hermes_cli import kanban_db
     from hermes_cli import kanban_db_dispatch
+    from hermes_cli import kanban_db_load_gate
     # The module purge above discards the conftest's memory-sample neutralizer;
     # re-apply it so the host's live memory pressure cannot cap this tick.
     monkeypatch.setattr(kanban_db_dispatch, "_system_memory_sample", dict)
+    # Same for the host-load gate: the purge re-imports ``kanban_db_load_gate``,
+    # so the autouse stub pinned the OLD module object and this tick would judge
+    # its spawns by the runner's live load average.
+    monkeypatch.setattr(
+        kanban_db_load_gate, "spawn_gate", lambda **_: (True, None), raising=False
+    )
     yield kanban_db
 
 

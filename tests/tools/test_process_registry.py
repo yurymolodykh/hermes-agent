@@ -3155,3 +3155,69 @@ def test_model_not_found_notice_absent_when_fallback_chain_configured(monkeypatc
     text = _format_async(evt)
     assert text.count("SUBAGENT MODEL REJECTED") == 1
     assert "No fallback chain is configured" not in text
+
+
+class TestWorkerCpuPriority:
+    """A worker's heavy children must yield the CPU to the gateway.
+
+    The incident: six workers plus their build/indexing children drove load to 14.4 on
+    8 cores; the gateway sat at 77 % CPU and its event loop stopped answering the workers'
+    own internal requests, so a turn died with ``NRestarts=0`` and a live port — CPU
+    starvation, not a restart. Every gateway-spawned child now runs at a lower scheduling
+    priority than the gateway.
+    """
+
+    def test_scope_argv_carries_a_lower_nice_level(self, monkeypatch):
+        monkeypatch.delenv("TERMINAL_LOCAL_CPU_NICE", raising=False)
+        import tools.process_registry as pr
+
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+
+        assert "--nice" in argv, argv
+        assert argv[argv.index("--nice") + 1] == "10"
+        # ... and it must sit before the ``--`` separator, i.e. as a systemd-run option,
+        # never as an argument to the child command.
+        assert argv.index("--nice") < argv.index("--")
+
+    def test_nice_is_env_tunable_and_clamped(self, monkeypatch):
+        import tools.process_registry as pr
+
+        monkeypatch.setenv("TERMINAL_LOCAL_CPU_NICE", "5")
+        assert pr._worker_cpu_nice() == 5
+        monkeypatch.setenv("TERMINAL_LOCAL_CPU_NICE", "99")
+        assert pr._worker_cpu_nice() == 19
+        monkeypatch.setenv("TERMINAL_LOCAL_CPU_NICE", "-4")
+        assert pr._worker_cpu_nice() == 0
+        monkeypatch.setenv("TERMINAL_LOCAL_CPU_NICE", "banana")
+        assert pr._worker_cpu_nice() == 10
+
+    def test_zero_nice_is_omitted_from_argv(self, monkeypatch):
+        """nice=0 means "no change": emit nothing rather than a no-op option."""
+        monkeypatch.setenv("TERMINAL_LOCAL_CPU_NICE", "0")
+        import tools.process_registry as pr
+
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+        assert "--nice" not in argv
+
+    def test_no_cpu_weight_or_quota_is_claimed(self):
+        """``CPUWeight``/``CPUQuota`` are inert on this profile's cgroup tree.
+
+        Only ``memory`` and ``pids`` are delegated to the user manager
+        (``cgroup.subtree_control = memory pids``), so a scope has no ``cpu.weight`` file
+        and those properties are accepted but do nothing. Emitting them would advertise an
+        isolation the host does not have.
+        """
+        import tools.process_registry as pr
+
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+        joined = " ".join(argv)
+        assert "CPUWeight" not in joined
+        assert "CPUQuota" not in joined
+
+    def test_memory_isolation_survives_the_priority_option(self):
+        import tools.process_registry as pr
+
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+        properties = [argv[i + 1] for i, v in enumerate(argv[:-1]) if v == "--property"]
+        assert "MemoryAccounting=yes" in properties
+        assert any(p.startswith("MemoryMax=") for p in properties)

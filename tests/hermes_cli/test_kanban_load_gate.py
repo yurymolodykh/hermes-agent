@@ -1,0 +1,488 @@
+"""Host-load gate in front of the kanban spawn (starved host must not get another worker).
+
+The incident this covers: a worker's turn died with "не смог связаться с процессом,
+которому принадлежит хранилище сеансов" while the gateway was ``active`` with
+``NRestarts=0`` and the port held by the same pid. Cause was CPU starvation — load 14.4 on
+8 cores, six workers, heavy children — not a restart. The concurrency caps bound how MANY
+workers exist; nothing bounded whether the host could run them.
+
+Two checks are covered here:
+1. ``spawn_gate`` itself: load above ``cores * ceiling`` or an owner probe that times out
+   defers the spawn; a healthy host, an unknowable load, or no control socket does not.
+2. The dispatcher wiring: ``dispatch_once`` spawns nothing, leaves the card ``ready`` and
+   records the reason on the result when the gate defers; a later tick with a clear host
+   spawns the same card without it having spent a failure.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_load_gate as gate
+from hermes_cli import kanban_db_suppression as kbsupp
+
+# Every test here exercises the gate itself, so the autouse stub that pins it to
+# "allowed" must be bypassed (same contract as ``real_memory_guard``).
+pytestmark = pytest.mark.real_load_gate
+
+
+@pytest.fixture
+def kanban_home(tmp_path, monkeypatch):
+    """Isolated HERMES_HOME with an empty kanban DB."""
+    from pathlib import Path
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    return home
+
+
+@pytest.fixture
+def gate_seam(monkeypatch):
+    """Give the gate deterministic inputs: no config file, no real control socket."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 1.0)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 1.5)
+
+
+# ---------------------------------------------------------------------------
+# spawn_gate: the load ceiling
+# ---------------------------------------------------------------------------
+
+
+def test_gate_defers_when_load_exceeds_ceiling(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=12.4, cores=8), probe=lambda _t: 0.001
+    )
+    assert allowed is False
+    assert reason is not None
+    assert "load 12.40 > ceiling 8.00" in reason
+    assert "8 cores x 1.00" in reason
+
+
+def test_gate_allows_when_load_is_under_ceiling(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=5.2, cores=8), probe=lambda _t: 0.001
+    )
+    assert allowed is True
+    assert reason is None
+
+
+def test_gate_ceiling_is_exactly_at_the_boundary(gate_seam):
+    # Ceiling 8.0: 8.0 itself is not "above" it, so the spawn goes ahead.
+    allowed, _ = gate.spawn_gate(
+        sample=gate.LoadSample(load1=8.0, cores=8), probe=lambda _t: 0.001
+    )
+    assert allowed is True
+    allowed, _ = gate.spawn_gate(
+        sample=gate.LoadSample(load1=8.01, cores=8), probe=lambda _t: 0.001
+    )
+    assert allowed is False
+
+
+def test_gate_scales_with_core_count(gate_seam):
+    # Same load, twice the cores: runnable instead of starved.
+    sample = gate.LoadSample(load1=12.0, cores=8)
+    assert gate.spawn_gate(sample=sample, probe=lambda _t: 0.0)[0] is False
+    wide = gate.LoadSample(load1=12.0, cores=16)
+    assert gate.spawn_gate(sample=wide, probe=lambda _t: 0.0)[0] is True
+
+
+def test_gate_disabled_ceiling_imposes_no_load_restriction(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
+    allowed, reason = gate.spawn_gate(sample=gate.LoadSample(load1=99.0, cores=2))
+    assert allowed is True
+    assert reason is None
+
+
+def test_gate_fails_open_when_load_is_unknowable(gate_seam, monkeypatch):
+    """No loadavg (macOS/Windows/odd container): nothing to measure, so nothing is imposed."""
+    monkeypatch.setattr(gate, "sample_load", lambda: None)
+    allowed, reason = gate.spawn_gate(probe=lambda _t: 0.0)
+    assert (allowed, reason) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# spawn_gate: the owner-liveness probe
+# ---------------------------------------------------------------------------
+
+
+def test_gate_defers_when_owner_probe_times_out(gate_seam):
+    def starved(_timeout):
+        raise TimeoutError("no answer")
+
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=3.1, cores=8), probe=starved
+    )
+    assert allowed is False
+    assert reason is not None
+    assert "owner probe timed out after 1.50 s" in reason
+    assert "load 3.10" in reason
+
+
+def test_gate_ignores_a_probe_it_cannot_make(gate_seam):
+    """No control socket (dispatcher outside a gateway) is not evidence of starvation."""
+    def no_socket(_timeout):
+        raise OSError("no such file or directory")
+
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=1.0, cores=8), probe=no_socket
+    )
+    assert allowed is True
+    assert reason is None
+
+
+def test_gate_disabled_probe_is_not_called(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
+    called = []
+    gate.spawn_gate(sample=gate.LoadSample(0.0, 8), probe=lambda t: called.append(t))
+    assert called == []
+
+
+def test_gate_probe_timeout_string_names_the_pass_through(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    seen = {}
+
+    def probe(timeout):
+        seen["t"] = timeout
+        return 0.0
+
+    gate.spawn_gate(probe_timeout=0.25, sample=gate.LoadSample(0.0, 8), probe=probe)
+    assert seen["t"] == 0.25
+
+
+# ---------------------------------------------------------------------------
+# reading and describing
+# ---------------------------------------------------------------------------
+
+
+def test_read_load1_returns_a_real_number():
+    value = gate.read_load1()
+    if value is None:  # pragma: no cover — non-Linux CI
+        pytest.skip("/proc/loadavg and getloadavg both unavailable")
+    assert value >= 0.0
+
+
+def test_cpu_count_is_positive():
+    assert gate.cpu_count() >= 1
+
+
+def test_probe_owner_reports_no_socket_as_not_applicable(monkeypatch):
+    """No control socket at all: the gate has nothing to measure, so it decides nothing."""
+    def missing(*_a, **_k):
+        raise FileNotFoundError(2, "no such file or directory")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", missing)
+    assert gate.probe_owner(0.1) is None
+    allowed, reason = gate.spawn_gate(
+        ceiling=1.0, probe_timeout=0.1, sample=gate.LoadSample(load1=1.0, cores=8),
+        probe=gate.probe_owner,
+    )
+    assert (allowed, reason) == (True, None)
+
+
+def test_probe_owner_raises_when_the_dial_is_refused(monkeypatch):
+    """Socket present, no listener: the starved-owner mode. Not "not applicable"."""
+    def refused(*_a, **_k):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", refused)
+    with pytest.raises(ConnectionRefusedError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_raises_when_the_backlog_is_full(monkeypatch):
+    """ECONNREFUSED/EAGAIN under starvation: the owner's accept loop is not running."""
+    def jammed(*_a, **_k):
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", jammed)
+    with pytest.raises(BlockingIOError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_raises_on_a_client_side_timeout(monkeypatch):
+    """``GatewayClientError("Gateway bootstrap timed out")`` is a timeout, not "unknown"."""
+    from hermes_cli.gateway_client import GatewayClientError
+
+    def timed_out(*_a, **_k):
+        raise GatewayClientError("Gateway bootstrap timed out")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", timed_out)
+    with pytest.raises(GatewayClientError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_keeps_a_foreign_socket_out_of_the_gate(monkeypatch):
+    """A socket that fails path/peer validation is not ours to measure (no starvation signal)."""
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+
+    def foreign(*_a, **_k):
+        raise DiscoveryError("unsafe_control_peer")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", foreign)
+    assert gate.probe_owner(0.1) is None
+
+
+# ---------------------------------------------------------------------------
+# spawn_gate: busy-probe failures defer, unmeasurable ones do not
+# ---------------------------------------------------------------------------
+
+
+def _probe_raising(exc):
+    def _probe(_timeout):
+        raise exc
+
+    return _probe
+
+
+def test_gate_defers_when_the_owner_refuses_the_dial(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=3.1, cores=8),
+        probe=_probe_raising(ConnectionRefusedError(111, "Connection refused")),
+    )
+    assert allowed is False
+    assert reason is not None and "refused" in reason and "load 3.10" in reason
+
+
+def test_gate_defers_when_the_accept_backlog_is_full(gate_seam):
+    """The incident mode: load below the ceiling, but the owner is not accepting."""
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(BlockingIOError(11, "Resource temporarily unavailable")),
+    )
+    assert allowed is False
+    assert reason is not None and "backlog full" in reason
+
+
+def test_gate_defers_on_a_client_side_timeout(gate_seam):
+    from hermes_cli.gateway_client import GatewayClientError
+
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(GatewayClientError("Gateway bootstrap timed out")),
+    )
+    assert allowed is False
+    assert reason is not None and "timed out" in reason
+
+
+def test_gate_defers_when_the_owner_answers_nothing(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(gate.OwnerUnavailable("answered nothing")),
+    )
+    assert allowed is False
+    assert reason is not None and "timed out" in reason
+
+
+def test_gate_ignores_a_probe_that_means_no_socket_of_ours(gate_seam):
+    """``DiscoveryError`` (a foreign pointer) is still not evidence of starvation."""
+    exc = type("DiscoveryError", (Exception,), {})("unsafe_control_pointer")
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=1.0, cores=8), probe=_probe_raising(exc)
+    )
+    assert (allowed, reason) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# the real socket: refused and backlog-full end to end
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def private_home(tmp_path, monkeypatch):
+    """A HERMES_HOME whose ``gateway.sock`` the discovery layer will accept as ours."""
+    home = tmp_path / ".hermes"
+    home.mkdir(mode=0o700)
+    home.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import hermes_constants
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda *a, **k: home)
+    return home
+
+
+def _bind_gateway_socket(home, *, listen: bool):
+    import socket as _socket
+
+    path = home / "gateway.sock"
+    srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    srv.bind(str(path))
+    path.chmod(0o600)
+    if listen:
+        srv.listen(0)  # backlog 0: one pending connect, and nothing ever accepts
+    return srv
+
+
+def test_probe_owner_against_a_real_refused_socket(private_home):
+    import socket as _socket
+
+    srv = _bind_gateway_socket(private_home, listen=False)
+    try:
+        with pytest.raises(ConnectionRefusedError):
+            gate.probe_owner(0.2)
+        allowed, reason = gate.spawn_gate(
+            ceiling=1.0, probe_timeout=0.2, sample=gate.LoadSample(load1=2.0, cores=8),
+            probe=gate.probe_owner,
+        )
+        assert allowed is False and reason is not None and "refused" in reason
+    finally:
+        srv.close()
+
+
+def test_probe_owner_against_a_real_full_backlog(private_home):
+    import socket as _socket
+
+    srv = _bind_gateway_socket(private_home, listen=True)
+    # Fill the single pending slot; nobody accepts, so this one is never served.
+    filler = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    filler.settimeout(1.0)
+    try:
+        filler.connect(str(private_home / "gateway.sock"))
+    except OSError:
+        pytest.skip("kernel accepted the first connect into the backlog")
+    try:
+        with pytest.raises(OSError):
+            gate.probe_owner(0.2)
+        allowed, reason = gate.spawn_gate(
+            ceiling=1.0, probe_timeout=0.2, sample=gate.LoadSample(load1=2.0, cores=8),
+            probe=gate.probe_owner,
+        )
+        assert allowed is False
+        assert reason is not None and ("backlog full" in reason or "timed out" in reason)
+    finally:
+        filler.close()
+        srv.close()
+
+
+# ---------------------------------------------------------------------------
+# dispatcher wiring
+# ---------------------------------------------------------------------------
+
+
+def _deferring_gate(_reason="load 12.40 > ceiling 8.00 (8 cores x 1.00)"):
+    def _gate(**_kw):
+        return False, _reason
+
+    return _gate
+
+
+@pytest.mark.real_load_gate
+def test_dispatch_defers_spawn_when_host_is_starved(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate())
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="a", assignee="alice")
+        kb.create_task(conn, title="b", assignee="bob")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+        row = kb.get_task(conn, task)
+
+    assert spawns == []                       # nothing started
+    assert res.spawned == []
+    assert res.load_deferred and "ceiling" in res.load_deferred
+    # Deprioritised, not failed: the card is still ready for a later tick.
+    assert row is not None and row.status == "ready"
+    assert row.consecutive_failures in (0, None)
+
+
+@pytest.mark.real_load_gate
+def test_dispatch_spawns_again_once_the_host_clears(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    verdict = {"allow": False}
+
+    def flaky_gate(**_kw):
+        return (verdict["allow"], None if verdict["allow"] else "load 14.00 > ceiling 8.00")
+
+    monkeypatch.setattr(gate, "spawn_gate", flaky_gate)
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="a", assignee="alice")
+        first = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+        assert first.load_deferred
+        assert spawns == []
+
+        verdict["allow"] = True
+        second = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+
+    assert second.load_deferred is None
+    assert spawns == [task]
+
+
+@pytest.mark.real_load_gate
+def test_deferred_tick_reads_as_saturation_not_a_stall(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    """A load-deferred tick must not trigger the 'dispatcher stuck' warning."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="a", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 42)
+
+    assert kbd.capacity_bound([res]) is True
+    summary = kbsupp.describe_suppression([res])
+    assert "load_deferred[load 14.00 > ceiling 8.00]" in summary
+
+
+@pytest.mark.real_load_gate
+def test_load_gate_runs_after_reclaim_so_bookkeeping_stays_live(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    """Promotion (todo -> ready) must still happen on a load-deferred tick."""
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate())
+
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="alice")
+        child = kb.create_task(conn, title="child", assignee="alice", parents=[parent])
+        conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (parent,))
+        res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 42)
+        row = kb.get_task(conn, child)
+
+    assert res.load_deferred
+    assert row is not None and row.status == "ready"
+
+
+@pytest.mark.real_load_gate
+def test_dispatch_still_spawns_when_the_gate_allows(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    """Guard against an over-eager gate: a clear host must still get its worker."""
+    monkeypatch.setattr(gate, "spawn_gate", lambda **_: (True, None))
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="a", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+
+    assert spawns == [task]
+    assert res.load_deferred is None
