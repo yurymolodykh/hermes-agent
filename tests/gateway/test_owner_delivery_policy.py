@@ -635,3 +635,201 @@ def test_both_adapters_in_one_runner_are_scoped_by_subscription_platform(run_tic
     assert len(local_adapter.sent) == 1, "the desktop subscription keeps its ping"
     assert telegram_adapter.sent == [], "the telegram subscription stays silent"
     assert {r["platform"] for r in run_tick.rows()} == {"telegram"}
+
+
+# --- cron half of the classifier -----------------------------------------------------
+#
+# The cron lane has the same two allowed classes as a card: an alert or a deliverable.
+# Everything else is a routine digest and stays in cron/output/. These tests pin the
+# ORDER (alert > hard failure > question > dedupe > artifact > digest) because a digest
+# heuristic or a dedupe key eating a real alarm is the failure this lane must not have.
+
+
+def _cron(text, *, is_digest=False, digest_key=None, already=None):
+    return classify_message(
+        source="cron", text=text, is_digest=is_digest,
+        digest_key=digest_key, already_delivered=already,
+    )
+
+
+def test_cron_unchanged_monitor_report_is_a_routine_digest():
+    category, reason = _cron("Здоровье RAG: changed: false, soft: [], hard: []")
+    assert category is None
+    assert reason == "routine_digest"
+
+
+def test_cron_report_admitting_no_action_is_a_routine_digest():
+    category, reason = _cron("Проверил корпус, ничего не изменил. Следующая проверка в 03:30.")
+    assert category is None
+    assert reason == "routine_digest"
+
+
+def test_cron_digest_flag_alone_suppresses_a_neutral_report():
+    category, _ = _cron("Корпус: 12 958 документов, граф пересобран за 4 мин", is_digest=True)
+    assert category is None
+
+
+def test_cron_nonempty_hard_list_is_attention_even_with_unchanged_markers():
+    category, reason = _cron("changed: false; hard: [G3 index missing]; soft: []")
+    assert category == CLASS_NEEDS_ATTENTION
+    assert reason == "cron:hard_failure"
+
+
+def test_cron_alert_wins_over_dedupe():
+    marker = digest_key_for("job1", "⚠ RAG: индекс недоступен")
+    category, reason = _cron("⚠ RAG: индекс недоступен", digest_key=marker, already=True)
+    assert category == CLASS_NEEDS_ATTENTION
+
+
+def test_cron_question_is_attention_not_digest():
+    category, reason = _cron("Нашёл два кандидата в дубли, какой вариант оставить?")
+    assert category == CLASS_NEEDS_ATTENTION
+    assert reason == "cron:question"
+
+
+def test_cron_artifact_report_is_delivered():
+    category, reason = _cron("Отчёт готов: /var/reports/rag-health-2026-11-30.pdf")
+    assert category == CLASS_FINAL_ARTIFACT
+    assert reason == "cron:artifact"
+
+
+def test_cron_repeat_of_a_delivered_report_is_a_duplicate_even_with_a_file():
+    text = "Отчёт готов: /var/reports/rag-health.pdf"
+    key = digest_key_for("job1", text)
+    category, reason = _cron(text, digest_key=key, already=True)
+    assert category is None
+    assert reason.startswith("duplicate:")
+
+
+def test_cron_short_substantive_report_without_artifact_is_suppressed():
+    category, reason = _cron("Проверил журналы, всё в порядке.")
+    assert category is None
+    assert reason == "routine_digest:report_without_artifact"
+
+
+def test_cron_empty_report_is_suppressed():
+    category, reason = _cron("   ")
+    assert category is None
+    assert reason == "routine_digest:empty"
+
+
+# --- digest ledger + suppression summary ---------------------------------------------
+
+
+def test_digest_ledger_remembers_only_what_was_booked(tmp_path):
+    ledger = tmp_path / "cron-digest-seen.json"
+    text = "Здоровье RAG: changed: false"
+    key = digest_key_for("job1", text)
+    assert digest_was_delivered(key, path=ledger) is False
+    assert mark_digest_delivered(key, path=ledger, now=1_700_000_000) is True
+    assert digest_was_delivered(key, path=ledger) is True
+    # Whitespace is normalised: the same report with different line breaks is the same digest.
+    assert digest_was_delivered(digest_key_for("job1", "Здоровье RAG:\n  changed: false"), path=ledger)
+    # A different job id or different content is a different key.
+    assert digest_was_delivered(digest_key_for("job2", text), path=ledger) is False
+    assert digest_was_delivered(digest_key_for("job1", text + " now"), path=ledger) is False
+
+
+def test_digest_ledger_is_bounded(tmp_path):
+    ledger = tmp_path / "cron-digest-seen.json"
+    for i in range(8):
+        mark_digest_delivered(f"job1:key{i}", path=ledger, now=1_700_000_000 + i, keep=3)
+    rows = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(rows) == 3
+    assert "job1:key7" in rows, "the newest entry survives the prune"
+    assert "job1:key0" not in rows
+
+
+def test_summarize_suppressed_counts_by_reason_class_and_chat(tmp_path):
+    log = tmp_path / "delivery-policy-suppressed.log"
+    now = 1_700_000_000
+    rows = [
+        ("routine_digest", "telegram", "chat-1", now - 60),
+        ("routine_digest:report_without_artifact", "telegram", "chat-1", now - 120),
+        ("duplicate:job1:abc", "telegram", "chat-2", now - 180),
+        ("foreign_user:telegram:chat-9", "telegram", "chat-2", now - 240),
+        ("routine_digest", "telegram", "chat-1", now - 48 * 3600),  # outside the window
+    ]
+    for reason, platform, chat, ts in rows:
+        record_suppressed(task_id="t", event_kind="cron_report", platform=platform,
+                          chat_id=chat, reason=reason, path=log, now=ts)
+    summary = summarize_suppressed(hours=24, path=log, now=now)
+    assert summary["total"] == 4
+    assert summary["by_reason"]["routine_digest"] == 2
+    assert summary["by_reason"]["duplicate"] == 1
+    assert summary["by_reason"]["foreign_user"] == 1
+    assert summary["by_chat"]["telegram:chat-1"] == 2
+    assert summary["by_chat"]["telegram:chat-2"] == 2
+
+
+# --- foreign chat --------------------------------------------------------------------
+
+
+def test_foreign_recipient_is_same_platform_another_chat_only():
+    assert foreign_recipient(
+        origin_platform="telegram", origin_chat_id="chat-A",
+        target_platform="telegram", target_chat_id="chat-B",
+    )
+    assert not foreign_recipient(
+        origin_platform="telegram", origin_chat_id="chat-A",
+        target_platform="telegram", target_chat_id="chat-A",
+    )
+    # A desktop/CLI session's card has no messaging origin: its artifacts must reach whoever
+    # subscribed, on ANY chat of any platform (boundary t_01ca29df).
+    assert not foreign_recipient(
+        origin_platform="", origin_chat_id="",
+        target_platform="telegram", target_chat_id="chat-B",
+    )
+    assert not foreign_recipient(
+        origin_platform="local", origin_chat_id="desk-1",
+        target_platform="telegram", target_chat_id="chat-B",
+    )
+    assert not foreign_recipient(
+        origin_platform="telegram", origin_chat_id="chat-A",
+        target_platform="slack", target_chat_id="chat-B",
+    )
+
+
+def _foreign_origin(monkeypatch, platform, chat_id):
+    from gateway import kanban_watchers_notifier as notifier
+
+    monkeypatch.setattr(
+        notifier, "_session_origin_chat", lambda runner, profile, sid: (platform, chat_id),
+    )
+
+
+def test_event_from_another_chat_is_suppressed_as_foreign_user(run_tick, tmp_path, monkeypatch):
+    tid = _completed_task(artifacts=["/tmp/report.pdf"], platform="telegram")
+    _foreign_origin(monkeypatch, "telegram", "chat-OTHER")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+
+    assert adapter.sent == [], "a card born in another chat must not report into this one"
+    assert adapter.documents == []
+    rows = run_tick.rows()
+    assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "foreign_user:telegram:chat-OTHER")]
+
+
+def test_desktop_card_artifacts_still_arrive_after_foreign_rule(run_tick, tmp_path, monkeypatch):
+    """Boundary t_01ca29df: no messaging origin means never foreign — html and pdf both land."""
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    page = tmp_path / "report.html"
+    page.write_text("<html></html>", encoding="utf-8")
+    _completed_task(summary="Отчёт готов", artifacts=[str(pdf), str(page)], platform="telegram")
+    _foreign_origin(monkeypatch, "", "")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+
+    assert len(adapter.sent) == 1
+    assert sorted(adapter.documents) == sorted([str(pdf), str(page)])
+    assert run_tick.rows() == []
+
+
+def test_same_chat_origin_is_not_foreign(run_tick, monkeypatch):
+    _completed_task(summary="Готово", artifacts=["/tmp/report.pdf"], platform="telegram")
+    _foreign_origin(monkeypatch, "telegram", "chat-1")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1
+    assert run_tick.rows() == []
