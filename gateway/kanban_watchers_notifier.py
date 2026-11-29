@@ -19,6 +19,8 @@ from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.owner_delivery_policy import (
+    CLASS_FINAL_ARTIFACT,
+    CLASS_NEEDS_ATTENTION,
     OwnerDeliveryConfig,
     artifact_paths,
     classify_kanban_event,
@@ -910,13 +912,13 @@ class _KanbanNotification:
         decision's question. A bare "✅" or "статус: blocked" is the noise the policy removes."""
         category = self.event_category(ev)
         payload = getattr(ev, "payload", None) or {}
-        if category == "final":
+        if category == CLASS_FINAL_ARTIFACT:
             summary = str(payload.get("summary") or "").strip()
             if not summary and self.task is not None:
                 summary = str(getattr(self.task, "result", "") or "").strip()
             if summary and summary[:60] not in msg:
                 msg += "\n" + _first_line(summary, 400)
-        elif category == "decision":
+        elif category == CLASS_NEEDS_ATTENTION:
             reason = str(payload.get("reason") or "").strip()
             if reason and reason[:40] not in msg:
                 msg += "\n" + t("gateway.kanban.ping.reason_suffix", reason=reason[:400])
@@ -931,7 +933,7 @@ class _KanbanNotification:
             # deliverable is delivered passively (text + files), and service events never
             # reached this point at all. Without this, every suppressed-looking event still
             # produced a second message — the agent's own reply to the wake.
-            self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) == "decision"}
+            self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) == CLASS_NEEDS_ATTENTION}
         self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
         if not self.wake_kinds:
             return

@@ -241,7 +241,7 @@ def classify_message(
             already_delivered=already_delivered,
         )
     return _classify_kanban_message(
-        kind=kind, payload=payload, task=task, has_open_ancestor=has_open_ancestor,
+        kind=kind, payload=payload or {}, task=task, has_open_ancestor=has_open_ancestor,
         artifacts=artifacts, extensions=extensions,
         deliver_summary_only=deliver_summary_only,
     )
@@ -307,7 +307,7 @@ def _classify_kanban_message(
         # material exactly as a PDF is. The owner's extension list no longer decides whether a
         # completion carries a deliverable; it only annotates the journal (:func:`offlist_artifacts`).
         kept = artifact_paths(paths)
-        if kept:
+        if kept and not has_open_ancestor:
             offlist = offlist_artifacts(paths, extensions)
             reason = f"final:{len(kept)}_artifact(s)"
             if offlist:
@@ -315,8 +315,6 @@ def _classify_kanban_message(
                 # owner's "deliverables only" list would have hidden it, so a future tightening
                 # has the evidence rather than silence.
                 reason = f"{reason}:offlist={len(offlist)}"
-            # An intermediate card's file is still a result the origin asked for; the
-            # ancestor rule only silences empty/text-only handoffs.
             return CLASS_FINAL_ARTIFACT, reason
         summary = _payload_value(payload, "summary")
         if not summary and task is not None:
