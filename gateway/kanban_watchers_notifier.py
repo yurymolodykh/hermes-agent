@@ -670,7 +670,7 @@ class _Collector:
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
-                deliver_summary_only=self.owner_policy.deliver_summary_only_completion,
+                suppress_summary_only=self.owner_policy.suppress_summary_only_completion,
             )
             if category is None:
                 record_suppressed(

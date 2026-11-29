@@ -68,15 +68,16 @@ class OwnerDeliveryConfig:
 
     ``platforms`` is the whole scoping rule: the policy is not tied to one chat id,
     so every Telegram user gets the same three classes and nobody's events leak into
-    another chat. ``deliver_summary_only_completion`` is the escape hatch for a card
-    that finishes with a text handoff and no file (off by default: that is the
-    "step done" chatter rule 3 removes).
+    another chat. A card that finishes with a text handoff and no file is a real
+    ``final_artifact`` (that is what its summary IS, and losing it would be the safety
+    failure rule 6 forbids); ``suppress_summary_only_completion`` is the explicit opt-out
+    for an operator who wants file-only delivery.
     """
 
     enabled: bool = True
     platforms: tuple[str, ...] = ("telegram",)
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
-    deliver_summary_only_completion: bool = False
+    suppress_summary_only_completion: bool = False
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -88,12 +89,13 @@ class OwnerDeliveryConfig:
         enabled = bool(enabled) if isinstance(enabled, bool) else True
         platforms = _string_tuple(raw.get("platforms"), cls.platforms)
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
-        summary_only = raw.get("deliver_summary_only_completion", False)
+        suppress_summary = raw.get("suppress_summary_only_completion", False)
         return cls(
             enabled=enabled,
             platforms=platforms,
             artifact_extensions=extensions,
-            deliver_summary_only_completion=(summary_only if isinstance(summary_only, bool) else False),
+            suppress_summary_only_completion=(
+                suppress_summary if isinstance(suppress_summary, bool) else False),
         )
 
     def covers(self, platform: str) -> bool:
@@ -184,7 +186,7 @@ def classify_kanban_event(
     has_open_ancestor: bool = False,
     artifacts: Optional[Iterable[Any]] = None,
     extensions: Optional[Sequence[str]] = None,
-    deliver_summary_only: bool = False,
+    suppress_summary_only: bool = False,
 ) -> tuple[Optional[str], str]:
     """``(category, reason)`` for one kanban event; category ∈ ``final_artifact|needs_attention|None``.
 
@@ -199,7 +201,7 @@ def classify_kanban_event(
     decision, reason = classify_message(
         source="kanban", kind=kind, payload=payload, task=task,
         has_open_ancestor=has_open_ancestor, artifacts=artifacts,
-        extensions=extensions, deliver_summary_only=deliver_summary_only,
+        extensions=extensions, suppress_summary_only=suppress_summary_only,
     )
     return (None, reason) if decision is None else (decision, reason)
 
@@ -213,7 +215,7 @@ def classify_message(
     has_open_ancestor: bool = False,
     artifacts: Optional[Iterable[Any]] = None,
     extensions: Optional[Sequence[str]] = None,
-    deliver_summary_only: bool = False,
+    suppress_summary_only: bool = False,
     text: str = "",
     is_digest: bool = False,
     digest_key: Optional[str] = None,
@@ -244,7 +246,7 @@ def classify_message(
     return _classify_kanban_message(
         kind=kind, payload=payload or {}, task=task, has_open_ancestor=has_open_ancestor,
         artifacts=artifacts, extensions=extensions,
-        deliver_summary_only=deliver_summary_only,
+        suppress_summary_only=suppress_summary_only,
     )
 
 
@@ -256,7 +258,7 @@ def _classify_kanban_message(
     has_open_ancestor: bool,
     artifacts: Optional[Iterable[Any]],
     extensions: Optional[Sequence[str]],
-    deliver_summary_only: bool,
+    suppress_summary_only: bool,
 ) -> tuple[Optional[str], str]:
     """Card-event half of :func:`classify_message` (unchanged decisions, new names)."""
     kind = (kind or "").strip()
@@ -322,7 +324,9 @@ def _classify_kanban_message(
             summary = str(getattr(task, "result", "") or "").strip()
         if has_open_ancestor:
             return None, "service:intermediate_card"
-        if summary and deliver_summary_only:
+        if summary and not suppress_summary_only:
+            # A text handoff IS the card's result when it produced no file. Dropping it would
+            # be the safety failure rule 6 forbids: the mission's own words never delivered.
             return CLASS_FINAL_ARTIFACT, "final:summary"
         # Rule 3: a card that finished without producing a file and without asking for a
         # decision is exactly the "step done" chatter the owner removed.
