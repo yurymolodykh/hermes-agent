@@ -524,3 +524,146 @@ def record_suppressed(
     except OSError as exc:  # journal unavailable is a logging problem, not a delivery one
         logger.debug("kanban owner policy: cannot append suppression journal: %s", exc)
         return False
+
+
+# --- per-recipient scoping ------------------------------------------------------------
+
+def foreign_recipient(
+    *,
+    origin_platform: str,
+    origin_chat_id: str,
+    target_platform: str,
+    target_chat_id: str,
+) -> bool:
+    """True when ``target`` is a DIFFERENT conversation of the same messaging platform.
+
+    The rule is narrow on purpose. A card created from a desktop/CLI session has no
+    messaging origin at all, and its subscriber chat is the person who asked for the work —
+    suppressing there would hide exactly the artifacts rule 2 protects. A different platform
+    is likewise legitimate (a desktop session's card delivered to the owner's Telegram). Only
+    "same platform, another chat" is a leak: that is one user's session traffic landing in
+    somebody else's chat.
+
+    Note this is *chat* scope, not "is this the owner": the policy has no owner concept, so
+    every Telegram user is judged by the same rule.
+    """
+    op = (origin_platform or "").strip().lower()
+    tp = (target_platform or "").strip().lower()
+    if not op or not tp or op != tp:
+        return False
+    return str(origin_chat_id or "").strip() != str(target_chat_id or "").strip()
+
+
+# --- digest ledger: one digest cannot go out twice ------------------------------------
+
+def _read_digest_ledger(path: Optional[Path] = None) -> dict:
+    target = Path(path) if path is not None else digest_ledger_path()
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def digest_was_delivered(digest_key: str, *, path: Optional[Path] = None) -> bool:
+    """Whether this exact report content was already sent to a chat."""
+    return bool(digest_key) and digest_key in _read_digest_ledger(path)
+
+
+def mark_digest_delivered(digest_key: str, *, path: Optional[Path] = None, now: Optional[float] = None,
+                          keep: int = 500) -> bool:
+    """Record ``digest_key`` after a successful send; never raises.
+
+    Bounded on purpose: the ledger keeps the newest ``keep`` keys so it cannot grow without
+    limit on a chatty job. Dedupe only needs to span a reboot or two, not a quarter.
+    """
+    if not digest_key:
+        return False
+    target = Path(path) if path is not None else digest_ledger_path()
+    ledger = _read_digest_ledger(target)
+    ledger[digest_key] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time()))
+    if len(ledger) > keep:
+        ordered = sorted(ledger.items(), key=lambda kv: kv[1])
+        ledger = dict(ordered[-keep:])
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(ledger, fh, ensure_ascii=False)
+        tmp.replace(target)
+        return True
+    except OSError as exc:
+        logger.debug("kanban owner policy: cannot write digest ledger: %s", exc)
+        return False
+
+
+# --- observability: what was suppressed, by reason ------------------------------------
+
+def summarize_suppressed(*, hours: int = 24, path: Optional[Path] = None,
+                        now: Optional[float] = None) -> dict:
+    """Counts of suppressed messages in the last ``hours``, grouped by reason class + chat.
+
+    This is the "is the filter eating real messages?" answer the task asks for: one call,
+    one table, no log archaeology. ``by_reason`` keys are the reason prefix before the first
+    ``:`` (``routine_digest``, ``no_artifact_completion``, ``duplicate``, ``foreign_user``,
+    ``service``); ``by_chat`` shows who stopped being spammed.
+    """
+    target = Path(path) if path is not None else suppression_log_path()
+    cutoff = (now if now is not None else time.time()) - hours * 3600
+    by_reason: dict[str, int] = {}
+    by_chat: dict[str, int] = {}
+    total = 0
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                ts = row.get("ts") or ""
+                try:
+                    stamp = time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+                except ValueError:
+                    continue
+                if stamp < cutoff:
+                    continue
+                reason = str(row.get("reason") or "unknown").split(":", 1)[0]
+                by_reason[reason] = by_reason.get(reason, 0) + 1
+                chat = f"{row.get('platform', '?')}:{row.get('chat_id', '?')}"
+                by_chat[chat] = by_chat.get(chat, 0) + 1
+                total += 1
+    except OSError:
+        return {"window_hours": hours, "total": 0, "by_reason": {}, "by_chat": {},
+                "journal": str(target), "note": "journal not found or unreadable"}
+    return {"window_hours": hours, "total": total, "by_reason": by_reason,
+            "by_chat": by_chat, "journal": str(target)}
+
+
+def _main(argv: Optional[Sequence[str]] = None) -> int:
+    """``python -m gateway.owner_delivery_policy suppressed [--hours N]`` — one-command view."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="gateway.owner_delivery_policy")
+    sub = parser.add_subparsers(dest="cmd")
+    p_sup = sub.add_parser("suppressed", help="what the policy suppressed in the recent window")
+    p_sup.add_argument("--hours", type=int, default=24)
+    p_cls = sub.add_parser("classify", help="classify one synthetic cron report (debug)")
+    p_cls.add_argument("text")
+    p_cls.add_argument("--digest", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.cmd == "suppressed":
+        print(json.dumps(summarize_suppressed(hours=args.hours), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "classify":
+        print(json.dumps(classify_message(source="cron", text=args.text, is_digest=args.digest),
+                         ensure_ascii=False))
+        return 0
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI
+    raise SystemExit(_main())
