@@ -1958,10 +1958,16 @@ DEFAULT_CONFIG = {
         # Weekdays the daytime window applies to: names "mon".."sun" and/or numbers 0..6
         # (Monday = 0, as datetime.weekday()). On any other weekday the base max_in_progress
         # applies for the whole day, so a weekend can run at full width while business days
-        # stay narrow. None = the window applies to every day (the pre-key behaviour). An
-        # unusable list (unknown name, out-of-range number, empty) warns once and keeps the
-        # every-day behaviour — a typo must never widen the business-hours cap.
-        "day_window_days": None,
+        # stay narrow. The business-days default is the SHIPPED value on purpose: the narrow
+        # lane is the point of the key, and an owner who upgraded before the key existed must
+        # not silently fall back to a seven-day window just because their config.yaml (or a
+        # profile's) predates it — the dispatcher reads whichever home it was started with.
+        # An explicit `[]` (or an explicit `null`, which the merge keeps as None) switches the
+        # weekday narrowing OFF: the daytime window then applies to no day at all and the base
+        # max_in_progress rules every day. An unusable non-empty list (unknown name,
+        # out-of-range number) still warns once and keeps the every-day window — a typo must
+        # never widen the business-hours cap.
+        "day_window_days": ["mon", "tue", "wed", "thu", "fri"],
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a
