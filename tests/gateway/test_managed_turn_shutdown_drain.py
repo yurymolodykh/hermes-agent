@@ -4,6 +4,7 @@ They run in child processes, outside ``_running_agents``: the drain must count t
 path must send them the same Stop a user's Stop sends, and the final settlement wait must stay
 bounded while keeping the admission's own fenced settlement (real subprocess workers)."""
 import asyncio
+import json
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -32,7 +33,12 @@ async def test_drain_counts_managed_turns_and_the_timeout_path_stops_them(tmp_pa
         assert timed_out is True
         runner._interrupt_running_agents('Gateway shutting down')
         await asyncio.to_thread(child.wait, 10)
-        assert seen.read_bytes() == b'{"type":"stop"}\n'
+        # The counterpart of ``test_managed_worker_stop_cause``: a gateway/host stop names its cause
+        # on the frame (the child writes the durable worker_result that turns a bare EOFError into
+        # ``shutdown``). The user's own Stop stays a bare ``{"type": "stop"}``.
+        frame = json.loads(seen.read_bytes())
+        assert frame['type'] == 'stop', frame
+        assert frame['cause'] == 'Gateway shutting down', frame
     finally:
         await asyncio.to_thread(worker.close)
     assert runner._active_work_count() == 0
