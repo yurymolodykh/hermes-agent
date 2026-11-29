@@ -176,13 +176,192 @@ def test_cpu_count_is_positive():
     assert gate.cpu_count() >= 1
 
 
-def test_describe_gate_shows_measured_value_and_limit(monkeypatch):
-    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
-    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 0.5)
-    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 2.0)
-    text = gate.describe_gate(sample=gate.LoadSample(load1=3.0, cores=4))
-    assert "load 3.00 / ceiling 2.00" in text
-    assert "owner probe 2.00 s" in text
+def test_probe_owner_reports_no_socket_as_not_applicable(monkeypatch):
+    """No control socket at all: the gate has nothing to measure, so it decides nothing."""
+    def missing(*_a, **_k):
+        raise FileNotFoundError(2, "no such file or directory")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", missing)
+    assert gate.probe_owner(0.1) is None
+    allowed, reason = gate.spawn_gate(
+        ceiling=1.0, probe_timeout=0.1, sample=gate.LoadSample(load1=1.0, cores=8),
+        probe=gate.probe_owner,
+    )
+    assert (allowed, reason) == (True, None)
+
+
+def test_probe_owner_raises_when_the_dial_is_refused(monkeypatch):
+    """Socket present, no listener: the starved-owner mode. Not "not applicable"."""
+    def refused(*_a, **_k):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", refused)
+    with pytest.raises(ConnectionRefusedError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_raises_when_the_backlog_is_full(monkeypatch):
+    """ECONNREFUSED/EAGAIN under starvation: the owner's accept loop is not running."""
+    def jammed(*_a, **_k):
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", jammed)
+    with pytest.raises(BlockingIOError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_raises_on_a_client_side_timeout(monkeypatch):
+    """``GatewayClientError("Gateway bootstrap timed out")`` is a timeout, not "unknown"."""
+    from hermes_cli.gateway_client import GatewayClientError
+
+    def timed_out(*_a, **_k):
+        raise GatewayClientError("Gateway bootstrap timed out")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", timed_out)
+    with pytest.raises(GatewayClientError):
+        gate.probe_owner(0.1)
+
+
+def test_probe_owner_keeps_a_foreign_socket_out_of_the_gate(monkeypatch):
+    """A socket that fails path/peer validation is not ours to measure (no starvation signal)."""
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+
+    def foreign(*_a, **_k):
+        raise DiscoveryError("unsafe_control_peer")
+
+    monkeypatch.setattr("hermes_cli.gateway_client.private_control_query", foreign)
+    assert gate.probe_owner(0.1) is None
+
+
+# ---------------------------------------------------------------------------
+# spawn_gate: busy-probe failures defer, unmeasurable ones do not
+# ---------------------------------------------------------------------------
+
+
+def _probe_raising(exc):
+    def _probe(_timeout):
+        raise exc
+
+    return _probe
+
+
+def test_gate_defers_when_the_owner_refuses_the_dial(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=3.1, cores=8),
+        probe=_probe_raising(ConnectionRefusedError(111, "Connection refused")),
+    )
+    assert allowed is False
+    assert reason is not None and "refused" in reason and "load 3.10" in reason
+
+
+def test_gate_defers_when_the_accept_backlog_is_full(gate_seam):
+    """The incident mode: load below the ceiling, but the owner is not accepting."""
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(BlockingIOError(11, "Resource temporarily unavailable")),
+    )
+    assert allowed is False
+    assert reason is not None and "backlog full" in reason
+
+
+def test_gate_defers_on_a_client_side_timeout(gate_seam):
+    from hermes_cli.gateway_client import GatewayClientError
+
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(GatewayClientError("Gateway bootstrap timed out")),
+    )
+    assert allowed is False
+    assert reason is not None and "timed out" in reason
+
+
+def test_gate_defers_when_the_owner_answers_nothing(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=2.0, cores=8),
+        probe=_probe_raising(gate.OwnerUnavailable("answered nothing")),
+    )
+    assert allowed is False
+    assert reason is not None and "timed out" in reason
+
+
+def test_gate_ignores_a_probe_that_means_no_socket_of_ours(gate_seam):
+    """``DiscoveryError`` (a foreign pointer) is still not evidence of starvation."""
+    exc = type("DiscoveryError", (Exception,), {})("unsafe_control_pointer")
+    allowed, reason = gate.spawn_gate(
+        sample=gate.LoadSample(load1=1.0, cores=8), probe=_probe_raising(exc)
+    )
+    assert (allowed, reason) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# the real socket: refused and backlog-full end to end
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def private_home(tmp_path, monkeypatch):
+    """A HERMES_HOME whose ``gateway.sock`` the discovery layer will accept as ours."""
+    home = tmp_path / ".hermes"
+    home.mkdir(mode=0o700)
+    home.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import hermes_constants
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda *a, **k: home)
+    return home
+
+
+def _bind_gateway_socket(home, *, listen: bool):
+    import socket as _socket
+
+    path = home / "gateway.sock"
+    srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    srv.bind(str(path))
+    path.chmod(0o600)
+    if listen:
+        srv.listen(0)  # backlog 0: one pending connect, and nothing ever accepts
+    return srv
+
+
+def test_probe_owner_against_a_real_refused_socket(private_home):
+    import socket as _socket
+
+    srv = _bind_gateway_socket(private_home, listen=False)
+    try:
+        with pytest.raises(ConnectionRefusedError):
+            gate.probe_owner(0.2)
+        allowed, reason = gate.spawn_gate(
+            ceiling=1.0, probe_timeout=0.2, sample=gate.LoadSample(load1=2.0, cores=8),
+            probe=gate.probe_owner,
+        )
+        assert allowed is False and reason is not None and "refused" in reason
+    finally:
+        srv.close()
+
+
+def test_probe_owner_against_a_real_full_backlog(private_home):
+    import socket as _socket
+
+    srv = _bind_gateway_socket(private_home, listen=True)
+    # Fill the single pending slot; nobody accepts, so this one is never served.
+    filler = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    filler.settimeout(1.0)
+    try:
+        filler.connect(str(private_home / "gateway.sock"))
+    except OSError:
+        pytest.skip("kernel accepted the first connect into the backlog")
+    try:
+        with pytest.raises(OSError):
+            gate.probe_owner(0.2)
+        allowed, reason = gate.spawn_gate(
+            ceiling=1.0, probe_timeout=0.2, sample=gate.LoadSample(load1=2.0, cores=8),
+            probe=gate.probe_owner,
+        )
+        assert allowed is False
+        assert reason is not None and ("backlog full" in reason or "timed out" in reason)
+    finally:
+        filler.close()
+        srv.close()
 
 
 # ---------------------------------------------------------------------------
