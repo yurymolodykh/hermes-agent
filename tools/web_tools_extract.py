@@ -254,9 +254,9 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
     return results
 
 
-def _search_only_synthetics(fetch_urls: list[str], provider) -> list[dict]:
+def _search_only_synthetics(fetch_urls: list[str], label: str) -> list[dict]:
     """Placeholder entries for a pin that cannot extract, carrying the reason per URL."""
-    return [_result_entry(u, f"{provider.display_name} is a search-only backend and cannot extract URL content")
+    return [_result_entry(u, f"{label} is a search-only backend and cannot extract URL content")
             for u in fetch_urls]
 
 
@@ -271,12 +271,13 @@ def search_only_pin_extract(backend: str, fetch_urls: list[str]) -> Optional[lis
     from agent.web_search_registry import get_provider as _wsp_get_provider
 
     provider = _wsp_get_provider(backend) if backend else None
-    if provider is None or provider.supports_extract():
+    if provider is not None and provider.supports_extract():
         return None
+    label = getattr(provider, "display_name", "") or backend or "configured backend"
     if not _keyless_rescue_enabled():
         return None
-    logger.warning("web_extract resolved to search-only '%s'; one-shot keyless extract", provider.name)
-    rescued = _rescue_extract(provider.name, list(fetch_urls), _search_only_synthetics(fetch_urls, provider))
+    logger.warning("web_extract resolved to search-only '%s'; one-shot keyless extract", backend or label)
+    rescued = _rescue_extract(backend or label, list(fetch_urls), _search_only_synthetics(fetch_urls, label))
     if not rescued or all(r.get("error") for r in rescued):
         return None
     return rescued
