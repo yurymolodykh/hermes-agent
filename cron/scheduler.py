@@ -3116,6 +3116,43 @@ def _save_compose_deliver(
         d.should_deliver = False
         logger.warning("Job '%s': skipping delivery after fire claim ownership loss", job["id"])
 
+    # Message classes (owner rule 2026-11-28): a successful run reaches a chat only as a
+    # final artifact or a needs-attention alert. An unchanged duty-monitor digest, or a report
+    # that admits it took no action, stays in cron/output/ — the run's own [SILENT] contract is
+    # above, this is the class gate that does not depend on the model remembering to emit it.
+    # Failures are never filtered here: a failed run IS the alert.
+    if d.should_deliver and d.success:
+        try:
+            from gateway.owner_delivery_policy import (
+                classify_message, digest_key_for, digest_was_delivered, mark_digest_delivered,
+                record_suppressed,
+            )
+            digest_key = digest_key_for(job.get("id", "?"), deliver_content)
+            category, reason = classify_message(
+                source="cron",
+                text=deliver_content,
+                is_digest=bool(job.get("digest") or job.get("report_only")),
+                digest_key=digest_key,
+                already_delivered=digest_was_delivered(digest_key),
+            )
+        except Exception:  # policy must never break delivery
+            logger.debug("Job '%s': message-class gate unavailable", job.get("id"), exc_info=True)
+            category, reason, digest_key = "final_artifact", "policy_unavailable", ""
+        if category is None:
+            logger.info("Job '%s': suppressed as %s — staying in cron/output/", job["id"], reason)
+            record_suppressed(
+                task_id=str(job.get("id") or ""),
+                event_kind="cron_report",
+                platform=job.get("deliver", "") or "",
+                chat_id=str((job.get("origin") or {}).get("chat_id") or ""),
+                reason=reason,
+            )
+            d.should_deliver = False
+        elif digest_key:
+            # Booked only now that the message is really going out; a failed send leaves the key
+            # absent so the next run can still deliver the same content.
+            job["_digest_key_pending"] = digest_key
+
     if not d.should_deliver:
         return
     d.unresolved_origin = (
@@ -3161,6 +3198,16 @@ def _save_compose_deliver(
             raise
         d.delivery_error = str(de)
         logger.error("Delivery failed for job %s: %s", job["id"], de)
+    finally:
+        # A successful send books its digest key so the same report cannot go out twice
+        # (rule 5 of the message-class contract); a failed one leaves it unbooked.
+        pending = job.pop("_digest_key_pending", "")
+        if pending and d.delivery_attempted and not d.delivery_error:
+            try:
+                from gateway.owner_delivery_policy import mark_digest_delivered
+                mark_digest_delivered(pending)
+            except Exception:
+                logger.debug("Job '%s': cannot book digest key", job.get("id"), exc_info=True)
 
 
 def _deliver_crash_failure(

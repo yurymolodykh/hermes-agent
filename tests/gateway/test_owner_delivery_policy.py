@@ -16,11 +16,19 @@ import pytest
 
 from gateway.config import Platform
 from gateway.owner_delivery_policy import (
+    CLASS_FINAL_ARTIFACT,
+    CLASS_NEEDS_ATTENTION,
     DEFAULT_ARTIFACT_EXTENSIONS,
     OwnerDeliveryConfig,
     classify_kanban_event,
+    classify_message,
+    digest_key_for,
+    digest_was_delivered,
     filter_artifacts,
+    foreign_recipient,
+    mark_digest_delivered,
     record_suppressed,
+    summarize_suppressed,
 )
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
@@ -49,7 +57,7 @@ def test_root_completion_with_deliverable_and_source_files():
     category, reason = classify_kanban_event(
         kind="completed", payload=payload, has_open_ancestor=False,
     )
-    assert category == "final"
+    assert category == CLASS_FINAL_ARTIFACT
     assert "artifact" in reason
     assert filter_artifacts(payload["artifacts"]) == ["/tmp/report.pdf"]
 
@@ -64,7 +72,7 @@ def test_root_completion_with_summary_only_is_final():
     category, _reason = classify_kanban_event(
         kind="completed", payload={"summary": "Сдано, см. доску"}, has_open_ancestor=False,
     )
-    assert category == "final"
+    assert category == CLASS_FINAL_ARTIFACT
 
 
 def test_source_only_artifacts_still_make_a_completion_final():
@@ -79,7 +87,7 @@ def test_source_only_artifacts_still_make_a_completion_final():
         payload={"artifacts": ["/tmp/a.md", "/tmp/b.py", "/tmp/c.log"]},
         has_open_ancestor=False,
     )
-    assert category == "final"
+    assert category == CLASS_FINAL_ARTIFACT
     assert reason == "final:3_artifact(s):offlist=3"
 
 
@@ -89,7 +97,7 @@ def test_blocked_decision_kinds_reach_the_owner(block_kind):
         kind="blocked", payload={"kind": block_kind, "reason": "нужен доступ"},
         has_open_ancestor=False,
     )
-    assert category == "decision"
+    assert category == CLASS_NEEDS_ATTENTION
     assert block_kind in reason
 
 
@@ -103,7 +111,7 @@ def test_blocked_dependency_is_service():
 def test_blocked_without_kind_is_a_decision():
     """An untyped block waits for a human: nothing auto-continues it (only ``dependency``)."""
     category, reason = classify_kanban_event(kind="blocked", payload={"reason": "нет доступа"})
-    assert category == "decision"
+    assert category == CLASS_NEEDS_ATTENTION
     assert reason == "blocked:untyped"
 
 
@@ -111,7 +119,7 @@ def test_gave_up_parked_sticky_is_a_decision():
     category, reason = classify_kanban_event(
         kind="gave_up", payload={"error": "budget", "sticky": True},
     )
-    assert category == "decision"
+    assert category == CLASS_NEEDS_ATTENTION
     assert reason == "gave_up:sticky_park"
 
 
@@ -127,7 +135,7 @@ def test_block_loop_detected_needs_input_is_decision():
         kind="block_loop_detected",
         payload={"kind": "needs_input", "reason": "нет кредов", "recurrences": 3},
     )
-    assert category == "decision"
+    assert category == CLASS_NEEDS_ATTENTION
 
 
 def test_block_loop_detected_other_kind_is_service():
@@ -139,7 +147,7 @@ def test_status_blocked_needs_input_is_decision_but_running_is_not():
     decision, _ = classify_kanban_event(
         kind="status", payload={"status": "blocked", "kind": "needs_input"},
     )
-    assert decision == "decision"
+    assert decision == CLASS_NEEDS_ATTENTION
     for payload in ({"status": "running"}, {"status": "blocked", "kind": "dependency"}):
         category, _ = classify_kanban_event(kind="status", payload=payload)
         assert category is None

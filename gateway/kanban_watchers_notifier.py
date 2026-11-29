@@ -21,10 +21,12 @@ from gateway.kanban_watchers_common import _list_boards, _to_thread_process_serv
 from gateway.owner_delivery_policy import (
     CLASS_FINAL_ARTIFACT,
     CLASS_NEEDS_ATTENTION,
+    REASON_FOREIGN_USER,
     OwnerDeliveryConfig,
     artifact_paths,
     classify_kanban_event,
     filter_artifacts,
+    foreign_recipient,
     offlist_artifacts,
     record_delivered,
     record_suppressed,
@@ -444,6 +446,51 @@ def _owner_delivery_config() -> OwnerDeliveryConfig:
     return OwnerDeliveryConfig.from_config(kanban_cfg)
 
 
+def _session_origin_chat(runner: Any, profile: Optional[str], session_id: Any) -> tuple[str, str]:
+    """``(source_platform, chat_id)`` of the session that created a card, or ``("", "")``.
+
+    The recipient rule needs to know which CONVERSATION a card was born in, and only the
+    session store has that: the board row carries a session id, not a chat. Read-only and
+    best-effort — an unreadable store returns nothing, which makes every caller treat the card
+    as origin-less (never suppressed) rather than guess a foreign owner.
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return "", ""
+    homes: list[tuple[str, Any]] = []
+    try:
+        from gateway.run import _multiplex_profile_homes
+        homes = list(_multiplex_profile_homes(getattr(runner, "config", None)))
+    except Exception:
+        homes = []
+    if not homes:
+        try:
+            from hermes_constants import get_hermes_home
+            homes = [(profile or "default", get_hermes_home())]
+        except Exception:
+            return "", ""
+    ordered = [h for h in homes if not profile or h[0] == profile] + [h for h in homes if profile and h[0] != profile]
+    from pathlib import Path
+    for _name, home in ordered:
+        db_path = Path(home) / "state.db"
+        if not db_path.exists():
+            continue
+        db = None
+        try:
+            from hermes_state import SessionDB
+            db = SessionDB(db_path, read_only=True)
+            row = db.get_session(sid)
+        except Exception:
+            row = None
+        finally:
+            if db is not None:
+                with contextlib.suppress(Exception):
+                    db.close()
+        if row:
+            return str(row.get("source") or ""), str(row.get("chat_id") or "")
+    return "", ""
+
+
 # --- Collection (runs in a worker thread) ---
 
 
@@ -594,15 +641,36 @@ class _Collector:
         task_id = sub["task_id"]
         task = self.kb.get_task(conn, task_id)
         open_ancestor = has_open_ancestor(conn, task_id)
+        # Who asked for this card: a card born in ANOTHER chat of this same platform must not
+        # report into this one. Looked up once per subscription, not per event.
+        origin_platform, origin_chat = _session_origin_chat(
+            self.runner, sub.get("notifier_profile"),
+            getattr(task, "session_id", None) if task is not None else None,
+        )
         categories: dict = {}
         kept: list = []
         for ev in events:
+            if foreign_recipient(
+                origin_platform=origin_platform,
+                origin_chat_id=origin_chat,
+                target_platform=platform,
+                target_chat_id=str(sub.get("chat_id") or ""),
+            ):
+                record_suppressed(
+                    task_id=task_id,
+                    event_kind=ev.kind,
+                    platform=platform,
+                    chat_id=sub.get("chat_id") or "",
+                    reason=f"{REASON_FOREIGN_USER}:{origin_platform}:{origin_chat}",
+                )
+                continue
             category, reason = classify_kanban_event(
                 kind=ev.kind,
                 payload=getattr(ev, "payload", None),
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
+                deliver_summary_only=self.owner_policy.deliver_summary_only_completion,
             )
             if category is None:
                 record_suppressed(
