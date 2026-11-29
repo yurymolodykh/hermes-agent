@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -348,6 +349,35 @@ _CRON_ALERT_MARKERS = (
     "требует внимания",
 )
 
+#: Phrases a monitor writes when it found something a HUMAN must act on. Matched before the
+#: digest heuristics: a duty report that asks a question or announces a decision is not a digest
+#: just because it also says ``changed: false``.
+_CRON_QUESTION_MARKERS = (
+    "нужно решение",
+    "требуется решение",
+    "нужен ответ",
+    "нужна помощь",
+    "нужно подтверждение",
+    "подтверди",
+    "решите",
+    "решение за вами",
+    "не решается без",
+    "без вас",
+    "needs_input",
+    "needs input",
+    "blocked",
+    "заблокирован",
+    "manual_review",
+    "прошу выбрать",
+    "какой вариант",
+)
+
+#: A ``hard`` list that is NOT empty is a real failure, whatever else the report says.
+_CRON_HARD_FAILURE_RE = re.compile(r"""hard["']?\s*[:=]\s*\[\s*[^\]\s]""", re.IGNORECASE)
+
+#: A report ending in a question is asking the reader something.
+_CRON_TRAILING_QUESTION_RE = re.compile(r"\?\s*$", re.MULTILINE)
+
 #: Phrases a duty monitor writes when it looked and found nothing needing a human.
 _CRON_NOACTION_MARKERS = (
     "changed: false",
@@ -396,6 +426,16 @@ def _classify_cron_message(
     # (a) An alert always wins, digest flag or not.
     if _text_has_any(body, _CRON_ALERT_MARKERS):
         return CLASS_NEEDS_ATTENTION, "cron:alert"
+
+    # (a2) A non-empty ``hard`` list is a real failure: the monitor found something broken.
+    # Checked before every digest/no-action marker, because the same report may also print
+    # ``soft: []`` and look routine in every other line.
+    if _CRON_HARD_FAILURE_RE.search(body):
+        return CLASS_NEEDS_ATTENTION, "cron:hard_failure"
+
+    # (a3) A question or a pending decision is attention even in a monitor's digest.
+    if _text_has_any(body, _CRON_QUESTION_MARKERS) or _CRON_TRAILING_QUESTION_RE.search(body):
+        return CLASS_NEEDS_ATTENTION, "cron:question"
 
     # (b) A deliverable handed over by the report itself.
     if _report_names_artifact(body):
