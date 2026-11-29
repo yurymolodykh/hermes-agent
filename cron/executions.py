@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -30,7 +30,19 @@ logger = logging.getLogger(__name__)
 # that temporarily enter another profile cannot leak that profile's records into the import-time
 # home.
 EXECUTIONS_FILE: Optional[Path] = None
-MAX_TERMINAL_EXECUTIONS = 1000
+# Retention is TIME-based (``cron.executions_retention_days``): a minute-cadence job used to wash
+# the whole ledger down to ~21 h of history under a row cap, so "what ran last week" was
+# unanswerable. Rows younger than the window survive regardless of count.
+DEFAULT_EXECUTION_RETENTION_DAYS = 7.0
+# Absolute floor for the window: an explicit config value below it is clamped, so the documented
+# 7-day diagnostic horizon cannot be configured away by accident.
+MIN_EXECUTION_RETENTION_DAYS = 7.0
+# Size fuse, not the primary policy: if the file still grows past this (huge error strings,
+# unusually wide rows), the oldest terminal rows are dropped until it is back under budget.
+DEFAULT_EXECUTIONS_MAX_DB_BYTES = 200 * 1024 * 1024
+# Legacy row cap. ``None`` in production (time-based retention rules); kept as a test seam — tests
+# monkeypatch it to a small number to exercise the row-bound behavior deterministically.
+MAX_TERMINAL_EXECUTIONS: Optional[int] = None
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
@@ -233,16 +245,108 @@ def touch_execution_progress(execution_id: str) -> bool:
         return cur.rowcount == 1
 
 
+def _terminal_retention_days() -> float:
+    """``cron.executions_retention_days``, clamped to the documented floor.
+
+    Non-positive / non-finite values fall back to the default window instead of disabling
+    retention (a zero would silently turn the ledger into an unbounded file, which is the failure
+    mode this knob exists to prevent). ``MAX_TERMINAL_EXECUTIONS`` still shortens the window when a
+    test pins it; production leaves it ``None``.
+    """
+    from cron.jobs import _cron_config_number
+
+    value = _cron_config_number(
+        "executions_retention_days", DEFAULT_EXECUTION_RETENTION_DAYS, float)
+    try:
+        days = float(value)
+    except (TypeError, ValueError):
+        days = DEFAULT_EXECUTION_RETENTION_DAYS
+    if not math.isfinite(days) or days <= 0:
+        days = DEFAULT_EXECUTION_RETENTION_DAYS
+    return max(days, MIN_EXECUTION_RETENTION_DAYS)
+
+
+def _max_db_bytes() -> int:
+    """``cron.executions_max_db_bytes``; non-positive disables the size fuse."""
+    from cron.jobs import _cron_config_number
+
+    value = _cron_config_number(
+        "executions_max_db_bytes", DEFAULT_EXECUTIONS_MAX_DB_BYTES, int)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_EXECUTIONS_MAX_DB_BYTES
+
+
+def _db_size_bytes(conn: sqlite3.Connection) -> int:
+    try:
+        page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+    except (sqlite3.Error, TypeError, IndexError):
+        return 0
+    return page_size * page_count
+
+
+# Oldest-terminal-first, used by both retention passes so a fuse trim removes the same rows the
+# time window would have removed first.
+_OLDEST_TERMINAL_ORDER = (
+    "ORDER BY julianday(COALESCE(finished_at, claimed_at)) ASC, "
+    "COALESCE(finished_at, claimed_at) ASC, id ASC"
+)
+
+
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    """Bound the terminal history by AGE (``cron.executions_retention_days``), then by size.
+
+    In-flight rows (``claimed``/``running``) and ``unknown`` rows that a live owner may still settle
+    are never touched: only terminal states are eligible, exactly as before. The row cap is gone in
+    production because it made the window depend on how often the busiest job fires — a minute
+    cadence truncated the ledger to ~21 h, so "what ran last week" could not be answered. The size
+    fuse stays a safety net for pathological rows, not the retention policy.
+    """
+    row_cap = MAX_TERMINAL_EXECUTIONS  # test seam only; None in production
+    if row_cap is not None:
+        conn.execute(
+            """DELETE FROM executions WHERE id IN (
+                 SELECT id FROM executions
+                 WHERE status IN ('completed','failed','unknown','cancelled','missed')
+                 ORDER BY julianday(finished_at) DESC, finished_at DESC,
+                          julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
+               )""",
+            (max(0, int(row_cap)),),
+        )
+    days = _terminal_retention_days()
+    cutoff = (_hermes_now() - timedelta(days=days)).isoformat()
     conn.execute(
-        """DELETE FROM executions WHERE id IN (
-             SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown','cancelled','missed')
-             ORDER BY julianday(finished_at) DESC, finished_at DESC,
-                      julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
-           )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
+        f"""DELETE FROM executions WHERE id IN (
+              SELECT id FROM executions
+              WHERE status IN ('completed','failed','unknown','cancelled','missed')
+                AND julianday(COALESCE(finished_at, claimed_at)) < julianday(?)
+              {_OLDEST_TERMINAL_ORDER}
+            )""",
+        (cutoff,),
     )
+    max_bytes = _max_db_bytes()
+    if max_bytes > 0 and _db_size_bytes(conn) > max_bytes:
+        # Drop in bounded slices so one pathological file cannot make a single finish block on a
+        # multi-thousand-row delete; the fuse is a guard rail, not a per-row cost.
+        for _ in range(200):
+            if _db_size_bytes(conn) <= max_bytes:
+                break
+            cur = conn.execute(
+                f"""DELETE FROM executions WHERE id IN (
+                      SELECT id FROM executions
+                      WHERE status IN ('completed','failed','unknown','cancelled','missed')
+                      {_OLDEST_TERMINAL_ORDER} LIMIT 500
+                    )"""
+            )
+            if cur.rowcount == 0:
+                break
+        if _db_size_bytes(conn) > max_bytes:
+            logger.warning(
+                "cron executions ledger still above %d bytes after fuse trim; "
+                "only in-flight rows remain", max_bytes)
+
 
 
 def create_execution(
