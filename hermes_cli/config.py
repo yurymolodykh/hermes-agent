@@ -3301,23 +3301,6 @@ def _write_user_config(config_path: Path, user_config: dict[str, Any]) -> None:
     recording_raw_config_write(config_path, user_config, atomic_config_replace)
 
 
-def _print_unknown_key_notice(key: str, suggestion: Optional[str]) -> None:
-    print(color(
-        f"⚠ '{key}' is not a recognized config key — it was saved anyway, "
-        "but Hermes may not read it.", Colors.YELLOW))
-    if suggestion:
-        print(color(f"  Did you mean: {suggestion}", Colors.YELLOW))
-    # The env bridge covers custom TOP-LEVEL keys only; an unseeded nested path (``stt.provider``)
-    # is written but not bridged, so the footer would be a false promise there.
-    if len(_split_key_path(key)) == 1:
-        print(color(
-            "  (Custom top-level keys are supported and bridged to the "
-            "environment for skills/external tools. Use --force to skip "
-            "this notice.)", Colors.DIM))
-    else:
-        print(color("  (Use --force to skip this notice.)", Colors.DIM))
-
-
 def set_config_value(key: str, value: str, force: bool = False):
     """Set a configuration value at a dotted ``key``; ``value`` is auto-coerced to bool/int/float.
     ``force`` writes a known key given under the wrong prefix (``gateway.discord.foo`` where
@@ -3460,7 +3443,8 @@ def set_config_value(key: str, value: str, force: bool = False):
     # Post-write unknown-key notice (#34067): value IS saved, but tell the user the runtime may never read
     # it and suggest the likely-intended path.
     if not is_known and not force:
-        _print_unknown_key_notice(key, suggestion)
+        from hermes_cli.config_key_notices import print_unknown_key_notice
+        print_unknown_key_notice(key, suggestion, top_level=len(_split_key_path(key)) == 1)
 
 
 def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
