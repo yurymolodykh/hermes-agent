@@ -514,3 +514,114 @@ def test_history_orders_by_instant_across_dst_fall_back(monkeypatch, tmp_path):
     ]
     page = executions.list_executions(job_id="dst-job", before_claimed_at=later["claimed_at"])
     assert [r["id"] for r in page] == [earlier["id"]]
+
+
+def _backdate(db_path, rows, *, days_ago):
+    """Age the given execution ids by rewriting both timestamps (age is the retention key)."""
+    from datetime import timedelta
+
+    conn = sqlite3.connect(db_path)
+    try:
+        for execution_id in rows:
+            conn.execute(
+                "UPDATE executions SET claimed_at=?, finished_at=? WHERE id=?",
+                (
+                    (datetime.now().astimezone() - timedelta(days=days_ago)).isoformat(),
+                    (datetime.now().astimezone() - timedelta(days=days_ago)).isoformat(),
+                    execution_id,
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _pin_cron_config(monkeypatch, **cron_cfg):
+    import hermes_cli.config as config_module
+
+    real_load = config_module.load_config
+    monkeypatch.setattr(
+        config_module, "load_config",
+        lambda: {**real_load(), "cron": {**real_load().get("cron", {}), **cron_cfg}},
+    )
+
+
+def test_retention_is_time_based_not_row_based(monkeypatch, tmp_path):
+    """A week of history survives regardless of how many rows a busy job produced (#row cap).
+
+    The old rule kept the newest 1000 terminal rows, so a 1-minute job washed the ledger down to
+    ~21 hours. Now the window is ``cron.executions_retention_days``: inside it nothing is dropped,
+    older terminal rows are.
+    """
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", None)
+    _pin_cron_config(monkeypatch, executions_retention_days=7, executions_max_db_bytes=0)
+
+    fresh = []
+    for index in range(40):
+        row = executions.create_execution(f"fresh-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+        fresh.append(row["id"])
+    stale = []
+    for index in range(5):
+        row = executions.create_execution(f"stale-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+        stale.append(row["id"])
+    _backdate(executions.EXECUTIONS_FILE, stale, days_ago=8)
+    _backdate(executions.EXECUTIONS_FILE, fresh[:5], days_ago=6)
+
+    # Any terminal write prunes; trigger one through the ledger's own path.
+    marker = executions.create_execution("marker", source="builtin")
+    executions.finish_execution(marker["id"], success=True)
+
+    remaining = {row["id"] for row in executions.list_executions(limit=200)}
+    assert set(fresh) <= remaining, "rows inside the 7-day window must survive a busy history"
+    assert not (set(stale) & remaining), "terminal rows older than the window must be dropped"
+    assert len(executions.list_executions(limit=200)) > 40
+
+
+def test_retention_window_floor_cannot_be_configured_away(monkeypatch, tmp_path):
+    """``executions_retention_days`` below the documented floor is clamped, never applied as-is."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    _pin_cron_config(monkeypatch, executions_retention_days=0.01, executions_max_db_bytes=0)
+
+    assert executions._terminal_retention_days() >= executions.MIN_EXECUTION_RETENTION_DAYS
+
+    row = executions.create_execution("kept", source="builtin")
+    executions.finish_execution(row["id"], success=True)
+    _backdate(executions.EXECUTIONS_FILE, [row["id"]], days_ago=3)
+    marker = executions.create_execution("marker", source="builtin")
+    executions.finish_execution(marker["id"], success=True)
+
+    assert executions.get_execution(row["id"]) is not None, (
+        "a 3-day-old row must not be pruned by a sub-day configured window")
+
+
+def test_size_fuse_trims_oldest_terminal_rows_but_keeps_inflight(monkeypatch, tmp_path):
+    """The byte fuse is a guard rail: it drops oldest terminal rows, never an in-flight attempt."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", None)
+    _pin_cron_config(monkeypatch, executions_retention_days=7, executions_max_db_bytes=64 * 1024)
+
+    inflight = executions.create_execution("live", source="builtin")
+    executions.mark_execution_running(inflight["id"])
+    ids = []
+    for index in range(300):
+        row = executions.create_execution(f"old-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True, error=None)
+        ids.append(row["id"])
+
+    remaining = executions.list_executions(limit=1000)
+    remaining_ids = {row["id"] for row in remaining}
+    assert inflight["id"] in remaining_ids
+    assert len(remaining_ids) < len(ids), "the fuse must actually trim something"
+    assert ids[-1] in remaining_ids, "newest terminal rows survive the trim"
+    assert ids[0] not in remaining_ids, "oldest terminal rows go first"
+
+
+def test_default_retention_config_is_seven_days():
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    cron_cfg = DEFAULT_CONFIG["cron"]
+    assert cron_cfg["executions_retention_days"] == 7
+    assert cron_cfg["executions_max_db_bytes"] == 200 * 1024 * 1024

@@ -279,12 +279,19 @@ def _max_db_bytes() -> int:
 
 
 def _db_size_bytes(conn: sqlite3.Connection) -> int:
+    """Bytes actually occupied by live data: total pages minus the freelist.
+
+    The raw file size cannot fall after a DELETE without a VACUUM, and VACUUM must not run on a
+    live ledger — so a fuse keyed on file size would fire forever and slowly eat the whole history.
+    Freelist-adjusted size falls as soon as rows are deleted.
+    """
     try:
         page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
         page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+        free_pages = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
     except (sqlite3.Error, TypeError, IndexError):
         return 0
-    return page_size * page_count
+    return page_size * max(0, page_count - free_pages)
 
 
 # Oldest-terminal-first, used by both retention passes so a fuse trim removes the same rows the

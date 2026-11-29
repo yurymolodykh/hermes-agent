@@ -1856,6 +1856,13 @@ DEFAULT_CONFIG = {
         # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
         # (for externally managed cleanup).
         "output_retention": 50,
+        # Terminal rows in the per-profile execution ledger (cron/executions.db) are kept for this
+        # many days. Time-based on purpose: a row cap made the history window depend on the busiest
+        # job's cadence (a 1-minute job truncated it to ~21 h). Values below 7 are clamped up to 7.
+        "executions_retention_days": 7,
+        # Safety fuse on the ledger: when live data (excluding freelist pages) exceeds this many
+        # bytes, the oldest terminal rows are dropped regardless of age. 0 disables the fuse.
+        "executions_max_db_bytes": 200 * 1024 * 1024,
         # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
         # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.
         "script_timeout_seconds": 3600,
