@@ -29,8 +29,13 @@ Moscow = ZoneInfo("Europe/Moscow")
 SETTINGS = (4, (daywin.dt_time(8, 0), daywin.dt_time(18, 0)), Moscow)
 
 
-def at(hh: int, mm: int, day: int = 15) -> float:
-    """A real epoch timestamp for ``HH:MM`` Moscow time (mid-month, no DST)."""
+def at(hh: int, mm: int, day: int = 16) -> float:
+    """A real epoch timestamp for ``HH:MM`` Moscow time (March 2026, no DST).
+
+    The default day is 16 March 2026 — a Monday — because ``day_window_days``
+    ships with a Mon–Fri default: a test that only sets the hours must land on
+    a day the window applies to.
+    """
     return datetime(2026, 3, day, hh, mm, tzinfo=Moscow).timestamp()
 
 
@@ -142,7 +147,7 @@ def test_unknown_timezone_falls_back_to_fixed_utc_plus_3(monkeypatch):
                             "day_window_tz": "Mars/Olympus"}},
     )
     # 12:00 UTC+3 == 09:00 UTC: inside the window under the fallback zone.
-    noon_utc3 = datetime(2026, 3, 15, 12, 0, tzinfo=daywin.FALLBACK_TZ).timestamp()
+    noon_utc3 = datetime(2026, 3, 16, 12, 0, tzinfo=daywin.FALLBACK_TZ).timestamp()
     assert daywin.resolve_day_window_cap(7, now=noon_utc3) == 4
 
 
@@ -351,6 +356,22 @@ def test_listed_days_narrow_to_exactly_those_days(monkeypatch, tmp_path):
     assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=19)) == 1  # Thu
     daywin.reset_state()
     assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=21)) == 6  # Sat, unlisted
+
+
+def test_missing_key_default_agrees_with_the_shipped_config_default():
+    """The module's own fallback must never drift from ``DEFAULT_CONFIG``.
+
+    ``_load_settings`` applies ``DEFAULT_DAY_WINDOW_DAYS`` when the dict it got
+    has no key (a non-yaml config backend, a stub), while a yaml home gets the
+    merged ``DEFAULT_CONFIG`` leaf. Two copies of one decision can drift; this
+    pins them together.
+    """
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    shipped = DEFAULT_CONFIG["kanban"]["day_window_days"]
+    assert tuple(shipped) == daywin.DEFAULT_DAY_WINDOW_DAYS
+    assert daywin._parse_days(shipped) == frozenset({0, 1, 2, 3, 4})
+    assert daywin._parse_days(daywin.DEFAULT_DAY_WINDOW_DAYS) == frozenset({0, 1, 2, 3, 4})
 
 
 def test_load_settings_returns_four_elements(monkeypatch):
