@@ -374,6 +374,25 @@ def test_missing_key_default_agrees_with_the_shipped_config_default():
     assert daywin._parse_days(daywin.DEFAULT_DAY_WINDOW_DAYS) == frozenset({0, 1, 2, 3, 4})
 
 
+def test_kanban_dict_without_the_key_gets_the_weekday_rule(monkeypatch):
+    """A config layer that does not merge defaults still gets Mon–Fri.
+
+    ``load_config_readonly()`` merges ``DEFAULT_CONFIG`` for a yaml home, but an
+    alternate backend or a stub may hand back only the keys the file had. The
+    dispatcher must not lose the weekday rule in that case either.
+    """
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"kanban": {"day_max_in_progress": 1,
+                            "day_window": ["08:00", "20:00"],
+                            "day_window_tz": "Europe/Moscow"}},
+    )
+    assert daywin._load_settings()[3] == frozenset({0, 1, 2, 3, 4})
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=21)) == 6  # Sat
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=18)) == 1  # Wed
+
+
 def test_load_settings_returns_four_elements(monkeypatch):
     """The tuple grew a 4th slot; the first three keep their exact meaning."""
     monkeypatch.setattr(
