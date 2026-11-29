@@ -28,6 +28,20 @@ def reset_restart_cooldown():
 @patch("hermes_cli.web_server_gateway._gateway_subcommand", return_value=["gateway", "restart"])
 @patch("hermes_cli.web_server_gateway._spawn_hermes_action")
 @patch("hermes_cli.web_server_gateway._ACTION_PROCS", {})
+@pytest.fixture(autouse=True)
+def _hermetic_planned_restart(monkeypatch):
+    """``_cmd_restart`` now goes through ``gateway.planned_restart``: the maintenance window and
+    the post-restart readiness probe must never reach the live ``~/.hermes`` or the real verify
+    budget from a unit test. Both are module globals there, so they are faked, not bypassed."""
+    from gateway import planned_restart as pr
+
+    opened = []
+    monkeypatch.setattr(pr, "write_window", lambda **k: opened.append(k))
+    monkeypatch.setattr(pr, "clear_window", lambda home: True)
+    monkeypatch.setattr(pr, "wait_for_ready", lambda home, **k: (True, "deadbeef", "ready"))
+    return opened
+
+
 def test_backend_spawns_restart_without_stopping_anything(mock_spawn, mock_subcmd):
     mock_proc = MagicMock(spec=subprocess.Popen)
     mock_proc.poll.return_value = None

@@ -54,6 +54,20 @@ def restart_calls(monkeypatch):
     return calls
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_planned_restart(monkeypatch):
+    """``_cmd_restart`` now goes through ``gateway.planned_restart``: the maintenance window and
+    the post-restart readiness probe must never reach the live ``~/.hermes`` or the real verify
+    budget from a unit test. Both are module globals there, so they are faked, not bypassed."""
+    from gateway import planned_restart as pr
+
+    opened = []
+    monkeypatch.setattr(pr, "write_window", lambda **k: opened.append(k))
+    monkeypatch.setattr(pr, "clear_window", lambda home: True)
+    monkeypatch.setattr(pr, "wait_for_ready", lambda home, **k: (True, "deadbeef", "ready"))
+    return opened
+
+
 def _run_restart():
     gw._cmd_restart(SimpleNamespace(system=False, all=False, force=False))
 
