@@ -62,6 +62,19 @@ TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "st
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
 
 
+def wake_event_key(task_id: str, events) -> str:
+    """``"<task_id>:<highest event id>"`` — the reproducible name of ONE card wake.
+
+    The producer's identity for a wake must be the event it announces, never a random tail: the
+    admission key is (principal, target, request) and it is what makes a re-delivery land on the
+    wake it already created. Events of a batch are the claimed rows of one subscription tick; their
+    high-water mark names the batch, and each wake group (the diagnostic split) has its own list.
+    ``""`` when the rows carry no id at all — the identity then falls back to a fresh uuid4.
+    """
+    ids = [int(getattr(ev, "id", 0) or 0) for ev in (events or ())]
+    return f"{task_id}:{max(ids)}" if ids else ""
+
+
 def diagnostic_event(ev) -> bool:
     """Infrastructure attention is distinct from an explicit owner decision."""
     if ev.kind in {"crashed", "timed_out", "gave_up"}:
@@ -515,6 +528,29 @@ class _Collector:
                          slug, sorted(self.notifier_profiles))
         return count != 0
 
+    def _log_duplicate_subs(self, subs: list[dict]) -> None:
+        """Journal cards carrying several subscriptions of the SAME profile.
+
+        Two live subscriptions of one profile on one card deliver every event twice (two chats,
+        two admissions, two wake turns) — the second independent cause of the duplicated
+        ``crashed`` notices. Collapsing them is an operator decision on a durable row, so this
+        only names the pairs; ``hermes kanban notify-unsubscribe <task> <platform> <chat>`` is the
+        existing way to fold one away. Nothing is deleted here.
+        """
+        seen: dict[tuple, list[str]] = {}
+        for sub in subs:
+            key = (sub.get("task_id"), (sub.get("notifier_profile") or "").strip())
+            seen.setdefault(key, []).append(
+                ":".join(filter(None, (sub.get("platform") or "", sub.get("chat_id") or "",
+                                       sub.get("thread_id") or ""))))
+        for (task_id, profile), targets in seen.items():
+            if len(targets) > 1:
+                logger.warning(
+                    "kanban notifier: card %s has %d subscriptions for profile %r (%s); every terminal "
+                    "event is delivered once per subscription — collapse with "
+                    "`hermes kanban notify-unsubscribe %s <platform> <chat>`",
+                    task_id, len(targets), profile or "<unowned>", ", ".join(targets), task_id)
+
     def _gc_stale_subs(self, conn: Any, slug: str) -> None:
         """Best-effort stale-sub sweep: a failed sweep never blocks delivery; the next hourly gate retries."""
         try:
@@ -638,6 +674,8 @@ class _Collector:
             subs = _kbn().list_notify_subs(conn, notifier_profiles=self.notifier_profiles, include_unowned=self.include_unowned)
             if not subs:
                 logger.debug("kanban notifier: board %s has no subscriptions", slug)
+            else:
+                self._log_duplicate_subs(subs)
             for sub in subs:
                 try:
                     claimed = self._claim_for_sub(conn, slug, sub)
@@ -824,6 +862,10 @@ class _KanbanNotification:
         # Worker handoff carried into the synthetic wake turn so the woken
         # creator doesn't re-decompose work already on the board.
         self.wake_handoff = self.wake_review_detail = self.session_key = self.synth = ""
+        # Deterministic name of the work being woken for: ``"<task_id>:<highest event id>"`` of the
+        # batch forming THIS wake. It rides the wake's admission identity, so a re-delivery of the
+        # same card event is recognised as a duplicate instead of admitting a second turn.
+        self.wake_event_key = ""
         self.plat: Any = None
         self.adapter: Any = None
         self.is_push_adapter = True
@@ -933,6 +975,10 @@ class _KanbanNotification:
             # produced a second message — the agent's own reply to the wake.
             self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) == "decision"}
         self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
+        # The batch's own high-water mark: the same claimed events name the same wake, so a retry
+        # after a lost acknowledgement admits nothing new. Each wake group (diagnostic split) has
+        # its own event list and therefore its own key.
+        self.wake_event_key = wake_event_key(self.task_id, self.d["events"])
         if not self.wake_kinds:
             return
         if self.is_push_adapter:
@@ -996,7 +1042,7 @@ class _KanbanNotification:
             # unprefixed self-post would resume the session in the DEFAULT profile's store.
             async with self._owner_scope():
                 await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key,
-                                   profile=self._served_wake_profile(),
+                                   profile=self._served_wake_profile(), event_key=self.wake_event_key,
                                    notification_category="diagnostic" if self.wake_diagnostic else "result")
             self._log_woke()
             return
@@ -1026,6 +1072,7 @@ class _KanbanNotification:
                 raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
         async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
             await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
+                               event_key=self.wake_event_key,
                                notification_category="diagnostic" if self.wake_diagnostic else "result")
         self._log_woke()
 
