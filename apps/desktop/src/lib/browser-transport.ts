@@ -133,12 +133,17 @@ function reauthError(
 export class BackendUnavailableError extends Error {
   readonly kind: 'outage' | 'starting'
   readonly state: string
+  /** The HTTP status the gateway answered with. A caller that reports the failure in its own
+   *  words (an upload says `File upload failed (502)`) needs the number: this message carries the
+   *  raw proxy body instead. 0 when the answer carried no status of its own. */
+  readonly status: number
 
-  constructor(kind: 'outage' | 'starting', state: string, message: string) {
+  constructor(kind: 'outage' | 'starting', state: string, message: string, status = 0) {
     super(message)
     this.name = 'BackendUnavailableError'
     this.kind = kind
     this.state = state
+    this.status = status
   }
 }
 
@@ -190,11 +195,21 @@ export async function browserFetch(
       // the caller backs off and asks again. Without this branch a cold boot surfaced as an error
       // and the boot screen spun forever waiting for a progress event that never came.
       if (verdict.kind === 'starting') {
-        throw new BackendUnavailableError('starting', verdict.state, `gateway starting (${verdict.state})`)
+        throw new BackendUnavailableError(
+          'starting',
+          verdict.state,
+          `gateway starting (${verdict.state})`,
+          response.status
+        )
       }
 
       if (verdict.kind === 'outage') {
-        throw new BackendUnavailableError('outage', verdict.code, `${verdict.status}: ${text || response.statusText}`)
+        throw new BackendUnavailableError(
+          'outage',
+          verdict.code,
+          `${verdict.status}: ${text || response.statusText}`,
+          verdict.status
+        )
       }
 
       if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
