@@ -9,6 +9,7 @@ caching, keyless rescue, and the truncate-and-store result pipeline.
 Debug: ``WEB_TOOLS_DEBUG=true`` writes ``logs/web_tools_debug_<UUID>.json``.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
     _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
-    _strict_selection_error, _validate_extract_urls,
+    _strict_selection_error, _validate_extract_urls, search_only_pin_extract,
 )
 
 logger = logging.getLogger(__name__)
@@ -424,8 +425,15 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
             _ensure_web_plugins_loaded()
             provider, error_json = _resolve_extract_provider(backend)
             if error_json is not None:
-                return error_json
-            results = await _extract_safe_urls(provider, safe_urls, format)
+                # A search-only pin (e.g. ``search_backend: searxng`` with an empty
+                # ``extract_backend``) still gets a one-shot keyless-ring extract: the found URL
+                # must be readable, and the typed error stays for when the ring is refused too.
+                rescued = await asyncio.to_thread(search_only_pin_extract, backend, list(safe_urls))
+                if rescued is None:
+                    return error_json
+                results = rescued
+            else:
+                results = await _extract_safe_urls(provider, safe_urls, format)
         # Reconstruct input order across invalid, blocked, and provider entries (providers preserve
         # the order of the safe URL list they receive).
         if invalid_urls or ssrf_blocked:

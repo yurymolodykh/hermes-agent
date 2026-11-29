@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from tools.tool_backend_helpers import selection_error, selection_exists
 from tools.url_safety import normalize_url_for_request
-from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
+from tools.web_tools_rescue import _keyless_rescue_enabled, _rescue_eligible, _rescue_extract
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -252,6 +252,34 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
             if stored and fetched.get("url") and fetched["url"] != url:
                 extract_cache_record_final_url(url, fetched["url"], _content, format=format, provider=provider.name)
     return results
+
+
+def _search_only_synthetics(fetch_urls: list[str], provider) -> list[dict]:
+    """Placeholder entries for a pin that cannot extract, carrying the reason per URL."""
+    return [_result_entry(u, f"{provider.display_name} is a search-only backend and cannot extract URL content")
+            for u in fetch_urls]
+
+
+def search_only_pin_extract(backend: str, fetch_urls: list[str]) -> Optional[list[dict]]:
+    """Extract via the keyless ring when *backend* is a search-only pin; ``None`` when not applicable.
+
+    A pin such as ``search_backend: searxng`` with ``extract_backend: ''`` resolves extract to that
+    same search-only provider, so "found it" never became "read it" (audit A N2, systemic across
+    profiles). SearXNG/DuckDuckGo fetch nothing, so the work belongs to the keyless ring; the caller
+    keeps its precise typed error when the ring yields nothing either.
+    """
+    from agent.web_search_registry import get_provider as _wsp_get_provider
+
+    provider = _wsp_get_provider(backend) if backend else None
+    if provider is None or provider.supports_extract():
+        return None
+    if not _keyless_rescue_enabled():
+        return None
+    logger.warning("web_extract resolved to search-only '%s'; one-shot keyless extract", provider.name)
+    rescued = _rescue_extract(provider.name, list(fetch_urls), _search_only_synthetics(fetch_urls, provider))
+    if not rescued or all(r.get("error") for r in rescued):
+        return None
+    return rescued
 
 
 async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
