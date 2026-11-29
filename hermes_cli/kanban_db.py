@@ -2356,9 +2356,23 @@ def _claim_and_open_run(
     )
     run_id = run_cur.lastrowid
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
+    # OPS-17: a successor attempt CONTINUES the run it inherited. ``current_step_key`` /
+    # ``task_runs.step_key`` are written by the worker PROCESS during the run and are not cleared
+    # by an interrupt/reclaim/crash, so the new run opens at the same anchor instead of "step-1".
+    # Naming the prior run in the ``claimed`` event is what makes the continuation READABLE in the
+    # board history rather than an inference from two equal step_keys.
+    resume_extra: dict = {}
+    prior = conn.execute(
+        "SELECT id, step_key FROM task_runs WHERE task_id = ? AND id <> ? "
+        "AND step_key IS NOT NULL AND step_key <> '' ORDER BY id DESC LIMIT 1",
+        (task_id, run_id),
+    ).fetchone()
+    if prior is not None:
+        resume_extra["resumed_from_step_key"] = prior["step_key"]
+        resume_extra["resumed_from_run_id"] = int(prior["id"])
     _append_event(
         conn, task_id, "claimed",
-        {"lock": lock, "expires": expires, "run_id": run_id, **(event_extra or {})}, run_id=run_id,
+        {"lock": lock, "expires": expires, "run_id": run_id, **resume_extra, **(event_extra or {})}, run_id=run_id,
     )
     return run_id
 
