@@ -285,91 +285,76 @@ def test_whole_cycle_wrapper_does_not_invert_the_lock_order(race_home: Path, mon
 
     ``write_platform_config_field(raw=False)`` reads through ``load_config()``, which takes the
     in-process ``_CONFIG_LOCK``. An inverted wrapper holds the cross-process ``<config>.lock`` flock
-    and then waits for ``_CONFIG_LOCK``. The plugins.py shape (``with config_mod._CONFIG_LOCK:``
+    and then waits for ``_CONFIG_LOCK``; the plugins.py shape (``with config_mod._CONFIG_LOCK:``
     then a read + ``save_config``) holds ``_CONFIG_LOCK`` and waits for the flock inside
-    ``save_config`` — an ABBA that stalled the whole-cycle writer for the 15 s flock timeout.
+    ``save_config`` — an ABBA that stalls a writer for the whole 15 s flock timeout.
     ``config_write_lock`` now takes ``_CONFIG_LOCK`` FIRST, so both sides share one order.
 
-    Deterministic, no scheduler race: the save side is pinned inside ``save_config``'s flock wait
-    while holding ``_CONFIG_LOCK``; only then does the platform writer enter. On the inverted tree
-    the writer grabs the free flock and blocks on ``_CONFIG_LOCK`` forever; on the fixed tree it
-    waits for ``_CONFIG_LOCK`` from the start, so releasing the flock frees both in order.
+    Deterministic, no scheduler race: the save side is paused *after* ``save_config`` acquired
+    ``_CONFIG_LOCK`` but *before* it takes the flock; the platform writer runs into that window.
+    Inverted, the writer grabs the free flock and blocks on ``_CONFIG_LOCK``, so the save side then
+    times out on the flock. Fixed, the writer blocks on ``_CONFIG_LOCK`` and carries no flock, so
+    both complete in order.
     """
     from hermes_cli import config as cfgmod
 
     monkeypatch.setenv("HERMES_HOME", str(race_home))
     monkeypatch.setenv("HOME", str(race_home))
 
-    cfg_path = race_home / "config.yaml"
-    lock_path = race_home / "config.yaml.lock"
+    real_lock = cfgmod.config_write_lock
+    save_holds_config_lock = threading.Event()
+    platform_entering = threading.Event()
+    results: dict[str, object] = {}
 
-    ready = threading.Event()      # save side is about to wait on the flock
-    reentered = threading.Event()  # platform writer has entered config_write_lock
-    result: dict[str, object] = {}
-
-    original = cfgmod.config_write_lock
-    save_recorded = threading.Event()
-
-    def platform_side():
-        reentered.wait(5)
-        try:
-            cfgmod.write_platform_config_field("probeplat", "enabled", True)
-            result["platform"] = "ok"
-        except BaseException as exc:  # noqa: BLE001
-            result["platform"] = f"{type(exc).__name__}: {exc}"
+    def timed_lock(path, **kwargs):
+        # A short timeout makes a real inversion fail fast instead of hanging 15 s; the lock order,
+        # which is what this test is about, is unaffected.
+        kwargs.setdefault("timeout_seconds", 3)
+        if threading.current_thread().name == "save-side":
+            # save_config already holds _CONFIG_LOCK here; give the platform writer its window.
+            save_holds_config_lock.set()
+            platform_entering.wait(5)
+            time.sleep(0.5)
+        return real_lock(path, **kwargs)
 
     def save_side():
-        # plugins.py shape: hold _CONFIG_LOCK across the read-modify-write and save_config.
-        with cfgmod._CONFIG_LOCK:
-            cfg = cfgmod.load_config()
-            cfg.setdefault("probeplat", {})["from_plugin"] = True
-            save_recorded.set()
-            cfgmod.save_config(cfg)
+        # Exactly the plugins_state.py / onboarding_run.py shape: the caller holds _CONFIG_LOCK
+        # across its read-modify-write and then calls save_config, which re-enters it (RLock) and
+        # only afterwards takes the flock.
+        try:
+            with cfgmod._CONFIG_LOCK:
+                cfg = cfgmod.load_config()
+                cfg.setdefault("probeplat", {})["from_plugin"] = True
+                cfgmod.save_config(cfg)
+            results["save"] = "ok"
+        except BaseException as exc:
+            results["save"] = f"{type(exc).__name__}: {exc}"
 
-    # A separate thread holds the flock so the save side blocks at its flock wait while already
-    # owning _CONFIG_LOCK — the state a slow real writer creates.
-    from hermes_cli.auth import _file_lock
-    from hermes_cli.config_write_lock import _holder_for
+    def platform_side():
+        try:
+            cfgmod.write_platform_config_field("probeplat", "enabled", True)
+            results["platform"] = "ok"
+        except BaseException as exc:
+            results["platform"] = f"{type(exc).__name__}: {exc}"
 
-    holder_acquired = threading.Event()
+    monkeypatch.setattr(cfgmod, "config_write_lock", timed_lock)
 
-    def holder():
-        with _file_lock(lock_path, _holder_for(lock_path), 5, "test-holder"):
-            holder_acquired.set()
-            # Keep the flock until the platform writer has had time to contend for it after
-            # releasing _CONFIG_LOCK (fixed order) or to grab it (inverted order).
-            reentered.wait(5)
-            time.sleep(0.2)
+    save_thread = threading.Thread(target=save_side, name="save-side", daemon=True)
+    save_thread.start()
+    assert save_holds_config_lock.wait(5), "save side never reached the flock"
 
-    h = threading.Thread(target=holder, daemon=True)
-    h.start()
-    assert holder_acquired.wait(5)
+    platform_thread = threading.Thread(target=platform_side, name="platform-side", daemon=True)
+    platform_thread.start()
+    platform_entering.set()
 
-    s = threading.Thread(target=save_side, daemon=True)
-    s.start()
-    assert save_recorded.wait(5)
-    # save_side is now blocked inside save_config waiting for the flock, holding _CONFIG_LOCK.
+    save_thread.join(20)
+    platform_thread.join(20)
+    assert not save_thread.is_alive(), f"save side hung; results={results}"
+    assert not platform_thread.is_alive(), f"whole-cycle writer hung; results={results}"
 
-    def wrapped(path, **kw):
-        reentered.set()
-        return original(path, **kw)
+    assert results.get("save") == "ok", f"save side hit the inverted lock order: {results}"
+    assert results.get("platform") == "ok", results
 
-    cfgmod.config_write_lock = wrapped
-    try:
-        p = threading.Thread(target=platform_side, daemon=True)
-        p.start()
-        # Let the platform writer reach the lock, then release the flock so a fixed-order writer
-        # proceeds; an inverted one is already stuck on _CONFIG_LOCK.
-        time.sleep(0.3)
-        h.join(10)
-        p.join(6)
-        s.join(6)
-        assert not p.is_alive(), f"whole-cycle writer hung: {result}"
-        assert not s.is_alive(), "save side hung"
-    finally:
-        cfgmod.config_write_lock = original
-
-    assert result.get("platform") == "ok", result
-    on_disk = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    on_disk = yaml.safe_load((race_home / "config.yaml").read_text(encoding="utf-8"))
     assert on_disk["probeplat"]["from_plugin"] is True
     assert on_disk["platforms"]["probeplat"]["enabled"] is True
