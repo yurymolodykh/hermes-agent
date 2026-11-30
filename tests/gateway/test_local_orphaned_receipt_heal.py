@@ -435,3 +435,95 @@ async def test_an_unreadable_sibling_store_never_retires_the_receipt(authority_f
     assert second.db.get_meta(ORPHANED_PREFIX + sid) is None
     assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'nothing specific to record'
     shutil.rmtree(broken.parent, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------------------------------
+# D1 (review round 1): the ``elsewhere`` trail is a statement about NOW and must not outlive its truth.
+# ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_row_that_returns_to_this_store_drops_the_elsewhere_trail(authority_for, caplog):
+    """The row comes back here (salvage, ``session_lost_and_found``, a moved home): boot restores it.
+
+    A trail nothing removes kept a live receipt out of ``local_receipt_ids`` FOREVER: the row was
+    here, the receipt was here, and no start ever selected it — a silent permanent divergence, with
+    no line in the log to notice it by. The heal must see the row and drop the trail.
+    """
+    import json
+    from hermes_state_local import ELSEWHERE_PREFIX
+    from gateway.session_local_recovery import local_receipt_ids
+
+    first = await authority_for()
+    sid = _create(first, 'split').session_id
+    row = first.db.get_session(sid)
+    _orphan(first, sid)
+
+    with _profile_store(first.db.db_path.parent, 'other-profile') as other:
+        _move_row(other, row)
+        second = await authority_for('second')
+        assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is not None
+        assert sid not in local_receipt_ids(second), 'boot skips a receipt whose row is elsewhere'
+
+        # The row comes back to THIS store — the salvage path writes the same id.
+        _reinsert_row(second, row)
+        assert second.db.get_session(sid) is not None
+
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            third = await authority_for('third')
+        assert third.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'the trail must not outlive the split'
+        assert third.db.get_meta(POLICY_PREFIX + sid) is not None, 'the receipt is still the pointer'
+        assert not [r for r in caplog.records if 'retired the orphaned receipt' in r.getMessage()]
+        assert sid in local_receipt_ids(third), 'boot selects it again'
+        assert sid in third.sessions, 'and restores the session'
+
+        # Idempotent: a fourth start has nothing to drop and says nothing about it.
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            fourth = await authority_for('fourth')
+        assert not [r for r in caplog.records if sid in r.getMessage()]
+        assert fourth.db.get_meta(ELSEWHERE_PREFIX + sid) is None
+        assert sid in fourth.sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('keep', ['admission', 'close'])
+async def test_a_keep_alive_receipt_is_restored_even_with_an_elsewhere_trail(authority_for, keep):
+    """D1: a stored close (or unsettled input) outranks a trail written while the row was elsewhere.
+
+    The trail recorded where the row was when some earlier boot looked; the keep-alive branches say
+    the receipt must be restored HERE regardless. ANDing the trail after ``_keep_alive_sql`` cancelled
+    that contract: ``queued``/``unknown``/``close`` were selected without a trail and dropped with one.
+    """
+    import json
+    from hermes_state_local import ELSEWHERE_PREFIX
+    from gateway.session_local_recovery import local_receipt_ids
+
+    first = await authority_for()
+    sid = _create(first, 'split').session_id
+    row = first.db.get_session(sid)
+    _orphan(first, sid)
+
+    with _profile_store(first.db.db_path.parent, 'other-profile') as other:
+        _move_row(other, row)
+        await authority_for('second')          # writes the elsewhere trail (no keep-alive yet)
+        assert first.db.get_meta(ELSEWHERE_PREFIX + sid) is not None
+
+        # The receipt then becomes boot's to restore HERE (an admitted turn, a viewer's close), and
+        # the row leaves the foreign store: nothing holds it now.
+        if keep == 'admission':
+            _admit(first, sid, 'queued')
+        else:
+            _store_close(first, sid)
+
+        def drop(conn):
+            conn.execute('DELETE FROM messages WHERE session_id=?', (sid,))
+            conn.execute('DELETE FROM sessions WHERE id=?', (sid,))
+        other._execute_write(drop)
+        assert other.get_session(sid) is None
+
+        third = await authority_for('third')
+        assert third.db.get_meta(ELSEWHERE_PREFIX + sid) is not None, 'the trail still tells the truth'
+        assert sid in local_receipt_ids(third), 'a kept receipt is restored whatever the trail says'
+        assert third.db.get_meta(POLICY_PREFIX + sid) is not None
+        assert third.db.get_meta(ORPHANED_PREFIX + sid) is None

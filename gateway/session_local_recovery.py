@@ -468,13 +468,18 @@ def _keep_alive_sql(owner_expr):
 # A receipt whose row lives in ANOTHER store is not restorable HERE (#t_66159792): it is kept (its
 # transcript is alive) and its ``ELSEWHERE_PREFIX`` trail makes boot skip it, so the refusal it would
 # log on every start does not become the same forever-loop this heal removed for orphans.
+# The trail is an ANDed exclusion, NOT part of the OR above: a keep-alive receipt (unsettled input or
+# a stored close) is boot's to restore whatever a previous boot recorded about where the row was
+# then — a stored close outlives a row that a salvage/move took away again (D1 of review round 1).
+# ``release_orphaned_receipts`` clears the trail as soon as the row is back in THIS store.
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
     "WHERE m.key LIKE ? AND (NOT json_valid(m.value) "
     "OR (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression')) "
     f"OR {_keep_alive_sql('substr(m.key, ?)')}) "
-    "AND NOT EXISTS (SELECT 1 FROM state_meta e WHERE e.key = ? || substr(m.key, ?))")
+    f"AND ({_keep_alive_sql('substr(m.key, ?)')} "
+    "OR NOT EXISTS (SELECT 1 FROM state_meta e WHERE e.key = ? || substr(m.key, ?)))")
 
 
 def restore_completion_route(runner, session_key):
@@ -582,6 +587,10 @@ def release_orphaned_receipts(db, *, epoch):
     NOT retired (#t_66159792): the row is alive, this store simply is not its home, and deleting the
     only pointer to a live transcript is not this heal's to do. It is left in place and a trail
     (``ELSEWHERE_PREFIX``: sid, target, route, both stores) records where the row actually lives.
+    That trail is NOT permanent: as soon as the row is found in THIS store again (a salvage, a moved
+    home, ``session_lost_and_found``), it is dropped here so boot selects and restores the receipt
+    again. A trail nothing cleared was a receipt boot could never see again — a silent, permanent
+    divergence (review round 1, D1).
     """
     from hermes_state_local import ELSEWHERE_PREFIX, ORPHANED_PREFIX
     from hermes_state_runtime import _epoch
@@ -597,15 +606,22 @@ def release_orphaned_receipts(db, *, epoch):
         # sessions WHERE id=?)`` to the DELETE — still writes the trail row for a target that turned
         # live between the two statements, so the heal would announce a retirement it did not make.)
         _epoch(conn, epoch)
-        healed, elsewhere = [], []
+        healed, elsewhere, restored = [], [], []
         for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                        (POLICY_PREFIX + '*',)).fetchall():
             target = _policy_target(value)
             if not target:
                 continue
-            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
-                continue
             owner = key[len(POLICY_PREFIX):]
+            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
+                # The row is back in THIS store (a salvage or ``session_lost_and_found`` write, a moved
+                # home): the ``elsewhere`` trail was true when it was written and is false now. A trail
+                # nothing clears would keep a live receipt invisible to boot forever, so it is removed
+                # here — this branch is the only writer of that key (#t_66159792 D1).
+                if conn.execute('DELETE FROM state_meta WHERE key=?',
+                                (ELSEWHERE_PREFIX + owner,)).rowcount:
+                    restored.append((owner, target))
+                continue
             if conn.execute('SELECT 1 WHERE ' + _keep_alive_sql('?'), (owner,)).fetchone():
                 # Boot's own keep-alive branches (unsettled admission, stored close): the row's
                 # absence means "restore it", not "it is gone" (#t_f4c494b3 D2).
@@ -638,9 +654,13 @@ def release_orphaned_receipts(db, *, epoch):
                             'profile_id': receipt.get('profile_id'), 'store': str(db.db_path),
                             'reason': 'row_missing'}, ensure_ascii=False, sort_keys=True)))
             healed.append((owner, target))
-        return healed, elsewhere
+        return healed, elsewhere, restored
 
-    healed, elsewhere = db._execute_write(write)
+    healed, elsewhere, restored = db._execute_write(write)
+    for owner, target in restored:
+        logging.getLogger(__name__).info(
+            'Local session %s: its row %s is back in this store (%s); dropped the row_elsewhere trail',
+            owner, target, db.db_path)
     for owner, target, home in elsewhere:
         logging.getLogger(__name__).info(
             'Local session %s: its row %s is not in this store (%s) but lives in %s; kept its receipt',
@@ -656,7 +676,7 @@ def local_receipt_ids(authority):
     from hermes_state_local import ELSEWHERE_PREFIX
     with authority.db._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, ELSEWHERE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, start, ELSEWHERE_PREFIX, start))]
 
 
 def recover_local_sessions(authority, *, schedule=False):
