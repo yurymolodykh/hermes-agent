@@ -295,6 +295,28 @@ class TestTopLevelDegradation:
         assert "HTTP 500" in out["degraded_reason"]
         assert out["data"]["fallback_from"] == "managed_primary"
 
+    def test_provider_error_prose_is_scrubbed_on_the_new_fields_only(self, monkeypatch):
+        """The new top-level prose must not carry a credential the backend echoed into its error.
+
+        A backend can put its request URL or an auth header into the error string. ``data.backend_error``
+        keeps that text verbatim for backward compatibility, but ``degraded_reason``/``notice`` are
+        rendered as prose, so they are scrubbed.
+        """
+        token = "tvly-" + "A" * 30
+
+        class _Leaky(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": f"HTTP 401 for url 'https://api.example/s?api_key={token}'"}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _Leaky())
+        assert out["degraded"] is True
+        assert token not in out["degraded_reason"]
+        assert token not in out["notice"]
+        assert "401" in out["degraded_reason"]          # the cause still reads as a cause
+        # Legacy contract untouched: the raw provider text still lands where it always did.
+        assert token in out["data"]["backend_error"]
+
 
 class TestExtractRescue:
     async def _dispatch(self, monkeypatch, provider, urls):

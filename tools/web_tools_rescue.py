@@ -130,6 +130,12 @@ def annotate_degraded(response: dict) -> dict:
     ``data.backend_error`` made a rescue indistinguishable from a healthy search for anyone reading
     the answer. ``data.rescued_from`` / ``data.backend_error`` / ``data.fallback_from`` stay exactly
     as they were — existing callers and tests rely on them.
+
+    The two NEW fields carry provider error prose, so they are scrubbed with
+    ``redact_sensitive_text(force=True)``: a backend that echoes its request URL or an auth header into
+    the error string would otherwise put the credential into a line rendered as prose. The legacy
+    ``data.backend_error`` is deliberately left untouched (backward compatibility), which is where that
+    text already lived before this marker existed.
     """
     if not isinstance(response, dict) or not response.get("success"):
         return response
@@ -145,6 +151,11 @@ def annotate_degraded(response: dict) -> dict:
         served_by = "the keyless free tier"
     else:
         served_by = "the managed fallback"
+    try:
+        from agent.redact import redact_sensitive_text
+        cause = redact_sensitive_text(cause, force=True)
+    except Exception as exc:  # a redaction layer failure must never hide the degradation marker
+        logger.debug("degraded-reason redaction unavailable: %s", exc)
     response["degraded"] = True
     response["degraded_reason"] = cause
     response["primary_backend"] = primary
