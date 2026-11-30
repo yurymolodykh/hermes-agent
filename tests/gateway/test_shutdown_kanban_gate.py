@@ -593,7 +593,7 @@ async def test_live_turn_releases_the_gate_on_the_turn_budget(gate_env):
     started = time.monotonic()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(gate_mod, "logger", _Capture())
-        await gw_mod.GatewayRunner.stop(gw)
+        await gw_mod.GatewayRunner.stop(gw)  # type: ignore[arg-type] -- stop-path double
     elapsed = time.monotonic() - started
 
     assert gw.drain_calls == 1
