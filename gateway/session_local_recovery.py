@@ -616,6 +616,10 @@ def release_orphaned_receipts(db, *, epoch):
                 continue  # unreadable: its own reads already refuse it as storage_unavailable
             home = _store_holding_row(db.db_path, target)
             if home is not None:
+                if home is _UNKNOWN:
+                    # Some sibling could not be read: we cannot say the row is gone, so we cannot
+                    # retire the receipt. Kept, no trail (nothing specific to record yet).
+                    continue
                 trail = json.dumps({'session_id': owner, 'target': target, 'route': receipt.get('route'),
                                     'profile_id': receipt.get('profile_id'), 'store': str(db.db_path),
                                     'row_store': str(home), 'reason': 'row_elsewhere'},

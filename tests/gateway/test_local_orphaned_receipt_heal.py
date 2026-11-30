@@ -346,12 +346,13 @@ async def test_a_receipt_whose_row_lives_in_another_store_is_kept(authority_for,
         assert trail['store'] == str(second.db.db_path) and trail['row_store'] == str(other.db_path)
         assert other.get_session(sid) is not None, 'the foreign store is never written to'
 
-    # Boot no longer tries to restore what it cannot restore here: the next start says nothing.
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
-        third = await authority_for('third')
-    assert not [r for r in caplog.records if sid in r.getMessage()]
-    assert third.db.get_meta(POLICY_PREFIX + sid) is not None
+        # Boot no longer tries to restore what it cannot restore here: the next start says nothing.
+        # (The sibling store still exists — that is the whole point; it is not a transient.)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            third = await authority_for('third')
+        assert not [r for r in caplog.records if sid in r.getMessage()]
+        assert third.db.get_meta(POLICY_PREFIX + sid) is not None
 
 
 @pytest.mark.asyncio
@@ -407,3 +408,30 @@ async def test_the_launch_store_still_reports_a_true_orphan(authority_for, caplo
         assert second.db.get_meta(ORPHANED_PREFIX + sid) is not None
         assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'no elsewhere trail without a holder'
         assert [r for r in caplog.records if 'retired the orphaned receipt' in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_sibling_store_never_retires_the_receipt(authority_for, caplog):
+    """ "I cannot tell where the row is" must not be answered by deleting the pointer to it.
+
+    A sibling store that fails to open (locked, corrupt, mid-restore) is incomplete evidence, not
+    proof the row is gone. The receipt is kept and no ``row_missing`` trail is written.
+    """
+    from hermes_state_local import ELSEWHERE_PREFIX
+
+    first = await authority_for()
+    sid = _create(first, 'locked').session_id
+    _orphan(first, sid)
+
+    broken = first.db.db_path.parent / 'profiles' / 'broken'
+    broken.mkdir(parents=True)
+    (broken / 'state.db').write_bytes(b'not a database at all')
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+        second = await authority_for('second')
+    assert second.db.get_meta(POLICY_PREFIX + sid) is not None, \
+        'unreadable evidence must not retire a live receipt'
+    assert second.db.get_meta(ORPHANED_PREFIX + sid) is None
+    assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'nothing specific to record'
+    shutil.rmtree(broken.parent, ignore_errors=True)
