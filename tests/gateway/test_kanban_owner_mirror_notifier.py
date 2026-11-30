@@ -208,7 +208,6 @@ def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, mon
 
     async def _fake_mirror(**kwargs):
         seen.update(kwargs)
-        return None
 
     monkeypatch.setattr(mirror, "mirror_final_artifacts", _fake_mirror)
 
