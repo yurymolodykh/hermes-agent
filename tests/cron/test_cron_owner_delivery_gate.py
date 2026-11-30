@@ -13,14 +13,16 @@ Pinned here, through the real scheduler path (``run_one_job`` → ``_save_compos
 from cron import delivery_queue, executions, jobs, scheduler
 
 
-def _make_job(tmp_path, monkeypatch, text, *, deliver="telegram:fixture", run_job=None):
+def _make_job(tmp_path, monkeypatch, text, *, deliver="telegram:fixture", run_job=None,
+              monitor_script="duty_source.py"):
     """A job plus a fire helper: each call to ``fire()`` is one real scheduler run of THAT job."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(
         scheduler, "run_job",
         run_job or (lambda job, **kw: (True, "raw", text, None)),
     )
-    job = jobs.create_job(prompt="p", schedule="every 1h", deliver=deliver)
+    job = jobs.create_job(prompt="p", schedule="every 1h", deliver=deliver,
+                          monitor_script=monitor_script)
 
     def fire():
         fired = jobs.claim_job_for_fire(job["id"], return_job=True, force=True)
@@ -97,3 +99,14 @@ def test_silent_contract_still_suppresses_without_journalling_a_class(tmp_path, 
     _job, execution, queued = _run(tmp_path, monkeypatch, "[SILENT]")
     assert queued is None
     assert _journal(tmp_path) == [], "the model's own silence is not a policy suppression"
+
+
+def test_ordinary_job_report_is_never_reclassified(tmp_path, monkeypatch):
+    """Scope guard: the owner created this job to report every run, so its text is the answer
+    they asked for. Only monitor/digest jobs are subject to the routine-digest rule."""
+    _job, execution, queued = _run(
+        tmp_path, monkeypatch, "Проверил журналы, всё в порядке.", monitor_script=None,
+    )
+    assert queued is not None, "an ordinary job's success report must reach the chat"
+    assert execution["delivery_outcome"] == "queued"
+    assert _journal(tmp_path) == []
