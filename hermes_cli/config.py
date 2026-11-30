@@ -2009,10 +2009,15 @@ def write_platform_config_field(
     """Persist one scalar field under ``platforms.<platform_key>``.
     ``raw=True`` (CLI setup flows) edits only the user's raw file; dashboard routes use the
     default loaded-config path to keep their profile-scoped ``load_config`` behavior."""
-    config = read_raw_config() if raw else load_config()
-    platforms = _ensure_dict(config, "platforms")
-    _ensure_dict(platforms, platform_key)[field_key] = value
-    save_config(config)
+    config_path = get_config_path()
+    # The read and the ``save_config`` write are one RMW cycle, so the read yields to the same
+    # cross-process lock every other writer takes (lost update, #115002). ``save_config`` re-takes
+    # it from this thread — a depth-only re-entry.
+    with config_write_lock(config_path):
+        config = read_raw_config() if raw else load_config()
+        platforms = _ensure_dict(config, "platforms")
+        _ensure_dict(platforms, platform_key)[field_key] = value
+        save_config(config)
 
 
 # ``terminal.<key>`` -> env var read by tools.terminal_tool. Every key maps to ``TERMINAL_<KEY>``
@@ -3532,26 +3537,32 @@ def unset_config_value(key: str):
         return
 
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
+    # Same cross-process lock as set_config_value: the raw read, the mutation and the write are one
+    # read-modify-write cycle. Without it a concurrent `config set` (which does hold the lock) lands
+    # between this read and this write and the stale snapshot written back erases its key — the
+    # set-vs-unset half of the lost-update class #115002 fixed for set-vs-set. Reentrant, so the
+    # nested take inside _write_user_config → atomic_config_replace is a depth-only re-entry.
+    with config_write_lock(config_path):
+        user_config = require_readable_config_before_write(config_path)
 
-    legacy_key = _legacy_gateway_platforms_key(key)
-    key, _redirect_note = _redirect_platform_display_key(key)
-    if _redirect_note:
-        # Mirror set_config_value's display.platforms canonicalization (#71047).
-        print(_redirect_note.replace("saved as", "resolved as"))
-    removed = _unset_nested(user_config, key)
-    if legacy_key:
-        removed = _unset_nested(user_config, legacy_key) or removed
+        legacy_key = _legacy_gateway_platforms_key(key)
+        key, _redirect_note = _redirect_platform_display_key(key)
+        if _redirect_note:
+            # Mirror set_config_value's display.platforms canonicalization (#71047).
+            print(_redirect_note.replace("saved as", "resolved as"))
+        removed = _unset_nested(user_config, key)
+        if legacy_key:
+            removed = _unset_nested(user_config, legacy_key) or removed
 
-    from hermes_cli.left_core_migration import LEFT_CORE_TERMINAL_KEYS
-    env_var = terminal_config_env_var_for_key(key) or LEFT_CORE_TERMINAL_KEYS.get(key)
-    if env_var and key != "terminal.cwd":
-        removed = remove_env_value(env_var) or removed
+        from hermes_cli.left_core_migration import LEFT_CORE_TERMINAL_KEYS
+        env_var = terminal_config_env_var_for_key(key) or LEFT_CORE_TERMINAL_KEYS.get(key)
+        if env_var and key != "terminal.cwd":
+            removed = remove_env_value(env_var) or removed
 
-    if not removed:
-        _exit_invalid(f"Config key not set: {key}")
+        if not removed:
+            _exit_invalid(f"Config key not set: {key}")
 
-    _write_user_config(config_path, user_config)
+        _write_user_config(config_path, user_config)
     print(f"✓ Unset {key} from {config_destination(config_path)}")
 
 
