@@ -262,23 +262,18 @@ def classify_kanban_event(
             # Accept the paths straight off the event payload: that is where the handoff
             # writes them, and a caller that has the payload must not also have to unwrap it.
             raw_artifacts = (payload or {}).get("artifacts") or ()
-        # An artifact's SUFFIX is not a delivery gate: the card's script/log/JSON is team
-        # material exactly as a PDF is. The owner's extension list no longer decides whether a
-        # completion carries a deliverable; it only annotates the journal (:func:`offlist_artifacts`).
-        kept = artifact_paths(
-            raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else ())
+        entries = raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else ()
+        # The owner's whitelist is the gate: intermediate scripts/logs/JSON stay on the board.
+        # An artifact the card marks final passes regardless of suffix, so a legitimate final
+        # ``.md`` report is not lost. Off-list files are counted, never dropped silently.
+        delivered, suppressed = deliverable_artifacts(entries, extensions, payload=payload)
         summary = _payload_value(payload, "summary")
         if not summary and task is not None:
             summary = str(getattr(task, "result", "") or "").strip()
-        if kept:
-            offlist = offlist_artifacts(raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else (),
-                                        extensions)
-            reason = f"final:{len(kept)}_artifact(s)"
-            if offlist:
-                # Not a drop — the file still rides out — but the journal should say that the
-                # owner's "deliverables only" list would have hidden it, so a future tightening
-                # has the evidence rather than silence.
-                reason = f"{reason}:offlist={len(offlist)}"
+        if delivered:
+            reason = f"final:{len(delivered)}_artifact(s)"
+            if suppressed:
+                reason = f"{reason}:suppressed={len(suppressed)}"
             return "final", reason
         if summary:
             return "final", "final:summary"

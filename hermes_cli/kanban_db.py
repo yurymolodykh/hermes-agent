@@ -3138,6 +3138,16 @@ def _completed_event_payload(
         cleaned = _cleaned_artifact_paths(metadata)
         if cleaned:
             payload["artifacts"] = cleaned
+        # Deliverable marking travels with the handoff: a card states, once, that this result is
+        # what the owner should receive. The notifier's Telegram gate honours it and lets the file
+        # through regardless of its extension (a final ``.md`` report is not a stray note).
+        if metadata.get("final") is True or metadata.get("is_final") is True:
+            payload["final"] = True
+        final_paths = metadata.get("final_artifacts")
+        if isinstance(final_paths, (list, tuple)):
+            kept_final = [str(p).strip() for p in final_paths if isinstance(p, str) and str(p).strip()]
+            if kept_final:
+                payload["final_artifacts"] = kept_final
     return payload
 
 

@@ -22,6 +22,7 @@ from gateway.owner_delivery_policy import (
     OwnerDeliveryConfig,
     artifact_paths,
     classify_kanban_event,
+    deliverable_artifacts,
     filter_artifacts,
     offlist_artifacts,
     record_delivered,

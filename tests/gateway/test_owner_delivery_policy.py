@@ -67,20 +67,28 @@ def test_root_completion_with_summary_only_is_final():
     assert category == "final"
 
 
-def test_source_only_artifacts_still_make_a_completion_final():
-    """A card's script/log/JSON is a mission result, exactly as a PDF is.
+def test_source_only_artifacts_are_gated_but_a_final_mark_lets_them_through():
+    """The owner's whitelist is the gate again: scripts/logs/JSON alone are not a final deliverable.
 
-    The owner's extension list used to reject these outright (``service:empty_completed``), so a
-    software engineer's ``.py`` deliverable never left the disk. The list now only annotates the
-    journal; the completion carries the files.
+    "Итоговые артефакты (только итоговые)… без каких-то джейсонов, промежуточных скриптов на
+    питоне." A handoff of source files only therefore carries no owner-facing deliverable unless
+    the card marks it final.
     """
     category, reason = classify_kanban_event(
         kind="completed",
         payload={"artifacts": ["/tmp/a.md", "/tmp/b.py", "/tmp/c.log"]},
         has_open_ancestor=False,
     )
+    assert category is None
+    assert reason == "service:empty_completed"
+
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"artifacts": ["/tmp/report.md"], "final": True},
+        has_open_ancestor=False,
+    )
     assert category == "final"
-    assert reason == "final:3_artifact(s):offlist=3"
+    assert reason == "final:1_artifact(s)"
 
 
 @pytest.mark.parametrize("block_kind", ["needs_input", "capability"])
@@ -365,10 +373,10 @@ def test_final_completion_sends_summary_passively_without_wake(run_tick, tmp_pat
     assert tid in text
     assert "Отчёт по конкурсу готов" in text, "a final ping must carry the task summary, not just ✅"
     assert adapter.handled == [], "a final deliverable is passive: no wake turn"
-    # Both files ride out: a card's `.md` note is mission material, not a lesser file. The old
-    # whitelist dropped it silently; the delivery journal now names it instead.
-    assert sorted(adapter.documents) == sorted([str(pdf), str(notes)])
-    assert run_tick.rows() == [], "nothing was suppressed — a delivered file is not a hidden event"
+    # The whitelist is the gate on Telegram again: the PDF rides out, the unmarked `.md` note does
+    # not — and its suppression is journalled rather than silent.
+    assert adapter.documents == [str(pdf)]
+    assert [r["reason"] for r in run_tick.rows()] == ["service:extension:.md"]
 
 
 def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
@@ -379,25 +387,107 @@ def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
     assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
 
 
-def test_a_py_script_artifact_reaches_the_chat_and_is_journalled(run_tick, tmp_path):
-    """Acceptance #5: a card whose only artifact is a ``.py`` script delivers that file.
-
-    The owner's extension list must not decide what the team's work is worth — a software
-    engineer's script is the deliverable. The journal keeps a row saying the list would have
-    hidden it, so a rejection is visible rather than silent.
-    """
+def test_service_artifacts_are_suppressed_and_journalled(run_tick, tmp_path):
+    """Acceptance: a card's ``.py``/``.json``/``.sh``/``.log``/``.diff``/``.slice`` stays on the board."""
     script = tmp_path / "fix_bug.py"
     script.write_text("print('done')\n", encoding="utf-8")
-    tid = _completed_task(summary="Скрипт-фикс готов", artifacts=[str(script)])
+    data = tmp_path / "result.json"
+    data.write_text("{}", encoding="utf-8")
+    shell = tmp_path / "run.sh"
+    shell.write_text("#!/bin/sh\n", encoding="utf-8")
+    log = tmp_path / "build.log"
+    log.write_text("ok\n", encoding="utf-8")
+    diff = tmp_path / "change.diff"
+    diff.write_text("--- a\n+++ b\n", encoding="utf-8")
+    slice_ = tmp_path / "chunk.slice"
+    slice_.write_text("x", encoding="utf-8")
+    tid = _completed_task(
+        summary="Скрипт-фикс готов",
+        artifacts=[str(script), str(data), str(shell), str(log), str(diff), str(slice_)],
+    )
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
 
-    assert adapter.documents == [str(script)], "the .py must ride out as a real attachment"
-    assert run_tick.rows() == [], "it was delivered, so it is not a suppressed event"
-    rows = _delivery_rows(tmp_path)
-    assert [(r["task_id"], r["reason"]) for r in rows] == [
-        (tid, "delivered_despite_extension_list:.py"),
-    ], "the extension list's would-be rejection must leave a trace"
+    assert adapter.documents == [], "no service file may reach the owner's chat"
+    assert len(adapter.sent) == 1, "the text summary still goes — the card's closing stays visible"
+    assert tid in adapter.sent[0]["text"]
+    reasons = sorted(r["reason"] for r in run_tick.rows())
+    assert reasons == sorted(
+        f"service:extension:{ext}" for ext in (".py", ".json", ".sh", ".log", ".diff", ".slice")
+    )
+    assert {r["task_id"] for r in run_tick.rows()} == {tid}
+    assert {r["platform"] for r in run_tick.rows()} == {"telegram"}
+    assert _delivery_rows(tmp_path) == [], "nothing was delivered past the gate, so no offlist row"
+
+
+def test_deliverable_extension_is_delivered(run_tick, tmp_path):
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    docx = tmp_path / "report.docx"
+    docx.write_bytes(b"PK\x03\x04")
+    _completed_task(summary="Готово", artifacts=[str(pdf), str(docx)])
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert sorted(adapter.documents) == sorted([str(pdf), str(docx)])
+    assert run_tick.rows() == [], "whitelisted files are not suppressed"
+
+
+def test_explicit_final_mark_delivers_an_offlist_extension(run_tick, tmp_path):
+    """A final ``.md`` report must not be lost to a list that exists to silence scripts."""
+    report = tmp_path / "REPORT.md"
+    report.write_text("# Итог\n", encoding="utf-8")
+    script = tmp_path / "helper.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="final md card", assignee="worker")
+        _sub(tid, "telegram")
+        conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (tid,))
+        kb._append_event(conn, tid, "completed", {
+            "summary": "Отчёт готов",
+            "artifacts": [str(report), str(script)],
+            "final_artifacts": [str(report)],
+        })
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.documents == [str(report)], "the marked final file rides out"
+    assert [r["reason"] for r in run_tick.rows()] == ["service:extension:.py"]
+
+
+def test_payload_final_true_delivers_every_artifact(run_tick, tmp_path):
+    report = tmp_path / "REPORT.md"
+    report.write_text("# Итог\n", encoding="utf-8")
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="whole-final card", assignee="worker")
+        _sub(tid, "telegram")
+        conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (tid,))
+        kb._append_event(conn, tid, "completed", {
+            "summary": "Отчёт готов", "artifacts": [str(report)], "final": True,
+        })
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.documents == [str(report)]
+    assert run_tick.rows() == []
+
+
+def test_no_artifact_survives_the_gate_but_the_text_still_goes(run_tick, tmp_path):
+    """Acceptance #4: an empty artifact set after the gate must not silence the closing."""
+    script = tmp_path / "only.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    tid = _completed_task(summary="Итог: смотри доску", artifacts=[str(script)])
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1, "the text summary is the closing event — always delivered"
+    assert tid in adapter.sent[0]["text"]
+    assert adapter.documents == []
+    assert [r["reason"] for r in run_tick.rows()] == ["service:extension:.py"]
 
 
 def test_blocked_needs_input_is_delivered_with_reason_and_wakes_once(run_tick, monkeypatch):
