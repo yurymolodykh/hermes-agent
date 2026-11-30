@@ -179,39 +179,73 @@ def profile_is_shared(profile: Optional[str]) -> bool:
 
 
 def shared_access(scope: Optional[Sequence[str]], profile: Optional[str]) -> bool:
-    """Whether *profile*'s rows are readable by this caller AS TEAM MATERIAL.
+    """Whether *profile*'s rows are readable by this caller AS TEAM MATERIAL — every one of them.
 
-    Both halves are required, deliberately: the profile must be registry-shared AND the caller
-    must be a VERIFIED person (a non-empty scope). An empty scope is "identity not established";
-    treating it as team access would publish every shared profile anonymously.
+    That is now reserved for the HOST OWNER (the shared runtime is theirs). Both halves are
+    required: the profile must be registry-shared AND the caller must be the host owner. Any
+    other verified person reads the shared store through
+    :class:`~hermes_state_owner_scope.SharedRowScope` (own stamps + machine rows), and an empty
+    scope is "identity not established" — never team access.
     """
-    return bool(scope) and profile_is_shared(profile)
+    if not scope or not profile_is_shared(profile):
+        return False
+    return scope_is_host_owner(scope)
 
 
-def row_scope(scope: Optional[Sequence[str]], profile: Optional[str]) -> Optional[Sequence[str]]:
+def scope_is_host_owner(scope: Optional[Sequence[str]]) -> bool:
+    """Whether *scope* is the host owner's stamp set (that caller is never narrowed)."""
+    stamps = [str(stamp) for stamp in (scope or ()) if stamp]
+    if not stamps:
+        return False
+    try:
+        from gateway.owner_identity import host_owner_subject
+    except Exception:  # CLI/script build without the gateway modules
+        return False
+    owner = str(host_owner_subject() or "")
+    return bool(owner) and owner in stamps
+
+
+def row_scope(scope: Optional[Sequence[str]], profile: Optional[str]) -> Optional[Any]:
     """The ``user_id`` scope for a LISTING of *profile*'s store.
 
-    ``None`` (= no SQL owner predicate) when the caller may read the profile as team material:
-    every row of a shared store is in scope. Otherwise *scope* verbatim, so a personal profile
-    keeps its exact per-stamp filter — including the empty scope's ``1 = 0``.
+    ``None`` (= no SQL owner predicate) when ACL is off — the legacy query, untouched — or when
+    the caller is the HOST OWNER, whose shared runtime is not narrowed for them.
+
+    A PERSONAL profile keeps *scope* verbatim: each row's own stamp decides, including the
+    empty scope's ``1 = 0``.
+
+    A REGISTRY-SHARED profile is a team runtime, not a container of one person's rows — but the
+    transcripts in it are still somebody's. So its rows are admitted by
+    :class:`~hermes_state_owner_scope.SharedRowScope`: the caller's own stamps OR a
+    machine-authored row (``source`` in ``MACHINE_SOURCES``). A colleague's conversation in the
+    common runtime stays out. An empty scope yields machine rows only, never everything.
     """
-    if scope is None or not scope:
+    if scope is None:
         return scope
-    return None if profile_is_shared(profile) else scope
+    if scope_is_host_owner(scope):
+        return None
+    if not profile_is_shared(profile):
+        return scope
+    from hermes_state_owner_scope import SharedRowScope
+
+    return SharedRowScope(stamps=tuple(str(stamp) for stamp in (scope or ()) if stamp))
 
 
 def row_outside(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> bool:
     """Whether a stored session row is OUTSIDE *scope* (``False`` for an unscoped caller).
 
-    *profile* is the store the row came from; when it is registry-shared and the caller is
-    verified, its rows are team material and every one of them is in scope.
+    *profile* is the store the row came from; when it is registry-shared and the caller is the
+    host owner, every row is team material and is in scope. Any other verified person reading a
+    shared store is held to :func:`row_scope`'s rule — own stamps OR machine rows — so the detail
+    route, the export route and the listing all answer from one comparison.
     """
     if scope is None:
         return False
     if shared_access(scope, profile):
         return False
+    effective = scope if not profile_is_shared(profile) else row_scope(scope, profile)
     from hermes_acl_scope import row_outside_scope
-    return row_outside_scope(row, scope)
+    return row_outside_scope(row, effective)
 
 
 def require_row(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> Any:

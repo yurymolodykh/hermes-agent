@@ -34,7 +34,10 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
+
+if TYPE_CHECKING:  # the scope object lives in the store layer; import only for typing
+    from hermes_state_owner_scope import SharedRowScope
 
 logger = logging.getLogger(__name__)
 
@@ -404,20 +407,38 @@ class _NeverRaised(Exception):
     """Placeholder so the ``except`` clause stays valid when the registry module is absent."""
 
 
-def row_outside_scope(session: Any, scope: Sequence[str]) -> bool:
+def row_outside_scope(session: Any, scope: Sequence[str] | "SharedRowScope") -> bool:
     """Whether a stored session row falls OUTSIDE an owner scope (``True`` = must not be served).
 
     Exact match against the row's ``user_id`` stamp — the same comparison the SQL listing makes
     (``COALESCE(s.user_id, '') IN (...)``), so the open/delete path and the listing cannot disagree.
     A row carrying NO owner stamp is outside every scope: an owner-scoped surface refuses to
     disclose a transcript nobody's identity claims.
+
+    *scope* may be a :class:`hermes_state_owner_scope.SharedRowScope` (a registry-shared profile):
+    then a row is inside when its stamp is the caller's OR its ``source`` is a machine one — the
+    same OR arm the SQL listing builds, so the detail route and the list cannot disagree either.
     """
+    from hermes_state_owner_scope import SharedRowScope
+
+    if isinstance(scope, SharedRowScope):
+        try:
+            source = str((session or {}).get("source") or "")
+        except Exception:  # a non-mapping row is outside any scope
+            return True
+        if source and source in set(scope.machine_sources):
+            return False
+        stamps = set(scope.stamps)
+        if not stamps:
+            return True
+    else:
+        stamps = set(scope)
     stored = ""
     try:
         stored = str((session or {}).get("user_id") or "")
     except Exception:  # a non-mapping row is outside any scope
         return True
-    return not (stored and stored in set(scope))
+    return not (stored and stored in stamps)
 
 
 def is_shared_chat(chat_type: Optional[str]) -> bool:

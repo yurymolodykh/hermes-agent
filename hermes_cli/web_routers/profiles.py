@@ -862,12 +862,17 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000,
         allowed = set(visible)
         targets = [(name, home) for name, home in targets if name in allowed]
     for name, home in targets:
-        def _read(db, name=name, home=home):
+        # Same rule as the session list: a personal profile keeps the caller's stamps, a
+        # registry-shared one admits the caller's own rows plus machine work, and the host
+        # owner is never narrowed.
+        profile_scope = row_scope(owner_scope, name)
+
+        def _read(db, name=name, home=home, profile_scope=profile_scope):
             with _hermes_home_scope(home):
                 tree, _active_id = gateway_server._build_project_tree(
                     db, preview_limit=preview_limit, hydrate=False,
                     session_limit=session_limit, include_discovered=False,
-                    user_id=owner_scope)
+                    user_id=profile_scope)
                 _merge_profile_tree(merged, tree["projects"], name, preview_limit)
                 scoped_session_ids.extend(tree["scoped_session_ids"])
         _read_profile_db(name, home, errors, _read)
