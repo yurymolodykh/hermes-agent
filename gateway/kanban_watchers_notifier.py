@@ -425,8 +425,9 @@ def _journal_offlist(task_id: str, platform: str, chat_id: str, event_payload: A
                      extensions) -> None:
     """Record, per artifact the owner's list would have hidden, that it rode out anyway.
 
-    Retained for the desktop/mirror diagnostic path; the Telegram gate no longer uses it because
-    the files it once excused are now suppressed (and journalled by ``_policy_artifact_payload``).
+    Kept for callers that deliver past the list on purpose (desktop mirror diagnostics). The
+    Telegram gate does NOT use it: the files it once excused are suppressed there and journalled
+    by :func:`_policy_artifact_payload` as ``service:extension:<ext>``.
     """
     raw = (event_payload or {}).get("artifacts") if isinstance(event_payload, dict) else None
     for path in offlist_artifacts(raw if isinstance(raw, (list, tuple)) else (), extensions):
