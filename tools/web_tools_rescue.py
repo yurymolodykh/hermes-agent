@@ -67,6 +67,7 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
     resp.setdefault("data", {}).update(
         fallback_from="managed_primary",
         primary_backend=getattr(provider, "name", ""),
+        primary_error=(original_error or "")[:300],
         backend_error=f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
                       "result served by the managed fallback. The next call will use the primary again.",
     )
@@ -102,6 +103,7 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
     if rescued.get("success"):
         rescued.setdefault("data", {}).update(
             rescued_from=provider_name,
+            primary_error=(original_error or "")[:300],
             backend_error=(
                 f"Configured backend '{provider_name}' failed this call "
                 f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
@@ -138,16 +140,17 @@ def annotate_degraded(response: dict) -> dict:
     if not primary:
         return response
     reason = str(data.get("backend_error") or "primary backend failed this call")
+    cause = str(data.get("primary_error") or reason)[:300]
     if data.get("rescued_from"):
         served_by = "the keyless free tier"
     else:
         served_by = "the managed fallback"
     response["degraded"] = True
-    response["degraded_reason"] = reason
+    response["degraded_reason"] = cause
     response["primary_backend"] = primary
     response["notice"] = (
-        f"Degraded: primary search backend '{primary}' failed this call "
-        f"({reason[:300]}) — the answer was served by {served_by}, not by the configured backend."
+        f"Degraded: primary search backend '{primary}' failed this call ({cause}) — "
+        f"the results come from {served_by}, not from the configured backend."
     )
     logger.warning("web_search degraded: primary '%s' failed; served by %s", primary, served_by)
     return response
