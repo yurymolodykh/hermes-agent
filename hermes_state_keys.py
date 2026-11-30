@@ -65,8 +65,14 @@ def legacy_cron_run_job(session_id):
 TELEGRAM_STAMP_PREFIX = 'tg:'
 
 
+def _platform_text(platform):
+    """The transport name of *platform*: a ``Platform`` enum's value, else the string itself."""
+    value = getattr(platform, 'value', platform)
+    return str(value or '').strip().lower()
+
+
 def _bare_digits(value):
-    """The digit string of *value*, or ``''`` (an empty/None/非-digit label names no platform id)."""
+    """The digit string of *value*, or ``''`` (an empty/None/non-digit label names no platform id)."""
     text = str(value or '').strip()
     return text if text.isdigit() else ''
 
@@ -84,7 +90,7 @@ def session_owner_stamp(platform, user_id):
     platform is not Telegram.
     """
     text = str(user_id or '').strip()
-    if not text or ':' in text or str(platform or '').strip().lower() != 'telegram':
+    if not text or ':' in text or _platform_text(platform) != 'telegram':
         return text
     digits = _bare_digits(text)
     return f'{TELEGRAM_STAMP_PREFIX}{digits}' if digits else text
@@ -101,7 +107,16 @@ def session_owner_forms(platform, user_id):
     text = str(user_id or '').strip()
     if not text:
         return [text]
-    if ':' in text or str(platform or '').strip().lower() != 'telegram':
+    if _platform_text(platform) != 'telegram':
+        return [text]
+    if ':' in text:
+        # Already stamped (``tg:123``): still name the bare form so a legacy row written before
+        # the canonicalisation is found. Any OTHER separator (``auth:v1:...``, ``uid:1001``)
+        # names no platform id and keeps its single, exact form.
+        prefix, _, rest = text.partition(':')
+        rest = rest.strip()
+        if prefix.strip().lower() == 'tg' and rest.isdigit():
+            return [text, rest]
         return [text]
     digits = _bare_digits(text)
     if not digits:

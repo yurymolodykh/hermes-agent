@@ -120,17 +120,17 @@ def owner_stamps(identity: Optional[str]) -> list[str]:
             stamps.extend(_identity_subject_stamps(user))
     for stamp in list(stamps):
         stamps.extend(_binding_stamps(stamp))
-    # A gateway stores a messaging row under the BARE platform id (``241213869``) while the
-    # registry names the same person ``tg:241213869``; the two forms must scope the same rows or the
-    # owner's own Telegram chats stay hidden from them. Deriving the bare id ONLY from a stamp the
-    # registry itself recorded keeps this exact (no prefix match) and, just as importantly, leaves
-    # an identity the registry does not name holding nothing but itself — an unknown stamp must not
-    # conjure a second one from its own form.
+    # A stored row and the registry record that owns it must name the SAME person in the same
+    # FORM, or the owner's own Telegram chat is hidden from them. The registry records a messaging
+    # person either prefixed (``tg:241213869``) or, for a bootstrapped owner, as the BARE id
+    # (``125805788``); the gateway row carries whichever form was canonical when it was written.
+    # Both directions are therefore derived — and ONLY from a stamp the registry itself recorded,
+    # which keeps this exact (no prefix match) and leaves an identity the registry does not name
+    # holding nothing but itself.
     for stamp in list(stamps):
         for recorded in _binding_stamps(stamp):
-            bare = _bare_platform_id(recorded)
-            if bare:
-                stamps.append(bare)
+            for mirror in _platform_id_forms(recorded):
+                stamps.append(mirror)
     seen: list[str] = []
     for stamp in stamps:
         if stamp and stamp not in seen:
@@ -144,20 +144,31 @@ def owner_stamps(identity: Optional[str]) -> list[str]:
 _REGISTRY_PREFIX_BY_PROVIDER = {"telegram": "tg"}
 
 
-def _bare_platform_id(stamp: str) -> str:
-    """The bare id a ``tg:<id>`` stamp also owns (``tg:125805788`` → ``125805788``); ``''`` otherwise.
+def _platform_id_forms(stamp: str) -> list[str]:
+    """The OTHER stored form of a Telegram stamp: ``tg:125805788`` → ``['125805788']`` and back.
+
+    A registry record names its person in ONE form — prefixed (``tg:241213869``, what
+    ``telegram_subject`` writes for a bound person) or bare (``125805788``, what the owner
+    bootstrap wrote) — while a stored row carries whichever form was canonical when it was
+    written (and, before that change, always the bare id). Folding both directions here is what
+    keeps the owner's own rows visible whichever form either side happens to hold.
 
     Only the Telegram prefix is folded: it is the form this install's registry records
-    (``telegram_subject``) while the gateway stamps the raw id on the row. A sticker id is emitted
-    only when the remainder is entirely digits, so an ``auth:v1:...`` or ``uid:1001`` stamp never
-    contributes a second, unrelated stamp.
+    (``telegram_subject``) while the gateway stamps the raw id on the row. A mirror is emitted
+    only when the remaining/whole text is entirely digits, so an ``auth:v1:...`` or ``uid:1001``
+    stamp never contributes a second, unrelated stamp. The input stamp itself is NOT returned —
+    the caller already holds it.
     """
     text = (stamp or "").strip()
-    prefix, _, rest = text.partition(":")
-    if prefix.strip().lower() != "tg":
-        return ""
-    candidate = rest.strip()
-    return candidate if candidate.isdigit() else ""
+    if not text:
+        return []
+    prefix, sep, rest = text.partition(":")
+    if sep and prefix.strip().lower() == "tg":
+        bare = rest.strip()
+        return [bare] if bare.isdigit() else []
+    if ":" not in text and text.isdigit():
+        return [f"tg:{text}"]
+    return []
 
 
 def _identity_subject_stamps(identity: str) -> list[str]:
