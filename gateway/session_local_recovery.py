@@ -438,11 +438,13 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
 # on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
 # ``s.id IS NOT NULL`` is load-bearing: without a row the LEFT JOIN yields NULL ``ended_at``, which
 # reads as "open" and re-selected an orphaned receipt on every boot, forever (#t_f4c494b3). Such a
-# receipt is healed once, by ``release_orphaned_receipts``.
+# receipt is healed once, by ``release_orphaned_receipts``. An UNREADABLE receipt stays selected: it
+# names no row to check, and its one-per-restore warning is the only diagnosis it has (#140099).
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression') "
+    "WHERE m.key LIKE ? AND (NOT json_valid(m.value) "
+    "OR (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression')) "
     "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
     "AND a.status IN ('queued','started','unknown')) "
     "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
