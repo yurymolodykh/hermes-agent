@@ -187,8 +187,9 @@ class TestResumeLookupFindsBothForms:
         db.close()
 
     def _row(self, db, sid, stamp):
+        # A distinct session_key makes the fast key-path miss, so the peer-TUPLE lookup is exercised.
         db.create_session(sid, source="telegram", user_id=stamp, chat_id=MARIA_TG,
-                          chat_type="dm", session_key=None)
+                          chat_type="dm", session_key=f"stored-{sid}")
         db.append_message(sid, role="user", content="hi")
         db._conn.commit()
 
@@ -202,6 +203,7 @@ class TestResumeLookupFindsBothForms:
         self._row(db, "sid-1", stored)
         found = db.find_latest_gateway_session_for_peer(
             source="telegram", user_id=queried, chat_id=MARIA_TG, chat_type="dm",
+            session_key="live-key",
         )
         assert found is not None, f"row stored as {stored!r} missed by query {queried!r}"
         assert found["id"] == "sid-1"
@@ -210,6 +212,7 @@ class TestResumeLookupFindsBothForms:
         self._row(db, "sid-1", f"tg:{MARIA_TG}")
         found = db.find_latest_gateway_session_for_peer(
             source="telegram", user_id=f"tg:{STRANGER_TG}", chat_id=STRANGER_TG, chat_type="dm",
+            session_key="live-key",
         )
         assert found is None
 
