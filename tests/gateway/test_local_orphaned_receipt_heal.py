@@ -8,7 +8,9 @@ launch store while its row came from a profile store's split; nothing retired th
 Two things must hold: the two causes are told apart in the log, and the orphan is healed once —
 with a durable trail — so the next boot is silent and a receipt whose row exists is untouched.
 """
+import contextlib
 import logging
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -273,12 +275,27 @@ async def test_an_admitted_receipt_restores_once_its_row_is_back(authority_for):
 # #t_66159792: a receipt whose row lives in ANOTHER served store is kept, not retired.
 # ---------------------------------------------------------------------------------------------------
 
+@contextlib.contextmanager
 def _profile_store(root, name):
-    """A second store under the same hermes root, exactly as ``profiles/<name>/state.db`` is laid out."""
+    """A second store under the same hermes root, exactly as ``profiles/<name>/state.db`` is laid out.
+
+    Removed afterwards: this directory is inside the test HOME, and a leftover ``profiles/`` store
+    makes *other* tests in the same HOME see phantom sibling stores.
+    """
     from hermes_state import SessionDB
     home = root / 'profiles' / name
     home.mkdir(parents=True, exist_ok=True)
-    return SessionDB(home / 'state.db')
+    store = SessionDB(home / 'state.db')
+    try:
+        yield store
+    finally:
+        if hasattr(store, 'close'):
+            store.close()
+        shutil.rmtree(home, ignore_errors=True)
+        try:
+            home.parent.rmdir()          # only if no other test left a profile behind
+        except OSError:
+            pass
 
 
 def _move_row(store, row):
@@ -307,22 +324,27 @@ async def test_a_receipt_whose_row_lives_in_another_store_is_kept(authority_for,
     sid = _create(first, 'split').session_id
     row = first.db.get_session(sid)
     _orphan(first, sid)                       # row gone from the launch store…
-    other = _profile_store(first.db.db_path.parent, 'other-profile')
-    _move_row(other, row)                     # …and alive in a sibling profile store
-    assert other.get_session(sid) is not None
 
-    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
-        second = await authority_for('second')
-    assert second.db.get_meta(POLICY_PREFIX + sid) is not None, 'the receipt of a live row must survive'
-    assert second.db.get_meta(ORPHANED_PREFIX + sid) is None, 'no row_missing trail for a live row'
-    kept = [r for r in caplog.records if sid in r.getMessage() and 'kept its receipt' in r.getMessage()]
-    assert len(kept) == 1 and kept[0].levelno == logging.INFO
-    assert not [r for r in caplog.records if sid in r.getMessage() and 'retired the orphaned receipt' in r.getMessage()]
+    with _profile_store(first.db.db_path.parent, 'other-profile') as other:
+        _move_row(other, row)                 # …and alive in a sibling profile store
+        assert other.get_session(sid) is not None
 
-    trail = json.loads(second.db.get_meta(ELSEWHERE_PREFIX + sid))
-    assert trail['reason'] == 'row_elsewhere' and trail['target'] == sid
-    assert trail['store'] == str(second.db.db_path) and trail['row_store'] == str(other.db_path)
-    assert other.get_session(sid) is not None, 'the foreign store is never written to'
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            second = await authority_for('second')
+
+        assert second.db.get_meta(POLICY_PREFIX + sid) is not None, \
+            'the receipt of a live row must survive'
+        assert second.db.get_meta(ORPHANED_PREFIX + sid) is None, 'no row_missing trail for a live row'
+        kept = [r for r in caplog.records
+                if sid in r.getMessage() and 'kept its receipt' in r.getMessage()]
+        assert len(kept) == 1 and kept[0].levelno == logging.INFO
+        assert not [r for r in caplog.records
+                    if sid in r.getMessage() and 'retired the orphaned receipt' in r.getMessage()]
+
+        trail = json.loads(second.db.get_meta(ELSEWHERE_PREFIX + sid) or '{}')
+        assert trail['reason'] == 'row_elsewhere' and trail['target'] == sid
+        assert trail['store'] == str(second.db.db_path) and trail['row_store'] == str(other.db_path)
+        assert other.get_session(sid) is not None, 'the foreign store is never written to'
 
     # Boot no longer tries to restore what it cannot restore here: the next start says nothing.
     caplog.clear()
@@ -330,7 +352,6 @@ async def test_a_receipt_whose_row_lives_in_another_store_is_kept(authority_for,
         third = await authority_for('third')
     assert not [r for r in caplog.records if sid in r.getMessage()]
     assert third.db.get_meta(POLICY_PREFIX + sid) is not None
-    other.close() if hasattr(other, 'close') else None
 
 
 @pytest.mark.asyncio
@@ -339,7 +360,7 @@ async def test_a_profile_store_finds_its_root_sibling(authority_for, caplog):
 
     Walked from the wrong depth a profile store has no siblings at all, so the launch store was
     covered by the case above while a secondary still retired live receipts (observed on the live
-    tree: 2 of the 9). Here the receipt lives in the profile store and the row in the launch store.
+    tree: 2 of the 9 cases). Here the receipt lives in the profile store, the row in the launch store.
     """
     import json
     from hermes_state_local import ELSEWHERE_PREFIX
@@ -348,24 +369,25 @@ async def test_a_profile_store_finds_its_root_sibling(authority_for, caplog):
 
     first = await authority_for()
     sid = _create(first, 'split').session_id
-    root = first.db.db_path.parent
-    own = _profile_store(root, 'served')
-    assert sorted(p.name for p in _sibling_stores(own.db_path)) == ['state.db'], \
-        'a profile store must see the launch store under the same root'
-    assert _sibling_stores(own.db_path)[0] == first.db.db_path
 
-    # The receipt lives in the secondary, the row in the launch store.
-    own.set_meta(POLICY_PREFIX + sid, first.db.get_meta(POLICY_PREFIX + sid))
+    with _profile_store(first.db.db_path.parent, 'served') as own:
+        assert sorted(p.name for p in _sibling_stores(own.db_path)) == ['state.db'], \
+            'a profile store must see the launch store under the same root'
+        assert _sibling_stores(own.db_path)[0] == first.db.db_path
 
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
-        release_orphaned_receipts(own, epoch=begin_runtime_epoch(own, instance_id='served'))
-    assert own.get_meta(POLICY_PREFIX + sid) is not None, 'a secondary must not retire a live receipt'
-    assert own.get_meta(ORPHANED_PREFIX + sid) is None
-    trail = json.loads(own.get_meta(ELSEWHERE_PREFIX + sid) or '{}')
-    assert trail['row_store'] == str(first.db.db_path)
-    assert [r for r in caplog.records if sid in r.getMessage() and 'kept its receipt' in r.getMessage()]
-    own.close() if hasattr(own, 'close') else None
+        # The receipt lives in the secondary, the row stays in the launch store.
+        own.set_meta(POLICY_PREFIX + sid, first.db.get_meta(POLICY_PREFIX + sid))
+
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            release_orphaned_receipts(own, epoch=begin_runtime_epoch(own, instance_id='served'))
+        assert own.get_meta(POLICY_PREFIX + sid) is not None, \
+            'a secondary must not retire a live receipt'
+        assert own.get_meta(ORPHANED_PREFIX + sid) is None
+        trail = json.loads(own.get_meta(ELSEWHERE_PREFIX + sid) or '{}')
+        assert trail['row_store'] == str(first.db.db_path)
+        assert [r for r in caplog.records
+                if sid in r.getMessage() and 'kept its receipt' in r.getMessage()]
 
 
 @pytest.mark.asyncio
@@ -376,12 +398,12 @@ async def test_the_launch_store_still_reports_a_true_orphan(authority_for, caplo
     first = await authority_for()
     sid = _create(first, 'gone').session_id
     _orphan(first, sid)
-    _profile_store(first.db.db_path.parent, 'unrelated')     # an unrelated sibling store
 
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
-        second = await authority_for('second')
-    assert second.db.get_meta(POLICY_PREFIX + sid) is None, 'a true orphan is still retired'
-    assert second.db.get_meta(ORPHANED_PREFIX + sid) is not None
-    assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'no elsewere trail without a holder'
-    assert [r for r in caplog.records if 'retired the orphaned receipt' in r.getMessage()]
+    with _profile_store(first.db.db_path.parent, 'unrelated'):   # an unrelated sibling store
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            second = await authority_for('second')
+        assert second.db.get_meta(POLICY_PREFIX + sid) is None, 'a true orphan is still retired'
+        assert second.db.get_meta(ORPHANED_PREFIX + sid) is not None
+        assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None, 'no elsewhere trail without a holder'
+        assert [r for r in caplog.records if 'retired the orphaned receipt' in r.getMessage()]

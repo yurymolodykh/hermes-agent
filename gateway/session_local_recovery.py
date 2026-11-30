@@ -540,21 +540,30 @@ def _sibling_stores(db_path):
     return candidates
 
 
+_UNKNOWN = object()
+
+
 def _store_holding_row(db_path, target):
-    """The sibling store whose ``sessions`` table holds *target*, or None. Read-only opens, one row
-    each, and any per-store failure just skips that store: the heal must never retire a receipt
-    because a foreign store was unreadable."""
+    """The sibling store whose ``sessions`` table holds *target*, None if no sibling has it, or
+    ``_UNKNOWN`` when some sibling could not be read at all.
+
+    The two negative answers are not interchangeable: "no store has this row" retires the receipt,
+    so it must never be the answer when the evidence is incomplete. A store that fails to open, or
+    whose ``sessions`` table is missing, leaves us unable to say where the row is — the caller then
+    keeps the receipt (the row may well be alive there) instead of deleting the only pointer to it.
+    """
     import sqlite3
     from contextlib import closing
     from hermes_state_holders import read_only_db_uri
+    unreadable = False
     for candidate in _sibling_stores(db_path):
         try:
             with closing(sqlite3.connect(read_only_db_uri(candidate), uri=True, timeout=1.0)) as conn:
                 if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
                     return candidate
         except sqlite3.Error:
-            continue
-    return None
+            unreadable = True
+    return _UNKNOWN if unreadable else None
 
 
 def release_orphaned_receipts(db, *, epoch):
