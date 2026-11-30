@@ -275,3 +275,4 @@ def test_write_still_works_without_a_kernel_lock(race_home: Path, monkeypatch):
     on_disk = yaml.safe_load(get_config_path().read_text(encoding="utf-8"))
     assert on_disk["providers"]["noflock"]["value"] == "yes"
     assert on_disk["witness"] == {"keep": True}
+
