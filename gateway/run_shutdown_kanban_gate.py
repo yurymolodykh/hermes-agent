@@ -231,7 +231,7 @@ class GatewayKanbanRunningGateMixin:
         silent. A generated unit sizes ``TimeoutStopSec`` from this same key (``hermes_cli.gateway``),
         so the warning appears only for units written before the gate existed.
         """
-        from gateway.restart import restart_gate_settings
+        from gateway.restart import GATE_OWNER_RESTART_RESERVE_S, gate_ceiling_cap_s, restart_gate_settings
 
         configured = restart_gate_settings().timeout_s
         if configured <= 0:  # deliberate disable: read the count once, proceed
@@ -260,6 +260,25 @@ class GatewayKanbanRunningGateMixin:
                 "raise TimeoutStopSec of that unit (or lower kanban.restart_gate_timeout) to give "
                 "the gate its full budget",
                 ceiling, envelope, _ENVELOPE_UNIT or "unknown", configured,
+            )
+        # Third foreign budget: the worker's patience. While the gate waits it holds this owner
+        # SILENT to every Kanban submitter (the pause refuses machine dials), so the gate ceiling and
+        # the worker's ``owner_wait_seconds()`` are spent from one purse. A ceiling that reaches that
+        # budget converts "this run survives the restart" into ``owner_lost`` — the 30.11.2026 shape,
+        # where ceiling 600 s == OWNER_WAIT_FLOOR_S killed run 2086 (444 s old) at 600 s of silence.
+        try:
+            cap = gate_ceiling_cap_s()
+        except Exception:  # health: allow BLE001 -- an unmeasurable budget keeps the configured ceiling
+            cap = None
+        if cap is not None and cap < ceiling:
+            ceiling = max(0.0, cap)
+            logger.warning(
+                "kanban gate: ceiling clamped to %.0fs (configured kanban.restart_gate_timeout=%.0fs) "
+                "so the gate cannot outlive the owner-silence budget of the Kanban workers "
+                "(%.0fs, reserve %.0fs for stop+start+re-attach); lower kanban.restart_gate_timeout "
+                "or raise HERMES_KANBAN_OWNER_WAIT_SECONDS — a gate at the budget kills the short "
+                "runs it exists to save",
+                ceiling, configured, ceiling + GATE_OWNER_RESTART_RESERVE_S, GATE_OWNER_RESTART_RESERVE_S,
             )
         return ceiling, configured
 

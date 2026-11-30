@@ -519,6 +519,30 @@ def restart_gate_paused(*, home=None) -> bool:
 #: stop budget on supervision instead of teardown.
 RESTART_GATE_MAX_POLL_INTERVAL_S = 5.0
 
+#: Headroom kept between the gate ceiling and the Kanban worker's owner-silence budget
+#: (``hermes_cli.kanban_worker_client.owner_wait_seconds()``, floored at 10 min).
+#:
+#: While the gate waits, its owner is SILENT to every Kanban worker: the pause refuses machine
+#: dials, so a submitter only re-reads its receipt after the next owner is up. The gate ceiling and
+#: this reserve therefore spend the SAME budget the worker measures — measured on the live unit
+#: 30.11.2026: process stop+start 3.65 s, control socket back at 24.6 s, platforms re-attached at
+#: 72.3 s. A ceiling that reaches the budget turns "this run survives the restart" into
+#: "owner_lost": on that day the ceiling was 600 s, exactly ``OWNER_WAIT_FLOOR_S``, and run 2086 —
+#: 444 s old at SIGTERM, well under the ceiling — died at 600 s of silence instead of finishing.
+GATE_OWNER_RESTART_RESERVE_S = 90.0
+
+
+def gate_ceiling_cap_s() -> float:
+    """The largest gate ceiling that still leaves the owner time to restart and answer.
+
+    One cap for every writer of the ceiling — the shipped default, the shutdown path's clamp and the
+    generated unit's ``TimeoutStopSec`` — so they cannot drift apart. Read lazily: this module is
+    imported on the gateway's start path and must not pull the worker client in at import time.
+    """
+    from hermes_cli.kanban_worker_client import owner_wait_seconds
+
+    return owner_wait_seconds() - GATE_OWNER_RESTART_RESERVE_S
+
 
 @dataclass(frozen=True)
 class RestartGateSettings:

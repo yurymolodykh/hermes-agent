@@ -75,15 +75,50 @@ def admission_answer_budget():
     return lock_wait + ADMISSION_ANSWER_MARGIN_S
 
 
+#: Most silence the worker will ever forgive for restart waits inside ONE attempt. The pause is
+#: read off the OWNER's own refusal (``drain_reason=restart_wait``), so it cannot be forged by a
+#: dead transport; the cap keeps a gateway that waits through one restart after another from
+#: keeping a submitter alive forever, which would hide a genuinely wedged owner.
+_RESTART_WAIT_PAUSE_CAP_S = 900.0
+
+
 @dataclass
 class _Claim:
     """What the owner has said about this attempt, carried across connections."""
     answered: float  # monotonic time of the owner's last answer
     session_id: Optional[str] = None
     admission_id: Optional[str] = None
+    #: Wall time already spent inside an owner's *restart* after-turn wait, where the owner is
+    #: silent on purpose: its pause refuses every machine dial so ``running`` can fall, and it
+    #: answers again only after the next owner is up. That silence is the host's, not a lost owner,
+    #: so it is subtracted from ``silent_for()`` instead of spending the card's patience — measured
+    #: 30.11.2026, gate ceiling 600 s == ``OWNER_WAIT_FLOOR_S``: run 2086 was 444 s old at SIGTERM
+    #: and got ``owner_lost`` at exactly 600 s of silence instead of ``done``.
+    restart_wait_s: float = 0.0
+    restart_wait_since: Optional[float] = None
+
+    def note_restart_wait(self) -> None:
+        """This dial was refused because the owner is in its restart wait: stop the silence clock."""
+        if self.restart_wait_since is None:
+            self.restart_wait_since = time.monotonic()
+
+    def note_answer(self) -> None:
+        """The owner answered: fold any restart-wait span out of the silence, then restart the clock."""
+        now = time.monotonic()
+        if self.restart_wait_since is not None:
+            self.restart_wait_s += min(max(0.0, now - self.restart_wait_since), _RESTART_WAIT_PAUSE_CAP_S)
+            self.restart_wait_since = None
+        self.answered = now
+
+    def _paused_s(self, now: float) -> float:
+        paused = self.restart_wait_s
+        if self.restart_wait_since is not None:
+            paused += min(max(0.0, now - self.restart_wait_since), _RESTART_WAIT_PAUSE_CAP_S)
+        return paused
 
     def silent_for(self):
-        return time.monotonic() - self.answered
+        now = time.monotonic()
+        return max(0.0, now - self.answered - self._paused_s(now))
 
 
 async def run(params, board_db):
@@ -121,6 +156,10 @@ async def run(params, board_db):
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
             if not _restartable(exc):
                 raise
+            # The owner is in its restart's after-turn wait: that silence is deliberate and the
+            # worker is meant to outlast it, so it does not spend the card's patience.
+            if _is_restart_wait_refusal(exc):
+                claim.note_restart_wait()
             if claim.silent_for() >= owner_wait:
                 # WebSocket errors can embed remote bodies; only our own messages are quoted.
                 status = getattr(getattr(exc, 'response', None), 'status_code', None)
@@ -190,6 +229,19 @@ def _checkpoint_owner_lost(params, board_db, claim, owner_wait, detail) -> None:
             conn.commit()
     except Exception as exc:  # never mask the exit code the crash sweep reads
         print(f'Kanban owner-lost checkpoint not written: {type(exc).__name__}: {exc}', file=sys.stderr)
+
+
+def _is_restart_wait_refusal(exc) -> bool:
+    """True when the owner refused this machine dial BECAUSE its restart after-turn wait is open.
+
+    The verdict comes from the owner itself (discovery's ``drain_reason=restart_wait`` or the
+    admitted-socket policy behind ``outside_restart_wait()``), never from a heuristic on the
+    message: a plain ``draining`` owner — a real shutdown, a wedged teardown — must still spend the
+    worker's patience exactly as before.
+    """
+    from hermes_cli.gateway_client import GatewayUnavailableError
+
+    return isinstance(exc, GatewayUnavailableError) and exc.reason_code == RESTART_WAIT_REASON
 
 
 def _restartable(exc):
