@@ -255,7 +255,6 @@ def test_ceiling_is_clamped_under_the_owner_silence_budget(gate_env, monkeypatch
     from gateway import restart as gr
 
     gate_env["settings"] = {"max_running": 1, "timeout_s": 1800.0, "poll_interval_s": 0.01}
-    monkeypatch.setpending = None  # noqa: F841 -- keep the monkeypatch object referenced
     monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
     monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
     monkeypatch.setattr(gr, "gate_ceiling_cap_s", lambda: 540.0)
@@ -291,7 +290,8 @@ def test_a_ceiling_already_under_the_budget_is_not_clamped(gate_env, monkeypatch
     assert (ceiling, configured) == (480.0, 480.0)
 
 
-def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
+@pytest.mark.asyncio
+async def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
     """A failing teardown phase must not leave dispatch paused forever (``finally``)."""
     gate_env["counts"] = [0]
     gw = _GateGateway([])
