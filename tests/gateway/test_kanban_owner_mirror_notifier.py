@@ -187,26 +187,32 @@ def test_a_failed_mirror_lands_in_the_journal_with_its_reason(home, monkeypatch)
 def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, monkeypatch):
     """Acceptance criterion 4: the mirror inherits the policy's artifact set, it does not widen it.
 
-    A file the deliverable policy withheld from the source channel is not in the payload the
-    notifier hands the mirror, so it cannot be mirrored. This is what keeps a future narrowing
-    (the service-extension rule) authoritative for the owner's copy too, instead of the mirror
-    becoming a second, more permissive delivery path.
+    The payload the notifier hands the mirror is the one the delivery policy already shaped, so a
+    file withheld from the source channel cannot ride out on the owner's copy. Pinning the
+    payload the mirror actually receives is what keeps a future narrowing (the service-extension
+    rule) authoritative instead of the mirror becoming a second, more permissive path.
     """
     artifact = home / "card.html"
     artifact.write_text("<html>x</html>", encoding="utf-8")
-    withheld = home / "worker.py"
-    withheld.write_text("print('internal')\n", encoding="utf-8")
     _card("local", "local-f80f324f", artifact)
 
-    telegram = TelegramAdapter()
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
-    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+    from gateway import owner_delivery_policy as odp
+    from gateway import kanban_watchers_notifier as kwn
 
-    # The event payload the notifier would hand over carries only what the policy cleared.
-    monkeypatch.setattr("gateway.kanban_watchers._policy_artifact_payload",
+    # The policy governs this channel and withholds one file from the deliverable set.
+    monkeypatch.setattr(odp.OwnerDeliveryConfig, "covers", lambda self, platform: True)
+    monkeypatch.setattr(kwn, "_policy_artifact_payload",
                         lambda payload, ext: {"artifacts": [str(artifact)]})
-    _tick(_runner(desktop=DesktopAdapter(), telegram=telegram))
 
-    sent = {d["path"] for d in telegram.documents}
-    assert sent == {str(artifact)}
-    assert str(withheld) not in sent, "a file withheld from the channel is never smuggled by the mirror"
+    seen = {}
+
+    async def _fake_mirror(**kwargs):
+        seen.update(kwargs)
+        return None
+
+    monkeypatch.setattr(mirror, "mirror_final_artifacts", _fake_mirror)
+
+    _tick(_runner(desktop=DesktopAdapter(), telegram=TelegramAdapter()))
+
+    assert seen["event_payload"] == {"artifacts": [str(artifact)]}, (
+        "the mirror must be handed the policy-shaped set, never the raw event payload")
