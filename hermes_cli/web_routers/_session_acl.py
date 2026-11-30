@@ -254,3 +254,146 @@ def refuse_writes(request: Request) -> None:
     if request_is_host_owner(request):
         return
     raise HTTPException(status_code=403, detail="owner_only")
+
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# ``?profile=`` on the NON-session dashboard surfaces (config / analytics /
+# cron) — the same ONE policy, applied where the profile arrives from the
+# REQUEST instead of from a session row.
+#
+# The seams above scope ROWS of a store. A different class of route picks a
+# profile's HOME (``?profile=``): the raw-config editor reads and WRITES
+# ``profiles/<name>/config.yaml``, the analytics pages open that profile's
+# ``state.db``, and the cron routes list/create jobs in its ``cron/jobs.json``.
+# Those routes were written for a single-user host and took the name on trust,
+# so one login could read another person's YAML and cron prompts and OVERWRITE
+# their config. Every one of them now asks this one seam.
+#
+# The rule is ``hermes_acl_profiles`` (step 5), not a second policy:
+#   * ``acl.multi_user`` off, or the host OWNER        — unchanged (legacy host);
+#   * a profile the caller's record names, or a
+#     registry-SHARED one (``shared/service``)         — allowed;
+#   * anybody else's personal root                     — **404**, byte-identical
+#     to a name that does not exist, so the refusal is not a roster oracle.
+# ``None``/``""`` (no name sent) is always allowed: that is the caller's own
+# effective home, and the profile-scope helper resolves it exactly as before.
+# A WRITE also needs ``hermes_acl_profiles.require_writable``: using a SHARED
+# runtime never means reconfiguring it (403 profile_read_only).
+#
+# The routes call these helpers directly rather than declaring
+# ``profile: str = Depends(...)``: the raw-config editor takes its target in the
+# BODY as well as the query string (both must be gated), and several existing
+# tests ``await`` the handlers directly with no request object — a signature that
+# keeps ``profile`` where it was and only ADDS ``request: Request = None``
+# preserves both. It is still ONE seam: every route ends up in this module.
+_ACL_ALL = "all"
+
+
+def request_profile_allowed(request: Optional[Request], profile: Optional[str]) -> bool:
+    """Whether this request may act on *profile* (see the module note above)."""
+    if request is None:
+        # No request = an in-process call (unit tests, internal callers), never an
+        # attacker-supplied one: the same "unscoped" answer ``session_scope`` gives.
+        return True
+    name = str(profile or "").strip()
+    if not name or name.lower() == _ACL_ALL:
+        # No name = the caller's own effective home; ``all`` is narrowed by the
+        # listing itself (see scoped_profile_names), never opened wholesale.
+        return True
+    from hermes_acl_profiles import request_allows
+
+    return bool(request_allows(request, name))
+
+
+def require_request_profile(request: Optional[Request], profile: Optional[str]) -> Optional[str]:
+    """Refuse a ``?profile=`` the caller may not use, with the 404 a bad name gets.
+
+    Returns *profile* unchanged when allowed, so a route can write
+    ``profile = require_request_profile(request, profile)`` and keep one value.
+    """
+    if request_profile_allowed(request, profile):
+        return profile
+    from hermes_acl_profiles import require_visible
+
+    require_visible(request, str(profile or "").strip())  # raises the shared 404
+    return profile  # pragma: no cover - require_visible always raises here
+
+
+def require_request_profile_write(request: Optional[Request], profile: Optional[str]) -> Optional[str]:
+    """Like :func:`require_request_profile`, and then refuse a SHARED profile.
+
+    Reconfiguring a shared runtime is the host owner's alone: a person USES
+    ``02-hermes-platform``, they do not rewrite its ``config.yaml`` or plant cron
+    jobs in it. Two distinct refusals (both from ``hermes_acl_profiles``): an
+    invisible profile answers 404 like a bad name; a visible-but-shared one
+    answers 403 ``profile_read_only``.
+    """
+    require_request_profile(request, profile)
+    name = str(profile or "").strip()
+    if not name or name.lower() == _ACL_ALL:
+        return profile
+    from hermes_acl_profiles import require_writable
+
+    require_writable(request, name)
+    return profile
+
+
+def scoped_profile_names(request: Optional[Request]) -> Optional[tuple[str, ...]]:
+    """The profiles this request may LIST, or ``None`` when it is unscoped.
+
+    ``None`` (``acl.multi_user`` off, or the host owner) means the legacy
+    cross-profile answer, unchanged. A person gets exactly the profiles their
+    registry record names plus the SHARED ones — the same set
+    ``hermes_acl_profiles.visible_profiles`` answers for the roster.
+    """
+    from hermes_acl_profiles import multi_user_enabled, request_is_owner, visible_profiles
+    from hermes_acl_results import request_subject
+
+    if request is None or not multi_user_enabled() or request_is_owner(request):
+        return None
+    from hermes_cli.profiles import list_profile_names
+
+    return tuple(visible_profiles(request_subject(request), list_profile_names()))
+
+
+def narrow_listing_profile(
+    request: Optional[Request], profile: Optional[str],
+) -> tuple[Optional[str], Optional[tuple[str, ...]]]:
+    """Resolve a LISTING route's ``?profile=`` to ``(requested, allowed_names)``.
+
+    * a NAMED profile — the visibility check runs (foreign -> 404), and the
+      answer is ``(name, None)``: the handler lists exactly that store;
+    * ``all``/none with the owner or ``acl.multi_user`` off — ``(profile, None)``,
+      the legacy fan-out unchanged;
+    * ``all``/none for a person — ``(profile, <their visible names>)`` so the
+      fan-out visits only the stores the caller may read (a narrowed ``all``),
+      never widening it.
+    """
+    name = str(profile or "").strip()
+    if name and name.lower() != _ACL_ALL:
+        return require_request_profile(request, profile), None
+    return profile, scoped_profile_names(request)
+
+
+def resolve_scoped_profile(request: Optional[Request], profile: Optional[str]) -> Optional[str]:
+    """The home a SINGLE-profile route acts on (config raw, usage, models).
+
+    * a NAMED profile — :func:`require_request_profile` (foreign -> 404);
+    * NONE — ``hermes_acl_results.resolve_profile``: a person's own first root
+      instead of the process's launch home (the launch home is the owner's, so
+      leaving it in place let a person read the owner's ``config.yaml`` and
+      ``state.db`` aggregates by simply omitting ``?profile=``).
+
+    Unscoped (``acl.multi_user`` off, or the owner) is byte-for-byte the legacy
+    answer: the name as sent, ``None`` included.
+    """
+    if request is None:
+        return profile
+    name = str(profile or "").strip()
+    if name and name.lower() != _ACL_ALL:
+        return require_request_profile(request, profile)
+    from hermes_acl_results import resolve_profile
+
+    return resolve_profile(request, name or None)
+

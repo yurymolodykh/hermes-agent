@@ -25,6 +25,9 @@ from hermes_cli.web_server_cron import (
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
+from hermes_cli.web_routers._session_acl import (
+    narrow_listing_profile, require_request_profile, require_request_profile_write,
+)
 from hermes_time import get_timezone as _get_timezone
 from hermes_state_keys import legacy_cron_run_job
 from hermes_constants import (
@@ -46,6 +49,7 @@ _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
+_cron_default_profile = late("_cron_default_profile", "hermes_cli.web_server_cron")
 
 def _job_not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Job not found")
@@ -113,7 +117,7 @@ def _found(job):
     return job
 
 
-def _list_cron_jobs_sync(profile: str = "all"):
+def _list_cron_jobs_sync(profile: str = "all", visible: Optional[tuple[str, ...]] = None):
     requested = (profile or "all").strip()
     if requested.lower() != "all":
         return _call_cron_for_profile(requested, "list_jobs", True)
@@ -128,6 +132,11 @@ def _list_cron_jobs_sync(profile: str = "all"):
     for item in _cron_profile_dicts():
         name = str(item.get("name") or "")
         if not name:
+            continue
+        # ``visible`` is the caller's narrowed "all" (a person's own roots plus
+        # the SHARED runtimes). ``None`` keeps the legacy cross-profile fan-out
+        # (acl.multi_user off, or the host owner) byte for byte.
+        if visible is not None and name not in visible:
             continue
         try:
             all_jobs.extend(_call_cron_for_profile(name, "list_jobs", True))
@@ -735,27 +744,37 @@ _CRON_FIRE_RETRY_AFTER_SECONDS = 60
 
 
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all"):
-    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+async def list_cron_jobs(request: Request = None, profile: str = "all"):
+    # ``?profile=<other person>`` must not hand back their jobs.json (prompts and
+    # all): a named foreign profile answers the 404 a bad name gets, and a person's
+    # ``all`` fans out over THEIR visible stores only (hermes_acl_profiles).
+    profile, visible = narrow_listing_profile(request, profile)
+    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile, visible)
 
 
 @router.get("/api/cron/jobs/{job_id}")
-async def get_cron_job(job_id: str, profile: Optional[str] = None):
+async def get_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile(request, profile)
     return await _run_cron_dashboard_io(_get_cron_job_sync, job_id, profile)
 
 
 @router.get("/api/cron/jobs/{job_id}/runs")
-async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: int = 20):
+async def list_cron_job_runs(job_id: str, request: Request = None, profile: Optional[str] = None, limit: int = 20):
+    profile = require_request_profile(request, profile)
     return await _run_cron_dashboard_io(_list_cron_job_runs_sync, job_id, profile, limit)
 
 
 @router.post("/api/cron/jobs")
-async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
+async def create_cron_job(body: CronJobCreate, request: Request = None, profile: Optional[str] = None):
+    # Planting a job in somebody else's profile is a WRITE there: visibility AND
+    # ownership (a shared runtime is usable, never reconfigurable) are checked
+    # before ``_create_cron_job_sync`` resolves the home and writes jobs.json.
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
 
 
 @router.get("/api/cron/delivery-targets")
-async def get_cron_delivery_targets(profile: Optional[str] = None):
+async def get_cron_delivery_targets(request: Request = None, profile: Optional[str] = None):
     """Delivery targets for the cron dropdown: implicit ``local`` plus the
     configured gateway platforms (a platform without a cron home channel is
     still listed with ``home_target_set: false`` so the UI can say so).
@@ -767,6 +786,7 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
     inside the profile scope, exactly like the sibling cron routes — otherwise
     the poll raises ``UnscopedSecretError`` on every tick and the dropdown
     silently loses every configured platform."""
+    profile = require_request_profile(request, profile)
     targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]
     try:
         from cron.scheduler_delivery import cron_delivery_targets
@@ -781,32 +801,38 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
 
 
 @router.put("/api/cron/jobs/{job_id}")
-async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None):
+async def update_cron_job(job_id: str, body: CronJobUpdate, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile)
 
 
 @router.post("/api/cron/jobs/{job_id}/pause")
-async def pause_cron_job(job_id: str, profile: Optional[str] = None):
+async def pause_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile)
 
 
 @router.post("/api/cron/jobs/{job_id}/resume")
-async def resume_cron_job(job_id: str, profile: Optional[str] = None):
+async def resume_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile)
 
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
-async def trigger_cron_job(job_id: str, profile: Optional[str] = None):
+async def trigger_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile)
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")
-async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
+async def cancel_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile)
 
 
 @router.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str, profile: Optional[str] = None):
+async def delete_cron_job(job_id: str, request: Request = None, profile: Optional[str] = None):
+    profile = require_request_profile_write(request, profile)
     return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
 
 
@@ -930,8 +956,9 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
 
 
 @router.get("/api/cron/blueprints")
-async def list_cron_blueprints(profile: Optional[str] = None):
+async def list_cron_blueprints(request: Request = None, profile: Optional[str] = None):
     """Blueprint catalog (built-ins + the profile's plugin blueprints) as form schemas."""
+    profile = require_request_profile(request, profile)
     try:
         return {"blueprints": await _run_cron_dashboard_io(_blueprint_catalog_sync, profile)}
     except HTTPException:
@@ -949,8 +976,13 @@ def _blueprint_for_profile(key: str, profile: Optional[str]):
 
 
 @router.post("/api/cron/blueprints/instantiate")
-async def instantiate_blueprint(body: AutomationBlueprintInstantiate, profile: str = "default"):
+async def instantiate_blueprint(
+    body: AutomationBlueprintInstantiate, request: Request = None, profile: Optional[str] = None,
+):
     """Fill a blueprint's slots and create the cron job (form-submit path)."""
+    # No explicit ?profile= keeps the legacy default target, which is the
+    # caller's own effective home (``_cron_default_profile``).
+    profile = require_request_profile_write(request, profile or _cron_default_profile())
     try:
         from cron.blueprint_catalog import BlueprintFillError, fill_blueprint
 
