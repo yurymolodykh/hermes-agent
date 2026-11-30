@@ -2009,10 +2009,15 @@ def write_platform_config_field(
     """Persist one scalar field under ``platforms.<platform_key>``.
     ``raw=True`` (CLI setup flows) edits only the user's raw file; dashboard routes use the
     default loaded-config path to keep their profile-scoped ``load_config`` behavior."""
-    config = read_raw_config() if raw else load_config()
-    platforms = _ensure_dict(config, "platforms")
-    _ensure_dict(platforms, platform_key)[field_key] = value
-    save_config(config)
+    config_path = get_config_path()
+    # The read and the ``save_config`` write are one RMW cycle, so the read yields to the same
+    # cross-process lock every other writer takes (lost update, #115002). ``save_config`` re-takes
+    # it from this thread — a depth-only re-entry.
+    with config_write_lock(config_path):
+        config = read_raw_config() if raw else load_config()
+        platforms = _ensure_dict(config, "platforms")
+        _ensure_dict(platforms, platform_key)[field_key] = value
+        save_config(config)
 
 
 # ``terminal.<key>`` -> env var read by tools.terminal_tool. Every key maps to ``TERMINAL_<KEY>``
