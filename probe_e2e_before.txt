@@ -1,0 +1,23 @@
+PASS document turn reported delivered
+FAIL document path stays in the text the desktop receives  [Готово, инфографика собрана.]
+FAIL document tag is not split into an undeliverable attachment
+FAIL no media fallback warning on the document turn  [[Local] send_document fallback: native file send unavailable for /home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/tmpavw18080/sno-infographic.html]
+PASS no 'native file send unavailable' notice
+PASS image turn reported delivered
+FAIL image path stays in the text the desktop receives  [Картинка:]
+FAIL no media fallback warning on the image turn  [[Local] send_image_file fallback: native image send unavailable for /home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/tmpavw18080/sno-infographic-16x9.png]
+PASS send_document succeeds
+FAIL send_document publishes a preview card  [[]]
+FAIL send_document suppressed the failure notice
+PASS send_image_file succeeds
+FAIL send_image_file publishes the image path  [[]]
+FAIL no media fallback warning on direct sends  [[Local] send_document fallback: native file send unavailable for /home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/tmpavw18080/sno-infographic.html; [Local] send_image_file fallback: native image send unavailable for /home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/tmpavw18080/sno-infographic-16x9.png]
+FAIL outside-root path refused  [SendResult(success=True, message_id='664c317b91d040e0ac40649dbb64917c', error=None, raw_response=None, retryable=False, retry_after=None, continuation_message_ids=(), error_kind=None)]
+PASS outside-root path never reaches the chat
+FAIL overrides send_document
+FAIL overrides send_image_file
+FAIL overrides send_video
+FAIL overrides send_voice
+FAIL overrides send_multiple_images
+
+FAILURES: ['document path stays in the text the desktop receives', 'document tag is not split into an undeliverable attachment', 'no media fallback warning on the document turn', 'image path stays in the text the desktop receives', 'no media fallback warning on the image turn', 'send_document publishes a preview card', 'send_document suppressed the failure notice', 'send_image_file publishes the image path', 'no media fallback warning on direct sends', 'outside-root path refused', 'overrides send_document', 'overrides send_image_file', 'overrides send_video', 'overrides send_voice', 'overrides send_multiple_images']
