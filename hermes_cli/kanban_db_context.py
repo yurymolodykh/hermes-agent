@@ -160,6 +160,21 @@ def _ctx_checkpoint(lines: list[str], task: Task) -> None:
     )
     lines.append(_ctx_cap(text, _CTX_MAX_CHECKPOINT_BYTES))
     lines.append("")
+    # The process-written anchor beside the model's notes (OPS-17): says WHICH step the killed
+    # attempt reached, so the successor continues the numbering instead of opening a fresh step 1.
+    try:
+        from agent.kanban_progress import resume_anchor
+
+        anchor = resume_anchor(path)
+    except Exception:
+        anchor = None
+    if anchor:
+        lines.append(
+            f"**Auto anchor:** the previous attempt reached step `{anchor['step']}` "
+            f"(`{anchor['step_key']}`, run `{anchor['run_id']}`); last tool round: "
+            f"`{anchor.get('last_tool') or '—'}`. Continue from there — do not restart the card's work."
+        )
+        lines.append("")
 
 
 def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int) -> None:

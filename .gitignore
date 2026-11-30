@@ -244,6 +244,11 @@ docs/superpowers/*
 /plugin-data/
 /kanban/
 /config.yaml
+# Kernel lock the config writer holds across a read-modify-write cycle
+# (hermes_cli/config_write_lock.py). Runtime state, never a code change; the file
+# is intentionally never deleted (unlinking it would hand a second process a fresh
+# inode while the first still holds the old one).
+/config.yaml.lock
 /auth.json
 /auth.lock
 /auth/
@@ -345,3 +350,10 @@ apps/desktop/.dist-build*
 /PROGRESS-*.md
 /PROGRESS.md
 /REPORT-*.md
+# живые пробы, вердикты и патчи карточек — вложения доски, не файлы ветки
+/.vpy
+/live_demo_*.py
+/live_demo_*.out
+/t_*.patch
+/VERDICT-t_*.md
+/.probe/

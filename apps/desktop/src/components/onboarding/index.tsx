@@ -10,6 +10,7 @@ import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
+import { useBackendProbe } from '@/hooks/use-backend-probe'
 import { isSubmitEnter } from '@/lib/ime'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
@@ -552,14 +553,26 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
   const progress = Math.max(2, Math.min(100, Math.round(boot.progress)))
   const hasError = Boolean(boot.error)
   const installing = boot.phase.startsWith('runtime.')
+  const probe = boot.backendProbe
+
+  useBackendProbe(boot.running && !hasError)
+
+  // A backend that answers "still starting" is waiting, not failing: say what it is doing and for
+  // how long, so a slow cold boot never reads as a hung spinner.
+  const waitingOnBackend = !hasError && probe?.status === 'stale'
+  const statusLine = waitingOnBackend
+    ? probe.seconds >= 3
+      ? t.boot.backend.startingFor(probe.seconds)
+      : t.boot.backend.starting
+    : installing
+      ? t.onboarding.preparingInstall
+      : t.onboarding.starting
 
   return (
     <div className="grid gap-3" role="status">
-      <p className="text-sm text-muted-foreground">
-        {installing ? t.onboarding.preparingInstall : t.onboarding.starting}
-      </p>
+      <p className="text-sm text-muted-foreground">{statusLine}</p>
       <Progress
-        aria-label={installing ? t.onboarding.preparingInstall : t.onboarding.starting}
+        aria-label={statusLine}
         destructive={hasError}
         size="lg"
         value={progress / 100}

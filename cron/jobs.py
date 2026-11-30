@@ -2413,14 +2413,20 @@ def _record_run_outcome(
         # the forward-failure stamp so it only describes CURRENT auto-fire health.
         job.pop("preflight_alerted", None)
         job.pop("last_fire_error", None)
-        job["failure_streak"] = 0
+        if delivery_failed:
+            # The agent was fine but the result never reached the user. That MUST climb the
+            # failure streak (t_0ff4e7a7): the retry ladder and the quiet-job escalation both key
+            # off this counter, and leaving it at 0 kept the backoff permanently flat — which is
+            # exactly how one job re-fired every 15 minutes forever. It is deliberately not an
+            # agent failure, so no ``last_failure`` stamp (see the test for that channel).
+            job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
+        else:
+            job["failure_streak"] = 0
         # The install is reachable again: the maintenance deferral did its job, so a later pause
         # starts its attempt count from zero instead of inheriting this one's headroom.
         from cron.maintenance_defer import clear_state as _clear_maintenance_defer
         _clear_maintenance_defer(job)
     elif not cancelled:
-        # Consecutive agent-failure streak; delivery failures do NOT count
-        # (scheduler._failure_streak_nudge).
         job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
         # failure_streak, which erases the only job-level trace that a run ever failed —

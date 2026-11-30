@@ -97,6 +97,7 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
     from hermes_cli.config import (
         _write_user_config, get_config_path, is_managed, managed_error, require_readable_config_before_write,
     )
+    from hermes_cli.config_write_lock import config_write_lock
     from hermes_cli.setup import _record_send_consent_change
 
     if is_managed():
@@ -104,9 +105,12 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
         return
     send = enabled and send
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
-    set_answer(user_config, enabled, send)
-    _write_user_config(config_path, user_config)
+    # Read-modify-write under the cross-process config lock: the read, the mutation and the write
+    # are one cycle, or a concurrent writer's key is erased by this stale snapshot (#115002).
+    with config_write_lock(config_path):
+        user_config = require_readable_config_before_write(config_path)
+        set_answer(user_config, enabled, send)
+        _write_user_config(config_path, user_config)
     if config is not None:
         set_answer(config, enabled, send)
     # Unconditional: a send key already false may still have an open consent window.

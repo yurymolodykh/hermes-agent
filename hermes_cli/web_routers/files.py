@@ -808,7 +808,7 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         # may be outside that home, but the ticket must still die with its owner.
         owner = await asyncio.to_thread(owner_home)
         # Before the backend is chosen: an SSH profile's ticket checks its session too.
-        session = await _fs_owned_session(payload.session_id, payload.profile)
+        session = await _fs_owned_session(payload.session_id, payload.profile, request)
         if payload.route == "download":
             authority = await _fs_download_authority(
                 request, payload.path, payload.profile, payload.session_id, owner, session,
@@ -865,7 +865,7 @@ async def stream_managed_file(
     ticket route does. An SSH profile's clip streams from its SSH machine
     (``_remote_fs_backend``, the rule download uses), one Range at a time.
     Every request checks its ``session_id`` first, a ticketed one included."""
-    session = await _fs_owned_session(session_id, profile)
+    session = await _fs_owned_session(session_id, profile, request)
     authority = getattr(request.state, "file_ticket_authority", None)
     if authority is not None and authority.workspace is not None:
         target, size = await _ticketed_remote_target(authority, _remote_stream_target)
@@ -882,10 +882,34 @@ async def stream_managed_file(
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):
     policy, target, display_path = _resolve_managed_path(path, request, for_write=True)
+    # The team exchange has no OS-level owner, so WHO writes is decided here (L2-c): a scoped
+    # person's upload lands in ``shared/<subject-slug>/``, a root-level name is moved there, and a
+    # neighbour's folder is refused. Unscoped callers (multi_user off, the host owner) get the
+    # path back unchanged — the pre-change behaviour.
+    from hermes_acl_results import (
+        exchange_foreign_folder,
+        exchange_write_target,
+        require_exchange_authorship,
+    )
+
+    # Order matters: the "that path is a directory" guard must see the path the CALLER named, or a
+    # redirect would turn ``upload(path=shared/person_bob)`` into a file named ``person_bob`` inside
+    # the caller's own folder. A neighbour's folder is a refusal; any other folder is a name clash.
+    if exchange_foreign_folder(request, target):
+        raise HTTPException(
+            status_code=403,
+            detail="The team exchange is writable only inside your own folder")
+    if target.exists() and target.is_dir():
+        raise HTTPException(status_code=409, detail="A directory already exists at that path")
+    redirected = exchange_write_target(request, target)
+    if redirected != target:
+        display_path = str(redirected)
+        target = redirected
     if target.exists() and target.is_dir():
         raise HTTPException(status_code=409, detail="A directory already exists at that path")
     if target.exists() and not overwrite:
         raise HTTPException(status_code=409, detail="File already exists")
+    require_exchange_authorship(request, target)
     return policy, target, display_path
 
 
@@ -905,6 +929,9 @@ def upload_managed_file(payload: ManagedFileUpload, request: Request):
     with _io_errors("File is not writable", "Could not write file"):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+    from hermes_acl_results import record_exchange_authorship
+
+    record_exchange_authorship(request, target)
     return _managed_write_result(policy, target, display_path)
 
 
@@ -973,12 +1000,23 @@ async def upload_managed_file_stream(
         not_writable="File is not writable",
         write_failed="Could not write file",
     )
+    from hermes_acl_results import record_exchange_authorship
+
+    record_exchange_authorship(request, target)
     return _managed_write_result(policy, target, display_path)
 
 
 @router.post("/api/files/mkdir")
 def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request, for_write=True)
+    # Same rule as an upload (L2-c): a scoped caller's folder is created under their own slug,
+    # and a neighbour's folder is refused. Unscoped callers keep the requested path.
+    from hermes_acl_results import exchange_write_target
+
+    redirected = exchange_write_target(request, target)
+    if redirected != target:
+        display_path = str(redirected)
+        target = redirected
     if target.exists() and not target.is_dir():
         raise HTTPException(status_code=409, detail="A file already exists at that path")
     with _io_errors("Directory is not writable", "Could not create directory"):
@@ -995,6 +1033,11 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
         raise HTTPException(status_code=400, detail="Cannot delete the filesystem root")
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
+    # The exchange has no OS-level owner (L2-c): destroying a colleague's deliverable is refused
+    # unless it is this person's own file. No-op with multi_user off and for the host owner.
+    from hermes_acl_results import require_exchange_removal
+
+    require_exchange_removal(request, target)
 
     try:
         if target.is_dir():
@@ -1056,7 +1099,7 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
 async def fs_read_text(
     path: str, request: Request = None, profile: Optional[str] = None, session_id: Optional[str] = None,
 ):
-    session = await _fs_owned_session(session_id, profile)
+    session = await _fs_owned_session(session_id, profile, request)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
     if backend is not None:
@@ -1115,7 +1158,7 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
     file saves to the same place it was read from.
     """
     text = payload.content or ""
-    session = await _fs_owned_session(payload.session_id, profile)
+    session = await _fs_owned_session(payload.session_id, profile, request)
     # Save where read-text read: a staged paste or pick on this host, all else on the SSH machine.
     backend = await asyncio.to_thread(_remote_fs_backend, payload.path, profile)
     if backend is not None:
@@ -1138,6 +1181,26 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
         from hermes_acl_results import require_path
 
         require_path(request, target)
+    from hermes_acl_results import (
+        exchange_write_target,
+        record_exchange_authorship,
+        require_exchange_authorship,
+    )
+
+    # The exchange has no OS-level owner (L2-c): the spot editor is a write like any other, so the
+    # bytes go to the caller's own folder and a colleague's file is not saved over. Both are no-ops
+    # outside the exchange and when unscoped.
+    redirected = exchange_write_target(request, target)
+    if redirected != target:
+        if not redirected.parent.is_dir():
+            # This route never builds trees (see the docstring): say where the file has to go
+            # instead of inventing the folder behind the caller's back.
+            raise HTTPException(
+                status_code=400,
+                detail=f"Create the folder {redirected.parent} first; the exchange is writable "
+                       "only inside your own folder")
+        target = redirected
+    require_exchange_authorship(request, target)
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
 
@@ -1145,7 +1208,9 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
     # path the caller chose: on a slow/spinning volume or a mounted share they park the whole
     # event loop (and with it every other request in this process). One worker hop covers the
     # whole decision so the checks stay atomic against the same staging file.
-    return await off_loop(_fs_write_text_blocking, target, text)
+    result = await off_loop(_fs_write_text_blocking, target, text)
+    record_exchange_authorship(request, target)
+    return result
 
 
 def _fs_write_text_blocking(target: Path, text: str) -> dict[str, Any]:
@@ -1211,7 +1276,9 @@ async def _fs_download_path(
     return _agent_fs_path(path, profile_home=profile_home, decode_fallback=decode_fallback)
 
 
-async def _fs_owned_session(session_id: Optional[str], profile: Optional[str]) -> Optional[dict]:
+async def _fs_owned_session(
+    session_id: Optional[str], profile: Optional[str], request: Optional[Request] = None,
+) -> Optional[dict]:
     """The session *session_id* names, looked up in *profile*'s own sessions, or None when the
     request names none. A blank id, or one that profile does not own, is 404. A route that takes a
     ``session_id`` calls this before it picks a backend, so an SSH profile refuses the same
@@ -1222,7 +1289,7 @@ async def _fs_owned_session(session_id: Optional[str], profile: Optional[str]) -
 
     if not session_id.strip():
         raise HTTPException(status_code=404, detail="Session not found")
-    return await get_session_detail(session_id, profile)
+    return await get_session_detail(session_id, request, profile)
 
 
 def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
@@ -1242,7 +1309,7 @@ async def fs_read_data_url(
     path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
-    session = await _fs_owned_session(session_id, profile)
+    session = await _fs_owned_session(session_id, profile, request)
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
     if backend is not None:
         try:
@@ -1404,7 +1471,7 @@ async def fs_download(
 ):
     """A workspace file as an attachment: from the profile's SSH workspace when it has one, else
     from this host. A browser download link authenticates with a path-bound ``?ticket=``."""
-    session = await _fs_owned_session(session_id, profile)
+    session = await _fs_owned_session(session_id, profile, request)
     authority = getattr(getattr(request, "state", None), "file_ticket_authority", None)
     if authority is not None:
         return await _ticketed_fs_download(request, authority, profile)

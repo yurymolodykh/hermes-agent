@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import asdict, replace
 from functools import partial
 import json
+import logging
 import os
 import queue
 import threading
@@ -31,6 +32,42 @@ LOSS_RECORD_WAIT_S = 10
 # _die_with_owner); on Windows it exits itself.
 # detached-spawn: ok — covered: the worker kills its own group when its owner dies (_die_with_owner)
 WORKER_POPEN = {'start_new_session': True, 'close_fds': True}
+
+# A managed turn is the gateway's own work, so systemd's cgroup teardown at the end of a restart
+# killed it mid-turn: the 2026-11-28 14:04 stop had ``active_work=10`` and five of them were
+# ``managed:*``. The gate now waits for those turns, but a wait cannot outlive ``TimeoutStopSec``,
+# so the turn must also survive the teardown itself. Scope-wrapping buys that; the worker already
+# kills its own process group when its owner goes away (``managed_worker._die_with_owner`` on stdin
+# EOF after ORPHAN_GRACE_SECONDS), so escaping the cgroup cannot orphan it.
+_MANAGED_SCOPE_MODE: str | None = None
+
+
+def _restart_safe_managed_argv(argv: list[str], session_id: str) -> list[str]:
+    """Wrap the manager's argv so the turn runs outside the gateway's service cgroup.
+
+    Deliberately degrades (``require_restart_safe_scope=False``): a host without a user D-Bus
+    session cannot create a scope, and refusing to spawn would turn "no restart survival" into "no
+    chat at all". The degradation is warned once by the shared helper, so the operator still learns
+    that restart now means interrupting this turn — the gate is then the only protection, exactly as
+    before. The verdict is memoised: the probe costs a D-Bus round trip and every turn would pay it.
+    """
+    global _MANAGED_SCOPE_MODE
+    from tools.process_registry import restart_safe_gateway_child_argv
+
+    if _MANAGED_SCOPE_MODE == "degraded":
+        return argv
+    try:
+        dispatch = restart_safe_gateway_child_argv(
+            argv,
+            unit_suffix=f"managed-{session_id[:32]}",
+            require_restart_safe_scope=False,
+            outlives_parent=True,
+        )
+    except Exception:  # health: allow BLE001 -- scope trouble must never fail the user's turn
+        _MANAGED_SCOPE_MODE = "degraded"
+        return argv
+    _MANAGED_SCOPE_MODE = dispatch.mode
+    return list(dispatch.argv)
 
 
 class ManagedExecutionUnknown(RuntimeError):
@@ -168,6 +205,9 @@ class ManagedWorker:
         self.stopped_at = None
         # The gateway restart/shutdown reason when that stop (not a user's) signalled this worker.
         self.stop_cause = None
+        # The frozen policy of the turn this worker runs (set at spawn); stop paths read the
+        # Kanban context from it to name the card's stop cause.
+        self.policy = None
         self.writer = threading.Thread(target=self._write_controls, name='managed-control-writer', daemon=True)
         # One dedicated reader thread per worker (never the loop's shared default executor, which
         # parked pipe reads would exhaust). It reads one frame per demand, so the pipe keeps its
@@ -613,7 +653,8 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
+        argv = [sys.executable, '-m', 'agent.managed_worker']
+        process = await acquire_process(subprocess.Popen, _restart_safe_managed_argv(argv, ref.session_id),
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
     except asyncio.CancelledError:
@@ -690,6 +731,9 @@ async def execute_managed(authority, ref, row, policy):
     # refusal keeps alive. Mark the worker so ``_restart_starved_managed_count`` can exclude it
     # instead of waiting out a circular wait that always ends in the submitter's death.
     worker.kanban_submitted = getattr(policy, 'source', None) == 'kanban'
+    # Kept for the stop paths: a shutdown/reclaim that signals this worker must know which card
+    # (and workspace) to name its cause in, and the ManagedWorker has no policy of its own.
+    worker.policy = policy
     # A Stop acknowledged during the env/spawn awaits found no worker and was latched for this
     # generation; consume it in the same step that makes the worker reachable to interrupt_managed.
     authority.adopt_agent(ref.session_id, row['generation'], worker)
@@ -739,9 +783,16 @@ async def execute_managed(authority, ref, row, policy):
                 authority.sessions[ref.session_id].controls.snapshot(ref.session_id, None)
                 await asyncio.to_thread(worker.send, {'type': 'finish'})
                 continue
-            if frame == {'type': 'finished'} and accepted is not None:
+            if kind == 'finished' and set(frame) in ({'type'}, {'type', 'persistence_error'}) and accepted is not None:
                 # 'finished' follows the worker's durable execution.finish: the turn is complete.
                 # A slow or non-zero interpreter exit after it is close()'s cleanup, not a loss.
+                # ``persistence_error`` says the worker could not write its close-time receipt
+                # (outbox/usage flush refused): the answer exists, only its receipt is lost, so
+                # settlement closes the execution and the card keeps its result (t_7403b0fe).
+                if frame.get('persistence_error') is not None:
+                    logging.getLogger(__name__).warning(
+                        'Managed worker finished with a persistence error (result kept): %s',
+                        frame['persistence_error'])
                 with suppress(subprocess.TimeoutExpired):
                     await asyncio.to_thread(process.wait, 10)
                 accepted = _with_stop_cause(accepted, worker)
@@ -753,7 +804,6 @@ async def execute_managed(authority, ref, row, policy):
                 return accepted['final_response']
             raise RuntimeStoreError('invalid_worker_frame')
     except (Exception, asyncio.CancelledError) as exc:
-        import logging
         reason = exc.reason if isinstance(exc, RuntimeStoreError) else type(exc).__name__
         logging.getLogger(__name__).warning('Managed worker lost: %s', reason)
         if scope is None:

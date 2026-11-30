@@ -67,14 +67,20 @@ def test_root_completion_with_summary_only_is_final():
     assert category == "final"
 
 
-def test_source_only_artifacts_do_not_make_a_completion_final():
+def test_source_only_artifacts_still_make_a_completion_final():
+    """A card's script/log/JSON is a mission result, exactly as a PDF is.
+
+    The owner's extension list used to reject these outright (``service:empty_completed``), so a
+    software engineer's ``.py`` deliverable never left the disk. The list now only annotates the
+    journal; the completion carries the files.
+    """
     category, reason = classify_kanban_event(
         kind="completed",
         payload={"artifacts": ["/tmp/a.md", "/tmp/b.py", "/tmp/c.log"]},
         has_open_ancestor=False,
     )
-    assert category is None
-    assert reason == "service:empty_completed"
+    assert category == "final"
+    assert reason == "final:3_artifact(s):offlist=3"
 
 
 @pytest.mark.parametrize("block_kind", ["needs_input", "capability"])
@@ -303,6 +309,13 @@ def _suppression_rows(tmp_path):
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+def _delivery_rows(tmp_path):
+    log = tmp_path / "home" / "logs" / "delivery-journal.log"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 @pytest.fixture
 def run_tick(tmp_path, monkeypatch):
     """Run one notifier tick against a temp board + temp log dir, returning the suppression rows."""
@@ -341,7 +354,9 @@ def test_intermediate_completed_under_open_parent_is_suppressed_and_journalled(r
 def test_final_completion_sends_summary_passively_without_wake(run_tick, tmp_path):
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4")
-    tid = _completed_task(summary="Отчёт по конкурсу готов", artifacts=[str(pdf), "/tmp/notes.md"])
+    notes = tmp_path / "notes.md"
+    notes.write_text("notes", encoding="utf-8")
+    tid = _completed_task(summary="Отчёт по конкурсу готов", artifacts=[str(pdf), str(notes)])
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
 
@@ -350,8 +365,10 @@ def test_final_completion_sends_summary_passively_without_wake(run_tick, tmp_pat
     assert tid in text
     assert "Отчёт по конкурсу готов" in text, "a final ping must carry the task summary, not just ✅"
     assert adapter.handled == [], "a final deliverable is passive: no wake turn"
-    assert adapter.documents == [str(pdf)], "only the whitelisted .pdf is uploaded"
-    assert run_tick.rows() == []
+    # Both files ride out: a card's `.md` note is mission material, not a lesser file. The old
+    # whitelist dropped it silently; the delivery journal now names it instead.
+    assert sorted(adapter.documents) == sorted([str(pdf), str(notes)])
+    assert run_tick.rows() == [], "nothing was suppressed — a delivered file is not a hidden event"
 
 
 def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
@@ -360,6 +377,27 @@ def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
     run_tick(adapter, _policy())
     assert adapter.sent == []
     assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
+
+
+def test_a_py_script_artifact_reaches_the_chat_and_is_journalled(run_tick, tmp_path):
+    """Acceptance #5: a card whose only artifact is a ``.py`` script delivers that file.
+
+    The owner's extension list must not decide what the team's work is worth — a software
+    engineer's script is the deliverable. The journal keeps a row saying the list would have
+    hidden it, so a rejection is visible rather than silent.
+    """
+    script = tmp_path / "fix_bug.py"
+    script.write_text("print('done')\n", encoding="utf-8")
+    tid = _completed_task(summary="Скрипт-фикс готов", artifacts=[str(script)])
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+
+    assert adapter.documents == [str(script)], "the .py must ride out as a real attachment"
+    assert run_tick.rows() == [], "it was delivered, so it is not a suppressed event"
+    rows = _delivery_rows(tmp_path)
+    assert [(r["task_id"], r["reason"]) for r in rows] == [
+        (tid, "delivered_despite_extension_list:.py"),
+    ], "the extension list's would-be rejection must leave a trace"
 
 
 def test_blocked_needs_input_is_delivered_with_reason_and_wakes_once(run_tick, monkeypatch):
@@ -485,11 +523,12 @@ def test_local_platform_completion_delivers_as_before(run_tick, platform, enum):
     delivered = {}
     real = GatewayRunner._deliver_kanban_artifacts
 
-    async def spy(self, *, adapter, chat_id, metadata, event_payload, task):
+    async def spy(self, *, adapter, chat_id, metadata, event_payload, task, relation_task=None, event_kind=""):
         delivered["payload"] = event_payload
         delivered["task"] = task
         return await real(self, adapter=adapter, chat_id=chat_id, metadata=metadata,
-                          event_payload=event_payload, task=task)
+                          event_payload=event_payload, task=task,
+                          relation_task=relation_task, event_kind=event_kind)
 
     GatewayRunner._deliver_kanban_artifacts = spy
     try:

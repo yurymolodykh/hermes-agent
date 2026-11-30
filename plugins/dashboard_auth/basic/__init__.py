@@ -23,6 +23,7 @@ from dataclasses import replace
 from typing import Optional
 
 from hermes_cli.dashboard_auth import DashboardAuthProvider, InvalidCredentialsError, RefreshExpiredError, Session
+from hermes_cli.dashboard_auth.base import IdentityStoreUnavailable
 from hermes_cli import dashboard_users as users_mod
 from plugins.dashboard_auth._shared import (
     NonInteractiveMixin, SkipRegistration, load_config_section, register_provider, resolve_env_or_cfg)
@@ -291,9 +292,17 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         if payload is None:
             return None
         user_id = str(payload.get("sub", ""))
-        from hermes_acl_identity import credential_valid
+        from hermes_acl_identity import credential_valid, identity_store_unavailable
 
-        if not credential_valid(user_id, payload.get("gen"), from_file=payload.get("src")):
+        reasons: list = []
+        if not credential_valid(user_id, payload.get("gen"), from_file=payload.get("src"),
+                                reason_out=reasons):
+            if any(identity_store_unavailable(reason) for reason in reasons):
+                # Our own users file cannot be read (mode/format/IO). The session is NOT dead:
+                # raising keeps the gate at 503 + retry instead of the 401 that forces a re-login.
+                logger.warning("dashboard-auth-basic: identity store unreadable while verifying %r (%s)",
+                               user_id, ",".join(reasons))
+                raise IdentityStoreUnavailable("basic")
             logger.info("dashboard-auth-basic: refused a session for %r (%s)", user_id,
                         _revocation_reason(user_id, payload))
             return None
@@ -316,7 +325,15 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
 
         reason = revoke_reason(str(payload.get("sub", "")), payload.get("gen"),
                                from_file=payload.get("src"))
-        return ("ok", "") if reason == "accepted" else ("revoked", reason)
+        if reason == "accepted":
+            return "ok", ""
+        from hermes_acl_identity import identity_store_unavailable
+
+        if identity_store_unavailable(reason):
+            # Not a revocation: the file could not be read. Saying "revoked" here would clear the
+            # cookies and send a healthy session to the login page.
+            return "unavailable", reason
+        return "revoked", reason
 
     def refresh_session(self, *, refresh_token: str) -> Session:
         """Rotate a lapsed session. Refuses (``RefreshExpiredError``) once the credential that
@@ -328,9 +345,17 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         if payload is None:
             raise RefreshExpiredError("refresh token expired or invalid")
         user_id = str(payload.get("sub", self._username))
-        from hermes_acl_identity import credential_valid
+        from hermes_acl_identity import credential_valid, identity_store_unavailable
 
-        if not credential_valid(user_id, payload.get("gen"), from_file=payload.get("src")):
+        reasons: list = []
+        if not credential_valid(user_id, payload.get("gen"), from_file=payload.get("src"),
+                                reason_out=reasons):
+            if any(identity_store_unavailable(reason) for reason in reasons):
+                # Our users file is unreadable — an outage, not a lapsed session. A client that
+                # got a 401 here would send a healthy user back to the login form.
+                logger.warning("dashboard-auth-basic: identity store unreadable while refreshing %r (%s)",
+                               user_id, ",".join(reasons))
+                raise IdentityStoreUnavailable("basic")
             raise RefreshExpiredError("session credential revoked")
         return self._mint_session(user_id, from_file=payload.get("src"), generation=payload.get("gen"))
 

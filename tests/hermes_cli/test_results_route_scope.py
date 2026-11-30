@@ -211,29 +211,102 @@ class TestFileRoots:
         assert results_acl.file_roots(_request_as("alice")) is None
 
     def test_person_gets_exactly_their_own_home(self, multi_user, registry, profile_homes):
+        """The person's home plus their OWN delivery inbox — the handover drop-off (Д2).
+
+        The inbox is ``{HERMES_HOME}/delivery/<slug of this subject>``, so it is a root for
+        this person alone: a neighbour's slug is a different directory and still answers 403.
+        """
         roots = results_acl.file_roots(_request_as("alice"))
-        assert roots == (profile_homes[ALICE_ROOT].resolve(),)
+        inbox = results_acl.delivery_dir_for("person/alice")
+        assert roots == (profile_homes[ALICE_ROOT].resolve(), inbox)
+        assert results_acl.delivery_dir_for("person/bob") not in roots
 
     def test_second_person_gets_a_different_root(self, multi_user, registry, profile_homes):
         alice = results_acl.file_roots(_request_as("alice"))
         bob = results_acl.file_roots(_request_as("bob"))
         assert alice and bob and alice != bob
+        # Neither person's inbox is reachable from the other's root set.
+        assert results_acl.delivery_dir_for("person/bob") not in alice
+        assert results_acl.delivery_dir_for("person/alice") not in bob
 
     def test_owner_keeps_the_host_view(self, multi_user, registry, profile_homes):
         assert results_acl.file_roots(_owner_request()) is None
 
-    def test_absent_registry_fails_closed(self, multi_user, profile_homes):
-        assert results_acl.file_roots(_request_as("alice")) == ()
+    def test_absent_registry_grants_only_the_subjects_own_inbox(self, multi_user, profile_homes):
+        """No registry = no profile root (nothing of the installation is readable).
 
-    def test_corrupt_registry_fails_closed(self, multi_user, _isolated_home, profile_homes):
+        The one root that survives is the subject's OWN inbox, and it is derived from the
+        subject string, not from the registry: it can only ever name ``delivery/<this slug>``,
+        so a broken registry cannot widen it to somebody else's directory.
+        """
+        roots = results_acl.file_roots(_request_as("alice"))
+        assert roots == (results_acl.delivery_dir_for("person/alice"),)
+
+    def test_corrupt_registry_grants_only_the_subjects_own_inbox(
+        self, multi_user, _isolated_home, profile_homes,
+    ):
         path = _isolated_home / "acl" / "profile-bindings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json", encoding="utf-8")
         hb.reset_cache()
-        assert results_acl.file_roots(_request_as("alice")) == ()
+        roots = results_acl.file_roots(_request_as("alice"))
+        assert roots == (results_acl.delivery_dir_for("person/alice"),)
 
     def test_identityless_request_gets_no_root(self, multi_user, registry, profile_homes):
         assert results_acl.file_roots(_anonymous_request()) == ()
+
+
+class TestTeamWorkDirs:
+    """Acceptance #6: the team's OWN working trees — not just card folders — are shared.
+
+    A producer's script lands in its profile's ``terminal.cwd`` (for 03, a real directory off the
+    kanban tree), which no card folder contains. Without this root "the team's code is shared"
+    stops at card attachments.
+    """
+
+    def _give_shared_profile_a_workdir(self, profile_homes, tmp_path):
+        """Point a SHARED profile's ``terminal.cwd`` at a real directory holding one file."""
+        shared_home = profile_homes[SHARED[1]]
+        work = tmp_path / "workspaces" / SHARED[1]
+        work.mkdir(parents=True)
+        script = work / "harvest.py"
+        script.write_text("print('team material')\n", encoding="utf-8")
+        (shared_home / "config.yaml").write_text(
+            f"terminal:\n  cwd: {work}\n", encoding="utf-8")
+        return work, script
+
+    def test_a_shared_profiles_work_dir_is_a_team_root(self, multi_user, registry,
+                                                       profile_homes, tmp_path):
+        work, script = self._give_shared_profile_a_workdir(profile_homes, tmp_path)
+        roots = results_acl.file_roots(_request_as("alice"))
+        assert work.resolve() in roots, "03's working tree must be in every person's root"
+        assert results_acl.path_allowed(_request_as("alice"), script) is True
+
+    def test_a_personal_profiles_work_dir_is_never_a_team_root(self, multi_user, registry,
+                                                               profile_homes, tmp_path):
+        # A personal profile is not in shared_profiles(): its work dir must not leak in even
+        # when it names one, so the boundary is the registry, not the presence of a config.
+        bob_home = profile_homes[BOB_ROOT]
+        work = tmp_path / "workspaces" / BOB_ROOT
+        work.mkdir(parents=True)
+        (work / "private.py").write_text("x", encoding="utf-8")
+        (bob_home / "config.yaml").write_text(f"terminal:\n  cwd: {work}\n", encoding="utf-8")
+        assert results_acl.path_allowed(_request_as("alice"), work / "private.py") is False
+
+    def test_a_shared_profiles_home_files_stay_out_even_with_a_work_dir(self, multi_user, registry,
+                                                                       profile_homes, tmp_path):
+        # The work tree is shared; the profile's own home (SOUL, .env) is not a work product.
+        self._give_shared_profile_a_workdir(profile_homes, tmp_path)
+        private = profile_homes[SHARED[1]] / "secret.txt"
+        assert results_acl.path_allowed(_request_as("alice"), private) is False
+
+    def test_a_relative_or_missing_work_dir_grants_nothing(self, multi_user, registry,
+                                                           profile_homes):
+        # "." is the LAUNCH profile's cwd, not this profile's: an unset work dir is no root.
+        (profile_homes[SHARED[1]] / "config.yaml").write_text(
+            "terminal:\n  cwd: .\n", encoding="utf-8")
+        assert results_acl._shared_work_dirs() == [] or all(
+            p != Path.cwd().resolve() for p in results_acl._shared_work_dirs())
 
 
 class TestPathContainment:
@@ -400,7 +473,7 @@ class TestCardOwnership:
             conn.close()
         assert results_acl.task_visible(_request_as("alice"), own) is True
 
-    def test_a_person_does_not_see_a_neighbours_card(self, multi_user, registry, kanban_home, board):
+    def test_a_neighbours_card_is_visible_but_not_writable(self, multi_user, registry, kanban_home, board):
         from hermes_cli import kanban_db as kb
         from hermes_cli import kanban_db_connect as kbc
 
@@ -409,9 +482,26 @@ class TestCardOwnership:
             foreign = kb.get_task(conn, board["bob"]["task"])
         finally:
             conn.close()
-        assert results_acl.task_visible(_request_as("alice"), foreign) is False
+        # Reading is TEAM: a neighbour's card and its materials are visible to any verified caller.
+        assert results_acl.task_visible(_request_as("alice"), foreign) is True
+        # Changing it is not: alice does not hold bob's work order.
+        assert results_acl.task_writable(_request_as("alice"), foreign) is False
 
-    def test_require_task_refuses_a_neighbours_card_with_the_absent_id_miss(
+    def test_a_personal_contour_card_stays_private(self, multi_user, registry, kanban_home, board):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli import kanban_db_connect as kbc
+
+        conn = kbc.connect(db_path=kb.kanban_db_path())
+        try:
+            private = kb.get_task(conn, board["bob"]["task"])
+        finally:
+            conn.close()
+        assert private is not None
+        private.tenant = f"{results_acl.PERSONAL_TENANT_PREFIX}{BOB}"
+        assert results_acl.task_visible(_request_as("alice"), private) is False
+        assert results_acl.task_visible(_request_as("bob"), private) is True
+
+    def test_require_task_refuses_a_change_to_a_neighbours_card(
             self, multi_user, registry, kanban_home, board):
         from fastapi import HTTPException
 
@@ -423,9 +513,10 @@ class TestCardOwnership:
             foreign = kb.get_task(conn, board["bob"]["task"])
         finally:
             conn.close()
+        results_acl.require_task(_request_as("alice"), foreign, board["bob"]["task"])  # read: allowed
         with pytest.raises(HTTPException) as caught:
-            results_acl.require_task(_request_as("alice"), foreign, board["bob"]["task"])
-        assert caught.value.status_code == 404
+            results_acl.require_task_write(_request_as("alice"), foreign, board["bob"]["task"])
+        assert caught.value.status_code == 403
 
     def test_the_owner_sees_every_card(self, multi_user, registry, kanban_home, board):
         from hermes_cli import kanban_db as kb
@@ -438,11 +529,13 @@ class TestCardOwnership:
             conn.close()
         assert results_acl.task_visible(_owner_request(), foreign) is True
 
-    def test_owning_card_dirs_extend_the_file_root(self, multi_user, registry, kanban_home, board, profile_homes):
-        """A person's card workspace/attachments are inside their root, a neighbour's are not."""
+    def test_card_folders_are_readable_team_material(self, multi_user, registry, kanban_home, board, profile_homes):
+        """A card's workspace/attachments are TEAM material: a neighbour's folders are in the
+        root too, because the deliverable has to be openable by whoever needs it. The private
+        island is a PERSONAL-contour card, asserted separately below."""
         roots = results_acl.file_roots(_request_as("alice"))
         assert board["alice"]["path"].parent.resolve() in roots
-        assert board["bob"]["path"].parent.resolve() not in roots
+        assert board["bob"]["path"].parent.resolve() in roots
 
 
 # ---------------------------------------------------------------------------
@@ -480,16 +573,28 @@ class TestKanbanAttachmentRoutes:
         assert response.status_code == 200
         assert response.content == b"alice's private notes"
 
-    def test_a_neighbours_attachment_by_id_is_refused(self, multi_user, registry, kanban_home, board):
+    def test_a_neighbours_attachment_by_id_is_shared(self, multi_user, registry, kanban_home, board):
+        # TEAM material: the file a producer made on bob's card must reach the person who needs
+        # it, so a verified non-owner downloads it (this is the owner's headline requirement).
         response = _kanban_app("alice").get(
             f"/api/plugins/kanban/attachments/{board['bob']['attachment']}")
-        assert response.status_code == 404
-        assert "bob" not in response.text
+        assert response.status_code == 200
+        assert response.content == b"bob's private notes"
 
-    def test_a_neighbours_attachment_listing_is_refused(self, multi_user, registry, kanban_home, board):
+    def test_an_anonymous_attachment_fetch_is_refused(self, multi_user, registry, kanban_home, board):
+        # No verified identity at all (no session stamped, no native grant): the read boundary
+        # refuses with the absent-id miss. A *verified* caller, by contrast, is admitted above.
+        app = FastAPI()
+        app.include_router(_load_kanban_router(), prefix="/api/plugins/kanban")
+        response = TestClient(app).get(
+            f"/api/plugins/kanban/attachments/{board['bob']['attachment']}")
+        assert response.status_code == 404
+
+    def test_a_neighbours_attachment_listing_is_shared(self, multi_user, registry, kanban_home, board):
         response = _kanban_app("alice").get(
             f"/api/plugins/kanban/tasks/{board['bob']['task']}/attachments")
-        assert response.status_code == 404
+        assert response.status_code == 200
+        assert [a["filename"] for a in response.json()["attachments"]] == ["note.txt"]
 
     def test_own_attachment_listing_works(self, multi_user, registry, kanban_home, board):
         response = _kanban_app("alice").get(
@@ -499,6 +604,7 @@ class TestKanbanAttachmentRoutes:
 
     def test_deleting_a_neighbours_attachment_is_refused_and_the_blob_survives(
             self, multi_user, registry, kanban_home, board):
+        # Reading is shared; deleting destroys the owner's deliverable, so it stays with the holder.
         response = _kanban_app("alice").delete(
             f"/api/plugins/kanban/attachments/{board['bob']['attachment']}")
         assert response.status_code == 404
@@ -513,6 +619,73 @@ class TestKanbanAttachmentRoutes:
         response = _kanban_app("alice").get(
             f"/api/plugins/kanban/attachments/{board['bob']['attachment']}")
         assert response.status_code == 200
+
+
+class TestTeamMaterialStaysOpen:
+    """The owner's rule: what the team produced belongs to the team; only people stay separate."""
+
+    def test_private_conversation_stays_closed_while_cards_open(
+            self, multi_user, registry, kanban_home, board):
+        """Acceptance #2: opening the board must not have opened anybody's dialog.
+
+        The kanban change is measured first — a neighbour's card and its file ARE visible — and
+        then the session gate is asked the same question and still says no. Without this pair the
+        "we only opened materials" claim has no counter-example.
+        """
+        from hermes_cli import kanban_db as kb
+        from hermes_cli import kanban_db_connect as kbc
+        from hermes_cli.web_routers import _session_acl as session_acl
+
+        conn = kbc.connect(db_path=kb.kanban_db_path())
+        try:
+            foreign_card = kb.get_task(conn, board["bob"]["task"])
+        finally:
+            conn.close()
+        assert results_acl.task_visible(_request_as("alice"), foreign_card) is True
+
+        # A session row owned by bob: alice's scope must not match it.
+        alice_scope = session_acl.session_scope(_request_as("alice"))
+        assert alice_scope is not None, "multi-user mode must scope the session surface"
+        bob_row = {"user_id": f"person/bob", "session_id": "20261125_000000_bob"}
+        assert session_acl.row_outside(bob_row, alice_scope) is True
+        with pytest.raises(Exception) as caught:
+            session_acl.require_row(bob_row, alice_scope)
+        assert getattr(caught.value, "status_code", None) == 404, "a foreign dialog is a 404, not a 403"
+
+    def test_the_board_is_not_narrowed_by_the_requesting_person(
+            self, multi_user, registry, kanban_home, board):
+        """A colleague's board must show the same cards as the owner's — measured, not assumed."""
+        alice = _kanban_app("alice").get("/api/plugins/kanban/board").json()
+        owner = _kanban_app(OWNER_LOGIN).get("/api/plugins/kanban/board").json()
+
+        def count(payload):
+            return sum(len(column["tasks"]) for column in payload["columns"])
+
+        assert count(alice) == count(owner) == 2
+
+    def test_a_created_card_records_the_real_requester(self, multi_user, registry, kanban_home, board):
+        """``created_by`` is the person, never the constant "dashboard": it is the delivery address."""
+        response = _kanban_app("alice").post(
+            "/api/plugins/kanban/tasks", json={"title": "ordered by alice"})
+        assert response.status_code == 200
+        task_id = response.json()["task"]["id"]
+        from hermes_cli import kanban_db as kb
+        from hermes_cli import kanban_db_connect as kbc
+
+        conn = kbc.connect(db_path=kb.kanban_db_path())
+        try:
+            stored = kb.get_task(conn, task_id)
+        finally:
+            conn.close()
+        assert stored is not None
+        assert stored.created_by == ALICE
+
+    def test_delivery_targets_reach_the_person_and_their_login(
+            self, multi_user, registry, kanban_home):
+        """The subscription address list starts with the subject and carries their stamps."""
+        targets = results_acl.delivery_targets(ALICE)
+        assert targets[0] == ALICE
+        assert ALICE_ROOT in targets
 
 
 # ---------------------------------------------------------------------------

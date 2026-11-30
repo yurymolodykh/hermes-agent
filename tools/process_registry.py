@@ -177,16 +177,54 @@ def _worker_memory_max_bytes() -> int:
     return min(override_bound, safe_bound) if override_bound else safe_bound
 
 
+def _worker_cpu_nice() -> int:
+    """``nice`` level applied to a gateway-spawned child's cgroup, or 0 to leave it alone.
+
+    A worker's heavy children (``tsc``, ``compileall``, RAG indexing, a build) used to run
+    at the gateway's own nice level, so the Linux scheduler split the host evenly between
+    them and the gateway — and the gateway's event loop lost, returning "нет ответа" to its
+    own workers under load (see ``kanban_db_load_gate``).
+
+    ``nice`` is the priority mechanism that actually works in this environment: the user
+    systemd manager here has only the ``memory`` and ``pids`` controllers delegated
+    (``cgroup.subtree_control`` = ``memory pids``), so a scope is created with NO
+    ``cpu.weight``/``cpu.max`` file at all and ``--property CPUWeight=``/``CPUQuota=`` are
+    accepted silently but change nothing (measured 28.11: a 2 s CPU burn under
+    ``CPUQuota=20%`` still consumed 2.00 CPU-seconds). ``nice`` lives on the task's
+    ``static_prio`` and needs no cgroup controller, so it applies everywhere.
+
+    ``TERMINAL_LOCAL_CPU_NICE`` overrides the level (an operator can set 0 to disable, or
+    a higher value for an even quieter child). A malformed value keeps the default.
+    """
+    default = 10
+    raw = os.getenv("TERMINAL_LOCAL_CPU_NICE", "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid TERMINAL_LOCAL_CPU_NICE=%r; expected an integer", raw
+        )
+        return default
+    return max(0, min(19, value))
+
+
 def _systemd_scope_argv(binary: str, unit_name: str, *argv: str) -> list[str]:
     """``systemd-run --user --scope`` argv shared by the probe and real spawns.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
     No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
-    ``--expand-environment=no`` keeps the command byte-identical (#132385)."""
+    ``--expand-environment=no`` keeps the command byte-identical (#132385).
+    ``--nice=`` gives the scope a lower scheduling priority than the gateway, so a host
+    saturated by a worker's heavy children still answers the gateway's own workers."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
+    nice = _worker_cpu_nice()
+    priority = ["--nice", str(nice)] if nice > 0 else []
     return [
         binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
         "--property", "MemoryAccounting=yes",
         "--property", f"MemoryMax={_worker_memory_max_bytes()}",
+        *priority,
         "--", *argv,
     ]
 

@@ -248,6 +248,11 @@ def directory_is_gone(path: str) -> bool:
     try:
         with os.scandir(parent):
             return True
+    except FileNotFoundError:
+        # The parent itself is missing: nothing can bring the child back, so
+        # this is the reliable negative the docs promise ("once the path is
+        # gone"), not the unreadable-ancestor case below.
+        return True
     except OSError:
         return False  # absent from a parent we cannot list is still "cannot tell"
 
@@ -293,6 +298,44 @@ def adopt(conn: sqlite3.Connection, task_id: Optional[str] = None) -> int:
     return adopted
 
 
+def reap_orphan_events(conn: sqlite3.Connection) -> int:
+    """Drop preserved events whose directory is gone and has no registry line.
+
+    ``adopt`` cannot help here: it skips exactly the events whose directory is
+    already gone (there is nothing left to migrate), and ``prune_gone`` only
+    walks registry entries. An event written before the registry existed, for a
+    directory deleted since, was therefore reaped by no branch — and retention
+    exempts :data:`PRESERVED_KIND` forever (verdict t_12e58882, Д-нов-4).
+
+    Deliberately conservative: only a *reliable* negative
+    (:func:`directory_is_gone`) with no entry naming the same path goes, so a
+    live directory or one reported by the registry never loses its pointer.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT id, task_id, payload FROM task_events WHERE kind = ?",
+            (PRESERVED_KIND,),
+        ).fetchall()
+    except sqlite3.Error:
+        return 0
+    known = {(e["task_id"], e["path"]) for e in entries(conn)}
+    orphan_ids = [
+        row[0]
+        for row in rows
+        if (str(row[1]), _payload_path(row[2])) not in known
+        and _payload_path(row[2])
+        and directory_is_gone(_payload_path(row[2]))
+    ]
+    if not orphan_ids:
+        return 0
+    with contextlib.suppress(sqlite3.Error):
+        conn.executemany(
+            "DELETE FROM task_events WHERE id = ?", [(row_id,) for row_id in orphan_ids]
+        )
+        return len(orphan_ids)
+    return 0
+
+
 def _payload_path(payload) -> str:
     try:
         parsed = json.loads(payload or "{}")
@@ -315,16 +358,22 @@ def prune_gone(conn: sqlite3.Connection) -> list[dict]:
     if registry is None:
         return []
     with _registry_lock(registry) as locked:
+        if not locked:
+            # The registry cannot be rewritten without the lock, so dropping
+            # the events here would publish a path whose only pointer is gone —
+            # `adopt` cannot restore an event. Nothing is reaped; the next
+            # sweep retries once the holder is done (Д-нов-2).
+            return []
         current = _read(registry)
-        gone = [e for e in current if directory_is_gone(e["path"])]
+        gone_keys = {
+            (e["task_id"], e["path"]) for e in current if directory_is_gone(e["path"])
+        }
+        gone = [e for e in current if (e["task_id"], e["path"]) in gone_keys]
         if not gone:
             return []
-        if locked:
-            keep = [e for e in current if not directory_is_gone(e["path"])]
-            with contextlib.suppress(OSError):
-                _write(registry, keep)
-        elif not registry.exists():
-            return []
+        keep = [e for e in current if (e["task_id"], e["path"]) not in gone_keys]
+        with contextlib.suppress(OSError):
+            _write(registry, keep)
     for entry in gone:
         with contextlib.suppress(sqlite3.Error):
             _forget_events(conn, entry["task_id"], entry["path"])

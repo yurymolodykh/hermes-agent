@@ -1049,7 +1049,10 @@ def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
 
 
 def _session_detail(cwds: dict):
-    async def fake_detail(session_id, profile=None):
+    # Mirror the production signature of ``sessions.get_session_detail``:
+    # ``(session_id, request, profile=None)``. ``files._fs_owned_session`` passes the
+    # request positionally, so a two-argument fake raises TypeError before the route runs.
+    async def fake_detail(session_id, request=None, profile=None):
         return {"cwd": cwds[session_id], "id": session_id}
 
     return fake_detail

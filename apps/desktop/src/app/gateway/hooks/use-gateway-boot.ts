@@ -106,6 +106,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
+import { BackendUnavailableError } from '@/lib/browser-transport'
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
@@ -149,6 +150,13 @@ const WAKE_RECONNECT_HOLDOFF_MS = 15_000
 // Retry / Settings), never an infinite spinner. Local failures and confirmed
 // reauth rejections never enter this loop.
 const BOOT_RETRY_MAX_ATTEMPTS = 5
+
+// A gateway that answers `503 gateway_not_ready` is not failing — it is starting. That was being
+// counted against the same 5-attempt budget as a real fault, so a 172 s cold boot (measured
+// 2026-11-28) exhausted the retries and parked on "Hermes couldn't start" while the server was
+// coming up fine. These waits are capped by TIME instead, and the overlay keeps counting seconds.
+const BOOT_STARTING_MAX_WAIT_MS = 15 * 60_000
+const BOOT_STARTING_MAX_DELAY_MS = 10_000
 // Base delay for boot retries. Deliberately slower than the socket reconnect
 // loop's 300ms: each attempt may rebuild an SSH master + remote dashboard.
 const BOOT_RETRY_BASE_DELAY_MS = 2_000
@@ -431,6 +439,8 @@ export function useGatewayBoot({
 
     // Bounded automatic boot retry for transient REMOTE failures (#82679).
     let bootRetryAttempt = 0
+    // Wall-clock start of the current "backend is starting" wait; reset on success.
+    let bootStartingSince: number | null = null
     let bootRetryTimer: ReturnType<typeof setTimeout> | null = null
 
     const clearBootRetryTimer = () => {
@@ -1684,6 +1694,7 @@ export function useGatewayBoot({
         completeDesktopBoot()
         bootCompleted = true
         bootRetryAttempt = 0
+        bootStartingSince = null
         // A Docker/SSH terminal backend that fails its probe means shell
         // commands silently cannot run — say so once, with a way out. Cold
         // launch is the common path, so it must warn too, not only softSwitch.
@@ -1698,14 +1709,35 @@ export function useGatewayBoot({
           // stale `backend.ready / retryable:false` snapshot, so a remote dial
           // that never became usable is retryable on its own. Anything after a
           // successful dial keeps the terminal recovery surface.
-          const canRetry = bootRetryAttempt < BOOT_RETRY_MAX_ATTEMPTS
-          const retryable = canRetry && (stage === 'dialing' || (await bootFailureIsRetryable()))
+          // `starting` — the gateway itself said `503 gateway_not_ready`: wait as long as it
+          // takes (bounded only by BOOT_STARTING_MAX_WAIT_MS), because the server is on its way
+          // up. `outage` — a 5xx that is not a starting signal: bounded retry, and still never a
+          // login. Everything else keeps main's classification.
+          const starting = err instanceof BackendUnavailableError && err.kind === 'starting'
+
+          if (starting) {
+            bootStartingSince ??= Date.now()
+          } else {
+            bootStartingSince = null
+          }
+
+          const startingWaitMs = bootStartingSince === null ? 0 : Date.now() - bootStartingSince
+          const canRetry = starting
+            ? startingWaitMs < BOOT_STARTING_MAX_WAIT_MS
+            : bootRetryAttempt < BOOT_RETRY_MAX_ATTEMPTS
+          const retryable = canRetry && (starting || stage === 'dialing' || (await bootFailureIsRetryable()))
 
           if (retryable && !cancelled) {
-            const delay = reconnectBackoffDelayMs(bootRetryAttempt, { baseDelayMs: BOOT_RETRY_BASE_DELAY_MS })
-            bootRetryAttempt += 1
+            const delay = starting
+              ? Math.min(BOOT_STARTING_MAX_DELAY_MS, reconnectBackoffDelayMs(bootRetryAttempt, { baseDelayMs: BOOT_RETRY_BASE_DELAY_MS }))
+              : reconnectBackoffDelayMs(bootRetryAttempt, { baseDelayMs: BOOT_RETRY_BASE_DELAY_MS })
+            bootRetryAttempt += starting ? 0 : 1
             bootFailed = false
-            resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+            resumeDesktopBootForRetry(
+              starting
+                ? translateNow('boot.backend.starting')
+                : translateNow('boot.steps.retryingRemoteBackend')
+            )
             clearBootRetryTimer()
             bootRetryTimer = setTimeout(() => {
               bootRetryTimer = null

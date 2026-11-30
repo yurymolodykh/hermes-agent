@@ -98,14 +98,30 @@ def _gc_retention_days() -> int:
 
 
 def _kanban_dispatch_allowed() -> bool:
-    """False while a maintenance window is open or the global emergency stop is engaged.
+    """False while NEW kanban dispatch must be held back.
 
-    Checked every tick before spawning, so a hold applies on the next tick;
-    in-flight workers are never touched — they drain on their own. Fails open if a
-    probe is unimportable, so a partial tree cannot silently stop the dispatcher.
+    Three independent reasons, one predicate — the dispatcher has exactly one place to
+    ask "may I claim / promote this tick?":
+
+    * the restart gate (``gateway/restart.py``), engaged by the shutdown path before
+      it drains, so the ``running`` count can fall instead of being refilled while
+      the drain counts down;
+    * the maintenance window (``cron/maintenance_window.py``): an explicitly opened
+      planned-restart / update window holds new claims on the next tick;
+    * the global emergency stop (``hermes pause``), checked every tick so a pause
+      applies on the next tick. In-flight workers are never touched either way.
+    Fails open if a probe is unimportable, so a partial tree cannot silently stop dispatch.
     """
     try:
+        from gateway.restart import restart_gate_paused
+
+        if restart_gate_paused():
+            return False
+    except ImportError:
+        pass
+    try:
         from cron.maintenance_window import effective_hold
+
         if effective_hold() is not None:
             return False
     except ImportError:

@@ -44,15 +44,21 @@ def is_env_setting_key(key: str) -> bool:
 def _drop_config_yaml_copies(key: str) -> bool:
     """Remove same-named top-level ``config.yaml`` copies (as typed and upper-cased) so the ``.env``
     value is the only one the gateway bridge and CLI readers can disagree about."""
-    from hermes_cli.config import _write_user_config, get_config_path, require_readable_config_before_write
+    from hermes_cli.config import (
+        _write_user_config, get_config_path, require_readable_config_before_write,
+    )
+    from hermes_cli.config_write_lock import config_write_lock
 
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
-    stale = [name for name in {key, key.upper()} if name in user_config]
-    for name in stale:
-        del user_config[name]
-    if stale:
-        _write_user_config(config_path, user_config)
+    # Read-modify-write under the cross-process config lock: without it a concurrent writer's key
+    # is erased by this stale snapshot (#115002).
+    with config_write_lock(config_path):
+        user_config = require_readable_config_before_write(config_path)
+        stale = [name for name in {key, key.upper()} if name in user_config]
+        for name in stale:
+            del user_config[name]
+        if stale:
+            _write_user_config(config_path, user_config)
     return bool(stale)
 
 

@@ -14,6 +14,13 @@ import pytest
 import hermes_cli.web_models as _web_models
 import hermes_cli.web_routers.sessions as _rt_sessions
 import hermes_cli.web_server_sessions as _web_server_sessions
+from starlette.requests import Request as _Request
+
+
+def _request(headers: list | None = None) -> _Request:
+    """A bare unauthenticated request: no session attached, so the ACL seams answer
+    "unscoped" exactly as a direct handler call did before the request argument existed."""
+    return _Request({"type": "http", "method": "GET", "path": "/", "headers": headers or []})
 
 
 def test_bulk_delete_sessiondb_work_runs_off_event_loop(monkeypatch):
@@ -39,7 +46,10 @@ def test_bulk_delete_sessiondb_work_runs_off_event_loop(monkeypatch):
 
     result = asyncio.run(
         _rt_sessions.bulk_delete_sessions_endpoint(
-            _web_models.BulkDeleteSessions(ids=["one", "two"])
+            _web_models.BulkDeleteSessions(ids=["one", "two"]),
+            # The route takes the request for owner scoping (МПД step 4); a bare
+            # unauthenticated request keeps the unscoped answer of the old call.
+            _request(),
         )
     )
 
@@ -62,7 +72,8 @@ class _ReadDB:
     def session_count(self, **_kw):
         return self._hit(3)
 
-    def message_count(self):
+    def message_count(self, **_kw):
+        # ``user_id=`` (the owner scope) since МПД step 4 scopes the message counter too.
         return self._hit(7)
 
     def session_count_by_source(self, **_kw):
@@ -90,9 +101,12 @@ class _ReadDB:
 @pytest.mark.parametrize(
     "call",
     [
-        pytest.param(lambda: _rt_sessions.search_sessions(q="hello"), id="search"),
-        pytest.param(lambda: _rt_sessions.get_session_stats(), id="stats"),
-        pytest.param(lambda: _rt_sessions.get_session_detail("sess-1"), id="detail"),
+        # The routes take the request for owner scoping (МПД step 4). An unauthenticated
+        # request is the same unscoped answer a direct handler call gets when
+        # ``acl.multi_user`` is off — and it keeps the handler signatures honest.
+        pytest.param(lambda: _rt_sessions.search_sessions(_request(), q="hello"), id="search"),
+        pytest.param(lambda: _rt_sessions.get_session_stats(_request()), id="stats"),
+        pytest.param(lambda: _rt_sessions.get_session_detail("sess-1", _request()), id="detail"),
     ],
 )
 def test_session_read_handlers_run_sessiondb_work_off_event_loop(monkeypatch, call):

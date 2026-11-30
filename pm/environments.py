@@ -35,7 +35,71 @@ def installs_root() -> Path:
 
 
 def install_state_dir(project_root: Path) -> Path:
+    """Where this checkout's OWN dependency state lives: ``<root>/installs/<install_key>``.
+
+    The key is the tree's realpath, so a linked worktree (every card tree, ``hermes -w``) names
+    state of its own — including when nothing is provisioned under it yet. That is deliberate:
+    this path is also where a sync WRITES (``facts.json``, ``environments/``, ``inputs/``,
+    publication and repair markers), so answering with another checkout's directory would let a
+    worktree at a different ``HEAD`` rewrite the live checkout's dependency record under it.
+
+    A worktree that should run on its parent's dependencies says so with a SYMLINK under its own
+    key (:func:`ensure_worktree_install_link`, the dispatcher's spawn-path bridge). Borrowing is
+    therefore always explicit and inspectable, never inferred here.
+    """
     return installs_root() / install_key(project_root)
+
+
+def ensure_worktree_install_link(project_root: Path) -> Path | None:
+    """Point this tree's own install key at its parent checkout's state; ``None`` if it cannot.
+
+    The bridge a linked worktree needs to boot without syncing: a launch there must read the
+    parent's committed environment, and a sync there would rewrite it under the shared checkout
+    lock (fencing every sibling launch). Stdlib only — this runs before any dependency is
+    importable — and idempotent: an existing link, a real directory or a tree with no parent
+    checkout is reported by its current path and left untouched.
+
+    Returns the tree's own state directory (the link) on success, ``None`` when the tree is not a
+    linked worktree, its parent has no committed environment, or the link cannot be made.
+    """
+    root = Path(project_root)
+    own = install_state_dir(root)
+    if (own / "facts.json").is_file():
+        return own  # already bridged, or an install of its own
+    parent = linked_worktree_parent(root)
+    if parent is None:
+        return None
+    shared = install_state_dir(parent)
+    if not (shared / "facts.json").is_file():
+        return None
+    try:
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.symlink_to(shared.resolve(), target_is_directory=True)
+    except OSError:
+        return None
+    return own if (own / "facts.json").is_file() else None
+
+
+def linked_worktree_parent(project_root: Path) -> Path | None:
+    """The checkout that owns this linked worktree, or ``None`` for a normal checkout.
+
+    Reads the ``gitdir:`` pointer of a worktree's ``.git`` file (stdlib only: this runs before
+    any dependency is importable) and answers only for ``<parent>/.git/worktrees/<name>``.
+    """
+    root = Path(project_root)
+    dot = root / ".git"
+    if not dot.is_file():
+        return None
+    try:
+        text = dot.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    admin = Path(os.path.normpath(root / text[len("gitdir:"):].strip()))
+    if admin.parent.name != "worktrees" or admin.parent.parent.name != ".git":
+        return None
+    return admin.parent.parent.parent
 
 
 def owning_home_root(project_root: Path) -> Path | None:

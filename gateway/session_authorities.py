@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hermes_constants import get_hermes_home, get_hermes_home_override, hermes_home_key
+from hermes_constants import (
+    forget_home_match_cache, get_hermes_home, get_hermes_home_override, hermes_home_key)
 from hermes_state_runtime import RuntimeStoreError
 
 
@@ -34,6 +35,9 @@ class SessionAuthorities:
         # A multiplexing runtime (configured, or one that ever served a second home) keeps the
         # scoped-lookup contract after its secondaries are removed: an unserved home is None.
         self.multiplexed = bool(multiplexed)
+        # Bumped by every serve/unserve, so a reader that memoizes what this registry holds (the
+        # Bots roster) can tell an unchanged served set from a rebuilt one.
+        self.version = 0
 
     def add(self, home, authority, name=None) -> None:
         key = hermes_home_key(home)
@@ -45,6 +49,10 @@ class SessionAuthorities:
             self._starting[key] = asyncio.Event()
         if key != self.launch_key:
             self.multiplexed = True
+        self.version += 1
+        # A profile this process serves is now known here: the memoized "does this name resolve to
+        # that home" verdicts of the previous served set must not outlive it.
+        forget_home_match_cache()
 
     def replace(self, home, authority) -> None:
         """Fill the slot reserved by ``add(home, None, name=...)`` once the authority exists."""
@@ -52,7 +60,11 @@ class SessionAuthorities:
         if key not in self._by_key or self._by_key[key] is not None:
             raise RuntimeError(f'no reserved session authority slot for {home}')
         self._by_key[key] = authority
+        self.version += 1
         self._end_start(key)
+        # The slot reserved by ``add(home, None)`` now actually serves: verdicts about the previous
+        # served set (which could not name this home) must not outlive the moment it starts serving.
+        forget_home_match_cache()
 
     def remove(self, home):
         """Drop *home*'s slot (a parked boot, a hot-unserved profile); returns the authority or None.
@@ -62,19 +74,66 @@ class SessionAuthorities:
             raise RuntimeError('the launch session authority cannot be removed')
         self._names.pop(key, None)
         self._end_start(key)
-        return self._by_key.pop(key, None)
+        dropped = self._by_key.pop(key, None)
+        self.version += 1
+        forget_home_match_cache()
+        return dropped
 
     def _end_start(self, key) -> None:
         started = self._starting.pop(key, None)
         if started is not None:
             started.set()
 
-    def starting(self, profile):
+    def starting(self, profile, *, root_key=None):
         """``(key, started)`` for the reserved slot *profile* names while its authority is still being
-        built, else None. ``started`` is set once the build ends: filled, or dropped because it failed."""
+        built, else None. ``started`` is set once the build ends: filled, or dropped because it failed.
+
+        *root_key* is passed straight to ``profile_matches_home`` (see ``home_paths_match``): a caller
+        comparing one profile name against several homes pays the root lookup once."""
         from hermes_cli.profiles import profile_matches_home
         return next(((key, started) for key, started in list(self._starting.items())
-                     if profile_matches_home(profile, Path(key))), None)
+                     if profile_matches_home(profile, Path(key), root_key=root_key)), None)
+
+    def routed_slot(self, canon, *, root_key=None, by_home=False):
+        """``(authority, reserved_event)`` for the slot a routed profile name is served under.
+
+        *canon* is the normalized routed name (``normalize_profile_name``), never a path. Returns
+        ``(None, None)`` when no slot answers, which is the caller's cue to fall back to the path
+        comparisons.
+
+        This is the ONE oracle for "which served home does this routed name mean"; the answer is read
+        off the registry's own key set, never by comparing paths per frame. *by_home* picks which of
+        the registry's two records answers:
+
+        * ``by_home=False`` — the name record: a slot filed under *canon* whose home is the home
+          ``canon`` means. No filesystem call at all (both sides are ``hermes_home_key`` strings, and
+          a slot's key is already that form).
+        * ``by_home=True`` — the home record: the slot filed at the home *canon* means, whatever name
+          that slot recorded. This is what makes a bound socket recognise its own home addressed by
+          a second existing name (``profiles/alias`` → ``profiles/alpha``): the key of the resolved
+          alias equals the key of the slot's home, so the caller's ``sibling is self.authority`` test
+          answers SELF exactly as the old per-frame ``profile_matches_home`` did. It costs one
+          ``hermes_home_key`` (memoized per spelling, one ``realpath`` the first time), so the caller
+          only asks when a directory for the name exists: a well-formed name with no directory cannot
+          name any served home and answers from the name record alone.
+
+        A slot that recorded a name yet lives somewhere else — a profile served from a custom
+        ``HERMES_HOME`` — answers neither step: ``_home_for_profile`` names ``<root>/profiles/<canon>``
+        and the custom home is a different key. Those keep the path comparison, as before.
+        ``reserved_event`` is the build-in-progress marker ``starting()`` exposes, found the same way.
+        """
+        if by_home:
+            target = hermes_home_key(_home_for_profile(canon, root_key=root_key))
+            return self._by_key.get(target), self._starting.get(target)
+        target = None
+        for key, name in list(self._names.items()):
+            if name is None or name != canon:
+                continue
+            if target is None:
+                target = hermes_home_key(_home_for_profile(canon, root_key=root_key))
+            if key == target:
+                return self._by_key.get(key), self._starting.get(key)
+        return None, None
 
     def starting_homes(self) -> list[str]:
         """Keys of every slot whose authority is still being built (a snapshot, as in ``serving``)."""
@@ -162,22 +221,41 @@ def local_bots(runner) -> list[LocalBot]:
     registry = getattr(runner, 'session_authorities', None)
     if registry is None:
         authority = getattr(runner, 'session_authority', None)
-        pairs = [(served_profile_name(authority.profile_id), authority)] if authority is not None else []
+        pairs = [(authority, None)] if authority is not None else []
     else:
         # A snapshot: hosted-room coordinator threads read the served set while the loop hot-serves.
-        pairs = [(registry.profile_name(a) or served_profile_name(a.profile_id), a)
-                 for a in list(registry._by_key.values()) if a is not None]
-    counts = Counter(name for name, _ in pairs)
+        pairs = [(a, registry.profile_name(a)) for a in list(registry._by_key.values()) if a is not None]
+    # One ``served_profile_name`` per authority (the registry's reserved name when it has one): the
+    # canonical name is what the ``problem`` check compares against, so resolving it twice per bot
+    # spent two ``realpath`` syscalls per bot on every ``profiles.list`` poll.
+    resolved = []
+    for authority, reserved in pairs:
+        canonical = served_profile_name(authority.profile_id)
+        resolved.append((authority, reserved if reserved is not None else canonical, canonical))
+    counts = Counter(name for _, name, _ in resolved)
     bots = []
-    for name, authority in pairs:
+    for authority, name, canonical in resolved:
         problem = None
         if counts[name] > 1:
             problem = 'two served homes answer to that name'
-        elif name != served_profile_name(authority.profile_id):
+        elif name != canonical:
             problem = 'a linked profile home is not supported yet'
         bots.append(LocalBot(name, Path(authority.profile_id), authority, problem,
                              bool(getattr(authority, 'retiring', False))))
     return bots
+
+
+def _home_for_profile(canon, *, root_key=None) -> Path:
+    """The home a routed profile name must live at: the default home, or ``profiles/<canon>``.
+
+    Mirrors ``hermes_cli.profiles.get_profile_dir`` for a *valid* name without its exceptions — this
+    runs on the routed-frame path, so it must not raise or stat for a name already known to be
+    well-formed. ``default`` is the root itself; the registry key of both comes from
+    ``hermes_home_key``, so the comparison stays in the same normalized form the slots were filed as.
+    """
+    from hermes_constants import get_default_hermes_root_str
+    root = Path(root_key if root_key is not None else get_default_hermes_root_str())
+    return root if canon == 'default' else root / 'profiles' / canon
 
 
 def served_profile_name(home) -> str:

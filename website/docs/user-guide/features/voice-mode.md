@@ -168,6 +168,21 @@ If no speech is detected at all for 15 seconds, recording stops automatically.
 
 Both `silence_threshold` and `silence_duration` are configurable in `config.yaml`. You can also disable the record start/stop beeps with `voice.beep_enabled: false`.
 
+### Separate STT model for the live voice loop
+
+`voice.stt_model` picks the speech-to-text model for the **live voice contour** — CLI push-to-talk, continuous voice mode, and Desktop dictation. It exists so a real-time loop can run a faster model (e.g. `base`) without lowering accuracy on the voice notes people send you as attachments, which keep using `stt.local.model`.
+
+```yaml
+voice:
+  stt_model: "base"   # live loop only; "" (default) = use stt.local.model
+stt:
+  provider: local
+  local:
+    model: "small"    # inbound voice attachments
+```
+
+Resolution order for the live loop: `voice.stt_model` → `stt.local.model` (for the local provider) → the provider's built-in default. Leaving the key unset or blank keeps the previous behaviour exactly, and the Desktop dictation warm-up pre-loads whichever model the live loop will actually request. An explicit `model` argument passed by code still wins over both.
+
 ### Ending a voice chat by voice
 
 Say **"stop"** — and nothing else — to end the voice conversation hands-free. The match is deliberately strict: the whole utterance (case-insensitive, surrounding punctuation ignored) must equal a configured phrase, so "stop doing that and try X instead" still reaches the agent normally. Customize the phrase list with `voice.stop_phrases` in `config.yaml` (e.g. `["stop", "goodbye hermes"]`), or set it to `[]` to disable. Phrases can be in any language (e.g. `["отбой", "стоп"]` with `stt.language: ru`). The desktop app honours the same list; while `voice.stop_phrases` is left at its default it also accepts a few English extras ("goodbye", "never mind", "cancel", …), and a customised list replaces them. A voice chat also ends on its own after three consecutive silent cycles (no speech detected).
@@ -496,6 +511,7 @@ DISCORD_ALLOWED_USERS=284102345871466496
 voice:
   record_key: "ctrl+b"            # Key to start/stop recording
   max_recording_seconds: 120       # Maximum recording length
+  stt_model: ""                    # Live voice loop STT model; "" = stt.local.model (inbound voice notes always use stt.local.model)
   auto_tts: false                  # Auto-enable TTS when voice mode starts
   beep_enabled: true               # Play record start/stop beeps
   silence_threshold: 200           # RMS level (0-32767) below which counts as silence

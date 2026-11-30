@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from hermes_cli import kanban_db_capacity as _kbcap
 from hermes_cli import kanban_auto_continue as _kac
 from hermes_cli import kanban_db_day_window as _kbday
+from hermes_cli import kanban_db_load_gate as _kbgate
 from hermes_cli import kanban_db_schedule as _kbschedule
 from hermes_cli import kanban_db_worker_env as _kbenv
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
@@ -75,11 +76,32 @@ _RESPAWN_BLOCKER_RE = re.compile(
 # Within this window a completed run counts as "recent proof"; don't re-spawn.
 _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 
+# Terminal run outcomes that prove the card got past whatever the persisted
+# ``last_failure_error`` text describes. A requeue stamp (rate-limit / gateway
+# restart / owner lost) is written without counting a failure, so once a later
+# run ends in one of these the leftover text is stale context: it must not park
+# the card in ``blocker_auth`` forever (#119070).
+_RESPAWN_BLOCKER_SUPERSEDED_OUTCOMES = frozenset(
+    {"completed", "review_requested", "changes_requested", "crashed", "code_skew"}
+)
+
+# Newest-run ordering. ``ended_at`` has one-second resolution, so two runs that
+# end inside the same second tie and an arbitrary row used to win — a
+# rate-limited run could shadow the normal run that superseded it. The
+# (ended_at, id) pair is the only trustworthy "latest run" order.
+_LATEST_RUN_ORDER = "ORDER BY ended_at DESC, id DESC LIMIT 1"
+
 # Cooldown after a rate-limited (quota-wall) requeue before re-spawning. Without
 # it the task would re-spawn on the very next tick and bounce off the same quota
 # wall, burning a worker slot every tick for hours. Overridable via
 # ``HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS``.
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes
+
+# Cooldown after a ``code_skew`` requeue (see ``_kb.KANBAN_CODE_SKEW_EXIT_CODE``). A refused start
+# costs one spawn and no budget, but nothing changes until an operator restarts the gateway, so the
+# retry is spaced instead of firing on every tick. Kept SHORT (60 s) on purpose: the same restart
+# that heals the skew makes the next spawn succeed, and the gate is re-read on every start.
+DEFAULT_CODE_SKEW_COOLDOWN_SECONDS = 60
 
 # Within this window a GitHub PR URL in a comment blocks re-spawn.
 _RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
@@ -166,6 +188,13 @@ class DispatchResult:
     """Task ids whose workers exceeded ``max_runtime_seconds``."""
     stale: list[str] = field(default_factory=list)
     """Task ids reclaimed for no heartbeat within ``dispatch_stale_timeout_seconds``."""
+    paused: Optional[str] = None
+    """Set when this tick was held back entirely because NEW dispatch is paused, naming
+    the cause: ``"restart_gate"`` (the gateway is stopping, see
+    :func:`gateway.restart.restart_gate_paused`) or ``"estop"`` (``hermes pause``).
+    Reclaim/stale/zombie sweeps still ran — they only ever REMOVE running work — but no
+    card was promoted to ``ready`` and none was claimed, so already-running workers can
+    finish instead of being replaced. NOT a failure: nothing is wrong with the board."""
     respawn_guarded: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` skipped by the respawn guard: ``"blocker_auth"``
     (quota/auth error — also auto-blocked), ``"recent_success"`` (completed run
@@ -176,6 +205,10 @@ class DispatchResult:
     a failure — a long quota window must never trip the circuit breaker."""
     keypool_reaped: list[dict] = field(default_factory=list)
     """Reservations this tick's sweep dropped: their owner process was gone."""
+    closed_orphaned_runs: list[int] = field(default_factory=list)
+    """``task_runs`` ids closed because the run was still open on a task that is
+    no longer ``running`` and whose worker is gone. These rows were counting
+    against ``kanban.max_in_progress`` without a live worker behind them."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -189,6 +222,13 @@ class DispatchResult:
     (per-board cap). The tick returns with an otherwise EMPTY result in that
     case — no skipped bucket is filled — which is why :func:`capacity_bound`
     needs this marker: a full host cap is saturation, not a stall."""
+    load_deferred: Optional[str] = None
+    """Why the host-load gate deferred this tick's spawns, or ``None`` when it let
+    them through: ``"load 12.40 > ceiling 6.40 (8 cores x 0.80)"`` or
+    ``"owner probe timed out after 1.50 s (load 3.10)"``. The card stays
+    ``ready`` — the host is the blocker, not the card, and a later tick retries
+    without spending a failure. The same string goes to the journal, so a
+    deferred tick explains itself instead of looking idle."""
     auto_split: list[str] = field(default_factory=list)
     """Cards this tick split into child cards after burning their retry counter
     twice in one generation (``kanban.auto_continue``)."""
@@ -241,7 +281,14 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
             return False
         if res.skipped_locked or res.memory_pressure:
             return False
+        if getattr(res, "paused", None):
+            # A deliberate pause (restart gate / hermes pause) spawns nothing by design;
+            # it is neither a stall nor saturation, so it must not arm either warning.
+            return False
         if res.budget_hold:  # the cap stopped the tick before the lane loops
+            saw_capacity = True
+            continue
+        if res.load_deferred:  # the HOST is the blocker: deferral, not a stall
             saw_capacity = True
             continue
         if res.skipped_unassigned or res.skipped_nonspawnable or res.auto_blocked \
@@ -327,6 +374,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("owner_lost", code)
     if code == _kb.KANBAN_WORKER_LOST_EXIT_CODE:
         return ("worker_lost", code)
+    if code == _kb.KANBAN_CODE_SKEW_EXIT_CODE:
+        return ("code_skew", code)
     return ("nonzero_exit", code)
 
 
@@ -513,19 +562,64 @@ def _sigkill(kill, pid: int) -> bool:
         return False
 
 
+def _write_stop_reason(
+    reason: Optional[str],
+    *,
+    task_id: Optional[str] = None,
+    workspace: Optional[str] = None,
+    pid: Optional[int] = None,
+    detail: Optional[str] = None,
+    source: Optional[str] = None,
+    run_id: Optional[int] = None,
+) -> bool:
+    """Record WHY a worker is about to be killed, before the signal (best effort, never raises).
+
+    ``unknown`` is the ABSENCE of the record, so only a known reason writes one. A workspace that
+    is missing or read-only must not turn "the worker could not be told why" into "the worker was
+    not stopped": every failure degrades to today's silent kill.
+
+    ``run_id`` scopes the record to the attempt being killed — without it the read side cannot
+    tell this cause from one an earlier attempt left in the same workspace.
+    """
+    try:
+        from hermes_cli import kanban_stop_reason as ksr
+        if not reason or reason not in ksr.KNOWN:
+            return False
+        return ksr.write_reason_for_task(
+            str(task_id) if task_id else "", reason, detail=detail, source=source, pid=pid,
+            workspace=workspace,
+            workspaces_root=_kb.workspaces_root() if not workspace else None,
+            run_id=run_id,
+        )
+    except Exception:
+        return False
+
+
 def _terminate_reclaimed_worker(
     pid: Optional[int],
     claim_lock: Optional[str],
     *,
     signal_fn=None,
     started_at=None,
+    stop_reason: Optional[str] = None,
+    stop_detail: Optional[str] = None,
+    task_id: Optional[str] = None,
+    workspace: Optional[str] = None,
+    run_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Best-effort host-local worker termination for reclaim paths. ``started_at`` is the spawn-time
     fingerprint: when the live process no longer matches it, the PID was recycled and nothing is
     signalled — the worker is gone, which is what the reclaim wanted (``terminated`` = True). An
     UNVERIFIED spawn (fingerprint capture failed) that is still live is never signalled either, but
     it is reported as surviving (``signal_refused``) so the reclaim holds the claim instead of
-    spawning a duplicate beside it."""
+    spawning a duplicate beside it.
+
+    ``stop_reason`` is WHY this worker is being told to die (``limit_exceeded``, ``reassigned``,
+    ``archived``, ``shutdown``); it is written to the card's stop-reason file before the signal, so
+    the dying worker can name its own cause instead of leaving a bare ``EOFError`` behind. A
+    missing/unknown reason writes nothing (``unknown`` IS the absence of the file) and the kill
+    proceeds exactly as before: recording the cause never gates the stop.
+    """
     info: dict[str, Any] = {
         "prev_pid": int(pid) if pid else None,
         "host_local": False,
@@ -552,7 +646,11 @@ def _terminate_reclaimed_worker(
         info["pid_recycled"] = True
         return info
 
+    _write_stop_reason(stop_reason, task_id=task_id, workspace=workspace, pid=pid,
+                       detail=stop_detail, source="reclaim", run_id=run_id)
     info["termination_attempted"] = True
+    if stop_reason:
+        info["stop_reason"] = stop_reason
     try:
         kill(int(pid), signal.SIGTERM)
     except OSError:
@@ -732,7 +830,7 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
     rows = conn.execute(
         "SELECT t.id, t.worker_pid, t.worker_started_at, "
         "       COALESCE(r.started_at, t.started_at) AS active_started_at, "
-        "       t.max_runtime_seconds, t.claim_lock "
+        "       t.max_runtime_seconds, t.claim_lock, t.workspace_path, t.current_run_id "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
         "WHERE t.status = 'running' AND t.max_runtime_seconds IS NOT NULL "
@@ -768,6 +866,13 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
         killed = False
         kill = _kill_fn(signal_fn)
         if kill is not None and not (_kb._pid_alive(pid) and _pid_recycled(pid, started_at)):
+            # WHY before the signal: the dying worker names its own cause in the event log
+            # instead of the gateway seeing only a bare ``EOFError``.
+            _write_stop_reason("limit_exceeded", task_id=tid, pid=pid, source="enforce_max_runtime",
+                               workspace=row["workspace_path"],
+                               detail=f"остановлен: лимит времени {limit} с "
+                                      f"(прошло {int(elapsed)} с)",
+                               run_id=_kb._opt_int(_kb._row_get(row, "current_run_id")))
             with contextlib.suppress(ProcessLookupError, OSError):
                 kill(pid, signal.SIGTERM)
             # Short polling wait — no time.sleep on the write txn.
@@ -797,6 +902,8 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
                     "limit_seconds": limit,
                     "sigkill": killed,
                     "retry_status": retry_status,
+                    "stop_reason": "limit_exceeded",
+                    "stop_detail": f"остановлен: лимит времени {limit} с",
                 }
                 run_id = _kb._end_run(
                     conn, tid, outcome="timed_out", status="timed_out",
@@ -826,6 +933,60 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
 _STALE_HEARTBEAT_GAP_SECONDS = 3600
 
 
+def close_orphaned_runs_of_terminal_tasks(conn: sqlite3.Connection) -> list[int]:
+    """Close ``task_runs`` rows left open on a task that is no longer running.
+
+    Capacity is counted from run rows, not from liveness: an ``ended_at IS NULL``
+    row of an archived/completed card keeps a ``kanban.max_in_progress`` slot busy
+    for as long as the row exists (runs 117/118/119 of 19.11 sat a week on archived
+    probe cards; ``hermes kanban reclaim`` refused them with "not running or
+    unknown id", so only a hand-written UPDATE freed the slots).
+
+    Scope is deliberately narrow: the task must not be ``running`` AND its recorded
+    worker must be provably gone. A live worker is never touched, and neither is a
+    task in ``running`` — that state belongs to :func:`_reclaim_dead_workers`,
+    :func:`detect_stale_running` and the owner-recovery guards, which know how to
+    tell our worker from a stranger's. Returns the closed run ids.
+    """
+    rows = conn.execute(
+        "SELECT r.id AS run_id, r.task_id, r.worker_pid, r.worker_started_at, r.claim_lock, t.status "
+        "FROM task_runs r JOIN tasks t ON t.id = r.task_id "
+        "WHERE r.ended_at IS NULL AND t.status <> 'running'"
+    ).fetchall()
+    if not rows:
+        return []
+    host_prefix = _kb._host_prefix()
+    closed: list[int] = []
+    for row in rows:
+        pid = _kb._opt_int(row["worker_pid"])
+        if pid is not None:
+            if pid == os.getpid():
+                continue
+            if not str(row["claim_lock"] or "").startswith(host_prefix):
+                continue  # another host's worker: its own dispatcher owns the row
+            if _worker_alive(pid, _kb._row_get(row, "worker_started_at")):
+                continue  # a live process may still be writing: never close under it
+        with _kb.write_txn(conn):
+            cur = conn.execute(
+                "UPDATE task_runs SET status = 'crashed', outcome = 'crashed', "
+                "       summary = COALESCE(summary, 'task is no longer running'), "
+                "       error = COALESCE(error, 'stale run of a task that is no longer running'), "
+                "       ended_at = ?, claim_expires = NULL "
+                " WHERE id = ? AND ended_at IS NULL",
+                (int(time.time()), row["run_id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            _kb._append_event(
+                conn, row["task_id"], "open_run_closed",
+                {"run_id": int(row["run_id"]), "task_status": row["status"],
+                 "reason": "run still open on a task that is no longer running"},
+                run_id=int(row["run_id"]),
+            )
+            closed.append(int(row["run_id"]))
+    return closed
+
+
 def detect_stale_running(
     conn: sqlite3.Connection,
     *,
@@ -850,6 +1011,7 @@ def detect_stale_running(
 
     rows = conn.execute(
         "SELECT t.id, t.worker_pid, t.worker_started_at, t.last_heartbeat_at, t.claim_lock, "
+        "       t.workspace_path, t.current_run_id, "
         "       COALESCE(r.started_at, t.started_at) AS active_started_at "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
@@ -876,7 +1038,11 @@ def detect_stale_running(
         lock = row["claim_lock"] or ""
 
         termination = _kb._terminate_reclaimed_worker(
-            pid, lock, signal_fn=signal_fn, started_at=_kb._row_get(row, "worker_started_at"))
+            pid, lock, signal_fn=signal_fn, started_at=_kb._row_get(row, "worker_started_at"),
+            stop_reason="reassigned", task_id=tid, workspace=row["workspace_path"],
+            stop_detail="остановлен: нет heartbeat (перепризнание stale-карточки)",
+            run_id=_kb._opt_int(_kb._row_get(row, "current_run_id")),
+        )
 
         # Never release a claim while our own worker is still alive: that would
         # spawn a duplicate beside it. Hold the claim and retry next tick.
@@ -910,6 +1076,8 @@ def detect_stale_running(
                 "timeout_seconds": stale_timeout_seconds,
                 "pid": int(pid) if pid else None,
                 "retry_status": retry_status,
+                "stop_reason": "reassigned",
+                "stop_detail": "остановлен: нет heartbeat (перепризнание stale-карточки)",
             }
             payload.update(termination)
 
@@ -1141,6 +1309,11 @@ class _DeadWorker:
     """``KANBAN_WORKER_LOST_EXIT_CODE``: the owner lost the execution it admitted and no
     ``worker_result`` exists (a host watchdog kill, an OOM, a manual kill). A platform loss, not
     the card's fault — requeued WITHOUT counting a failure, run outcome ``interrupted`` (OPS-16)."""
+    code_skew: bool = False
+    """``KANBAN_CODE_SKEW_EXIT_CODE``: the worker refused to start because the checkout on disk
+    speaks a different ``worker.persist`` contract than the running owner (26.11.2026). Nothing of
+    the card ran and no retry can change the tree, so it is requeued WITHOUT counting a failure and
+    the respawn guard spaces it until the gateway is restarted onto this checkout."""
 
     @property
     def run_outcome(self) -> str:
@@ -1151,6 +1324,10 @@ class _DeadWorker:
         # An absent owner is an infrastructure requeue, not a card failure.
         if self.owner_lost:
             return "owner_lost"
+        # A refused start on split code is a host condition with its own name, so a run history
+        # cannot read it as the card having failed.
+        if self.code_skew:
+            return "code_skew"
         # A restart/shutdown interruption is an infrastructure requeue, not a card failure.
         # So is a lost execution: the platform dropped the attempt, the card did nothing wrong —
         # the same ``interrupted`` a gateway restart books, so the card is not read as broken.
@@ -1285,6 +1462,22 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code},
             worker_lost=True,
         )
+    if kind == "code_skew":
+        # The gate refused before its first dial: the checkout on disk cannot speak the running
+        # owner's ``worker.persist`` contract (26.11.2026 — a new agent's ``usage.main`` met an old
+        # gateway's ``invalid_params`` and every turn died ~60 s in). Nothing of the card ran and
+        # retrying cannot change the tree, so requeue WITHOUT counting a failure, name both commits
+        # and the one fix, and let the respawn guard space the retries until the gateway restarts.
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} refused to start (exit {code}): the code on disk is not the code the running "
+            "gateway serves, so its persistence RPCs would be rejected — restart the gateway onto "
+            "this checkout (`hermes gateway restart`) or move the checkout back to the gateway's "
+            "commit; requeued without counting a failure",
+            "code_skew",
+            {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "code_skew": True},
+            code_skew=True,
+        )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
@@ -1377,7 +1570,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "retry_status": retry_status,
             })
             if dead.rate_limited or dead.protocol_violation or dead.host_interrupted or dead.owner_lost \
-                    or dead.worker_lost:
+                    or dead.worker_lost or dead.code_skew:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
                 # a rate-limited requeue must show ``check_respawn_guard`` a quota
                 # blocker; a below-budget protocol violation never reaches
@@ -1411,7 +1604,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list, *,
     auto_blocked: list[str] = []
     fp_counts: dict[str, int] = {}
     for _, _, _, dead in crash_details:
-        if dead.host_interrupted or dead.owner_lost or dead.worker_lost:
+        if dead.host_interrupted or dead.owner_lost or dead.worker_lost or dead.code_skew:
             continue  # a host-caused requeue is not evidence of a systemic card fault
         fp = _error_fingerprint(dead.error_text)
         fp_counts[fp] = fp_counts.get(fp, 0) + 1
@@ -1430,6 +1623,11 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list, *,
         if dead.worker_lost:
             # The platform lost the attempt's execution (OPS-16): already requeued with no failure
             # counted. A dropped execution is an infrastructure condition, never a card fault.
+            continue
+        if dead.code_skew:
+            # The gate refused before anything ran (26.11.2026): the tree cannot change by retrying,
+            # so a failure counter here would only block five cards for one host condition. Already
+            # requeued with no failure counted; ``check_respawn_guard`` spaces the attempts.
             continue
         if dead.protocol_violation:
             streak = _protocol_violation_streak(conn, tid)
@@ -1776,7 +1974,7 @@ def check_respawn_guard(
     latest_run = conn.execute(
         "SELECT outcome, ended_at, metadata FROM task_runs "
         "WHERE task_id = ? AND ended_at IS NOT NULL "
-        "ORDER BY ended_at DESC LIMIT 1",
+        + _LATEST_RUN_ORDER,
         (task_id,),
     ).fetchone()
     if latest_run is not None and latest_run["outcome"] == "spawn_failed":
@@ -1784,6 +1982,13 @@ def check_respawn_guard(
             ended_at = _kb._to_epoch(latest_run["ended_at"])
             if ended_at is not None and (now - ended_at) < rl_cooldown:
                 return "infrastructure_cooldown"
+    if latest_run is not None and latest_run["outcome"] == "code_skew":
+        # A refused start on split code: nothing ran, no budget spent, and only a gateway restart
+        # changes the answer — so space the retry instead of spawning on every tick. Short on
+        # purpose: the restart that heals it makes the very next attempt pass the gate.
+        ended_at = _kb._to_epoch(latest_run["ended_at"])
+        if ended_at is not None and (now - ended_at) < DEFAULT_CODE_SKEW_COOLDOWN_SECONDS:
+            return "code_skew_cooldown"
     if latest_run is not None and latest_run["outcome"] == "rate_limited":
         if rl_cooldown <= 0:
             # Cooldown disabled — respawn immediately, skipping blocker_auth so
@@ -1801,9 +2006,22 @@ def check_respawn_guard(
     # crash is different: its persisted error includes the worker's last
     # captured output, which is context rather than a diagnosis and may contain
     # benign commands such as ``claude auth status`` (#117097).
+    #
+    # The stamp is evidence only while no *normal* run supersedes it. A
+    # rate-limit / gateway-restart / owner-lost requeue writes a stamp whose
+    # text matches this pattern (``quota``, ``rate-limited``) without counting a
+    # failure; once a later run reached a normal terminal outcome
+    # (``review_requested`` / ``changes_requested`` / ``completed``) the card
+    # demonstrably got past that wall, so leftover text must not park it in
+    # ``blocker_auth`` forever — the breaker could never trip either, because
+    # ``consecutive_failures`` stayed 0 (#119070).
     err = _kb._lossy_text(row["last_failure_error"])
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
-    if err and latest_outcome != "crashed" and _RESPAWN_BLOCKER_RE.search(err):
+    if (
+        err
+        and latest_outcome not in _RESPAWN_BLOCKER_SUPERSEDED_OUTCOMES
+        and _RESPAWN_BLOCKER_RE.search(err)
+    ):
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL
@@ -2405,6 +2623,36 @@ def _apply_default_assignee(
     return True
 
 
+def _new_dispatch_hold_reason() -> Optional[str]:
+    """Why NEW dispatch must be held back this tick, or ``None`` when it may proceed.
+
+    ONE reader for the ONE pause state, and the reason the gate needs no second flag:
+    the gateway publishes its restart pause to disk (``gateway/restart.py``) and this
+    asks the same question the embedded watcher's predicate asks. Both pause sources are
+    reported distinctly so a test (and an operator reading ``DispatchResult.paused``) can
+    tell "the gateway is stopping" from "the user ran ``hermes pause``".
+
+    Fails OPEN: an unimportable or broken probe must never wedge the board — a stuck
+    dispatcher is strictly worse than a tick that starts one card too many.
+    """
+    try:
+        from gateway.restart import restart_gate_paused
+
+        if restart_gate_paused():
+            return "restart_gate"
+    except Exception:  # health: allow BLE001 -- dispatch must not depend on the probe
+        pass
+    try:
+        from agent.estop import check_paused
+        import logging as _logging
+
+        if check_paused("kanban", _logging.getLogger(__name__)):
+            return "estop"
+    except Exception:  # health: allow BLE001 -- dispatch must not depend on the probe
+        pass
+    return None
+
+
 def _run_reclaim_phase(
     conn: sqlite3.Connection,
     result: DispatchResult,
@@ -2413,8 +2661,14 @@ def _run_reclaim_phase(
     failure_limit: int,
     reconcile_orphans: bool,
     board: Optional[str] = None,
+    promote: bool = True,
 ) -> None:
-    """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote."""
+    """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote.
+
+    ``promote=False`` skips the final ``recompute_ready`` so a paused tick can still
+    reap dead workers (which only ever REMOVES running work) without pulling new cards
+    into ``ready`` for a gateway that is about to stop.
+    """
     reap_worker_zombies()
     result.reaped_terminal_workers = reap_terminal_workers(conn)
     result.reclaimed = _kb.release_stale_claims(conn, failure_limit=failure_limit)
@@ -2427,6 +2681,10 @@ def _run_reclaim_phase(
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
     result.timed_out = enforce_max_runtime(conn, failure_limit=failure_limit)
+    # Last: every other sweep above only looks at tasks in ``running``. A run left
+    # open on a card that already left ``running`` is invisible to all of them and
+    # holds a capacity slot forever (dozens of "owner refused" crashes traced to it).
+    result.closed_orphaned_runs = close_orphaned_runs_of_terminal_tasks(conn)
     result.keypool_reaped = _kbkp.keypool_sweep()  # backstop: host-restart orphans
     # Wake parked cards whose deadline passed BEFORE promotion, so a woken card is
     # promoted and spawned in the SAME tick it comes due. Catch-up is free: the
@@ -2434,9 +2692,10 @@ def _run_reclaim_phase(
     # tick that arrives hours late wakes each card once instead of replaying.
     try:
         result.woken_by_timer = _kbschedule.wake_due_tasks(conn)
-    except Exception:  # noqa: BLE001 - a wake failure must never stop the tick
+    except Exception:
         _kb._log.exception("dispatcher: timed wake phase failed")
-    result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
+    if promote:
+        result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 
 
 def _tick_spawn_budget(
@@ -2505,6 +2764,19 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
+
+    # Host-load gate: the concurrency caps bound HOW MANY workers exist, which says
+    # nothing about whether the host can run them. On 28.11 six workers plus their
+    # heavy children drove load to 14.4 on 8 cores and the gateway (77 % CPU) could no
+    # longer answer its own workers' internal requests — a turn died "при живом шлюзе"
+    # with ``NRestarts=0``. Deferring the spawn here keeps the owner responsive; the
+    # card stays ``ready`` and the reason is logged so the tick explains itself.
+    allowed, gate_reason = _kbgate.spawn_gate()
+    if not allowed:
+        result.load_deferred = gate_reason
+        _kb._log.warning("kanban dispatch: spawn deferred: %s", gate_reason)
+        return False, None
+
     return True, spawn_budget
 
 
@@ -2623,10 +2895,19 @@ def _dispatch_once_locked(
     the PID so later ticks catch crashes before the TTL. Cap semantics:
     :func:`_tick_spawn_budget`."""
     result = DispatchResult()
+    # ONE pause predicate for every dispatch entry (embedded watcher, standalone daemon,
+    # CLI `hermes kanban dispatch`) — asked HERE so no caller can spawn around it. The
+    # reclaim sweeps still run: they only ever remove running work, which is exactly what
+    # a restart gate is waiting for. Promotion and claims are what get held back.
+    pause_reason = _new_dispatch_hold_reason()
     _run_reclaim_phase(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
+        promote=pause_reason is None,
     )
+    if pause_reason is not None:
+        result.paused = pause_reason
+        return result
     # The auto-split phase is deliberately NOT here: its decomposer is an aux
     # LLM call (up to 180 s x 3 attempts) and this whole function runs under the
     # board's single-writer lock. ``dispatch_once`` runs it BEFORE taking that

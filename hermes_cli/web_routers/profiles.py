@@ -38,6 +38,7 @@ from hermes_cli.web_server_config import (
 )
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, config_scoped_to_thread
+from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope
 from hermes_cli.web_routers.handler_offload import off_loop
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name, _write_profile_mcp_servers,
@@ -510,6 +511,10 @@ def get_profiles_sessions(
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
 
     if profile and profile != "all":
+        # A client that kept another session's ``?profile=`` is answered from the SAME store the
+        # session list would use for it — the caller's own root — instead of a 404 that leaves
+        # the sidebar empty. A name the caller MAY use (their own, or a shared one) is untouched.
+        profile = foreign_profile_redirect(request, profile)
         acl_profiles.require_visible(request, profile)
         targets = [_cron_profile_home(profile)]
     else:
@@ -532,9 +537,10 @@ def get_profiles_sessions(
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
     now = time.time()
-    # МПД Т2/Т4: a profile in the visible set is a runtime, not a container of one person's rows.
-    # "May use profile 03" therefore never means "may read somebody else's conversation in it" —
-    # rows keep their own owner scope from step 4. ``None`` (acl off) keeps the old query.
+    # A profile in the visible set is a runtime, not a container of one person's rows: a PERSONAL
+    # one keeps each row's own owner stamp (step 4), so "may use 01-x" never means "may read what
+    # somebody else wrote there". A registry-SHARED one is the opposite case — its work belongs to
+    # the team, and ``row_scope`` below says so per profile. ``None`` (acl off) keeps the old query.
     owner_scope = _request_scope(request)
     for name, home in targets:
         def _read(db, name=name, home=home):
@@ -542,7 +548,9 @@ def get_profiles_sessions(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
-                      "user_id": owner_scope}
+                      # A registry-shared profile holds team material, so its rows are all in
+                      # scope; a personal one keeps the caller's stamps (``()`` = fail closed).
+                      "user_id": row_scope(owner_scope, name)}
             rows = db.list_sessions_rich(
                 limit=per_profile, offset=0, order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
@@ -586,6 +594,9 @@ def get_profiles_sessions_sidebar(
     """
     scope = (recents_profile or "all").strip() or "all"
     if scope != "all":
+        # Same seam as the list: a foreign/stale name is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        recents_profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("sidebar")])
     # The cache below keys on its ARGUMENTS, so the caller's visible profile set is one of them:
@@ -631,7 +642,7 @@ def _sidebar_payload(
     errors: list[dict[str, str]] = []
     now = time.time()
 
-    def _slice(db, key, recents_subagents=(False, None)):
+    def _slice(db, key, recents_subagents, owner_scope):
         source, exclude = slice_scope[key]
         # Only recents takes subagent runs (sessions.show_subagents); cron/messaging keep shape.
         include_subagents, exclude = recents_subagents if key == "recents" else (False, exclude)
@@ -642,17 +653,18 @@ def _sidebar_payload(
             min_message_count=1, include_archived=False, archived_only=False,
             order_by_last_active=True, compact_rows=True, include_pinned=True,
             include_subagents=include_subagents,
-            # МПД Т2/Т4: a SHARED profile is a runtime several people use, so its rows are still
-            # scoped to their own owner stamp — "may use profile 03" never means "may read
-            # somebody else's conversation in it". ``None`` (acl off) keeps the old query.
+            # Already resolved PER PROFILE by the caller (``row_scope``): a personal profile
+            # keeps the caller's stamps, a registry-shared one is team material and reads whole,
+            # ``None`` (acl off) keeps the old unscoped query, and ``()`` stays fail-closed.
             user_id=owner_scope)
 
-    def _build_slices(db, cache_key, recents_subagents):
+    def _build_slices(db, cache_key, recents_subagents, slice_owner_scope):
         # ``usage`` is aggregated in SQL rather than over the recents window: the window is a
         # page, and a total that shrank when you scrolled would be worse than no total at all.
-        slices = {"recents": _slice(db, "recents", recents_subagents),
-                  "usage": db.usage_totals(user_id=owner_scope),
-                  "cron": _slice(db, "cron"), "messaging": _slice(db, "messaging")}
+        slices = {"recents": _slice(db, "recents", recents_subagents, slice_owner_scope),
+                  "usage": db.usage_totals(user_id=slice_owner_scope),
+                  "cron": _slice(db, "cron", (False, None), slice_owner_scope),
+                  "messaging": _slice(db, "messaging", (False, None), slice_owner_scope)}
         _sidebar_profile_cache_put(cache_key, slices)
         return slices
 
@@ -666,17 +678,20 @@ def _sidebar_payload(
         if not db_path.exists():
             continue
         recents_subagents = subagent_listing_scope(home, exclude_sources=recents_exclude_list or None)
+        # Ровно то же правило, что у списка: общий профиль читается целиком, личный — по штампам.
+        slice_owner_scope = row_scope(owner_scope, name)
         profile_cache_key = (str(db_path), _sidebar_db_fingerprint(db_path), cap["recents"],
                              tuple(recents_exclude_list), cap["cron"], cap["messaging"],
                              tuple(messaging_exclude_list), recents_subagents[0],
                              # The cache is per store, so the caller's row scope is part of its
                              # identity: two people must not read each other's cached slices.
-                             owner_scope)
+                             slice_owner_scope)
         slices = _sidebar_profile_cache_get(profile_cache_key)
         if slices is None:
             slices = _read_profile_db(
                 name, home, errors,
-                lambda db: _build_slices(db, profile_cache_key, recents_subagents))
+                lambda db: _build_slices(db, profile_cache_key, recents_subagents,
+                                         slice_owner_scope))
             if slices is None:
                 continue
         if _slice_has_rows(slices):
@@ -822,6 +837,9 @@ def get_profiles_projects_tree(request: Request, preview_limit: int = 3, session
     """
     scope = (profile or "").strip()
     if scope:
+        # A stale/foreign name from another session is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("projects/tree")])
     return _projects_tree_payload(
@@ -889,6 +907,7 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, request: Reque
         return {"pull_requests": {}, "scanned": []}
     scope = (profile or "all").strip() or "all"
     if scope != "all":
+        scope = foreign_profile_redirect(request, scope)
         acl_profiles.require_visible(request, scope)
 
     found: dict[str, dict[str, Any]] = {}
@@ -945,9 +964,42 @@ async def list_profiles_endpoint(request: Request):
 
     МПД Т2/Т4: the roster used to be host-wide, so one login enumerated every orchestrator on the
     box. See :mod:`hermes_acl_profiles` for the rule; with the flag off this is the old answer.
+
+    ``personal_profiles`` names the caller's OWN orchestrator roots in registry order, so a client
+    that has to pick a startup profile can land on the person's own one instead of the launch home
+    (`default`), which is where their conversations would otherwise accumulate unseen from the
+    profile their other surfaces open. Empty with ``acl.multi_user`` off and for a caller the
+    registry does not name — every one of them keeps the launch home.
+
+    The host OWNER gets it too as soon as their record names roots of their own: they keep the
+    admin roster, but their phone and web surfaces should open where they actually work instead of
+    the launch home. Their roster keeps every profile; only the startup hint changes.
     """
     payload = await _read_profiles()
-    return _scoped_profile_view(payload, acl_profiles.request_subject(request))
+    subject = acl_profiles.request_subject(request)
+    view = _scoped_profile_view(payload, subject)
+    personal = _personal_profile_names(subject)
+    if not personal:
+        return view
+    rows = list(view.get("profiles") or [])
+    reported = {str(row.get("name") or "") for row in rows}
+    present = [name for name in personal if name in reported]
+    if not present:
+        return view
+    return {**view, "profiles": [{**row, "personal_profiles": present} for row in rows]}
+
+
+def _personal_profile_names(subject: Optional[str]) -> list[str]:
+    """The profiles *subject* owns (registry order), or ``[]`` for a scoped-off host / unnamed caller."""
+    if not subject:
+        return []
+    try:
+        if not acl_profiles.multi_user_enabled():
+            return []
+        return list(acl_profiles.personal_profiles_of(subject))
+    except Exception:
+        _log.debug("GET /api/profiles: personal profile lookup failed", exc_info=True)
+        return []
 
 
 @router.post("/api/profiles")

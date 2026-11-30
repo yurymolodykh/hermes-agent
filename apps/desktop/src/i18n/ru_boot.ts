@@ -4,6 +4,10 @@ import type { TranslationOverrides } from './define-locale'
 export const ruBoot = {
   boot: {
     ready: 'Hermes Desktop готов',
+    backend: {
+      starting: 'Сервер Hermes поднимается…',
+      startingFor: seconds => `Сервер Hermes поднимается — ${seconds} с`
+    },
     desktopBootFailedWithMessage: message => `Не удалось запустить приложение: ${message}`,
     steps: {
       connectingGateway: 'Подключение к шлюзу',

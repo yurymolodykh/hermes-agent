@@ -552,7 +552,8 @@ async def stt_lease(payload: STTLeaseRequest, profile: Optional[str] = None):
         from tools.stt_lease import acquire_stt_lease, release_stt_lease
         if payload.active:
             with _config_profile_scope(profile):
-                return acquire_stt_lease(lease)
+                from tools.voice_mode_transcript import voice_stt_model
+                return acquire_stt_lease(lease, model=voice_stt_model())
         return release_stt_lease(lease)
 
     try:

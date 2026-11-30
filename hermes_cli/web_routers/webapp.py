@@ -38,6 +38,89 @@ def _require_private_webapp(request: Request) -> None:
         raise HTTPException(404, "Private Webapp window handoff is unavailable")
 
 
+def _identity_of(ws: WebSocket) -> dict:
+    """The identity the redeemed ticket stamped on *ws* (never the query string), or ``{}``."""
+    identity = getattr(ws, "_hermes_auth_identity", None)
+    return identity if isinstance(identity, dict) else {}
+
+
+def _ticket_principal_may_open(ws: WebSocket, profile: str) -> bool:
+    """Whether the identity the redeemed ticket CARRIES may use *profile* at all.
+
+    Used only for a ticket that names no home: the browser's terminal dial mints its ticket
+    WITHOUT a profile (``apps/desktop/src/lib/browser-transport.ts``: ``profile`` rides on the
+    ``gateway`` mint only) and puts the name on the socket's ``?profile=``. The ticket's own
+    principal (``_hermes_auth_identity``, stamped by ``web_server_chat._consume_ws_ticket``, never
+    the query string) is asked the same question the REST routes ask — ``hermes_acl_profiles``:
+    the OWNER sees every profile, a person sees their own plus the shared ones, nobody else.
+    An identity-less ticket opens nothing by name (fail closed).
+    """
+    from types import SimpleNamespace
+
+    from hermes_acl_profiles import request_allows
+
+    identity = _identity_of(ws)
+    if not identity.get("user_id"):
+        return False
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            session=SimpleNamespace(user_id=identity.get("user_id", ""),
+                                    provider=identity.get("provider", ""),
+                                    issuer=identity.get("issuer", "") or ""),
+            # A socket admitted by a native grant carries no stamped identity, so this stays None.
+            native_http_principal=None))
+    return request_allows(request, profile)
+
+
+def _ticket_principal_may_open_launch_home(ws: WebSocket) -> bool:
+    """Whether this principal may open the LAUNCH home (the server's own, ``?profile=`` absent).
+
+    Before multi-user the launch home was the one home every caller of this route could reach, so
+    the answer stays ``True``: the single-user host keeps its behaviour, and a ticket minted before
+    the gate existed still opens the shell it always did. With ``acl.multi_user`` on, the launch
+    home belongs to the deployment rather than to the person whose tab it is, so only the host
+    OWNER keeps it; an identity-less dial (already refused 4401 by ``_ws_gate``) gets nothing.
+    """
+    from hermes_acl_profiles import multi_user_enabled
+    from gateway.owner_identity import identity_is_host_owner
+
+    if not multi_user_enabled():
+        return True
+    return bool(identity_is_host_owner(_identity_of(ws)))
+
+
+def _host_terminal_profile_matches(ws: WebSocket) -> bool:
+    """Whether the profile this ``/api/host-terminal`` request names may be opened by its ticket.
+
+    Two shapes of ticket reach here:
+
+    * it names a home (``web_server_chat._ws_auth_reason`` stamps ``_hermes_ticket_profile_home``)
+      — the ``?profile=`` must resolve to exactly that home, or nothing opens;
+    * it names no home — the REAL terminal dial mints without a profile, so the name arrives only
+      on the socket. Such a request opens the named profile only when the ticket's own principal
+      may SEE it (``_ticket_principal_may_open``) and it exists; a request naming no profile opens
+      the ticket's launch home, which under multi-user is the owner's alone
+      (``_ticket_principal_may_open_launch_home``).
+    """
+    from pathlib import Path
+
+    from hermes_cli.web_host_terminal_sessions import _request_home
+
+    requested = (ws.query_params.get("profile") or "").strip()
+    ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
+    if not requested or requested.lower() == "current":
+        # No name: the shell opens the ticket's home when it carries one (its mint already gated
+        # the name against this principal), else the launch home.
+        return True if ticket_home else _ticket_principal_may_open_launch_home(ws)
+    if ticket_home:
+        return _request_home(requested) == Path(ticket_home).resolve()
+    try:
+        _request_home(requested)  # an unknown name is refused here, not inside the shell spawn
+    except HTTPException:
+        return False
+    return _ticket_principal_may_open(ws, requested)
+
+
 @router.websocket("/api/host-terminal")
 async def host_terminal_ws(ws: WebSocket) -> None:
     from hermes_cli import web_host_terminal
@@ -50,6 +133,13 @@ async def host_terminal_ws(ws: WebSocket) -> None:
     peer, mode, cred = gate
     if not web_host_terminal.request_allowed():
         await ws.close(code=4403, reason="host terminal requires authenticated Webapp")
+        return
+    # The profile this shell opens comes from the TICKET, never from the query string: the mint
+    # route gates ``?profile=`` against the ticket's principal (``_require_profile_for_principal``),
+    # and a ticket minted before that policy existed must not open a profile it does not name. A
+    # request that names a different profile is refused here, before any shell exists.
+    if not _host_terminal_profile_matches(ws):
+        await ws.close(code=4403, reason="host terminal profile does not match its ticket")
         return
     await ws.accept()
     _log.info("host terminal accepted peer=%s mode=%s cred=%s", peer, mode, cred)
@@ -179,6 +269,29 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
     raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _require_profile_for_principal(request: Request, identity: dict, profile: str) -> None:
+    """``hermes_acl_profiles.require_visible`` for the identity the ticket will CARRY.
+
+    Not for ``request.state``: on the unauthenticated loopback bind ``_ticket_principal``
+    synthesises ``SESSION_TOKEN_OWNER`` and never touches the request, so a check against the bare
+    request would read an anonymous caller — and ``require_visible`` refuses an identity-less
+    caller with a 404, i.e. it would lock the OWNER out of their own tab. The principal is handed
+    to the gate in the shape it reads (``request.state.session``), one field per credential.
+    """
+    from types import SimpleNamespace
+
+    from hermes_acl_profiles import require_visible
+
+    state = SimpleNamespace(
+        session=SimpleNamespace(user_id=identity.get("user_id", ""),
+                                provider=identity.get("provider", ""),
+                                issuer=identity.get("issuer", "") or ""),
+        # A native grant's subject outranks the login shape and is already on the request; the
+        # ticket path only reaches here with a login, so this stays None in practice.
+        native_http_principal=getattr(getattr(request, "state", None), "native_http_principal", None))
+    require_visible(SimpleNamespace(state=state), profile)
+
+
 def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None = None,
                        sign_in: str | None = None, profile_home: str | None = None) -> str:
     """A one-use ticket that opens only *socket* (``web_session_sockets.GATEWAY_SOCKET``,
@@ -218,7 +331,7 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
 #: its profile is gone there rather than from a socket that keeps closing.
 SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
     GATEWAY_SOCKET: ("gateway_ticket", True),
-    HOST_TERMINAL_SOCKET: ("host_terminal", False),
+    HOST_TERMINAL_SOCKET: ("host_terminal", True),
     SPEAK_STREAM_SOCKET: ("gateway_ticket", False),
     TRANSCRIBE_STREAM_SOCKET: ("gateway_ticket", False),
     RELAY_SOCKET: ("gateway_connections", False),
@@ -245,8 +358,13 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
     identity, session_token = _ticket_principal(request)
     profile_home = None
     if checks_profile:
+        if profile:
+            # The tab asks for a profile's socket while the ticket it will carry is minted here: a
+            # ticket for a profile this principal may not SEE opens a socket on it (one login's tab
+            # answering for another person's profile). Same gate, same 404 as the REST routes.
+            _require_profile_for_principal(request, identity, profile)
         _name, home = _cron_profile_home(profile)
-        if socket == GATEWAY_SOCKET and profile:
+        if socket in (GATEWAY_SOCKET, HOST_TERMINAL_SOCKET) and profile:
             profile_home = str(home)
     return _socket_ticket_response(request, identity, socket, session_token, profile_home=profile_home)
 

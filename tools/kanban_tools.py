@@ -402,6 +402,47 @@ def _require_text(args: dict, name: str, message: Optional[str] = None) -> Any:
     return value
 
 
+BODY_PATH_MAX_BYTES = 64 * 1024
+
+
+def _text_or_path(args: dict, name: str = "body") -> str:
+    """``args[name]``, or the contents of ``args[name + '_path']`` when the text was
+    written to a file first.
+
+    The argument budget is the reason this exists: a long card body or comment is
+    re-generated token by token as a JSON string, and the same text usually already
+    sits in a file on disk. ``*_path`` lets the model pay for a path instead of the
+    whole text. Inline ``name`` always wins when both are given; an unreadable path
+    is a structured rejection, never a silent empty body.
+    """
+    inline = args.get(name)
+    path = args.get(name + "_path")
+    if inline is not None and str(inline).strip():
+        return str(inline)
+    if path is None or not str(path).strip():
+        raise _Reject(f"{name} or {name}_path is required")
+    p = os.path.expanduser(str(path).strip())
+    _check(os.path.isabs(p), f"{name}_path must be an absolute path, got {p!r}")
+    _check(os.path.exists(p), f"{name}_path does not exist: {p}")
+    _check(os.path.isfile(p), f"{name}_path is not a regular file: {p}")
+    _check(os.path.getsize(p) <= BODY_PATH_MAX_BYTES,
+           f"{name}_path is larger than {BODY_PATH_MAX_BYTES} bytes: {p}")
+    try:
+        text = open(p, encoding="utf-8").read()
+    except OSError as e:
+        raise _Reject(f"{name}_path could not be read: {e}") from e
+    _check(text.strip(), f"{name}_path file is empty: {p}")
+    return text
+
+
+def _text_or_path_opt(args: dict, name: str = "body") -> Optional[str]:
+    """``_text_or_path`` for optional fields: ``None`` when neither is given."""
+    inline, path = args.get(name), args.get(name + "_path")
+    if (inline is None or not str(inline).strip()) and (path is None or not str(path).strip()):
+        return None
+    return _text_or_path(args, name)
+
+
 _BOOL_WORDS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
 
@@ -978,7 +1019,7 @@ def _handle_comment(args: dict, **kw) -> str:
             "task_id is required: comments are per-task and this session has no "
             "dispatcher-assigned task to default to. Discover task ids with "
             "kanban_list, or pass the task id you mean.")
-    body = _redact(_require_text(args, "body"))
+    body = _redact(_text_or_path(args, "body"))
     # Author comes from the worker's runtime identity (``_persisted_identity``), never
     # caller args: comments are injected into future workers' system prompts, so an
     # args["author"] override could forge a directive from ``hermes-system``.
@@ -1173,8 +1214,11 @@ def _handle_create(args: dict, **kw) -> str:
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     requested_wall = _opt_int(args.get("max_runtime_seconds"))
+    body = _text_or_path_opt(args, "body")
+    if body is not None:
+        body = _redact(body)
     sizing_note, estimated_minutes = _card_sizing(
-        str(assignee), args.get("body"), requested_wall,
+        str(assignee), body, requested_wall,
     )
     with _board(args.get("board")) as (kb, conn):
         from gateway.session_context import get_session_env
@@ -1194,7 +1238,7 @@ def _handle_create(args: dict, **kw) -> str:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
-            conn, title=str(title).strip(), body=args.get("body"), assignee=str(assignee),
+            conn, title=str(title).strip(), body=body, assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
@@ -1222,7 +1266,8 @@ def _handle_create(args: dict, **kw) -> str:
                    **({"estimated_minutes": estimated_minutes}
                       if estimated_minutes is not None else {}),
                    max_runtime_seconds=kb.get_task(conn, new_tid).max_runtime_seconds,
-                   subscribed=_maybe_auto_subscribe(conn, new_tid))
+                   subscribed=_maybe_auto_subscribe(conn, new_tid),
+                   customer_subscribed=_subscribe_card_customer(conn, new_tid))
 
 
 def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
@@ -1249,6 +1294,24 @@ def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
             release_or_close(db)
     except Exception:
         return session_key
+
+
+def _requester_subject(raw_user_id: str) -> str:
+    """The ACL person behind this session's platform user id, or ``""`` when unknown.
+
+    ``HERMES_SESSION_USER_ID`` is the platform account (``tg:…`` for Telegram), which is what the
+    ACL registry keys people by. Resolving it through the same :func:`hermes_acl_identity.resolve_subject`
+    the gates use keeps one notion of "who" across the board and the subscription row.
+    """
+    text = str(raw_user_id or "").strip()
+    if not text:
+        return ""
+    try:
+        import hermes_acl_identity as _ident
+
+        return str(_ident.resolve_subject(text) or "")
+    except Exception:  # health: allow BLE001 -- an unreadable identity is "unknown", never fatal
+        return ""
 
 
 def _resolve_notify_target() -> Optional[dict[str, Any]]:
@@ -1281,6 +1344,13 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
             ("scope_id", env("HERMES_SESSION_SCOPE_ID", "")),
             ("parent_chat_id", env("HERMES_SESSION_PARENT_CHAT_ID", "")),
         ) if v}
+    # WHO ORDERED THE WORK. The subscription row is the delivery address of this card, and the
+    # person who asked for it is the requester in this session — not the profile hosting the turn.
+    # Recording the subject lets the notifier attribute and route to that person, and it survives
+    # into the card so a later hand-off does not have to re-derive it.
+    requester_subject = _requester_subject(env("HERMES_SESSION_USER_ID", ""))
+    if requester_subject:
+        delivery_metadata["requester_subject"] = requester_subject
     if (platform.lower() == "telegram" and thread_id
             and (chat_type or "").lower() in {"dm", "direct", "private"}):
         delivery_metadata["telegram_dm_topic_reply_fallback"] = True
@@ -1326,6 +1396,49 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
             "_maybe_auto_subscribe failed: %r (platform=%r key_set=%r)",
             _exc, target["platform"] if target else "", bool(target and target["chat_id"]))
         return False
+
+
+def _session_customer_subject() -> str:
+    """The subject of the person driving THIS session (``HERMES_SESSION_ACTOR_ID``).
+
+    A gateway turn binds the sending user there; the tool path persists ``created_by`` as the
+    profile label (a board record must not be forgeable from args), so the *person* is read
+    from the session variables instead. Empty for CLI/cron, where there is nobody to serve.
+    """
+    try:
+        from gateway.session_context import get_session_env as env
+
+        return str(env("HERMES_SESSION_ACTOR_ID", "") or "").strip()
+    except Exception:  # health: allow BLE001 -- no gateway context is "no subject"
+        return ""
+
+
+def _subscribe_card_customer(conn: Any, task_id: str) -> int:
+    """Additionally subscribe the card's CUSTOMER to it; the number of rows written.
+
+    The calling session's subscription (above) is the working profile's address and stays
+    untouched; this adds the person who ordered the work — the session's actor subject, with
+    the row's ``created_by`` as the fallback for a card that already names a person. A profile
+    label resolves to no address, so nothing is written. Two rows on one card are two
+    destinations, not two mechanisms: the composite key is (task, platform, chat, thread).
+
+    Best-effort: the create already committed, so a booking failure is logged, never raised.
+    """
+    written = 0
+    try:
+        from hermes_cli import kanban_customer, kanban_db as _kb, kanban_db_notify as _kbn
+        subject = _session_customer_subject()
+        if not subject:
+            task = _kb.get_task(conn, task_id)
+            subject = str(getattr(task, "created_by", "") or "").strip()
+        if not subject:
+            return 0
+        for customer_target in kanban_customer.notify_targets(subject):
+            _kbn.add_notify_sub(conn, task_id=task_id, **customer_target)
+            written += 1
+    except Exception as _exc:
+        logger.warning("_subscribe_card_customer failed for %s: %r", task_id, _exc)
+    return written
 
 
 @_kanban_handler("kanban_unblock")

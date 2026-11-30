@@ -351,7 +351,9 @@ def sessions(monkeypatch):
 
     rows = {"ssh-sess": "remote-dev", "host-sess": "default"}
 
-    async def detail(session_id, profile=None):
+    async def detail(session_id, request=None, profile=None):
+        # ``request`` mirrors ``sessions.get_session_detail``: ``files._fs_owned_session``
+        # passes it positionally.
         if rows.get(session_id) != (profile or "default"):
             raise HTTPException(status_code=404, detail="Session not found")
         return {"cwd": "/srv", "id": session_id}

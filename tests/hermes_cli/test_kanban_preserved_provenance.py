@@ -282,6 +282,103 @@ def test_unreadable_parent_keeps_registry_entry_and_event(kanban_home, capsys):
 
 
 # ---------------------------------------------------------------------------
+# Д3.3 — a directory gone together with every ancestor is reliably gone
+# ---------------------------------------------------------------------------
+
+
+def test_missing_parent_chain_counts_as_gone(kanban_home, capsys):
+    """No directory AND no parent is a reliable negative, not "cannot tell".
+
+    ``kanban.md`` promises the entry is dropped "once the path is gone"; with
+    only the parent's ``ENOENT`` swallowed by the generic ``OSError`` branch it
+    read as "unknown" and the entry survived forever (verdict t_12e58882,
+    Д-нов-1). A vanished workspace root is the ordinary end state when the
+    scratch tree is wiped, so the sweep must reap on it.
+    """
+    import shutil
+
+    from hermes_cli import kanban_preserved_workspaces as kpw
+
+    with kbc.connect_closing() as conn:
+        task_id, ws = _ws_with_unpushed_repo(conn)
+        assert kb.complete_task(conn, task_id, result="done")
+        assert kb.archive_task(conn, task_id)
+        assert [e["path"] for e in kpw.entries(conn)] == [str(ws)]
+
+    # The directory and its parent (the board's workspace root) both vanish.
+    shutil.rmtree(ws)
+    shutil.rmtree(ws.parent)
+    assert not ws.parent.exists()
+
+    assert kpw.directory_is_gone(str(ws)) is True, (
+        "a path whose parent is missing too is reliably gone, not unknown"
+    )
+
+    assert _gc() == 0
+    out = capsys.readouterr().out
+    assert str(ws) not in out, f"a vanished root must not be advertised:\n{out}"
+    with kbc.connect_closing() as conn:
+        assert [e["path"] for e in kpw.entries(conn)] == [], (
+            "the registry entry of a path gone with its parent was never dropped"
+        )
+        assert _events(conn, task_id) == [], (
+            "the retained event of a path gone with its parent was never dropped"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Д3.4 — a sweep that cannot take the registry lock drops nothing
+# ---------------------------------------------------------------------------
+
+
+def test_gc_under_a_held_registry_lock_forgets_no_event(kanban_home, capsys, monkeypatch):
+    """Dropping events without the lock leaves a printed path with no pointer.
+
+    ``prune_gone`` used to delete the retained events even when the lock was
+    never taken (so the registry could not be rewritten). The window prints a
+    path whose event is already gone, and ``adopt`` cannot restore it — the
+    event is the source. A process killed in that window leaves a registry
+    entry with no event forever (verdict t_12e58882, Д-нов-2).
+    """
+    import shutil
+
+    from hermes_cli import kanban_preserved_workspaces as kpw
+
+    with kbc.connect_closing() as conn:
+        task_id, ws = _ws_with_unpushed_repo(conn)
+        assert kb.complete_task(conn, task_id, result="done")
+        assert kb.archive_task(conn, task_id)
+        registry = kpw.registry_path(conn)
+        assert registry is not None and registry.exists()
+    shutil.rmtree(ws)
+
+    lock_path = registry.with_name(registry.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    assert kpw._lock_handle(handle), "precondition: the lock is held by the test"
+    monkeypatch.setattr(kpw, "_LOCK_TIMEOUT_SECONDS", 0.0)
+    try:
+        assert _gc() == 0
+    finally:
+        kpw._unlock_handle(handle)
+        handle.close()
+
+    with kbc.connect_closing() as conn:
+        assert len(_events(conn, task_id)) == 1, (
+            "events were dropped while the registry lock was never taken"
+        )
+        assert [e["path"] for e in kpw.entries(conn)] == [str(ws)], (
+            "precondition: the entry is still there, so the sweep was partial"
+        )
+
+    # Once the lock is free the same sweep completes consistently.
+    assert _gc() == 0
+    with kbc.connect_closing() as conn:
+        assert _events(conn, task_id) == []
+        assert kpw.entries(conn) == []
+
+
+# ---------------------------------------------------------------------------
 # Д3.2 — a card preserved BEFORE the registry existed still survives a delete
 # ---------------------------------------------------------------------------
 
@@ -345,6 +442,49 @@ def test_gc_adopts_a_pre_registry_preserved_event(kanban_home, capsys):
     assert str(ws) in out, f"gc never adopted the legacy event:\n{out}"
     with kbc.connect_closing() as conn:
         assert [e["path"] for e in kpw_entries(conn)] == [str(ws)]
+
+
+def test_gc_reaps_a_preserved_event_whose_registry_entry_never_existed(
+    kanban_home, capsys
+):
+    """An event with no registry row must not outlive its directory.
+
+    ``adopt()`` skipped an event whose directory was already gone (nothing to
+    migrate) and ``prune_gone()`` only walks registry entries, so a preserved
+    event written before the registry existed — directory deleted meanwhile —
+    was reaped by no branch at all, while retention exempts that kind forever
+    (verdict t_12e58882, Д-нов-4).
+    """
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="pre-registry, dir gone")
+        task = kb.get_task(conn, task_id)
+        assert task is not None
+        ws = Path(kbw.resolve_workspace(task))
+        ws.mkdir(parents=True, exist_ok=True)
+        _legacy_preserved_event(conn, task_id, ws)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
+        # The directory goes while the parent (the board's scratch root) stays
+        # listable, which is the reliable negative.
+        ws.rmdir()
+        from hermes_cli import kanban_preserved_workspaces as kpw
+
+        assert kpw.directory_is_gone(str(ws)) is True
+        reg = kpw.registry_path(conn)
+        assert reg is not None and not reg.exists(), "precondition: no registry row"
+
+    for _ in range(3):
+        assert _gc() == 0
+        capsys.readouterr()
+
+    with kbc.connect_closing() as conn:
+        assert _events(conn, task_id) == [], (
+            "a preserved event whose directory and registry row are both gone "
+            "survived every sweep"
+        )
+        from hermes_cli import kanban_preserved_workspaces as kpw
+
+        assert kpw.entries(conn) == []
 
 
 def kpw_registry(conn):

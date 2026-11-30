@@ -78,8 +78,10 @@ def sandboxes(monkeypatch, tmp_path):
 
     lookups = []
 
-    async def detail(session_id, profile=None):
-        # The real lookup reads only the requested profile's state.db.
+    async def detail(session_id, request=None, profile=None):
+        # The real lookup reads only the requested profile's state.db. The ``request``
+        # parameter mirrors ``sessions.get_session_detail``: ``files._fs_owned_session``
+        # passes it positionally.
         lookups.append(session_id)
         row = rows.get(session_id)
         if row is None or row[0] != (profile or "default"):

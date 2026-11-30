@@ -415,6 +415,39 @@ def maybe_auto_prune_checkpoints(
                 result["deleted_stale"],
                 result["bytes_freed"] / (1024 * 1024),
             )
+        elif result["bytes_freed"] > 0 and result["errors"] == 0:
+            # Space can be reclaimed without dropping an entry, and the *cause* is not
+            # singular: the size cap trims refs and repacks, a gc deferred by a take-path
+            # trim lands (``.gc-pending``), or stranded ``tmp_pack_*`` debris is swept.
+            # Naming one of them ("size cap enforced") mislabels the other two — live
+            # profiles 02 and 08 sit *under* their cap and reclaim a deferred gc. So the
+            # line stays causally neutral: it reports the fact (bytes freed, no entry
+            # dropped), which is exactly what distinguishes "chore never ran" from
+            # "chore freed gigabytes" in the journal (profile 09: 152.6 -> 139.5 MiB).
+            # Only report when the run actually succeeded: a failed enforce_size already
+            # logged its own warning.
+            logger.info(
+                "checkpoint auto-maintenance: reclaimed %.1f MB (no entries dropped)",
+                result["bytes_freed"] / (1024 * 1024),
+            )
+        elif result["errors"]:
+            # Bytes may or may not have moved, but the run failed: never read as "nothing
+            # to reclaim" and never as a clean reclaim (the warnings above say what broke).
+            logger.debug(
+                "checkpoint auto-maintenance: reclaim incomplete (scanned %d entry(ies), "
+                "reclaimed %.1f MB, %d error(s))",
+                result["scanned"],
+                result["bytes_freed"] / (1024 * 1024),
+                result["errors"],
+            )
+        else:
+            logger.debug(
+                "checkpoint auto-maintenance: nothing to reclaim (scanned %d entry(ies), "
+                "reclaimed %.1f MB, %d error(s))",
+                result["scanned"],
+                result["bytes_freed"] / (1024 * 1024),
+                result["errors"],
+            )
     except Exception as exc:
         logger.warning("checkpoint auto-maintenance failed: %s", exc)
         out["error"] = str(exc)

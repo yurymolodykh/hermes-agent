@@ -24,6 +24,10 @@ import threading
 logger = logging.getLogger(__name__)
 
 MAX_FRAME = 4 * 1024 * 1024
+# Priority this managed worker drops itself to before doing any work (``nice``); the owner
+# stays at 0, so the event loop that must answer workers wins CPU against them and their
+# children. See ``_own_priority_nice`` for the override and the reason it lives here.
+DEFAULT_WORKER_CPU_NICE = 5
 BOOTSTRAP_FIELDS = {'version', 'home', 'scope', 'policy', 'api_key', 'text', 'route', 'user_id', 'chat_id',
                     'turn_author', 'safe_mode', 'ignore_user_config'}
 # The bounded run_conversation fields a turn receipt keeps (outcome, exit reason, tokens, cost,
@@ -416,20 +420,29 @@ def execute(frame, channel):
             # after execution.finish is a stale_generation write that fails the close-time flush.
             from agent.title_generator import wait_for_title_upgrades
             wait_for_title_upgrades()
-            store.flush_token_counts()
+            # A turn that produced its answer must not lose it to a close-time persistence
+            # failure: the outbox and the usage flush are the durability channel, not the turn's
+            # verdict (t_7403b0fe). Record what failed, carry it to the owner on the finishing
+            # frame, and still hand the result over — never swallow it and never resend.
+            persistence_error = _record_close_failure(store, 'flush_token_counts')
             if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
                 result['final_response'] = ''
             channel.send('result', result=result_frame(result))
             if not controls.finish.wait(30):
                 raise ValueError('managed_finish_timeout')
-            store.finish()
-            channel.send('finished')
+            if persistence_error is None:
+                # ``self.failure`` is sticky, so after a refused flush ``finish`` would raise the
+                # same error again; the owner's settlement closes an execution that never wrote
+                # ``execution.finish`` itself (hermes_state_runtime settlement path).
+                persistence_error = _record_close_failure(store, 'execution.finish', operation='finish')
+            channel.send('finished', **({'persistence_error': persistence_error}
+                                        if persistence_error is not None else {}))
     finally:
         unregister_gateway_notify(frame['route'])
         if agent is not None:
             retire_agent(agent)
         try:
-            store.close()
+            _record_close_failure(store, 'store.close', operation='close')
         finally:
             with contextlib.suppress(Exception):  # a failing socket close never replaces the turn's outcome
                 rpc.close()
@@ -457,7 +470,69 @@ def hello():
     return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
 
 
+def _record_close_failure(store, surface, operation=None):
+    """Run one close-time durability call; return its error string instead of raising it.
+
+    "The turn persisted its answer" and "the turn produced its answer" are different facts.
+    A refused outbox write makes ``self.failure`` sticky, so every later persistence call raises
+    the same string — and the worker used to surface that at ``flush_token_counts()``, before the
+    result frame, turning a finished card into a crash and replay (t_7403b0fe). Recording the
+    failure and continuing keeps the result; the owner is told, and the card is not replayed.
+    """
+    try:
+        if operation == 'finish':
+            store.finish()
+        elif operation == 'close':
+            store.close()
+        else:
+            store.flush_token_counts()
+    except Exception as exc:
+        logger.warning('%s failed at close; the turn result is still delivered: %s', surface, exc)
+        # The store logged the operation that was refused; this line names the close-time surface.
+        from agent.runtime_session_store import record_persist_failure
+        record_persist_failure(getattr(store, 'scope', None), operation=surface or 'close',
+                               params={}, error=exc,
+                               extra={'surface': surface, 'close_time': True})
+        return str(exc)
+    return None
+
+
+def _own_priority_nice():
+    """The ``nice`` this worker lowers itself to, or None to stay at the owner's level.
+
+    Under CPU starvation the owner (the gateway's event loop) and its six workers ran at the
+    same priority, so the loop that must answer those workers competed with them on equal
+    terms — the starvation this card is about. Lowering the *worker's* priority here, in the
+    worker, gives the owner a consistent advantage without editing the service unit (which
+    would need a restart) and without root: a process may always make itself nicer.
+
+    ``HERMES_WORKER_CPU_NICE`` overrides (``0`` disables). Tool children inherit the value,
+    so ``tsc``/``compileall``/RAG indexing spawned by this worker are covered too.
+    """
+    if not hasattr(os, "nice"):  # Windows has no nice; nothing to lower
+        return None
+    raw = os.environ.get("HERMES_WORKER_CPU_NICE", "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_WORKER_CPU_NICE
+    except ValueError:
+        value = DEFAULT_WORKER_CPU_NICE
+    return value if 0 < value <= 19 else None
+
+
+def _lower_own_priority():
+    """Lower this process's scheduling priority once, before it does any real work."""
+    nice = _own_priority_nice()
+    if nice is None or os.nice(0) >= nice:
+        return None
+    try:
+        return os.nice(nice - os.nice(0))
+    except OSError:
+        return None
+
+
 def main():
+    # Before any real work: the owner must win the CPU against this worker and its children.
+    _lower_own_priority()
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     # This process's own stderr only, never the channel. The owner drains it into the profile's

@@ -34,6 +34,7 @@ from hermes_cli import kanban_workflow
 from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
+from hermes_cli import kanban_customer
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
@@ -133,16 +134,33 @@ def _require_task(conn: sqlite3.Connection, task_id: str) -> kanban_db.Task:
     return _require(kanban_db.get_task, conn, task_id, "task")
 
 
+def _requester_stamp(request: Optional[Request]) -> str:
+    """The verified subject behind a dashboard request, for ``created_by`` / ``uploaded_by``.
+
+    Falls back to ``"dashboard"`` only when the request carries no identity at all (an
+    unauthenticated local backend, unit tests): storing a fake person would be worse than the
+    honest "it came from the UI".
+    """
+    try:
+        from hermes_acl_results import verified_subject
+
+        subject = verified_subject(request)
+    except Exception:  # health: allow BLE001 -- an unreadable identity must not fail a create
+        subject = ""
+    return subject or "dashboard"
+
+
 def _require_owned_task(
         conn: sqlite3.Connection, task_id: str, request: Optional[Request],
         *, not_found: Optional[str] = None) -> kanban_db.Task:
-    """The task, if THIS caller may touch its attachments (МПД Т6).
+    """The task, if THIS caller may READ it and its materials (МПД Т6 + team sharing).
 
-    Attachment ids are small integers, so "download by id" was a walk over every card on the
-    board. Ownership is decided by :func:`hermes_acl_results.require_task` — the same policy the
-    file and memory surfaces use — against the card's ``created_by``/``assignee``. A foreign card
-    answers with the miss an absent id gets, so the sequence is not an enumeration oracle. With
-    ``acl.multi_user`` off (or for the host owner) every card is allowed, as before.
+    Attachment ids are small integers, so "download by id" must not be a walk over every card on
+    the board — but the card's MATERIALS are the team's: a file a producer made on a card has to
+    be downloadable by the person who ordered it, by the reviewer, by anyone. The read boundary is
+    :func:`hermes_acl_results.require_task`: it refuses an anonymous call and a personal-contour
+    card, and admits every other verified caller. With ``acl.multi_user`` off (or for the host
+    owner) everything is allowed, exactly as before.
     """
     task = _require_task(conn, task_id)
     from hermes_acl_results import require_task
@@ -154,6 +172,41 @@ def _require_owned_task(
             raise HTTPException(status_code=404, detail=not_found) from None
         raise
     return task
+
+
+def _require_held_task(
+        conn: sqlite3.Connection, task_id: str, request: Optional[Request],
+        *, not_found: Optional[str] = None) -> kanban_db.Task:
+    """The task, if THIS caller may CHANGE it (its creator or assignee).
+
+    Reading is shared, changing is not: moving a card's status, deleting it or deleting its
+    attachment rewrites somebody else's work order, so the ownership stamps decide (403 — the
+    caller can read the card a line earlier, so a 404 would be a lie). Same switch as above.
+    """
+    task = _require_task(conn, task_id)
+    from hermes_acl_results import require_task_write
+
+    try:
+        require_task_write(request, task, task_id)
+    except HTTPException:
+        if not_found:
+            raise HTTPException(status_code=404, detail=not_found) from None
+        raise
+    return task
+
+
+def _require_owner(request: Optional[Request], action: str = "owner_only") -> None:
+    """Refuse a HOST-WIDE administrative action to a non-owner.
+
+    Boards (create/rename/switch), profile metadata, orchestration knobs and the raw-text estimate
+    all act on the installation rather than on one card, so they stop at the host owner exactly as
+    the profile router's import/rename/delete routes do — one mechanism
+    (``hermes_acl_profiles.require_owner``), not a second policy: with ``acl.multi_user`` off
+    nothing changes, and the owner always passes.
+    """
+    from hermes_acl_profiles import require_owner
+
+    require_owner(request, action=action)
 
 
 def _require_run(conn: sqlite3.Connection, run_id: int) -> kanban_db.Run:
@@ -403,6 +456,7 @@ async def get_board_endpoint(
 @router.get("/tasks/{task_id}")
 def get_task(
     task_id: str,
+    request: Request,
     board: Optional[str] = Query(None),
     run_state_type: Optional[str] = Query(None, description="With run_state_name: filter runs by column 'status' or 'outcome'"),
     run_state_name: Optional[str] = Query(None, description="With run_state_type: exact value for that run column")):
@@ -411,7 +465,7 @@ def get_task(
             raise HTTPException(status_code=400, detail="run_state_type and run_state_name must be passed together or omitted")
         if run_state_type not in (None, "status", "outcome"):
             raise HTTPException(status_code=400, detail="run_state_type must be 'status' or 'outcome'")
-        task = _require_task(conn, task_id)
+        task = _require_owned_task(conn, task_id, request)
         # Drawer returns the FULL summary (cards on /board carry a 200-char preview).
         task_d = _task_dict(
             task, latest_summary=kanban_db.latest_summary(conn, task_id),
@@ -456,11 +510,35 @@ class CreateTaskBody(BaseModel):
     project_id: Optional[str] = None  # None inherits the board's scoped project (if any)
 
 
+def _subscribe_customer(conn: sqlite3.Connection, task_id: str, created_by: str) -> None:
+    """Subscribe the card's customer to its own terminal events, when they are reachable.
+
+    A card's ``created_by`` may now be a person's subject (``person/<login>``); the bindings
+    registry knows the chats that person holds, so the notifier has a destination. The
+    orchestrator's subscription is written separately by the caller's session path and is never
+    replaced: this is an ADDITIONAL address, and a card whose creator is a surface label
+    (``"dashboard"``, a profile name) resolves to no address at all — today's behaviour.
+
+    Best-effort by contract: a bookkeeping failure must never fail the create that already
+    committed.
+    """
+    try:
+        for target in kanban_customer.notify_targets(created_by):
+            kbn.add_notify_sub(conn, task_id=task_id, **target)
+    except Exception:
+        log.warning("kanban dashboard: customer subscription failed for %s", task_id, exc_info=True)
+
+
 @router.post("/tasks")
-def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
+def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
         # CreateTaskBody field names match create_task's keyword parameters.
-        task_id = kanban_db.create_task(conn, created_by="dashboard", board=board, **payload.model_dump())
+        # ``created_by`` names the PERSON who ordered the card, not the surface that made it:
+        # with multi-user identity on, the request's verified subject; otherwise the legacy
+        # literal, so turning the flag off restores the old row byte for byte.
+        created_by = kanban_customer.creator_label(kanban_customer.LEGACY_DASHBOARD_LABEL, request)
+        task_id = kanban_db.create_task(conn, created_by=created_by, board=board, **payload.model_dump())
+        _subscribe_customer(conn, task_id, created_by)
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
             task, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)
@@ -503,7 +581,9 @@ async def upload_task_attachment(
     """Store an upload under ``attachments_root(board)/<task_id>/`` (sanitised,
     collision-resolved name; ``_safe_attachment_name`` ValueError → 400) and record it."""
     with _board_conn(board) as (board, conn), _value_error_400():
-        _require_owned_task(conn, task_id, request)
+        # Adding a file writes into the card's folder, so the holder decides (the assignee is in
+        # that set: a producer dropping its deliverable onto its own card is the normal case).
+        _require_held_task(conn, task_id, request)
         safe_name = _safe_attachment_name(file.filename or "")
         dest_dir = kanban_db.task_attachments_dir(task_id, board=board)
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -523,7 +603,7 @@ async def upload_task_attachment(
             raise HTTPException(status_code=500, detail=f"failed to store attachment: {exc}")
         att_id = kanban_db.add_attachment(
             conn, task_id, filename=dest_path.name, stored_path=str(dest_path.resolve()),
-            content_type=file.content_type, size=total, uploaded_by=(uploaded_by or "dashboard"))
+            content_type=file.content_type, size=total, uploaded_by=(uploaded_by or _requester_stamp(request)))
         att = kanban_db.get_attachment(conn, att_id)
         return {"attachment": _attachment_dict(att) if att else None}
 
@@ -535,8 +615,9 @@ def download_attachment(
         att = kanban_db.get_attachment(conn, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="attachment not found")
-        # Ownership is the CARD's, resolved from the blob's task — never the raw attachment id,
-        # which would let a signed-in neighbour walk the integer sequence (МПД Т6).
+        # Read boundary is the CARD's, resolved from the blob's task — never the raw attachment id
+        # on its own. The card is team material, so any verified caller downloads it; an anonymous
+        # call and a personal-contour card answer with the absent-id miss (МПД Т6 + team sharing).
         _require_owned_task(conn, att.task_id, request, not_found="attachment not found")
         # Defense in depth against a tampered DB row: the blob must still live under the board's attachments root.
         root = kanban_db.attachments_root(board=board).resolve()
@@ -557,7 +638,9 @@ def remove_attachment(
         att = kanban_db.get_attachment(conn, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="attachment not found")
-        _require_owned_task(conn, att.task_id, request, not_found="attachment not found")
+        # Reading a teammate's file is allowed; DELETING it destroys their deliverable, so the
+        # card's holder decides.
+        _require_held_task(conn, att.task_id, request, not_found="attachment not found")
         if kanban_db.delete_attachment(conn, attachment_id) is None:
             raise HTTPException(status_code=404, detail="attachment not found")
         return {"ok": True, "id": attachment_id}
@@ -650,7 +733,19 @@ def _apply_status(conn, task_id: str, s: str, p, unknown_detail: str) -> bool:
 
 
 def _set_priority(conn, task_id: str, priority: int, board: Optional[str]) -> None:
-    kanban_db.edit_task(conn, task_id, priority=int(priority), board=board)
+    """Set the card's priority; a DB guard's refusal (e.g. the priority band trigger's
+    ``RAISE(ABORT)``) surfaces as ``ValueError`` — a domain refusal the callers already
+    map to 400 / a per-id bulk error — not as a 500 with a stack in the log."""
+    try:
+        kanban_db.edit_task(conn, task_id, priority=int(priority), board=board)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError(_refusal_text(exc)) from exc
+
+
+def _refusal_text(exc: sqlite3.IntegrityError) -> str:
+    """The trigger's own words without the ``kanban: `` prefix the CLI layer adds back."""
+    message = str(exc).strip() or "constraint refused"
+    return message[len("kanban: "):] if message.startswith("kanban: ") else message
 
 
 def _apply_model_override(conn, task_id: str, p) -> bool:
@@ -725,9 +820,10 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
 
 
 @router.patch("/tasks/{task_id}")
-def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Query(None)):
+def update_task(task_id: str, payload: UpdateTaskBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
-        _require_task(conn, task_id)
+        # A status transition / reassignment rewrites somebody's work order: the holder decides.
+        _require_held_task(conn, task_id, request)
         # For a combined assignee+review patch, request_review must capture the
         # current implementer before the task is routed to the reviewer.
         review_assignee_deferred = payload.status == "review" and payload.assignee is not None
@@ -742,7 +838,8 @@ def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Qu
                     ok = apply(conn, task_id, payload)
                 _require_ok(ok)
         if payload.priority is not None:
-            _set_priority(conn, task_id, payload.priority, board)
+            with _value_error_400():
+                _set_priority(conn, task_id, payload.priority, board)
         if payload.title is not None or payload.body is not None:
             _patch_title_body(conn, task_id, payload, board)
         updated = kanban_db.get_task(conn, task_id)
@@ -752,8 +849,9 @@ def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Qu
 
 
 @router.delete("/tasks/{task_id}")
-def delete_task(task_id: str, board: Optional[str] = Query(None)):
+def delete_task(task_id: str, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
+        _require_held_task(conn, task_id, request)
         if not kanban_db.delete_task(conn, task_id):
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
         return {"deleted": True, "task_id": task_id}
@@ -779,10 +877,11 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
     running<->ready) + a ``status`` event. Leaving ``running`` closes the run as 'reclaimed'
     so attempt history isn't orphaned; the worker is killed only AFTER the txn commits."""
     terminations: list[tuple[Optional[int], Optional[str], Optional[int]]] = []
+    termination_causes: list[dict[str, Any]] = []
     effective_status = new_status
     with kanban_db.write_txn(conn):
         prev = conn.execute(
-            "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at FROM tasks WHERE id = ?",
+            "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at, workspace_path FROM tasks WHERE id = ?",
             (task_id,)).fetchone()
         if prev is None:
             return False
@@ -811,6 +910,11 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
                 conn, task_id, outcome="reclaimed", status="reclaimed",
                 summary=f"status changed to {effective_status} (dashboard/direct)")
             terminations.append((prev["worker_pid"], prev["claim_lock"], prev["worker_started_at"]))
+            termination_causes.append({
+                "task_id": task_id, "workspace": prev["workspace_path"], "run_id": prev["current_run_id"],
+                "reason": "archived" if effective_status == "archived" else "reassigned",
+                "detail": f"остановлен: статус изменён на {effective_status} (dashboard/direct)",
+            })
         conn.execute(
             "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'status', ?, ?)",
             (task_id, run_id, json.dumps({"status": effective_status, "requested_status": new_status}), int(time.time())))
@@ -819,8 +923,15 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
             # back worker terminations to perform post-commit.
             result = kanban_db.invalidate_descendants_for_parent_reopen(conn, task_id, author="dashboard")
             terminations.extend(result["terminations"])
-    for pid, claim_lock, started_at in terminations:
-        kanban_db._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
+            termination_causes.extend(result.get("termination_causes") or [])
+    for (pid, claim_lock, started_at), cause in zip(terminations, termination_causes):
+        kanban_db._terminate_reclaimed_worker(
+            pid, claim_lock, started_at=started_at,
+            stop_reason=cause.get("reason") or "reassigned",
+            task_id=cause["task_id"], workspace=cause["workspace"],
+            stop_detail=cause.get("detail") or "остановлен: предок переоткрыт, карточка снята",
+            run_id=cause["run_id"],
+        )
     # Re-opening something may have made children stale.
     if effective_status in {"done", "ready", "review"}:
         kanban_db.recompute_ready(conn)
@@ -835,12 +946,14 @@ class CommentBody(BaseModel):
 
 
 @router.post("/tasks/{task_id}/comments")
-def add_comment(task_id: str, payload: CommentBody, board: Optional[str] = Query(None)):
+def add_comment(task_id: str, payload: CommentBody, request: Request, board: Optional[str] = Query(None)):
     if not payload.body.strip():
         raise HTTPException(status_code=400, detail="body is required")
     with _board_conn(board) as (board, conn):
-        _require_task(conn, task_id)
-        kanban_db.add_comment(conn, task_id, author=payload.author or "dashboard", body=payload.body)
+        # A comment on a team card is team material: any verified caller may add one, but the
+        # author recorded is the real person, so a thread stays attributable.
+        _require_owned_task(conn, task_id, request)
+        kanban_db.add_comment(conn, task_id, author=payload.author or _requester_stamp(request), body=payload.body)
         return {"ok": True}
 
 
@@ -850,15 +963,25 @@ class LinkBody(BaseModel):
 
 
 @router.post("/links")
-def add_link(payload: LinkBody, board: Optional[str] = Query(None)):
+def add_link(payload: LinkBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
+        # A dependency edge decides whose work unblocks when, so BOTH cards' holders must agree:
+        # a stranger must not graft a link onto somebody else's graph.
+        _require_held_task(conn, payload.parent_id, request)
+        _require_held_task(conn, payload.child_id, request)
         gated = kanban_db.link_tasks(conn, payload.parent_id, payload.child_id)
         return {"ok": True, "gated": gated}
 
 
 @router.delete("/links")
-def delete_link(parent_id: str = Query(...), child_id: str = Query(...), board: Optional[str] = Query(None)):
+def delete_link(
+    request: Request, parent_id: str = Query(...), child_id: str = Query(...),
+    board: Optional[str] = Query(None),
+):
     with _board_conn(board) as (board, conn):
+        # Removing an edge is the same mutation as adding one, in reverse.
+        _require_held_task(conn, parent_id, request)
+        _require_held_task(conn, child_id, request)
         return {"ok": bool(kanban_db.unlink_tasks(conn, parent_id, child_id))}
 
 
@@ -891,14 +1014,22 @@ def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str],
 
 
 @router.post("/tasks/bulk")
-def bulk_update(payload: BulkTaskBody, board: Optional[str] = Query(None)):
+def bulk_update(payload: BulkTaskBody, request: Request, board: Optional[str] = Query(None)):
     """Apply the same patch to every id. Independent iteration — per-task
-    failures don't abort siblings; returns per-id outcome for partials."""
+    failures don't abort siblings; returns per-id outcome for partials.
+
+    The batch is REFUSED up front (403) when any existing id is somebody else's card: a bulk patch
+    moves statuses and priorities, and answering "3 of 5 applied" to a stranger would either be a
+    silent partial mutation or an id oracle.
+    """
     ids = [i for i in (payload.ids or []) if i]
     if not ids:
         raise HTTPException(status_code=400, detail="ids is required")
     results: list[dict] = []
     with _board_conn(board) as (board, conn):
+        for tid in ids:
+            if kanban_db.get_task(conn, tid) is not None:
+                _require_held_task(conn, tid, request)
         for tid in ids:
             entry: dict[str, Any] = {"id": tid, "ok": True}
             try:
@@ -1018,7 +1149,9 @@ class TerminateRunBody(BaseModel):
 
 
 @router.post("/runs/{run_id}/terminate")
-def terminate_run_endpoint(run_id: int, payload: TerminateRunBody, board: Optional[str] = _BOARD_Q):
+def terminate_run_endpoint(
+    run_id: int, payload: TerminateRunBody, request: Request, board: Optional[str] = _BOARD_Q,
+):
     """Terminate an in-flight run via ``reclaim_task`` (same SIGTERM->SIGKILL flow, bookkeeping
     and events as ``POST /tasks/{id}/reclaim``); 409 if already ended / not reclaimable.
 
@@ -1027,6 +1160,8 @@ def terminate_run_endpoint(run_id: int, payload: TerminateRunBody, board: Option
     """
     with _board_conn(board) as (board, conn):
         r = _require_run(conn, run_id)
+        # Killing a worker destroys whoever's run it is: the run's card decides, not the run id.
+        _require_held_task(conn, r.task_id, request)
         if r.ended_at is not None:
             raise _conflict(f"run {run_id} already ended")
         if not kanban_db.reclaim_task(conn, r.task_id, reason=payload.reason):
@@ -1041,10 +1176,14 @@ class ReclaimBody(BaseModel):
 
 
 @router.post("/tasks/{task_id}/reclaim")
-def reclaim_task_endpoint(task_id: str, payload: ReclaimBody, board: Optional[str] = Query(None)):
+def reclaim_task_endpoint(
+    task_id: str, payload: ReclaimBody, request: Request, board: Optional[str] = Query(None),
+):
     """Release an active worker claim without waiting for the claim TTL
     (``hermes kanban reclaim <task_id> --reason ...``)."""
     with _board_conn(board) as (board, conn):
+        # Reclaiming SIGTERMs the running worker: the card's holder decides, everybody else reads.
+        _require_held_task(conn, task_id, request)
         if not kanban_db.reclaim_task(conn, task_id, reason=payload.reason):
             raise _conflict(f"cannot reclaim {task_id}: not in a claimable state (not running, or unknown id)")
         return {"ok": True, "task_id": task_id}
@@ -1058,9 +1197,15 @@ class SpecifyBody(BaseModel):
 
 
 @router.post("/tasks/{task_id}/specify")
-def specify_task_endpoint(task_id: str, payload: SpecifyBody, board: Optional[str] = Query(None)):
+def specify_task_endpoint(
+    task_id: str, payload: SpecifyBody, request: Request, board: Optional[str] = Query(None),
+):
     """Flesh out a triage task via the auxiliary LLM (``hermes kanban specify``). Non-OK is NOT
     an HTTP error — the UI renders the reason inline. Sync ``def`` → runs in the threadpool."""
+    # Specifying REWRITES the card's title/body: the holder's call, so the gate runs before the
+    # auxiliary model is ever asked to spend tokens on somebody else's card.
+    with _board_conn(board) as (board, conn):
+        _require_held_task(conn, task_id, request)
     outcome = _run_aux(board, "kanban_specify", "specify_task", task_id, payload.author)
     return {"ok": bool(outcome.ok), "task_id": outcome.task_id, "reason": outcome.reason, "new_title": outcome.new_title}
 
@@ -1072,10 +1217,14 @@ class ReassignBody(BaseModel):
 
 
 @router.post("/tasks/{task_id}/reassign")
-def reassign_task_endpoint(task_id: str, payload: ReassignBody, board: Optional[str] = Query(None)):
+def reassign_task_endpoint(
+    task_id: str, payload: ReassignBody, request: Request, board: Optional[str] = Query(None),
+):
     """Reassign to another profile, optionally reclaiming first
     (``hermes kanban reassign <task_id> <profile> [--reclaim]``)."""
     with _board_conn(board) as (board, conn):
+        # Reassignment (and the optional reclaim) hands somebody else's work order to a new worker.
+        _require_held_task(conn, task_id, request)
         ok = kanban_db.reassign_task(
             conn, task_id, payload.profile or None, reclaim_first=bool(payload.reclaim_first), reason=payload.reason)
         if not ok:
@@ -1104,16 +1253,19 @@ class EstimateBody(BaseModel):
 
 
 @router.post("/estimate")
-def estimate_text_endpoint(payload: EstimateBody):
+def estimate_text_endpoint(payload: EstimateBody, request: Request):
     """Estimate from raw title/body (create dialog, before a task exists)."""
+    # Spends aux-model tokens on free text with no card to hold: the create dialog belongs to
+    # whoever may create cards, and the knob set is installation-wide.
+    _require_owner(request, "kanban_estimate_admin")
     return _run_estimate(payload.title, payload.body, task_id=None)
 
 
 @router.post("/tasks/{task_id}/estimate")
-def estimate_task_endpoint(task_id: str, board: Optional[str] = Query(None)):
+def estimate_task_endpoint(task_id: str, request: Request, board: Optional[str] = Query(None)):
     """Estimate for an existing task; ``{ok, est_tokens, complexity, rationale, model}``."""
     with _board_conn(board) as (board, conn):
-        task = _require_task(conn, task_id)
+        task = _require_owned_task(conn, task_id, request)
     return _run_estimate(task.title, task.body, task_id=task_id)
 
 
@@ -1244,7 +1396,7 @@ def get_home_channels(task_id: Optional[str] = Query(None), board: Optional[str]
 
 
 @router.post("/tasks/{task_id}/home-subscribe/{platform}")
-def subscribe_home(task_id: str, platform: str, board: Optional[str] = Query(None)):
+def subscribe_home(task_id: str, platform: str, request: Request, board: Optional[str] = Query(None)):
     """Subscribe *task_id* to *platform*'s home channel. Idempotent at the DB
     layer; 404 when the platform has no home or the task doesn't exist."""
     home = _home_for_platform(
@@ -1253,7 +1405,8 @@ def subscribe_home(task_id: str, platform: str, board: Optional[str] = Query(Non
         f"Set one from the messenger via /sethome, or configure "
         f"gateway.platforms.{platform}.home_channel in config.yaml.")
     with _board_conn(board) as (board, conn):
-        _require_task(conn, task_id)
+        # Subscribing a card to a chat decides where its work gets ANNOUNCED: the holder's call.
+        _require_held_task(conn, task_id, request)
         kbn.add_notify_sub(
             conn, task_id=task_id, platform=platform, chat_id=home["chat_id"],
             thread_id=home["thread_id"] or None, notifier_profile=_active_profile_name())
@@ -1261,10 +1414,11 @@ def subscribe_home(task_id: str, platform: str, board: Optional[str] = Query(Non
 
 
 @router.delete("/tasks/{task_id}/home-subscribe/{platform}")
-def unsubscribe_home(task_id: str, platform: str, board: Optional[str] = Query(None)):
+def unsubscribe_home(task_id: str, platform: str, request: Request, board: Optional[str] = Query(None)):
     """Remove any notify subscription on *task_id* matching *platform*'s home."""
     home = _home_for_platform(platform, f"No home channel configured for platform {platform!r}.")
     with _board_conn(board) as (board, conn):
+        _require_held_task(conn, task_id, request)
         kbn.remove_notify_sub(
             conn, task_id=task_id, platform=platform, chat_id=home["chat_id"], thread_id=home["thread_id"] or None)
         return {"ok": True, "task_id": task_id, "home_channel": home}
@@ -1288,11 +1442,11 @@ def get_assignees(board: Optional[str] = Query(None)):
 
 
 @router.get("/tasks/{task_id}/log")
-def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_000), board: Optional[str] = Query(None)):
+def get_task_log(task_id: str, request: Request, tail: Optional[int] = Query(None, ge=1, le=2_000_000), board: Optional[str] = Query(None)):
     """Worker stdout/stderr log. ``tail`` caps the response bytes; 404 if the
     task never spawned. On-disk log rotates at 2 MiB with one ``.log.1`` kept."""
     with _board_conn(board) as (board, conn):
-        _require_task(conn, task_id)
+        _require_owned_task(conn, task_id, request)
     content = kanban_db.read_worker_log(task_id, tail_bytes=tail, board=board)
     log_path = kanban_db.worker_log_path(task_id, board=board)
     size = log_path.stat().st_size if log_path.exists() else 0
@@ -1302,8 +1456,10 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
 
 
 @router.post("/dispatch")
-def dispatch(dry_run: bool = Query(False), max_n: int = Query(8, alias="max"), board: Optional[str] = Query(None)):
+def dispatch(request: Request, dry_run: bool = Query(False), max_n: int = Query(8, alias="max"), board: Optional[str] = Query(None)):
     """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick."""
+    # A nudge SPAWNS workers for whoever's cards are ready — every profile's work, not one card's.
+    _require_owner(request, "kanban_dispatch_admin")
     with _board_conn(board) as (board, conn):
         result = kbd.dispatch_once(conn, dry_run=dry_run, max_spawn=max_n, board=board)
         try:
@@ -1473,8 +1629,11 @@ def _validate_workdir(raw: str) -> str:
 
 
 @router.post("/boards")
-def create_board_endpoint(payload: CreateBoardBody):
+def create_board_endpoint(payload: CreateBoardBody, request: Request):
     """Create a board. Idempotent — ``slug`` collision returns the existing one."""
+    # A board is installation-wide structure (its default workdir, project scope, the switcher):
+    # creating one is the admin's call, exactly like the profile roster's create.
+    _require_owner(request, "kanban_board_admin")
     default_workdir = _validate_workdir(payload.default_workdir) if payload.default_workdir else None
     # A chosen project's primary repo becomes the default workdir unless one was passed explicitly.
     project_id, _pname, primary_path = _resolve_project(payload.project_id)
@@ -1490,8 +1649,9 @@ def create_board_endpoint(payload: CreateBoardBody):
 
 
 @router.patch("/boards/{slug}")
-def rename_board(slug: str, payload: RenameBoardBody):
+def rename_board(slug: str, payload: RenameBoardBody, request: Request):
     """Update display metadata / default workdir / project scope (slug is immutable)."""
+    _require_owner(request, "kanban_board_admin")
     normed = _existing_board_slug(slug)
     # write_board_metadata treats a falsy value as "clear", so pass "" through.
     default_workdir: Optional[str] = None
@@ -1515,6 +1675,7 @@ def rename_board(slug: str, payload: RenameBoardBody):
 @router.delete("/boards/{slug}")
 def delete_board(
     slug: str,
+    request: Request,
     delete: bool = Query(False, description="Hard-delete instead of archive"),
     force: bool = Query(
         False,
@@ -1523,6 +1684,8 @@ def delete_board(
 ):
     """Archive (default) or hard-delete a board; a hard delete is refused (400) while a
     task workspace still holds git work that exists nowhere else, unless ``force``."""
+    # Destroys (or archives) every card on the board — the heaviest administrative action here.
+    _require_owner(request, "kanban_board_admin")
     with _value_error_400():
         res = kanban_db.remove_board(slug, archive=not delete, force=force)
     return {"result": res, "current": kanban_db.get_current_board()}
@@ -1543,10 +1706,13 @@ async def _run_transfer(fn, log_label: str):
 
 
 @router.post("/boards/{slug}/export")
-async def export_board_endpoint(slug: str, body: ExportBoardBody):
+async def export_board_endpoint(slug: str, body: ExportBoardBody, request: Request):
     """Write ``slug`` to a portable archive; return the path written."""
     from hermes_cli import kanban_transfer
 
+    # An export bundles every card, attachment and log on the board into one file on disk,
+    # optionally at a caller-chosen path: that is a whole-installation read, not one card's.
+    _require_owner(request, "kanban_board_admin")
     output = (body.output or "").strip()
     if not output:
         staging = kanban_db.kanban_home() / "kanban" / "board-exports"
@@ -1561,10 +1727,12 @@ async def export_board_endpoint(slug: str, body: ExportBoardBody):
 
 
 @router.post("/boards/import")
-async def import_board_endpoint(body: ImportBoardBody):
+async def import_board_endpoint(body: ImportBoardBody, request: Request):
     """Import a board archive as a NEW board; return the landed board."""
     from hermes_cli import kanban_transfer
 
+    # Creates a whole board (and may activate it) from a caller-supplied archive: installation-wide.
+    _require_owner(request, "kanban_board_admin")
     archive = (body.archive or "").strip()
     if not archive:
         raise HTTPException(status_code=400, detail="archive path is required")
@@ -1575,9 +1743,11 @@ async def import_board_endpoint(body: ImportBoardBody):
 
 
 @router.post("/boards/{slug}/switch")
-def switch_board(slug: str):
+def switch_board(slug: str, request: Request):
     """Persist ``slug`` as the active board for CLI / slash-command parity
     (dashboard users pick boards client-side via localStorage)."""
+    # The ACTIVE board is shared process state: switching it redirects everybody's CLI/dispatcher.
+    _require_owner(request, "kanban_board_admin")
     normed = _existing_board_slug(slug)
     kanban_db.set_current_board(normed)
     return {"current": normed}
@@ -1608,9 +1778,11 @@ def list_profile_roster():
 
 
 @router.patch("/profiles/{profile_name}")
-def update_profile_description(profile_name: str, payload: DescribeBody):
+def update_profile_description(profile_name: str, payload: DescribeBody, request: Request):
     """Set (``description_auto: false`` so the auto-describer won't overwrite it
     without ``--overwrite``) or clear (empty string) a profile's description."""
+    # Routing metadata for the whole orchestrator, not one card: the admin writes it.
+    _require_owner(request, "kanban_profile_admin")
     with _errors_to_500("failed to update profile"):
         from hermes_cli import profiles as profiles_mod
         canon = profiles_mod.normalize_profile_name(profile_name)
@@ -1627,9 +1799,11 @@ def update_profile_description(profile_name: str, payload: DescribeBody):
 
 
 @router.post("/profiles/{profile_name}/describe-auto")
-def auto_describe_profile(profile_name: str, payload: DescribeAutoBody):
+def auto_describe_profile(profile_name: str, payload: DescribeAutoBody, request: Request):
     """``hermes profile describe <name> --auto``: persist with ``description_auto: true``.
     Non-OK outcomes are NOT HTTP errors — the UI renders the reason inline."""
+    # Same write as PATCH /profiles/{name}, plus aux-model tokens: admin only, before the spend.
+    _require_owner(request, "kanban_profile_admin")
     with _errors_to_500("describer crashed"):
         from hermes_cli import profile_describer
         outcome = profile_describer.describe_profile(profile_name, overwrite=bool(payload.overwrite))
@@ -1643,9 +1817,14 @@ class DecomposeBody(BaseModel):
 
 
 @router.post("/tasks/{task_id}/decompose")
-def decompose_task_endpoint(task_id: str, payload: DecomposeBody, board: Optional[str] = Query(None)):
+def decompose_task_endpoint(
+    task_id: str, payload: DecomposeBody, request: Request, board: Optional[str] = Query(None),
+):
     """Fan a triage task out into child tasks via the auxiliary LLM (``hermes kanban decompose``).
     Non-OK is NOT an HTTP error. Sync ``def`` → runs in the threadpool."""
+    # Decomposing rewrites the card's children and title, and spends aux-model tokens doing it.
+    with _board_conn(board) as (board, conn):
+        _require_held_task(conn, task_id, request)
     outcome = _run_aux(board, "kanban_decompose", "decompose_task", task_id, payload.author)
     return {
         "ok": bool(outcome.ok), "task_id": outcome.task_id, "reason": outcome.reason,
@@ -1716,9 +1895,11 @@ def _validated_profile_name(raw: Optional[str], profiles_mod) -> str:
 
 
 @router.put("/orchestration")
-def set_orchestration_settings(payload: OrchestrationSettingsBody):
+def set_orchestration_settings(payload: OrchestrationSettingsBody, request: Request):
     """Update orchestration knobs in config.yaml. Only fields explicitly passed
     are written; empty profile strings clear the override."""
+    # Orchestration knobs decide who runs everybody's cards: installation-wide, admin only.
+    _require_owner(request, "kanban_orchestration_admin")
     with _errors_to_500("failed to load config"):
         from hermes_cli.config import load_config, save_config
         cfg = load_config() or {}

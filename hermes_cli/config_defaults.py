@@ -1226,6 +1226,11 @@ DEFAULT_CONFIG = {
         "record_key": "ctrl+b",
         "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
         "max_recording_seconds": 120,
+        # STT model for the LIVE voice loop only (CLI push-to-talk, continuous voice, desktop
+        # dictation). Inbound voice ATTACHMENTS keep stt.local.model. "" = use that same chain
+        # (stt.local.model, then the provider default), so a faster model here does not cost
+        # accuracy on messenger voice notes.
+        "stt_model": "",
         "auto_tts": False,
         # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over
         # authenticated REST at session start) instead of relaying via the gateway.
@@ -1851,6 +1856,13 @@ DEFAULT_CONFIG = {
         # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
         # (for externally managed cleanup).
         "output_retention": 50,
+        # Terminal rows in the per-profile execution ledger (cron/executions.db) are kept for this
+        # many days. Time-based on purpose: a row cap made the history window depend on the busiest
+        # job's cadence (a 1-minute job truncated it to ~21 h). Values below 7 are clamped up to 7.
+        "executions_retention_days": 7,
+        # Safety fuse on the ledger: when live data (excluding freelist pages) exceeds this many
+        # bytes, the oldest terminal rows are dropped regardless of age. 0 disables the fuse.
+        "executions_max_db_bytes": 200 * 1024 * 1024,
         # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
         # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.
         "script_timeout_seconds": 3600,
@@ -1896,6 +1908,22 @@ DEFAULT_CONFIG = {
         "review_dispatch": True,
         # Seconds between dispatcher ticks. Lower = snappier pickup; higher = less SQL pressure.
         "dispatch_interval_seconds": 60,
+        # Restart gate: before the gateway drains for a restart it pauses new dispatch (claims and
+        # ready-promotions) and waits until the number of cards in ``running`` drops to this value.
+        # Running workers keep working; the gate only stops NEW work from entering the queue, so the
+        # running count can actually fall. 0 = gate for a fully idle board (stop as soon as nothing
+        # runs); raise it to tolerate N long cards through a restart.
+        "restart_gate_max_running": 1,
+        # Ceiling (seconds) on that wait — same semantic as ``agent.restart_after_turn_timeout``: a
+        # safety valve, not a target. On expiry the gate logs and the restart proceeds to the ordinary
+        # drain, so a wedged card can never hold the gateway open forever. Keep it under the service
+        # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
+        # entirely (gate reads the count once and proceeds).
+        "restart_gate_timeout": 1800,
+        # How often (seconds) the gate re-reads the kanban ``running`` count. Capped at 5s: a slower
+        # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
+        # SQLite reads to a path that is already stopping.
+        "restart_gate_poll_interval": 5,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,
@@ -1921,6 +1949,22 @@ DEFAULT_CONFIG = {
         # global caps allow; blocked tasks defer to the next tick. Unset (None) means "no per-profile
         # cap" — backward-compatible; use it when fan-out would saturate one profile's quota. #21582
         "max_in_progress_per_profile": None,
+        # Host-load gate: before spawning a worker the dispatcher reads the 1-minute load average and
+        # defers the spawn when it exceeds `cores * spawn_load_ceiling`. The concurrency caps bound how
+        # MANY workers exist, which says nothing about whether the host can run them: on 28.11 six
+        # workers plus their heavy children (tsc, compileall, RAG indexing) pushed load to 14.4 on 8
+        # cores, the gateway sat at 77 % CPU, and its event loop stopped answering its own workers'
+        # internal requests — a turn died with `NRestarts=0` and a live port, i.e. CPU starvation, not
+        # a restart. 0.80 keeps a fifth of the host for the owner and for interactive work. The deferred
+        # card stays `ready` and costs no failure; the reason is logged as `spawn deferred: load ...`.
+        # 0 disables the gate; unset keeps the shipped 0.80 (K=1.0 is the documented upper bound).
+        "spawn_load_ceiling": 0.80,
+        # Owner-liveness probe run by the same gate: one `identify` round-trip on the home's gateway
+        # control socket must answer within this many seconds. Measured healthy latency is ~1.5 ms, so
+        # 1.5 s only trips on a genuinely wedged event loop — exactly the starvation that kills workers.
+        # Only a timeout counts against the spawn; no control socket (a dispatcher outside a gateway)
+        # imposes no restriction. 0 disables the probe.
+        "spawn_probe_timeout": 1.5,
         # Daytime layer over max_in_progress: inside `day_window` (in `day_window_tz`) the host cap
         # becomes min(max_in_progress, day_max_in_progress); outside it the base cap applies
         # unchanged. Re-read on EVERY dispatcher tick, so 08:00 and 18:00 take effect without a
@@ -1934,6 +1978,19 @@ DEFAULT_CONFIG = {
         # IANA zone the window is expressed in. Unknown zone → UTC+3 with one WARN, because a
         # silently disabled window would hand the owner the wide cap all day.
         "day_window_tz": "Europe/Moscow",
+        # Weekdays the daytime window applies to: names "mon".."sun" and/or numbers 0..6
+        # (Monday = 0, as datetime.weekday()). On any other weekday the base max_in_progress
+        # applies for the whole day, so a weekend can run at full width while business days
+        # stay narrow. The business-days default is the SHIPPED value on purpose: the narrow
+        # lane is the point of the key, and an owner who upgraded before the key existed must
+        # not silently fall back to a seven-day window just because their config.yaml (or a
+        # profile's) predates it — the dispatcher reads whichever home it was started with.
+        # An explicit `[]` (or an explicit `null`, which the merge keeps as None) switches the
+        # weekday narrowing OFF: the daytime window then applies to no day at all and the base
+        # max_in_progress rules every day. An unusable non-empty list (unknown name,
+        # out-of-range number) still warns once and keeps the every-day window — a typo must
+        # never widen the business-hours cap.
+        "day_window_days": ["mon", "tue", "wed", "thu", "fri"],
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a
@@ -1951,6 +2008,12 @@ DEFAULT_CONFIG = {
         # blocked with kind='needs_input' / reason='auto_continue_exhausted'. 0 = continue, then block.
         "auto_continue": True,
         "auto_continue_max_splits": 2,
+        # A card whose REVIEW run fails cannot split (the work product exists, only its verdict
+        # is missing), so it has its own budget: how many times the review lane may be respawned
+        # before the card is parked for a human with auto_continue_exhausted. Without it a
+        # deterministic review failure (worker exits non-zero on every attempt) respawns forever —
+        # measured: 16 identical `crashed` events in 16 minutes, each a real notification.
+        "review_lane_max_continuations": 3,
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

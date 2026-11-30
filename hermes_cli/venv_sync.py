@@ -474,7 +474,23 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     from hermes_cli.update_lock import UpdateLock, read_live_update
 
     current = pm.venv_is_current(project_root=root)
-    from pm.environments import owning_home_root
+    from pm.environments import ensure_worktree_install_link, linked_worktree_parent, owning_home_root
+
+    if linked_worktree_parent(root) is not None:
+        # A linked worktree reads its parent checkout's dependency state through a link under its
+        # OWN install key, never by borrowing that directory outright: the key is where a sync
+        # writes, so borrowing would let this HEAD rewrite the live checkout's record. Publish the
+        # link here when nobody has yet (a `-w` tree; the kanban dispatcher bridges card trees on
+        # its spawn path), then never sync: a sync here would rewrite the live gateway's
+        # environment under the shared checkout lock, publish .hermes-update-in-progress and fail
+        # every sibling worker's launch ("source-update completion failed").
+        if not current:
+            ensure_worktree_install_link(root)
+            current = pm.venv_is_current(project_root=root)
+        if not current:
+            print("hermes: this worktree uses its parent checkout's dependencies; run "
+                  "`hermes pm install` in the parent checkout to update them", file=sys.stderr, flush=True)
+            return None
 
     owner = owning_home_root(root)
     if owner is not None:

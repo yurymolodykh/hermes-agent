@@ -513,9 +513,55 @@ def _lock_fd(fd: int, lock: bool) -> bool:
     return True
 
 
+def reclaim_stale_restore_claim(git_dir: Path) -> bool:
+    """Drop a restore claim whose recorded pid is dead; keep a live one. True when removed.
+
+    The claim is an OS lock, so a dead holder's lock is already gone — but the FILE stays, and a
+    launch that reads it as "an unfinished update" (older launchers, an operator, the Desktop's
+    diagnosis) reports a recovery that has not run since 26.11. The pid line is the only owner
+    record there is: a claim naming a dead process, with no kernel lock behind it, is inert and
+    removing it cannot race a live holder. A claim with no readable pid, and one naming a live
+    process, are left exactly as they were: "held" stays the default answer, never the guess.
+    """
+    claim = git_dir / _RESTORE_CLAIM
+    try:
+        text = claim.read_text(encoding="utf-8", errors="replace")
+    except OSError:  # absent, or a git dir no launch can write either
+        return False
+    pid = 0
+    for line in text.splitlines():
+        if line.startswith("pid="):
+            try:
+                pid = int(line[len("pid="):].strip())
+            except ValueError:
+                return False
+            break
+    if pid <= 0 or _pid_is_running(pid):
+        return False
+    try:  # prove the kernel agrees nobody holds it, then unlink under that lock
+        fd = os.open(claim, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if not _lock_fd(fd, True):
+            return False  # a live launch took it between the pid read and now
+        try:
+            claim.unlink()
+        except OSError:
+            return False
+    finally:
+        with contextlib.suppress(OSError):
+            _lock_fd(fd, False)
+        os.close(fd)
+    print(f"hermes: dropped the leftover restore claim {claim}: its owner pid {pid} is gone",
+          file=sys.stderr, flush=True)
+    return True
+
+
 @contextlib.contextmanager
 def _restore_claim(git_dir: Path):
     """Yields True while this launch holds the restore claim, False when another held it past the wait."""
+    reclaim_stale_restore_claim(git_dir)
     try:
         fd = os.open(git_dir / _RESTORE_CLAIM, os.O_RDWR | os.O_CREAT, 0o644)
     except OSError:  # read-only git dir: no restore can write there either, the attempt reports why

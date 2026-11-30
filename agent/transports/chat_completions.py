@@ -279,21 +279,48 @@ def _profile_replays_tool_call_signatures(provider: Any) -> bool:
     return profile is not None and profile.name == name and profile.replays_tool_call_signatures
 
 
+_SIGNATURE_CONSUMER_MEMO: dict[tuple, bool] = {}
+_SIGNATURE_CONSUMER_MEMO_MAX = 512
+
+
 def _model_consumes_thought_signature(model: Any, base_url: Any = None, provider: Any = None) -> bool:
     """True for Gemini routes, which require tool-call ``extra_content`` (thought_signature) replay.
 
     A Gemini host or provider counts even when the model id is an alias without "gemini" in it;
     every other strict provider (Fireworks, Cerebras) rejects the key, so it is stripped there.
+
+    Called once per tool-call-bearing message on every request, but its answer depends only on
+    ``(model, base_url, provider)`` — constant for a request. Memoized on
+    ``providers.registry_generation()`` so a plugin registered mid-process (which can add a
+    ``replays_tool_call_signatures`` profile) still invalidates the entry, the same seam
+    ``reasoning_carriers._replay_carriers`` uses.
     """
     from utils import base_url_host_matches
 
     m = str(model or "").lower()
-    return (
-        "gemini" in m or "gemma" in m
-        or (provider or "").strip().lower() in _GEMINI_SIGNATURE_PROVIDERS
-        or _profile_replays_tool_call_signatures(provider)
-        or any(base_url_host_matches(base_url, host) for host in _GEMINI_SIGNATURE_HOSTS)
-    )
+    p = (provider or "").strip().lower()
+    # The two substring tests are exact fast paths that cannot change with the registry.
+    if "gemini" in m or "gemma" in m or p in _GEMINI_SIGNATURE_PROVIDERS:
+        return True
+    try:
+        from providers import registry_generation
+
+        generation = registry_generation()
+    except Exception:
+        # Cannot prove the answer is stable without the counter: compute uncached rather than
+        # risk serving a stale value to a strict provider (a wrong True 400s every request).
+        return _profile_replays_tool_call_signatures(provider) or any(
+            base_url_host_matches(base_url, host) for host in _GEMINI_SIGNATURE_HOSTS)
+    key = (generation, m, str(base_url or ""), p)
+    cached = _SIGNATURE_CONSUMER_MEMO.get(key)
+    if cached is not None:
+        return cached
+    answer = _profile_replays_tool_call_signatures(provider) or any(
+        base_url_host_matches(base_url, host) for host in _GEMINI_SIGNATURE_HOSTS)
+    if len(_SIGNATURE_CONSUMER_MEMO) >= _SIGNATURE_CONSUMER_MEMO_MAX:
+        _SIGNATURE_CONSUMER_MEMO.clear()
+    _SIGNATURE_CONSUMER_MEMO[key] = answer
+    return answer
 
 
 def _wire_reasoning_carriers(provider: Any, base_url: Any) -> frozenset:

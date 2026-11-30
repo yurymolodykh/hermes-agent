@@ -153,6 +153,16 @@ def make_restart_runner(
     runner._await_active_work_before_restart = (
         GatewayRunner._await_active_work_before_restart.__get__(runner, GatewayRunner)
     )
+    # Kanban running gate (OPS-16/17): the stop path waits until live work falls to
+    # ``kanban.restart_gate_max_running``. The real counters read the LIVE board
+    # (``running_task_count_all_boards()`` -> ~/.hermes/kanban.db) and the live turn count, so an
+    # unstubbed runner makes every ``stop()`` in a unit test wait out the whole gate ceiling (~80s
+    # here, 1800s in production defaults) on cards the test never created. Zero is the only honest
+    # value for a runner double: the tests below assert on drain/marking behaviour, never on a live
+    # card count, and the gate's own suite (test_shutdown_kanban_gate.py) overrides these seams
+    # explicitly to exercise the wait itself.
+    runner._kanban_running_count = lambda: 0  # type: ignore[method-assign]
+    runner._awaitable_turn_count = lambda: 0  # type: ignore[method-assign]
     runner.request_restart = GatewayRunner.request_restart.__get__(runner, GatewayRunner)
     runner._is_user_authorized = lambda _source: True
     runner.hooks = MagicMock()

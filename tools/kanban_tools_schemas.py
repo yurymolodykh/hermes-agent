@@ -326,9 +326,16 @@ KANBAN_COMMENT_SCHEMA = _schema(
                 "dispatcher-spawned worker there is no default; use "
                 "kanban_list to discover ids."
         )),
-        "body": _prop("string", "Markdown-supported comment body."),
+        "body": _prop("string", (
+                "Markdown-supported comment body. For a long comment, write it to a "
+                "file first and pass `body_path` instead of inlining it."
+        )),
+        "body_path": _prop("string", (
+                "Absolute path to a UTF-8 file whose contents become the body "
+                "(≤64 KB). `body` wins when both are given."
+        )),
     },
-    ["task_id", "body"],
+    ["task_id"],
 )
 
 KANBAN_ATTACH_SCHEMA = _schema(
@@ -410,7 +417,15 @@ KANBAN_CREATE_SCHEMA = _schema(
         "body": _prop("string", (
                 "Opening post: full spec, acceptance criteria, "
                 "links. The assigned worker reads this as part of "
-                "its context."
+                "its context. For a long spec, write it to a file "
+                "first and pass `body_path` instead — inline text "
+                "is re-generated token by token."
+        )),
+        "body_path": _prop("string", (
+                "Absolute path to a UTF-8 file whose contents become "
+                "the body (≤64 KB). Prefer this over `body` whenever "
+                "the spec is long or already exists on disk; `body` "
+                "wins when both are given."
         )),
         "parents": {
             "type": "array",

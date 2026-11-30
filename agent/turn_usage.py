@@ -15,6 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from agent.call_speed_log import log_call as _log_call_speed
 from agent.image_token_cost import calibrate_from_usage
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
@@ -95,6 +96,14 @@ def record_response_usage(
         logger.info(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+        )
+        # Speed journal: the call still happened and its latency is the point;
+        # tokens are 0 rather than absent so the report can count the attempt.
+        _log_call_speed(
+            session_id=getattr(agent, "session_id", "") or "",
+            iteration=agent.session_api_calls, out_tokens=0,
+            latency_s=api_duration or 0.0, ctx_tokens=0,
+            model=agent.model, provider=agent.provider or "",
         )
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
@@ -214,6 +223,15 @@ def record_response_usage(
         agent.session_api_calls, agent.model, agent.provider or "unknown",
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident,
+    )
+    # Speed journal (fail-open, numbers only): one line per model call so the
+    # run's tokens/s and latency can be plotted against run age.
+    _log_call_speed(
+        session_id=getattr(agent, "session_id", "") or "",
+        iteration=agent.session_api_calls, out_tokens=completion_tokens,
+        latency_s=api_duration or 0.0, ctx_tokens=usage_dict["prompt_tokens"],
+        model=agent.model, provider=agent.provider or "",
+        cache_read_tokens=canonical_usage.cache_read_tokens,
     )
     # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
     if agent.session_api_calls == 1 and (agent.provider or "") == "nous":

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -50,6 +51,71 @@ ErrorFn = Callable[..., dict[str, Any]]
 def size_for(aspect: str) -> str:
     """OpenAI ``size`` string for a semantic aspect (square when unknown)."""
     return OPENAI_SIZES.get(aspect, OPENAI_SIZES["square"])
+
+
+_SIZE_RE = re.compile(r"^\s*(\d{1,6})\s*[x×]\s*(\d{1,6})\s*$")
+
+
+def normalize_size(value: Any) -> Optional[str]:
+    """``"WxH"`` for a declared size string (``1536x1024``, ``1536×1024``), else None.
+
+    A relay or a caller may hand back a size as text; only a well-formed pair of positive
+    integers is accepted so a junk value never becomes the reported frame size.
+    """
+    if not isinstance(value, str):
+        return None
+    m = _SIZE_RE.match(value)
+    if not m:
+        return None
+    width, height = int(m.group(1)), int(m.group(2))
+    return f"{width}x{height}" if width > 0 and height > 0 else None
+
+
+def _webp_pixel_size(raw: bytes) -> Optional[tuple[int, int]]:
+    """``(width, height)`` from a WEBP header (VP8 / VP8L / VP8X chunk), or None."""
+    if len(raw) < 30:
+        return None
+    kind = raw[12:16]
+    if kind == b"VP8X":  # extended: 24-bit canvas size minus one, little-endian
+        width = int.from_bytes(raw[24:27], "little") + 1
+        height = int.from_bytes(raw[27:30], "little") + 1
+        return width, height
+    if kind == b"VP8 ":
+        if raw[23:26] != b"\x9d\x01\x2a":
+            return None
+        width = int.from_bytes(raw[26:28], "little") & 0x3FFF
+        height = int.from_bytes(raw[28:30], "little") & 0x3FFF
+        return width, height
+    if kind == b"VP8L":
+        if len(raw) < 25 or raw[20] != 0x2F:
+            return None
+        bits = int.from_bytes(raw[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    return None
+
+
+def image_pixel_size(raw: bytes) -> Optional[str]:
+    """``"WxH"`` from an image header (PNG / JPEG / WEBP / GIF), or None if unreadable.
+
+    Header-only: no full decode, so it costs nothing to measure a delivered frame. This is the
+    physical truth a provider should report — a relay that silently downgrades the frame would
+    otherwise let the requested size stand in for the one actually saved (#D2).
+    """
+    if not raw:
+        return None
+    dims: Optional[tuple[int, int]] = None
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        dims = _webp_pixel_size(raw)
+    elif len(raw) >= 10 and raw[:3] == b"GIF":
+        dims = (int.from_bytes(raw[6:8], "little"), int.from_bytes(raw[8:10], "little"))
+    else:
+        from agent.image_eviction_policy import image_dimensions_from_bytes
+
+        dims = image_dimensions_from_bytes(raw)
+    if not dims:
+        return None
+    width, height = dims
+    return f"{width}x{height}" if width > 0 and height > 0 else None
 
 
 def load_image_gen_config(sub: Optional[str] = None) -> dict[str, Any]:

@@ -429,3 +429,80 @@ def test_plan_modes_are_pure_and_ordered(conn, monkeypatch):
     assert kac.plan_after_failure(
         **{**base, "outcome": "spawn_failed"}, generation=0, continuations=0, settings=settings,
     ).mode == "block"
+
+
+# ---------------------------------------------------------------------------
+# 7. a review run that fails deterministically must not respawn forever
+# ---------------------------------------------------------------------------
+
+
+def _burn_review_attempt(conn, task_id: str, *, attempt: int, error: str) -> bool:
+    """One review-lane attempt that dies: the card sits in ``review``, not ``ready``."""
+    conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (task_id,))
+    claimed = kb.claim_review_task(
+        conn, task_id, claimer=f"{kb._claimer_id().split(':')[0]}:reviewer")
+    assert claimed is not None, "review lane must claim its own card"
+    kbd._set_worker_pid(conn, task_id, 970_000 + attempt)
+    return kbd._record_task_failure(
+        conn, task_id, error=error, outcome="crashed",
+        release_claim=True, end_run=True,
+    )
+
+
+def test_review_lane_failure_continues_within_its_budget(conn, monkeypatch):
+    """A failed review run is continued, not split — and the continuation works."""
+    _settings(monkeypatch, max_splits=2)
+    tid = _new_card(conn)
+    _burn_attempt(conn, tid, attempt=1)
+    _burn_attempt(conn, tid, attempt=2)     # trips the counter -> continue
+    assert _task(conn, tid)["status"] == "ready"
+
+    tripped = _burn_review_attempt(conn, tid, attempt=3, error="pid 1 exited with code 76")
+    assert tripped is False, "a review continuation is not a give-up"
+    row = _task(conn, tid)
+    assert row["status"] == "review", "the card returns to its review lane"
+    payload = _payload(conn, tid, "auto_continued")
+    assert payload["reason"] == "review_lane"
+    assert payload.get("attempt") == 1, "first review continuation"
+
+
+def test_review_lane_respawn_is_bounded_and_parks_for_a_human(conn, monkeypatch):
+    """The measured loop: identical exit on every attempt must end, not repeat.
+
+    Live shape (t_658d8b53, 27.11.2026): review worker exits 76 each time, the
+    dispatcher respawns it, sixteen identical ``crashed`` events land in sixteen
+    minutes. With the review-lane budget the loop stops and the card is parked
+    typed, so a human sees one block instead of an unbounded notification stream.
+    """
+    _settings(monkeypatch, max_splits=2)
+    monkeypatch.setattr(
+        kac, "resolve_settings",
+        lambda: kac.AutoContinueSettings(
+            enabled=True, max_splits=2, review_lane_max_continuations=2),
+    )
+    tid = _new_card(conn)
+    _burn_attempt(conn, tid, attempt=1)
+    _burn_attempt(conn, tid, attempt=2)
+
+    error = "pid 4050811 exited with code 76 Worker's last output: \"— usa\""
+    assert _burn_review_attempt(conn, tid, attempt=3, error=error) is False
+    assert _burn_review_attempt(conn, tid, attempt=4, error=error) is False
+    assert kac.read_state(conn, tid).review_continuations == 2
+
+    fired = _burn_review_attempt(conn, tid, attempt=5, error=error)
+    assert fired is True, "the third review failure must stop the loop"
+    row = _task(conn, tid)
+    assert row["status"] == "blocked" and row["block_kind"] == "needs_input"
+    blocked = [e.payload or {} for e in kb.list_events(conn, tid) if e.kind == "blocked"]
+    assert blocked[-1]["reason"] == kac.EXHAUSTED_REASON
+    assert blocked[-1]["review_lane"] is True
+    assert blocked[-1]["attempts_continued"] == 2
+
+    # No further respawn: the card is no longer claimable in either lane.
+    assert kb.claim_task(conn, tid, claimer="late:worker") is None
+    assert kb.claim_review_task(conn, tid, claimer="late:reviewer") is None
+    review_continues = [
+        e for e in kb.list_events(conn, tid)
+        if e.kind == "auto_continued" and (e.payload or {}).get("reason") == "review_lane"
+    ]
+    assert len(review_continues) == 2, "two review respawns, then the loop is closed"
