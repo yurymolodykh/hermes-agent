@@ -114,9 +114,10 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     # configured backend. ``notice`` states it in one sentence.
     resp["degraded"] = True
     resp["status"] = "degraded"
+    rows_source = (resp.get("data") or {}).get("served_by") or served_from
     resp["notice"] = (
-        f"PARTIAL RESULT: the configured backend failed and {served_from} answered instead. "
-        "These results did not come from the configured search backend; treat coverage as reduced."
+        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call; these rows came "
+        f"from '{rows_source}', not from the configured backend. Treat coverage as reduced."
     )
     return resp
 

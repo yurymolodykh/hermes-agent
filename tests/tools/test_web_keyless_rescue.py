@@ -75,8 +75,8 @@ def _keyed_keenable_env(monkeypatch):
     yield
 
 
-def _ring_ok(vendor="exa"):
-    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}]}}
+def _ring_ok(vendor="keenable"):
+    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}], "served_by": vendor}}
 
 
 class TestEligibility:
@@ -210,7 +210,8 @@ class TestSearchRescue:
         assert out["data"]["status"] == "degraded"
         assert out["data"]["rescued_from"] == "keenable"
         assert "PARTIAL RESULT" in out["notice"]
-        assert "keenable" in out["notice"]
+        assert "keenable" in out["notice"]  # names the backend whose rows these actually are
+        assert "not from the configured backend" in out["notice"]
 
     def test_rescue_serves_nothing_reports_failure_not_success(self, monkeypatch):
         """(а) Engines down AND the rescue empty: the caller must see a failure, never ``success``."""
