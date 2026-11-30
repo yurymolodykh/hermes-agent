@@ -38,7 +38,7 @@ from hermes_cli.web_server_config import (
 )
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, config_scoped_to_thread
-from hermes_cli.web_routers._session_acl import row_scope
+from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope
 from hermes_cli.web_routers.handler_offload import off_loop
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name, _write_profile_mcp_servers,
@@ -511,6 +511,10 @@ def get_profiles_sessions(
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
 
     if profile and profile != "all":
+        # A client that kept another session's ``?profile=`` is answered from the SAME store the
+        # session list would use for it — the caller's own root — instead of a 404 that leaves
+        # the sidebar empty. A name the caller MAY use (their own, or a shared one) is untouched.
+        profile = foreign_profile_redirect(request, profile)
         acl_profiles.require_visible(request, profile)
         targets = [_cron_profile_home(profile)]
     else:
@@ -590,6 +594,9 @@ def get_profiles_sessions_sidebar(
     """
     scope = (recents_profile or "all").strip() or "all"
     if scope != "all":
+        # Same seam as the list: a foreign/stale name is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        recents_profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("sidebar")])
     # The cache below keys on its ARGUMENTS, so the caller's visible profile set is one of them:
@@ -830,6 +837,9 @@ def get_profiles_projects_tree(request: Request, preview_limit: int = 3, session
     """
     scope = (profile or "").strip()
     if scope:
+        # A stale/foreign name from another session is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("projects/tree")])
     return _projects_tree_payload(
@@ -897,6 +907,7 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, request: Reque
         return {"pull_requests": {}, "scanned": []}
     scope = (profile or "all").strip() or "all"
     if scope != "all":
+        scope = foreign_profile_redirect(request, scope)
         acl_profiles.require_visible(request, scope)
 
     found: dict[str, dict[str, Any]] = {}

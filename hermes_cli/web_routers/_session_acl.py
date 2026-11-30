@@ -46,6 +46,46 @@ def session_scope(request: Optional[Request]) -> Optional[list[str]]:
     return request_owner_scope(request)
 
 
+def _own_root(owns: Sequence[str]) -> Optional[str]:
+    """The first of *owns* that exists on disk (``None`` when none does)."""
+    from hermes_cli.profiles import profile_exists
+
+    for name in owns:
+        if profile_exists(name):
+            return name
+    return None
+
+
+def foreign_profile_redirect(request: Optional[Request], named: str) -> str:
+    """The profile a NAMED session route should act on for a caller who may not use *named*.
+
+    A client that kept a ``?profile=`` from a different session (a browser pinned to
+    ``01-orchestrator``, a stale tab, a device that once saw the admin roster) asked for a store
+    this person cannot read: the listing answered empty and the fan-out routes answered 404, so
+    the person's own conversations were unreachable — an empty sidebar on every reload.
+
+    So a name this caller may not use is replaced by THEIR own first existing root, which is the
+    same answer they already get for an omitted ``?profile=``. Everything else is left alone:
+
+    * ``acl.multi_user`` off, or the host owner — *named* unchanged;
+    * nobody verified on the request — unchanged (the store scope already fails closed for it);
+    * the caller owns no profile, or their root is not on disk — unchanged, for the same reason
+      (a broken registry must not turn a sidebar into a 404);
+    * *named* is one of the caller's own roots, or a registry-SHARED profile — unchanged: shared
+      work is team material, and the shared store stays what was asked for.
+
+    This only ever NARROWS: a store the caller may not read becomes a store the caller owns.
+    """
+    from hermes_acl_results import profile_names, request_subject, scoped
+
+    if not scoped(request):
+        return named
+    owns = profile_names(request_subject(request))
+    if not owns or named in owns or profile_is_shared(named):
+        return named
+    return _own_root(owns) or named
+
+
 def session_profile(request: Optional[Request], profile: Optional[str]) -> Optional[str]:
     """The profile whose store a SESSION route acts on when the caller named none.
 
@@ -54,7 +94,8 @@ def session_profile(request: Optional[Request], profile: Optional[str]) -> Optio
     appeared, and their sidebar read somebody else's ``state.db`` (scoped to their stamps, so the
     page came back empty rather than foreign — the store was simply the wrong one).
 
-    * a named profile — returned as given, unchanged: this seam only supplies a default;
+    * a named profile the caller may use — returned as given, unchanged: this seam only
+      supplies a default;
     * ``acl.multi_user`` off — unchanged (the launch profile, as always);
     * nobody verified on the request — unchanged: the store scope already fails closed for it;
     * a person whose registry record names no profile, or names one that is not on disk —
@@ -69,8 +110,17 @@ def session_profile(request: Optional[Request], profile: Optional[str]) -> Optio
     whatever the app last selected, so the owner's own desktop conversations stayed out of sight.
     Naming a foreign or second root stays honoured: only the launch default is replaced.
 
-    The redirect only ever NARROWS: it replaces the launch store with a store the caller owns,
-    never with somebody else's, and it never widens what ``acl.enabled``'s row scope admits.
+    A NAMED profile is the caller's own, or one the registry declares shared — those two stay
+    exactly as sent. Anything else (somebody else's root, a name that was never on disk, the
+    launch store) is a client that kept a ``?profile=`` from a different session: a browser
+    pinned to ``01-orchestrator``, a stale tab, a device that once saw the admin roster. Handing
+    that name on answered an empty listing and, on the fan-out routes, a 404 — the person's own
+    conversations were simply not reachable. So a non-owner gets their own first existing root
+    instead, which is the answer the same caller already gets for an OMITTED profile.
+
+    The redirect only ever NARROWS: it replaces a store the caller may not read with a store the
+    caller owns, never with somebody else's, and it never widens what ``acl.enabled``'s row scope
+    admits.
     """
     named = str(profile or "").strip()
     if named:
@@ -78,13 +128,12 @@ def session_profile(request: Optional[Request], profile: Optional[str]) -> Optio
 
         subject = request_subject(request)
         owns = profile_names(subject)
-        if not (owns and _is_owner(subject) and named == LAUNCH_STORE):
+        if _is_owner(subject):
+            # The admin roster keeps every name; only the launch store is theirs to replace.
+            if owns and named == LAUNCH_STORE and named not in owns:
+                return _own_root(owns) or profile
             return profile
-        if named not in owns:
-            from hermes_cli.profiles import profile_exists
-
-            return owns[0] if profile_exists(owns[0]) else profile
-        return profile
+        return foreign_profile_redirect(request, named)
     from hermes_acl_results import profile_names, request_subject, scoped
 
     if not scoped(request):
