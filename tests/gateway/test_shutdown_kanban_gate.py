@@ -386,6 +386,8 @@ async def test_gate_open_line_names_the_ceiling_and_envelope(gate_env, monkeypat
     """``kanban gate open: running=1 after 0s (ceiling 600s, envelope 750s; max_running=1)``."""
     monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: 750.0)
     monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    # The owner-wait leash is not what this line is about: lift it so the envelope alone is tested.
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "3600")
     gate_env["counts"] = [1]
     gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
     gw = _GateGateway([])
@@ -498,6 +500,8 @@ def test_envelope_reads_the_leaf_unit_not_the_manager(monkeypatch):
     monkeypatch.setattr(gate_mod, "_gateway_unit_name", lambda: "hermes-gateway.service")
     monkeypatch.setattr(shutdown_forensics, "_systemd_timeout_stop_us", _fake_stop_us)
     monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+    # The envelope is the only leash under test here: lift the owner-wait clamp (600 - 10 - 10 = 580).
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "3600")
 
     assert gate_mod._systemd_stop_envelope_s() == 750.0
     assert asked == ["hermes-gateway.service"], "the envelope must be read from the leaf unit"
@@ -553,3 +557,60 @@ def test_envelope_is_unknown_outside_systemd(monkeypatch):
     assert gate_mod._systemd_stop_envelope_s() == 750.0
     assert asked == ["hermes-gateway.service"]
 
+
+
+# ─── the gate must open before the kanban worker gives up on its owner ───
+
+def test_ceiling_is_clamped_below_the_worker_owner_wait(gate_env, monkeypatch):
+    """600s gate vs 600s owner-wait: the gate must open at ``600 - drain - 2*poll`` = 530s.
+
+    A kanban submitter exits ``owner_lost`` after ``owner_wait_seconds()`` and never drains: the two
+    equal budgets made the gate spend the worker's whole patience waiting, then five live runs died
+    in the same second (30.11.2026 20:39:48). The clamp leaves one drain plus two poll intervals.
+    """
+    monkeypatch.delenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", raising=False)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 60.0
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append((fmt, args))
+
+        def warning(self, fmt, *args):
+            records.append((fmt, args))
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 600.0
+    assert ceiling <= 530.0, f"the gate may not spend the worker's whole owner-wait (got {ceiling})"
+    assert ceiling >= 500.0, f"the clamp must keep a real wait, not zero it ({ceiling})"
+    clamp_lines = [fmt % args for fmt, args in records if "owner-wait" in fmt]
+    assert clamp_lines, f"the clamp must be logged (got {[f for f, _ in records]})"
+    assert "cannot outlive the worker's owner-wait" in clamp_lines[0], clamp_lines[0]
+
+
+def test_owner_wait_override_lets_the_gate_use_its_configured_ceiling(gate_env, monkeypatch):
+    """``HERMES_KANBAN_OWNER_WAIT_SECONDS=1200``: the 600s configured ceiling is no longer clamped."""
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "1200")
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 60.0
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 600.0
+    assert ceiling == 600.0, f"1200s of patience allows the configured 600s gate (got {ceiling})"
+
+    # A configured ceiling above the patched allowance is still clamped by it: 1200 - 60 - 10.
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 1800.0, "poll_interval_s": 5.0}
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 1800.0
+    assert ceiling == 1130.0, f"the override sets the allowance, the gate still fits under it ({ceiling})"
