@@ -267,3 +267,67 @@ async def test_an_admitted_receipt_restores_once_its_row_is_back(authority_for):
     third = await authority_for('third')
     assert third.db.get_meta(POLICY_PREFIX + sid) is not None
     assert sid in third.sessions, 'the kept receipt restores the session'
+
+
+# ---------------------------------------------------------------------------------------------------
+# #t_66159792: a receipt whose row lives in ANOTHER served store is kept, not retired.
+# ---------------------------------------------------------------------------------------------------
+
+def _profile_store(root, name):
+    """A second store under the same hermes root, exactly as ``profiles/<name>/state.db`` is laid out."""
+    from hermes_state import SessionDB
+    home = root / 'profiles' / name
+    home.mkdir(parents=True, exist_ok=True)
+    return SessionDB(home / 'state.db')
+
+
+def _move_row(store, row):
+    """Write *row* into *store* the way the owning profile's writer would (same columns)."""
+    def write(conn):
+        conn.execute(
+            'INSERT OR REPLACE INTO sessions(id,source,created_source,user_id,session_key,chat_id,'
+            'chat_type,model,cwd,origin_json,started_at) VALUES(?,?,?,?,?,?,\'dm\',?,?,?,?)',
+            (row['id'], row['source'], row.get('created_source') or row['source'], row.get('user_id'),
+             row.get('session_key'), row.get('chat_id'), row.get('model'), row.get('cwd'),
+             row.get('origin_json'), row['started_at']))
+    store._execute_write(write)
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_whose_row_lives_in_another_store_is_kept(authority_for, caplog):
+    """A store split: the receipt stayed in the launch store, the row went to a profile store.
+
+    Deleting the receipt here is not a heal — the transcript is alive elsewhere and the receipt is
+    the only pointer this store has to it. The receipt stays, an ``ELSEWHERE_PREFIX`` trail names the
+    store that holds the row, no ``row_missing`` trail is written, and the next boot is silent.
+    """
+    import json
+    from hermes_state_local import ELSEWHERE_PREFIX
+    first = await authority_for()
+    sid = _create(first, 'split').session_id
+    row = first.db.get_session(sid)
+    _orphan(first, sid)                       # row gone from the launch store…
+    other = _profile_store(first.db.db_path.parent, 'other-profile')
+    _move_row(other, row)                     # …and alive in a sibling profile store
+    assert other.get_session(sid) is not None
+
+    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+        second = await authority_for('second')
+    assert second.db.get_meta(POLICY_PREFIX + sid) is not None, 'the receipt of a live row must survive'
+    assert second.db.get_meta(ORPHANED_PREFIX + sid) is None, 'no row_missing trail for a live row'
+    kept = [r for r in caplog.records if sid in r.getMessage() and 'kept its receipt' in r.getMessage()]
+    assert len(kept) == 1 and kept[0].levelno == logging.INFO
+    assert not [r for r in caplog.records if sid in r.getMessage() and 'retired the orphaned receipt' in r.getMessage()]
+
+    trail = json.loads(second.db.get_meta(ELSEWHERE_PREFIX + sid))
+    assert trail['reason'] == 'row_elsewhere' and trail['target'] == sid
+    assert trail['store'] == str(second.db.db_path) and trail['row_store'] == str(other.db_path)
+    assert other.get_session(sid) is not None, 'the foreign store is never written to'
+
+    # Boot no longer tries to restore what it cannot restore here: the next start says nothing.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+        third = await authority_for('third')
+    assert not [r for r in caplog.records if sid in r.getMessage()]
+    assert third.db.get_meta(POLICY_PREFIX + sid) is not None
+    other.close() if hasattr(other, 'close') else None
