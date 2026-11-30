@@ -211,6 +211,91 @@ class TestSearchRescue:
         ring.assert_not_called()
 
 
+class TestTopLevelDegradation:
+    """The tool-level answer must name the degraded state OUTSIDE ``data``.
+
+    A ring/managed rescue keeps ``success: true`` — otherwise the caller loses useful
+    results — so the only honest signal is a top-level marker plus one human-readable
+    line. Before the fix the failure reason only lived in ``data.backend_error``, and a
+    reader of the answer could not tell "engines are fine" from "engines are down, we
+    scraped a rescue".
+    """
+
+    def _dispatch(self, monkeypatch, provider):
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider", lambda name: provider
+        )
+        return json.loads(web_tools.web_search_tool("q", limit=2))
+
+    def test_masked_failure_reports_degradation_at_top_level(self, monkeypatch):
+        with patch.object(
+            keyless_mcp, "search_with_failover", return_value=_ring_ok()
+        ):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+        # The rescue still serves results …
+        assert out["success"] is True
+        assert out["data"]["web"]
+        # … but the answer is explicitly marked as degraded, outside ``data``.
+        assert out["degraded"] is True
+        assert "HTTP 500" in out["degraded_reason"]
+        assert out["primary_backend"] == "keenable"
+        assert "keenable" in out["notice"]
+        assert "keyless free tier" in out["notice"].lower()
+        # Backward compatibility: the legacy in-data annotation is untouched.
+        assert out["data"]["rescued_from"] == "keenable"
+        assert "HTTP 500" in out["data"]["backend_error"]
+        # The explanatory line is visible in the raw textual representation too.
+        raw = json.dumps(out, ensure_ascii=False)
+        assert "degraded" in raw and out["notice"] in raw
+
+    def test_healthy_primary_is_not_marked_degraded(self, monkeypatch):
+        class _Healthy(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": True, "data": {"web": [{"url": "https://ok.test"}]}}
+
+        with patch.object(keyless_mcp, "search_with_failover") as ring:
+            out = self._dispatch(monkeypatch, _Healthy())
+        ring.assert_not_called()
+        assert out["success"] is True
+        assert out["data"]["web"]
+        assert "degraded" not in out
+        assert "degraded_reason" not in out
+        assert "primary_backend" not in out
+        assert "notice" not in out
+
+    def test_managed_fallback_reports_degradation_at_top_level(self, monkeypatch):
+        # Managed Firecrawl stepping in for a failed managed Perplexity: same masking shape.
+        monkeypatch.setattr(
+            "agent.web_search_provider.get_provider_env",
+            lambda name: "",  # no direct Perplexity key → managed fallback is allowed
+        )
+        monkeypatch.setattr(web_tools, "_managed_web_search", lambda: True)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: True)
+
+        class _BoomPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+
+        class _ManagedFirecrawl(_KeyedBoomProvider):
+            name = "firecrawl"
+
+            def search(self, query, limit=5):
+                return _ring_ok()
+
+        def _provider(name):
+            return _BoomPerplexity() if name == "perplexity" else _ManagedFirecrawl()
+
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr("agent.web_search_registry.get_provider", _provider)
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "perplexity"})
+        out = json.loads(web_tools.web_search_tool("q", limit=2))
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert out["primary_backend"] == "perplexity"
+        assert "HTTP 500" in out["degraded_reason"]
+        assert out["data"]["fallback_from"] == "managed_primary"
+
+
 class TestExtractRescue:
     async def _dispatch(self, monkeypatch, provider, urls):
         monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)

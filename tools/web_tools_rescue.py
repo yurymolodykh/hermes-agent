@@ -66,6 +66,7 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         return None
     resp.setdefault("data", {}).update(
         fallback_from="managed_primary",
+        primary_backend=getattr(provider, "name", ""),
         backend_error=f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
                       "result served by the managed fallback. The next call will use the primary again.",
     )
@@ -116,6 +117,40 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
             f"(keyless rescue also failed: {rescued.get('error', 'unknown')})"
         ),
     }
+
+
+def annotate_degraded(response: dict) -> dict:
+    """Lift a served-by-fallback failure into a TOP-LEVEL degradation marker.
+
+    A keyless rescue or a managed fallback keeps ``success: true`` (the caller still gets usable
+    results), so the only honest state signal is outside ``data``: ``degraded``, ``degraded_reason``,
+    ``primary_backend`` plus one human-readable ``notice`` line. Reporting the failure only inside
+    ``data.backend_error`` made a rescue indistinguishable from a healthy search for anyone reading
+    the answer. ``data.rescued_from`` / ``data.backend_error`` / ``data.fallback_from`` stay exactly
+    as they were — existing callers and tests rely on them.
+    """
+    if not isinstance(response, dict) or not response.get("success"):
+        return response
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return response
+    primary = data.get("rescued_from") or (data.get("primary_backend") if data.get("fallback_from") else "")
+    if not primary:
+        return response
+    reason = str(data.get("backend_error") or "primary backend failed this call")
+    if data.get("rescued_from"):
+        served_by = "the keyless free tier"
+    else:
+        served_by = "the managed fallback"
+    response["degraded"] = True
+    response["degraded_reason"] = reason
+    response["primary_backend"] = primary
+    response["notice"] = (
+        f"Degraded: primary search backend '{primary}' failed this call "
+        f"({reason[:300]}) — the answer was served by {served_by}, not by the configured backend."
+    )
+    logger.warning("web_search degraded: primary '%s' failed; served by %s", primary, served_by)
+    return response
 
 
 def _policy_blocked_result(result: dict) -> bool:

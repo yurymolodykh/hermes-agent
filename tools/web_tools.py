@@ -21,7 +21,7 @@ from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecra
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from tools.url_safety import async_is_safe_url
-from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
+from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search, annotate_degraded
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
     _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
@@ -305,6 +305,11 @@ def web_search_tool(query: str, limit: int = 5) -> str:
 
     Returns a JSON string ``{"success": bool, "data": {"web": [{"title", "url", "description", "position"},
     ...]}}`` (metadata only — use web_extract_tool for page content) or ``{"success": false, "error": ...}``.
+
+    When the configured backend failed THIS call and the answer was served by a fallback (one-shot
+    keyless rescue or managed fallback), the top level also carries ``degraded: true``,
+    ``degraded_reason`` (the primary's error), ``primary_backend`` and a one-line ``notice``. A plain
+    successful search carries none of them: absence of ``degraded`` means the engines were healthy.
     """
     try:
         limit = min(max(int(limit), 1), 100)
@@ -339,6 +344,12 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
             response_data = _memoized_search(provider, query, limit)
 
+        response_data = annotate_degraded(response_data)
+        if response_data.get("degraded"):
+            debug_call_data["degraded"] = {
+                "primary_backend": response_data.get("primary_backend"),
+                "reason": response_data.get("degraded_reason"),
+            }
         debug_call_data["results_count"] = len(response_data.get("data", {}).get("web", []))
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
         debug_call_data["final_response_size"] = len(result_json)
