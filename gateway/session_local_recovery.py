@@ -522,8 +522,8 @@ def _sibling_stores(db_path):
     if path.name != 'state.db':
         return []
     parent = path.parent
-    # A profile store's root is the directory that contains ``profiles/``; the launch store's is its own.
-    root = parent.parent if parent.parent.name == 'profiles' else parent
+    # ``<root>/profiles/<name>/state.db`` → root is up two levels; ``<root>/state.db`` → its own dir.
+    root = parent.parent.parent if parent.parent.name == 'profiles' else parent
     candidates = []
     root_store = root / 'state.db'
     if root_store != path and root_store.is_file():

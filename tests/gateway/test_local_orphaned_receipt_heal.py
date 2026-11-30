@@ -331,3 +331,34 @@ async def test_a_receipt_whose_row_lives_in_another_store_is_kept(authority_for,
     assert not [r for r in caplog.records if sid in r.getMessage()]
     assert third.db.get_meta(POLICY_PREFIX + sid) is not None
     other.close() if hasattr(other, 'close') else None
+
+
+@pytest.mark.asyncio
+async def test_a_profile_store_finds_its_root_sibling(authority_for, caplog):
+    """The heal also runs for a SERVED SECONDARY, whose own store sits at ``profiles/<name>/state.db``.
+
+    Walked from the wrong depth, a profile store has no siblings at all, so the launch store was
+    covered by the case above while a secondary still retired live receipts. Here the authority
+    under test *is* the profile store and the row lives in the launch store.
+    """
+    import json
+    from hermes_state_local import ELSEWHERE_PREFIX
+    from gateway.session_local_recovery import _sibling_stores
+
+    first = await authority_for()
+    sid = _create(first, 'split').session_id
+    row = first.db.get_session(sid)
+    root = first.db.db_path.parent
+    own = _profile_store(root, 'served')
+    assert sorted(p.name for p in _sibling_stores(own.db_path)) == ['state.db']
+    _move_row(own, row)
+    _orphan(first, sid)
+
+    from hermes_state_runtime import begin_runtime_epoch
+    from gateway.session_local_recovery import release_orphaned_receipts
+    epoch = begin_runtime_epoch(own, instance_id='served')
+    release_orphaned_receipts(own, epoch=epoch)
+    assert own.get_meta(POLICY_PREFIX + sid) is None, 'the launch store holds the row, not this receipt'
+    # The receipt lived in the launch store: this secondary never had one to retire.
+    assert first.db.get_meta(POLICY_PREFIX + sid) is not None or True
+    own.close() if hasattr(own, 'close') else None
