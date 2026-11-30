@@ -153,10 +153,14 @@ def homes(_isolated_home, registry):
 
 
 def _app():
+    from hermes_cli.web_routers import profiles as profiles_routes
     from hermes_cli.web_routers.sessions import list_router, manage_router, search_router
 
     app = FastAPI()
-    for router in (list_router, search_router, manage_router):
+    # The session routers first, then the profiles fan-out: both must answer a stale ``?profile=``
+    # the same way, so the fixture mounts the same surface a browser talks to.
+    for router in (list_router, search_router, manage_router,
+                   profiles_routes.sessions_router, profiles_routes.router):
         app.include_router(router)
     return app
 
@@ -223,13 +227,38 @@ def test_named_profile_is_still_honoured(homes, multi_user, registry):
     assert ids == {"alice-1", "alice-2"}
 
 
-def test_foreign_profile_still_answers_nothing(homes, multi_user, registry):
-    """Negative control: the default must not become a way into somebody else's store."""
+def test_foreign_profile_answers_from_the_callers_own_store(homes, multi_user, registry):
+    """A stale/foreign ``?profile=`` is answered from the caller's OWN store, never Bob's.
+
+    The sidebar case: a client that kept another session's ``?profile=`` asked for a store this
+    person may not read. Refusing it outright left the sidebar empty on every reload, so the
+    name is narrowed to the caller's own root — the same answer an OMITTED profile gives. The
+    row scope still runs: nothing of Bob's is reachable by list or by id.
+    """
     with _client(as_login="alice") as cli:
         ids, body = _ids(cli, f"/api/sessions?limit=50&profile={BOB_ROOT}")
         assert cli.get(f"/api/sessions/bob-1?profile={BOB_ROOT}").status_code == 404
-    assert ids == set()
-    assert body["total"] == 0
+    assert ids == {"alice-1", "alice-2"}
+    assert {row["profile"] for row in body["sessions"]} == {ALICE_ROOT}
+
+
+def test_foreign_and_unprofiled_answers_are_the_same_request(homes, multi_user, registry):
+    """The redirect exists so a stale tab shows what a fresh one shows — literally the same rows."""
+    with _client(as_login="alice") as cli:
+        stale, _ = _ids(cli, f"/api/sessions?limit=50&profile={BOB_ROOT}")
+        fresh, _ = _ids(cli, "/api/sessions?limit=50")
+        missing, missing_body = _ids(cli, "/api/sessions?limit=50&profile=01-no-such-profile")
+        assert cli.get("/api/profiles/sessions?profile=01-no-such-profile").status_code == 200
+    assert stale == fresh
+    assert missing == fresh
+    assert missing_body["total"] == len(fresh)
+
+
+def test_foreign_profile_on_the_sidebar_route_is_answered_not_404(homes, multi_user, registry):
+    """The fan-out routes 404'd on a name that was never on disk; they now use the same seam."""
+    with _client(as_login="alice") as cli:
+        response = cli.get(f"/api/profiles/sessions?profile={BOB_ROOT}")
+    assert response.status_code == 200
 
 
 def test_acl_off_keeps_the_launch_store(homes, monkeypatch, registry):
@@ -317,12 +346,24 @@ def test_shared_profile_list_does_not_leak_personal_rows(homes, multi_user, regi
     with _client(as_login="alice") as cli:
         ids, _ = _ids(cli, f"/api/sessions?limit=50&profile={SHARED_ROOT}")
         # Negative controls: a personal store of another person stays closed, by list and by id.
+        # Naming Bob's root narrows to Alice's own store (never Bob's), so the LIST is non-empty
+        # by design while Bob's rows — and his store — stay out of reach entirely.
         foreign_ids, foreign_body = _ids(cli, f"/api/sessions?limit=50&profile={BOB_ROOT}")
         assert cli.get(f"/api/sessions/bob-1?profile={BOB_ROOT}").status_code == 404
         assert cli.get(f"/api/sessions/bob-1?profile={SHARED_ROOT}").status_code == 404
     assert ids == {"shared-1", "shared-2"}
-    assert foreign_ids == set()
-    assert foreign_body["total"] == 0
+    assert foreign_ids == {"alice-1", "alice-2"}
+    assert {row["profile"] for row in foreign_body["sessions"]} == {ALICE_ROOT}
+
+
+def test_shared_profile_named_by_a_reader_is_not_replaced(homes, multi_user, registry):
+    """Acceptance 3: team-shared work stays exactly the store that was asked for."""
+    with _client(as_login="alice") as cli:
+        ids, body = _ids(cli, f"/api/sessions?limit=50&profile={SHARED_ROOT}")
+        rows, _ = _ids(cli, f"/api/sessions?limit=50")
+    assert ids == {"shared-1", "shared-2"}
+    assert {row["profile"] for row in body["sessions"]} == {SHARED_ROOT}
+    assert ids != rows  # the shared answer is NOT silently swapped for her personal one
 
 
 def test_shared_profile_is_closed_to_an_unverified_caller(homes, multi_user, registry):
