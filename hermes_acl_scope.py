@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from typing import Any, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -54,9 +55,63 @@ def _cfg(*keys: str, default: Any = None) -> Any:
         return default
 
 
+def _user_layer_flag(section: str, key: str, config_path=None) -> Optional[bool]:
+    """One config file's USER layer flag, or ``None`` when that file is silent about it.
+
+    The user layer (not the merged config) is what distinguishes "off" from "unset": the
+    shipped ``DEFAULT_CONFIG`` already carries the ``acl`` section, so a merged read answers
+    ``False`` for every home that simply never mentioned it.
+    """
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_cli.config_effective import load_user_config_effective
+
+        path = config_path if config_path is not None else get_config_path()
+        layer = load_user_config_effective(path)
+        block = layer.get(section) if isinstance(layer, dict) else None
+        if not isinstance(block, dict) or key not in block:
+            return None
+        return bool(block.get(key))
+    except Exception:  # an unreadable layer is "silent", never "on"
+        logger.debug("acl scope: user layer unreadable for %s.%s", section, key, exc_info=True)
+        return None
+
+
+def _deployment_flag(key: str, default: bool = False) -> bool:
+    """An ACL flag that a profile home INHERITS from the root ``config.yaml``.
+
+    ``acl.enabled`` / ``acl.multi_user`` are deployment decisions, not per-profile tastes. A
+    profile home whose own ``config.yaml`` says nothing about them must answer what the root
+    says — otherwise every per-profile process (a profile-scoped socket, an ``owner_scope``d
+    worker, the sidebar fan-out that opens each profile's store) reports "off" and the
+    owner-scoped listing silently degrades to "every row", which is the leak the ACL exists to
+    prevent. An explicit value in the profile's own file still wins: that is a deliberate act.
+    """
+    own = _user_layer_flag(ACL_SECTION, key)
+    if own is not None:
+        return own
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_constants import get_default_hermes_root
+
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if root_config != Path(get_config_path()):
+            inherited = _user_layer_flag(ACL_SECTION, key, root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:  # no root resolvable: fall through to the merged read
+        logger.debug("acl scope: root config unresolvable for %s", key, exc_info=True)
+    return bool(_cfg(ACL_SECTION, key, default=default))
+
+
 def acl_enabled() -> bool:
-    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour."""
-    return bool(_cfg(ACL_SECTION, "enabled", default=False))
+    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour.
+
+    Inherited from the ROOT ``config.yaml`` exactly like ``acl.multi_user``
+    (:func:`hermes_acl_identity.multi_user_enabled`): a profile home that does not set it must
+    not switch owner scoping off for the store it serves.
+    """
+    return _deployment_flag("enabled", default=False)
 
 
 def identity_trust() -> str:
