@@ -7,6 +7,9 @@ from collections import OrderedDict
 from hermes_state_runtime import RuntimeStoreError, _epoch, _json
 
 POLICY_PREFIX = 'gateway.local_policy.v1:'
+#: The trail a receipt whose row is gone leaves when boot retires it once (#t_f4c494b3): not a
+#: live receipt (every ``POLICY_PREFIX`` scan skips it), but a readable record of what was healed.
+ORPHANED_PREFIX = 'gateway.local_orphaned.v1:'
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
 
