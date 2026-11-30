@@ -50,10 +50,12 @@ def owner_telegram_chat_id() -> str:
     """
     try:
         from hermes_cli import dashboard_users as du
-        from hermes_cli.config import cfg_get, load_config
+        from hermes_cli.user_admin import users_file_path
 
-        raw = cfg_get(load_config(), "dashboard", "basic_auth", "users_file", default="")
-        result = du.load_users_file(du.resolve_users_file_path(raw))
+        # ``users_file_path`` is the canonical resolver: a RELATIVE configured value belongs to
+        # the root install (the sign-in table everybody logs into), not to the profile home the
+        # notifier may happen to run under -- so a profile-scoped tick still finds the owner.
+        result = du.load_users_file(users_file_path())
         if not result.ok:
             logger.debug("owner mirror: users file refused (%d problem(s))", len(result.problems))
             return ""
