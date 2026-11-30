@@ -1,0 +1,1691 @@
+== HEAD
+aee9355438
+== main
+fd8a6c41ac
+== merge-base
+3b42157858
+== ahead/behind (main...HEAD)
+7753	1004
+== commits HEAD not in main
+aee9355438 WIP бюджет: 240/240 — предел
+233425c69c wip(auto): t_3829933f @ 2026-11-30 05:55 МСК
+5d5e4b3107 wip(auto): t_3829933f @ 2026-11-30 05:14 МСК
+7c0d0a026e wip(auto): t_3829933f @ 2026-11-30 05:09 МСК
+1f07298850 test(gateway): the drain's Stop names its shutdown cause on the frame
+be0d0ab20d merge: t_aa5d476b наблюдаемость уборки чекпоинтов (reclaimed без приписывания причины)
+9bb87bc5a4 wip(auto): t_97a7a412 @ 2026-11-29 22:01 МСК
+7a1feea51d wip(auto): t_97a7a412 @ 2026-11-29 21:56 МСК
+50119e30d5 wip(auto): t_97a7a412 @ 2026-11-29 21:51 МСК
+edb76534d1 wip(auto): t_97a7a412 @ 2026-11-29 21:46 МСК
+41d281ab0c wip(auto): t_97a7a412 @ 2026-11-29 21:41 МСК
+74976253e1 kanban: ограничен respawn review-полосы (t_e0cd17a2, 0623a7e2f3ec)
+0623a7e2f3 kanban: bound the review-lane respawn loop that flooded the owner with crashes
+7c55f7f9ff wip(auto): t_e0cd17a2 @ 2026-11-29 18:28 МСК
+a83ebcea1d wip(auto): t_e0cd17a2 @ 2026-11-29 18:23 МСК
+39f5062859 wip(auto): t_e0cd17a2 @ 2026-11-29 18:18 МСК
+e003693192 wip(auto): t_d5b7abb9 @ 2026-11-29 13:59 МСК
+e8aa34b94b wip(auto): t_d5b7abb9 @ 2026-11-29 13:53 МСК
+3e772cbe1f chore: remove stray .card-scratch from worktree checkpoint merge
+6c51651c68 Merge branch 'wt/t_62e1c3df' of /home/hermes/.hermes/hermes-agent/.worktrees/t_62e1c3df into feature/multiuser-access
+7cbeec4349 test(pm): cover borrowed install state and the worktree no-sync launch path
+183166c6fe wip(auto): t_62e1c3df @ 2026-11-29 10:46 МСК
+44ddfa783c wip(auto): t_62e1c3df @ 2026-11-29 10:36 МСК
+8a69816c71 test(web): принять request в тестовых фейках сессий, не откатывая прод
+1a19f1c997 hermes_cli: a linked worktree never syncs its parent's environment
+04d675d1d1 pm: a linked worktree borrows its parent install state (facts.json check)
+d58724d01f wip(auto): t_62e1c3df @ 2026-11-29 09:55 МСК
+0c7c5cd9ec wip(auto): t_0ff4e7a7 @ 2026-11-28 13:50 МСК
+2fd4066274 wip(auto): t_0ff4e7a7 @ 2026-11-28 13:45 МСК
+9a0f843bab wip(auto): t_0ff4e7a7 @ 2026-11-28 13:35 МСК
+13e71406d8 wip(auto): t_62e1c3df @ 2026-11-29 09:35 МСК
+98a2698906 merge: checkpoint D1 (wt/t_6145cc6d, d6f102b417641) into feature/multiuser-access
+5e795ea95c Merge commit 'eb1dd1bd2c5af68a616509439ad77066bfc33ec5' into feature/multiuser-access
+eb1dd1bd2c config: ignore the config.yaml.lock kernel-lock file
+c8c505412c wip(auto): t_conf_write_lock @ 2026-11-29 06:21 МСК
+4bc54d7440 wip(auto): t_conf_write_lock @ 2026-11-29 06:17 МСК
+711decc37f wip(auto): t_conf_write_lock @ 2026-11-29 06:06 МСК
+13ab2ec7fe wip(auto): t_conf_write_lock @ 2026-11-29 06:01 МСК
+768139095e wip(auto): t_conf_write_lock @ 2026-11-29 05:56 МСК
+d46bf95108 wip(auto): t_conf_write_lock @ 2026-11-29 05:51 МСК
+c8b053810d test(gate): make the envelope tests hermetic about INVOCATION_ID (D1)
+86e47185c4 fix(gate): size the kanban gate from the leaf unit, not the per-user manager
+eaa9bdc417 test: stub kanban gate counters in make_restart_runner
+f134b8866f Merge commit '10c78a3a06d0' into feature/multiuser-access
+10c78a3a06 t_4eb2b246: drop scratch duplicates (.mine) and stale workspace snapshot (owned) from the branch
+8698429856 wip(auto): hermes-agent @ 2026-11-28 20:11 МСК
+4fd4a00827 t_4eb2b246: gate covers the SIGTERM path, managed turns leave the gateway cgroup, unit budget follows the gate
+f2c2cc667d wip(auto): t_4eb2b246 @ 2026-11-28 20:06 МСК
+a118311ae0 wip(auto): t_4eb2b246 @ 2026-11-28 20:01 МСК
+f9621e9b8e Merge commit '75bd6fd6c275a8017baca46afd4fd44d0a544961' into feature/multiuser-access
+c0d7b0502e wip(auto): t_4eb2b246 @ 2026-11-28 19:50 МСК
+8320e3b5d5 wip(auto): hermes-agent @ 2026-11-28 19:50 МСК
+ae77579b33 wip(auto): t_4eb2b246 @ 2026-11-28 19:45 МСК
+1bd5968632 wip(auto): hermes-agent @ 2026-11-28 19:45 МСК
+9aeed96941 wip(auto): t_4eb2b246 @ 2026-11-28 19:35 МСК
+a9cebf948b wip(auto): t_4eb2b246 @ 2026-11-28 19:30 МСК
+d6f102b417 checkpoint D1: _unstage_excluded не спрашивает склад повторно (require_store=False)
+6103183c7c wip(auto): t_4eb2b246 @ 2026-11-28 18:55 МСК
+e5065713f4 wip(auto): t_4eb2b246 @ 2026-11-28 18:49 МСК
+23a9091bd5 wip(auto): hermes-agent @ 2026-11-28 18:44 МСК
+588c106901 wip(auto): t_4eb2b246 @ 2026-11-28 18:39 МСК
+167a01e2ae wip(auto): hermes-agent @ 2026-11-28 18:39 МСК
+3774c07238 wip(auto): t_4eb2b246 @ 2026-11-28 18:34 МСК
+2144e5259a wip(auto): hermes-agent @ 2026-11-28 18:34 МСК
+75bd6fd6c2 voice: voice.stt_model for the live STT contour (card t_41499ab7)
+217677342a wip(auto): t_voice_live_model @ 2026-11-28 18:29 МСК
+9d2b8cc2ae revert accidental foreign stash apply (card t_44c98868 content still parked in stash@{0})
+9efaa19a02 wip(auto): t_4eb2b246 @ 2026-11-28 18:24 МСК
+51010974eb wip(auto): t_voice_live_model @ 2026-11-28 18:24 МСК
+0f168022b4 wip(auto): t_voice_live_model @ 2026-11-28 18:19 МСК
+9a379782d1 wip(auto): t_4eb2b246 @ 2026-11-28 18:14 МСК
+1b83cefeab wip(auto): t_voice_live_model @ 2026-11-28 18:14 МСК
+7994845745 wip(auto): t_4eb2b246 @ 2026-11-28 18:09 МСК
+0fd97f92b5 wip(auto): wt6145 @ 2026-11-28 17:33 МСК
+7ae9e388b4 wip(auto): t_6145cc6d @ 2026-11-28 17:33 МСК
+c5ba1732c3 wip(auto): wt6145 @ 2026-11-28 17:28 МСК
+3d5389fa33 wip(auto): t_6145cc6d @ 2026-11-28 17:28 МСК
+c1da877d1d wip(auto): wt6145 @ 2026-11-28 17:23 МСК
+6b5a258c4e wip(auto): t_6145cc6d @ 2026-11-28 17:23 МСК
+32e16a419b wip(auto): wt6145 @ 2026-11-28 17:18 МСК
+cc0392e34c wip(auto): t_6145cc6d @ 2026-11-28 17:18 МСК
+a60d9ed032 wip(auto): wt6145 @ 2026-11-28 17:13 МСК
+7a6c8c78de wip(auto): t_6145cc6d @ 2026-11-28 17:13 МСК
+13599b861d wip(auto): wt6145 @ 2026-11-28 17:07 МСК
+6a3b592ab0 wip(auto): t_6145cc6d @ 2026-11-28 17:07 МСК
+cb6384db68 wip(auto): wt6145 @ 2026-11-28 17:02 МСК
+d25b0c0a2a wip(auto): t_6145cc6d @ 2026-11-28 17:02 МСК
+d8a24a0399 wip(auto): wt6145 @ 2026-11-28 16:57 МСК
+d92d234d89 wip(auto): t_6145cc6d @ 2026-11-28 16:57 МСК
+5a89759b2a wip(auto): wt6145 @ 2026-11-28 16:52 МСК
+6bf0800ad3 wip(auto): t_6145cc6d @ 2026-11-28 16:52 МСК
+2cf8e5ae39 checkpoint: склад, удалённый после init, — отказ, а не пропуск store not created
+05f5b51429 wip(auto): hermes-agent @ 2026-11-28 15:21 МСК
+bf0c9a6f38 wip(auto): hermes-agent @ 2026-11-28 15:16 МСК
+a2a5b0f561 wip(auto): hermes-agent @ 2026-11-28 15:11 МСК
+d708692a10 session_controls: self-recognition before the registry; a bound socket keeps its own home under any spelling or alias (t_4a94a08d)
+08f5efe0ab self-recognition before the registry: a bound socket keeps its own home with a missing/empty registry
+aca1b25d93 gateway: answer "which home does this name mean" from the registry, in one place
+4315f3fe19 routed_slot: spelling-independent self-route, one root probe per comparison
+4275fd08ab gateway: keep the serve-record fast path to slots filed under the routed home
+54e95c3a06 gateway: route a client profile param by the serve record, not a fleet-wide realpath walk
+24a3d358c7 t_1ff3ffd0: kanban running-gate phase before drain in _stop_impl
+615f6afdd0 wip(auto): t_286d73d4 @ 2026-11-28 12:05 МСК
+090817e773 wip(auto): t_286d73d4 @ 2026-11-28 12:00 МСК
+de1e3db99a wip(auto): t_286d73d4 @ 2026-11-28 11:50 МСК
+1be51e2a1d wip(auto): t_286d73d4 @ 2026-11-28 11:45 МСК
+e1e336f860 wip(auto): t_286d73d4 @ 2026-11-28 11:40 МСК
+d949315fd7 wip(auto): t_286d73d4 @ 2026-11-28 11:35 МСК
+20beb7bc85 perf(t_50ecb984): memoize thought-signature check and surrogate sanitize (removes 88 recalcs/request; ~5 ms, measured)
+fdec441399 Merge branch 'wt/t_f949ce33' into feature/multiuser-access
+fb5345ca91 kanban: a DB guard's priority refusal reads as one line, not a traceback
+2354d0b7e4 wip(auto): wt @ 2026-11-28 05:13 МСК
+fa92f35406 wip(auto): wt @ 2026-11-28 05:08 МСК
+3b073c7447 Merge remote-tracking branch 'origin/wt/t_3397fc12' into feature/multiuser-access
+20998b8bb0 wip(auto): t_aa5d476b @ 2026-11-28 04:17 МСК
+3130e9076d wip(auto): t_aa5d476b @ 2026-11-28 04:12 МСК
+518b4c623f style: drop stray blank lines in kanban_tools (t_3397fc12)
+bbc42a0ab5 wip(auto): wt @ 2026-11-28 03:57 МСК
+142445e8ec wip(auto): t_7c5380f8 @ 2026-11-28 03:46 МСК
+a1f86faa6b wip(auto): wt @ 2026-11-28 03:41 МСК
+ba136e8d0d wip(auto): t_7c5380f8 @ 2026-11-28 03:41 МСК
+bf424eb1d1 wip(auto): wt @ 2026-11-28 03:36 МСК
+04597ed671 Merge commit 'd43754078d70af46762614594992022b20c81b65' into feature/multiuser-access
+d43754078d wip(auto): t_bd1ca283 @ 2026-11-28 00:29 МСК
+a07ca42510 wip(auto): t_bd1ca283 @ 2026-11-28 00:18 МСК
+791dc46073 wip(auto): t_bd1ca283 @ 2026-11-28 00:13 МСК
+0b09fc4a7a wip(auto): t_bd1ca283 @ 2026-11-28 00:08 МСК
+d620b33bc8 wip(auto): t_bd1ca283 @ 2026-11-27 23:53 МСК
+3bb08116a5 wip(auto): t_bd1ca283 @ 2026-11-27 23:48 МСК
+4ccfd18cf0 checkpoint: пропуском считается только отсутствие склада, сломанный склад — прежний отказ
+b8d29809f9 wip(auto): t_bd1ca283 @ 2026-11-27 23:43 МСК
+234304c692 wip(auto): t_6145cc6d @ 2026-11-27 23:32 МСК
+a063b20c61 wip(auto): t_bd1ca283 @ 2026-11-27 22:01 МСК
+df8e8cc93c wip(auto): hermes-agent @ 2026-11-27 22:01 МСК
+3954490317 wip(auto): t_bd1ca283 @ 2026-11-27 21:56 МСК
+2e5b1893fd wip(auto): hermes-agent @ 2026-11-27 21:56 МСК
+78db777a56 merge: store-lock wait for checkpoints + cache_path prefix sanitize into live tree
+c0b4fd81cf checkpoint: пропуск снятия из индекса называет причину, отказ git не подавляется
+e57449cf7f Merge branch 'wt/t_309963d8' into wt/t_e3313669
+15fc48a45e wip(auto): hermes-agent @ 2026-11-27 20:34 МСК
+dc928328c6 wip(auto): hermes-agent @ 2026-11-27 20:29 МСК
+ebd7c96b56 wip(auto): t_286d73d4 @ 2026-11-27 20:19 МСК
+0871bcf997 wip(auto): t_286d73d4 @ 2026-11-27 20:14 МСК
+1d760d7c66 wip(auto): t_286d73d4 @ 2026-11-27 20:09 МСК
+2e89f2ba93 wip(auto): t_6145cc6d @ 2026-11-27 20:09 МСК
+f8c23f17f5 wip(auto): t_286d73d4 @ 2026-11-27 20:04 МСК
+4c68ca5f5f wip(auto): t_286d73d4 @ 2026-11-27 19:59 МСК
+679f145d21 wip(auto): t_286d73d4 @ 2026-11-27 19:54 МСК
+f826695196 merge: usage.main field contract as named module constant
+ef9771f89a merge: gate test helper addresses usage.main by condition (21cc1de0)
+21cc1de0d2 test(code-skew): probe field addressed by condition (usage.main), never by file order
+b28457e4df wip(auto): t_658d8b53 @ 2026-11-27 17:36 МСК
+cc7420485c wip(auto): t_658d8b53 @ 2026-11-27 17:31 МСК
+c7ec170390 wip(auto): t_658d8b53 @ 2026-11-27 17:05 МСК
+7e55fbcede Merge commit '089202e7f44' into wt/t_658d8b53
+ef98fd9025 wip(auto): hermes-agent @ 2026-11-27 15:43 МСК
+cd6bfaf786 wip(auto): hermes-agent @ 2026-11-27 15:38 МСК
+6de91bb19d Merge commit '23765de158cfb8061a8b973869e3a1ecd6c6c4ef' into feature/multiuser-access
+dd6a637ffd Merge commit '07ed981ba336a9bff7d95db474fc756b68067c33' into feature/multiuser-access
+23765de158 test(t_77e5de22): live check also proves a foreign session id answers 404
+07ed981ba3 wip(auto): t_c1c3cc78 @ 2026-11-27 09:02 МСК
+4ca48ee5a9 fix(disk-reclaim): удаление read-only остатков с одним повтором после снятия прав (t_c1c3cc78)
+8fca5fc212 chore(t_77e5de22): move the live check out of the repo root into tests/hermes_cli/tools/
+d8e7efd634 wip(auto): t_c1c3cc78 @ 2026-11-27 08:51 МСК
+fa4d5d0244 wip(auto): t_c1c3cc78 @ 2026-11-27 08:41 МСК
+2fe4da2fa2 wip(auto): t_77e5de22 @ 2026-11-27 08:41 МСК
+59c924896a wip(auto): t_c1c3cc78 @ 2026-11-27 08:36 МСК
+45bb546031 wip(auto): t_77e5de22 @ 2026-11-27 08:36 МСК
+27cd5db9b5 wip(auto): t_77e5de22 @ 2026-11-27 08:31 МСК
+b9444919cd wip(auto): t_77e5de22 @ 2026-11-27 08:26 МСК
+cb192c5115 wip(auto): t_c1c3cc78 @ 2026-11-27 08:21 МСК
+6a35e0af0e wip(auto): t_77e5de22 @ 2026-11-27 08:21 МСК
+8c6bb77439 wip(auto): t_77e5de22 @ 2026-11-26 18:27 МСК
+6d737b7081 wip(auto): t_77e5de22 @ 2026-11-26 18:07 МСК
+169e1c9ec6 wip(auto): t_77e5de22 @ 2026-11-26 18:02 МСК
+2ebff5409b wip(auto): t_77e5de22 @ 2026-11-26 17:57 МСК
+b7680fc621 merge: code skew gate + update rule + deploy guards (c512fefa, rev2 approved)
+c512fefa01 Д1: сквозной тест — check_code_skew отказывает из-за одного extras-поля (пара инцидента), обратное направление разрешено
+f93741c7bf Тесты предохранителей: изоляция от родителя-воркера + отдельный тест на отказ по родительскому процессу
+4fd5cfa1f5 Д1: симметричное обнаружение различия extras (field_set_differences) — разница видна в обе стороны, отказ остаётся за небезопасным направлением
+759b3daf96 wip(auto): t_7b2f251e @ 2026-11-26 11:26 МСК
+69368c5d25 Тест pre-split лейаута: commit_contract(8fc03744473) должен разбирать persistence/sqlite-раскладку
+87166e6275 [ПЛАТФОРМА P0] Гейт рассинхрона, круг 2: extras читаются из кода, merge-base, тесты на реальных модулях, deploy-wave2 в репозитории
+67a4c1cdb4 wip(auto): t_7b2f251e @ 2026-11-26 11:11 МСК
+8a7251f0ae wip(auto): t_7b2f251e @ 2026-11-26 11:06 МСК
+a17df7855b wip(auto): t_7b2f251e @ 2026-11-26 11:00 МСК
+34086e2583 refactor(runtime): перечень полей usage.main — именованный модульный контракт (t_7403b0fe)
+4c37753eb7 [ПЛАТФОРМА P0] Гейт рассинхрона кода + правило обновления + предохранители deploy-wave2
+bfef2ad0d8 wip(auto): t_7b2f251e @ 2026-11-26 07:57 МСК
+31377d185d wip(auto): t_7b2f251e @ 2026-11-26 07:52 МСК
+089202e7f4 test(runtime): сквозной регресс закрытия воркера на настоящем store и владельце (t_7403b0fe)
+d0a43d1cf6 wip(auto): t_7b2f251e @ 2026-11-26 07:47 МСК
+4ce2e7bab7 wip(auto): t_7b2f251e @ 2026-11-26 07:42 МСК
+26de708cd4 test(host-terminal): страховка минт-маршрута — ticket без profile открывается по ACL принципала (t_64904fd2)
+eeffd2d865 wip(auto): t_7b2f251e @ 2026-11-26 07:37 МСК
+3a628747bf fix(runtime): воркер не теряет результат карточки при отказе сохранения (t_7403b0fe)
+998fdbe726 wip(auto): t_7b2f251e @ 2026-11-26 07:32 МСК
+a392d8ec2c wip(auto): wt @ 2026-11-26 07:31 МСК
+f6c84ed40f wip(auto): t_64904fd2 @ 2026-11-26 07:31 МСК
+65ef1c5674 wip(auto): t_7b2f251e @ 2026-11-26 07:26 МСК
+07e0f6b900 wip(auto): wt @ 2026-11-26 07:26 МСК
+1d7328d7fd wip(auto): wt @ 2026-11-26 07:21 МСК
+ad8314fd0b wip(auto): t_7b2f251e @ 2026-11-26 07:16 МСК
+de53450705 wip(auto): wt @ 2026-11-26 07:16 МСК
+df4e975c3e wip(auto): wt @ 2026-11-26 07:11 МСК
+72a230384f wip(auto): wt @ 2026-11-26 07:06 МСК
+9d2baac658 wip(auto): t_7b2f251e @ 2026-11-26 06:46 МСК
+e9c2fccf8e wip(auto): t_7b2f251e @ 2026-11-26 06:41 МСК
+91747a7d9a wip(auto): wt @ 2026-11-26 06:41 МСК
+39edafbc65 Merge commit '3a753014405f44afcb408b74cfe3a3b1307532aa' into feature/multiuser-access
+ec395ef87b merge: B exchange write authorship (a771c204)
+26600c9697 merge: A2 per-recipient delivery copy (D1-D4)
+712941ddf1 merge: MEDIA delivery gate (P0-A 7e7361e0)
+a771c20444 chore: убрать пробные копии .probe из ветки
+3c7218f1d1 wip(auto): t_44c98868 @ 2026-11-26 05:19 МСК
+3a75301440 wip(auto): t_43e43ad3 @ 2026-11-26 05:19 МСК
+c49b370f90 fix(acl): D1/D1б/D2/H3 — обменник: удаление своего, отказ на корень, is_dir до редиректа, журнал вне корней
+4713ca0ab4 fix(acl): гейт терминала берёт субъект по ключу реестра — свой профиль открыт (t_65b29e55)
+19085370e4 wip(auto): t_44c98868 @ 2026-11-26 05:14 МСК
+ec1a9502d1 wip(auto): t_44c98868 @ 2026-11-26 05:09 МСК
+3e50dc10ea wip(auto): t_43e43ad3 @ 2026-11-26 05:09 МСК
+e5eafa3138 wip(auto): t_44c98868 @ 2026-11-26 05:04 МСК
+b56d9d25d4 wip(auto): t_43e43ad3 @ 2026-11-26 05:04 МСК
+5856e5c8c4 chore(tests): move run scripts out of the repo root, fully pseudonymize the registry snapshot
+d66cb06b4b wip(auto): t_65b29e55 @ 2026-11-26 04:59 МСК
+5acf28d675 wip(auto): t_44c98868 @ 2026-11-26 04:59 МСК
+9c9c2bd436 wip(auto): t_65b29e55 @ 2026-11-26 04:53 МСК
+3cae3d96e4 wip(auto): t_65b29e55 @ 2026-11-26 04:43 МСК
+9a9242142f profile_matches_home: memoize per-path resolved spelling with profile-set invalidation (t_256b36a6)
+061c014efc fix(delivery): per-recipient inbox copy instead of a destructive move (Д1–Д4)
+8e5fc69f90 fix(acl): resolve the gate's subject to the registry key (P0 own profile closed)
+5f654be313 wip(auto): t_65b29e55 @ 2026-11-26 04:18 МСК
+c8a8af0532 wip(auto): t_65b29e55 @ 2026-11-26 04:08 МСК
+8487bf296a wip(auto): t_65b29e55 @ 2026-11-26 04:03 МСК
+84b72c29e5 wip(auto): t_65b29e55 @ 2026-11-26 03:57 МСК
+bd9fa45cdc wip(auto): t_65b29e55 @ 2026-11-26 03:52 МСК
+df36200c0b wip(auto): t_65b29e55 @ 2026-11-26 03:42 МСК
+6308486aad wip(auto): t_65b29e55 @ 2026-11-26 03:37 МСК
+d0b3a21158 wip(auto): t_256b36a6 @ 2026-11-26 03:27 МСК
+994a2a1f1a wip(auto): t_256b36a6 @ 2026-11-26 03:22 МСК
+ef88b8fe43 wip(auto): t_44c98868 @ 2026-11-26 03:07 МСК
+e28bb9a4cb chore: drop the scratch parity enumeration script
+e38dee77ae fix(acl): запись в обменник только в свой подкаталог, чужой файл не перезаписывается (L2-c B)
+9b7c603004 fix(host-terminal): gate a profile-less ticket by its principal's ACL
+92994cefff wip(auto): t_5eb346eb @ 2026-11-26 03:02 МСК
+01a793b242 wip(auto): t_44c98868 @ 2026-11-26 02:52 МСК
+fb0f6517eb wip(auto): t_44c98868 @ 2026-11-26 02:46 МСК
+3b8794b40f wip(auto): t_44c98868 @ 2026-11-26 02:41 МСК
+c166f5517b wip(auto): t_44c98868 @ 2026-11-26 02:36 МСК
+aa5fad0b3c wip(auto): t_5eb346eb @ 2026-11-26 02:36 МСК
+22912bf610 wip(auto): t_44c98868 @ 2026-11-26 02:31 МСК
+77662a0f1e wip(auto): t_5eb346eb @ 2026-11-26 02:21 МСК
+aa44043100 wip(auto): t_44c98868 @ 2026-11-26 02:16 МСК
+21ac90d3b3 wip(auto): t_5eb346eb @ 2026-11-26 02:16 МСК
+579e7620d8 wip(auto): t_5eb346eb @ 2026-11-26 02:11 МСК
+91a46ffb2e wip(auto): t_256b36a6 @ 2026-11-26 02:11 МСК
+01f3e97f14 profile_matches_home: memoize per-path resolved spelling, invalidate on replace (review round 2)
+828398b5c7 wip(auto): t_256b36a6 @ 2026-11-26 02:01 МСК
+7e7361e01a fix(delivery): MEDIA-выдача гейтится по субъекту, а не по денилисту (L2-c)
+382d851aa2 wip(auto): t_5eb346eb @ 2026-11-26 01:46 МСК
+6c34297d4e wip(auto): t_5eb346eb @ 2026-11-26 01:35 МСК
+69d4fee28a wip(auto): t_5eb346eb @ 2026-11-26 01:25 МСК
+da0f606140 Merge commit 'fb9df93adff44346ef8478ad13ac74d9501c1b41' into feature/multiuser-access
+fb9df93adf fix(kanban): stale requeue stamp must not park a card in blocker_auth (#119070)
+4e4503ff69 wip(auto): t_a2a43715 @ 2026-11-25 22:26 МСК
+d37ff168f1 revert(diag): restore tests/home_io_guard.py to base (diagnostic patch leaked into a wip commit)
+e4e88c4118 Merge commit '5cb670ebea000699d3e4129b6dae84f2b9490fdb' into feature/multiuser-access
+e47adbb106 wip(auto): t_a2a43715 @ 2026-11-25 22:11 МСК
+b690cce335 wip(auto): hermes-agent @ 2026-11-25 22:01 МСК
+eb2d31f1ec wip(auto): t_a2a43715 @ 2026-11-25 21:56 МСК
+90e34663db wip(auto): t_a2a43715 @ 2026-11-25 21:51 МСК
+c5a741c127 wip(auto): t_a2a43715 @ 2026-11-25 21:46 МСК
+5cb670ebea wip(auto): t_202cc6ca @ 2026-11-25 21:46 МСК
+53c4f4a1ad wip(auto): hermes-agent @ 2026-11-25 21:41 МСК
+547f7dc46c wip(auto): t_202cc6ca @ 2026-11-25 21:30 МСК
+f70ad71ec3 wip(auto): t_202cc6ca @ 2026-11-25 21:25 МСК
+3795733071 wip(auto): t_202cc6ca @ 2026-11-25 21:20 МСК
+e5f5a81c10 fix(t_a2a43715): снять вкоммиченные маркеры конфликта в kanban_db_dispatch.py и kanban_ops.py
+eb5239dcea wip(auto): hermes-agent @ 2026-11-25 20:04 МСК
+7a93bd35d0 Merge commit 'f45018bf16eb' into wt/t_7bfafc8d
+947873c592 fix(kanban): reap preserved events that never got a registry row
+166d52b538 fix(kanban): a sweep that cannot take the registry lock drops no events
+7340362f88 fix(kanban): a preserved dir gone with its parent is reliably gone, not "unknown"
+79adb8db5d profile_matches_home: memoize the home comparison in hermes_constants (+ invalidation test)
+540ad0f008 wip(auto): t_256b36a6 @ 2026-11-25 17:15 МСК
+74c5be87b7 wip(auto): t_256b36a6 @ 2026-11-25 17:10 МСК
+a7533bc413 wip(auto): t_256b36a6 @ 2026-11-25 16:45 МСК
+84877df799 Merge commit '7a1ddae15e355bc10d16f97b158eac171bd592f5' into feature/multiuser-access
+69c4f29472 wip(auto): hermes-agent @ 2026-11-25 16:10 МСК
+614e7576fa wip(auto): hermes-agent @ 2026-11-25 16:05 МСК
+5db1516b19 wip(auto): t_256b36a6 @ 2026-11-25 15:49 МСК
+69e8fffd89 wip(auto): hermes-agent @ 2026-11-25 15:49 МСК
+6ecbc6c11f fix(acl): scope a messaging/login person to their own profile and add a team exchange root
+a963ead01f wip(auto): t_a2a43715 @ 2026-11-25 15:19 МСК
+7a1ddae15e hosted_rooms: key the schema memo by file stat identity, not a 16-file ceiling
+6260c447b8 wip(auto): t_a2a43715 @ 2026-11-25 15:14 МСК
+0c23097c96 wip(auto): t_a2a43715 @ 2026-11-25 15:09 МСК
+b06e39f9c4 wip(auto): t_a2a43715 @ 2026-11-25 15:03 МСК
+63128430b9 wip(auto): t_a2a43715 @ 2026-11-25 14:53 МСК
+8808e21c43 wip(auto): t_a2a43715 @ 2026-11-25 14:48 МСК
+55250af53e wip(auto): t_a2a43715 @ 2026-11-25 14:43 МСК
+f0799a27a0 wip(auto): t_a2a43715 @ 2026-11-25 14:38 МСК
+85f56ff28d wip(auto): t_a2a43715 @ 2026-11-25 14:33 МСК
+52ff685357 wip(auto): t_a2a43715 @ 2026-11-25 14:08 МСК
+8f3ff9cae4 Merge commit '1339ef225b0ca817f536d00b9b05415736cef676' into feature/multiuser-access
+1339ef225b wip(auto): t_271e1d3f @ 2026-11-25 10:28 МСК
+bb577a2918 wip(auto): t_271e1d3f @ 2026-11-25 10:23 МСК
+643e64df70 wip(auto): hermes-agent @ 2026-11-25 10:18 МСК
+1a7b578b17 tests: hoist remaining body-level web_server import in ticket-profile set
+b91101389b wip(auto): t_7b1b0bef @ 2026-11-25 09:32 МСК
+3c0477eedf Merge commit '6a3157bd129c12e3dc5cb2ed2d469031a1661f7c' into feature/multiuser-access
+6a3157bd12 wip(auto): t_96fef625 @ 2026-11-25 09:11 МСК
+402de2919b Merge commit '5c60cfe65dd473e55987539c92f008c0c1fedc1d' into feature/multiuser-access
+5c60cfe65d wip(auto): t_90f8e24b @ 2026-11-25 09:06 МСК
+e31bce970a wip(auto): t_90f8e24b @ 2026-11-25 09:01 МСК
+668d774275 Merge commit 'd218ce7c1250f4443fba62c16b51bc3fb2d5dc98' into feature/multiuser-access
+d218ce7c12 wip(auto): t_c0f3bed0 @ 2026-11-25 08:56 МСК
+2a1ebd659d wip(auto): t_c0f3bed0 @ 2026-11-25 08:51 МСК
+89da2a5e1b wip(auto): t_c0f3bed0 @ 2026-11-25 08:46 МСК
+5ca8f66610 wip(auto): t_90f8e24b @ 2026-11-25 08:46 МСК
+72683b2ce3 wip(auto): t_c0f3bed0 @ 2026-11-25 08:41 МСК
+04ed4fe019 wip(auto): t_c0f3bed0 @ 2026-11-25 08:36 МСК
+53f2a13b01 wip(auto): t_c0f3bed0 @ 2026-11-25 08:31 МСК
+1d9fa9c53f wip(auto): t_90f8e24b @ 2026-11-25 08:31 МСК
+94aaef3999 wip(auto): t_c0f3bed0 @ 2026-11-25 08:26 МСК
+3e852556c6 wip(auto): t_90f8e24b @ 2026-11-25 08:25 МСК
+c8efd98d23 wip(auto): t_c0f3bed0 @ 2026-11-25 08:21 МСК
+25acfa1472 wip(auto): t_90f8e24b @ 2026-11-25 08:21 МСК
+f407ea543c merge wt/t_03bfe13c: perf(read) fd sampler off request path, hosted rooms schema+conn cache (t_03bfe13c)
+6c14eea8cf wip(auto): t_90f8e24b @ 2026-11-25 08:05 МСК
+06c114c728 perf(read): fd sampler off request path, hosted rooms schema+conn cache, inline/skills memos (t_03bfe13c)
+ec47038aa5 wip(auto): t_6145cc6d @ 2026-11-25 06:55 МСК
+d8fd238627 wip(auto): t_6145cc6d @ 2026-11-25 06:50 МСК
+dfe3f18e82 wip(auto): t_aa5d476b @ 2026-11-25 06:45 МСК
+2b71f46bbd wip(auto): t_6145cc6d @ 2026-11-25 06:45 МСК
+099d3a8990 merge: kanban stop cause (a30aba3d) into feature/multiuser-access (t_e205307d)
+01bfa2e71c merge wt/t_6776287e: extra [infographic] (playwright 1.65.2, pymupdf 1.28.2, openpyxl 3.1.5) + pm/extras anchor + uv.lock
+9eda606196 wip(auto): t_aa5d476b @ 2026-11-25 06:24 МСК
+9d82279129 merge: kanban stop cause (a30aba3d) into feature/multiuser-access @ec3fd3e077a (t_e205307d)
+ec3fd3e077 Merge commit '8ef8a88c0654ed901e24f1a94e008f23e6bf243a' into feature/multiuser-access
+8ef8a88c06 kanban dashboard: gate all mutating routes (card holder / host owner) + AST audit + 31 tests
+4f2ac60b11 wip(auto): t_ba1321f4 @ 2026-11-25 05:59 МСК
+6958ef7536 wip(auto): t_ba1321f4 @ 2026-11-25 05:44 МСК
+e6a90969c1 wip(auto): t_ba1321f4 @ 2026-11-25 05:39 МСК
+f943269414 wip(auto): t_ba1321f4 @ 2026-11-25 05:23 МСК
+df29ca09d0 wip(auto): t_ba1321f4 @ 2026-11-25 05:18 МСК
+7ab83ff48b wip(auto): t_ba1321f4 @ 2026-11-25 05:13 МСК
+97570193fc wip(auto): t_03bfe13c @ 2026-11-25 05:08 МСК
+d4b712182c wip(auto): t_ba1321f4 @ 2026-11-25 05:08 МСК
+5c9df7dcde wip(auto): t_03bfe13c @ 2026-11-25 05:03 МСК
+be2e62a2ac wip(auto): t_ba1321f4 @ 2026-11-25 05:03 МСК
+6585bf26a7 wip(auto): t_03bfe13c @ 2026-11-25 04:58 МСК
+7fce1e6879 wip(auto): t_03bfe13c @ 2026-11-25 04:53 МСК
+a7273d5c71 Merge commit 'f211cd049aaf7837edae280c179293fa948d8b2c' into feature/multiuser-access
+f211cd049a Убрать локальные пробники из дерева
+c7a042c1fe wip(auto): t_03bfe13c @ 2026-11-25 04:48 МСК
+c3417a0732 wip(auto): t_acf98596 @ 2026-11-25 04:47 МСК
+88a8e0fee7 wip(auto): t_03bfe13c @ 2026-11-25 04:43 МСК
+69d914edf3 wip(auto): t_03bfe13c @ 2026-11-25 04:37 МСК
+f6c4ed4ee4 wip(auto): t_acf98596 @ 2026-11-25 04:37 МСК
+5562ea7298 wip(auto): t_acf98596 @ 2026-11-25 04:32 МСК
+64fdffed16 Merge commit '324932ff8894bb75c8d53b2116b49ba7c03b1ed3' into feature/multiuser-access
+324932ff88 wip(auto): t_acf98596 @ 2026-11-25 04:22 МСК
+1f6bb44383 wip(auto): t_acf98596 @ 2026-11-25 04:17 МСК
+e0defc4b68 Merge commit 'dd64672949aa3b2c76fa5238d415c99add121ccb' into feature/multiuser-access
+dd64672949 Бэкенд: снять realpath с пути WS-запроса (мемоизация имени профиля и росписи ботов)
+60771ce111 wip(auto): t_acf98596 @ 2026-11-25 04:07 МСК
+a30aba3d22 kanban: stop causes survive retries, scrubbed env and blocked boards (review 19b9577a D1-D8)
+56c09f339f Merge commit 'aad0da6d2a680407274e7148293108b64718ff34' into feature/multiuser-access
+4a6ed722eb wip(auto): t_acf98596 @ 2026-11-25 03:57 МСК
+9b6a20f1d5 wip(auto): t_acf98596 @ 2026-11-25 03:52 МСК
+024fe38867 wip(auto): t_acf98596 @ 2026-11-25 03:47 МСК
+91074f07de wip(auto): t_acf98596 @ 2026-11-25 03:42 МСК
+2822dcfc69 wip(auto): t_acf98596 @ 2026-11-25 03:37 МСК
+c9fab09f29 merge feature/multiuser-access into wt/t_1a451715
+2e3e857578 wip(auto): t_1a451715 @ 2026-11-25 03:12 МСК
+0a48a77672 Merge commit 'f2f4eef1d3efec370b908c20d1ecc80d9a83b9d6' into feature/multiuser-access
+93a63991b4 wip(auto): t_1a451715 @ 2026-11-25 02:56 МСК
+f2f4eef1d3 wip(auto): t_6aab4d66 @ 2026-11-25 02:51 МСК
+d432ab3771 wip(auto): t_1a451715 @ 2026-11-25 02:51 МСК
+aad0da6d2a wip(auto): t_35e39725 @ 2026-11-25 02:37 МСК
+05b0f207be wip(auto): t_6aab4d66 @ 2026-11-25 02:36 МСК
+b612649ea1 wip(auto): t_1a451715 @ 2026-11-25 02:36 МСК
+749166088b wip(auto): t_1a451715 @ 2026-11-25 02:31 МСК
+92aa1abbc8 wip(auto): t_35e39725 @ 2026-11-25 02:26 МСК
+3c3163269b wip(auto): t_1a451715 @ 2026-11-25 02:26 МСК
+888fcbfde3 wip(auto): t_35e39725 @ 2026-11-25 02:21 МСК
+686721c1c9 wip(auto): t_6aab4d66 @ 2026-11-25 02:21 МСК
+52ac0996cc wip(auto): t_35e39725 @ 2026-11-25 02:16 МСК
+5c244cb254 wip(auto): t_35e39725 @ 2026-11-25 02:11 МСК
+da50ed13b6 wip(auto): t_35e39725 @ 2026-11-25 02:01 МСК
+1a55d709b7 wip(auto): t_1a451715 @ 2026-11-25 01:35 МСК
+180b7f97cd wip(auto): t_1a451715 @ 2026-11-25 01:30 МСК
+bd328fd6db wip(auto): t_6776287e @ 2026-11-25 01:25 МСК
+e3b984a2ff wip(auto): t_1a451715 @ 2026-11-25 01:25 МСК
+7c78a164fd wip(auto): t_6776287e @ 2026-11-25 01:20 МСК
+74a0bf148f wip(auto): t_1a451715 @ 2026-11-25 01:20 МСК
+e6eec9b3be wip(auto): t_6aab4d66 @ 2026-11-25 01:10 МСК
+17972a5273 wip(auto): t_6aab4d66 @ 2026-11-25 01:04 МСК
+dda3f75603 wip(auto): t_1a451715 @ 2026-11-25 00:59 МСК
+40acb40c85 wip(auto): t_96fef625 @ 2026-11-25 00:54 МСК
+b745f847d1 wip(auto): t_6aab4d66 @ 2026-11-25 00:54 МСК
+4f69d162b3 wip(auto): t_1a451715 @ 2026-11-25 00:54 МСК
+5a27cf1d6c wip(auto): t_6aab4d66 @ 2026-11-25 00:49 МСК
+21b2cdeaf7 wip(auto): t_1a451715 @ 2026-11-25 00:49 МСК
+e9c06a3286 wip(auto): t_96fef625 @ 2026-11-25 00:44 МСК
+3da5ea0554 wip(auto): t_6aab4d66 @ 2026-11-25 00:44 МСК
+2cbd5b8061 wip(auto): t_1a451715 @ 2026-11-25 00:44 МСК
+330a66eb44 wip(auto): t_1a451715 @ 2026-11-25 00:39 МСК
+1821ebde4d wip(auto): t_96fef625 @ 2026-11-25 00:34 МСК
+a28248dce1 wip(auto): t_1a451715 @ 2026-11-25 00:34 МСК
+b8fde710f2 wip(auto): t_96fef625 @ 2026-11-25 00:29 МСК
+de8834ede6 wip(auto): t_1a451715 @ 2026-11-25 00:18 МСК
+7b2b6a02c3 wip(auto): t_1a451715 @ 2026-11-25 00:13 МСК
+bdedb04744 wip(auto): hermes-agent @ 2026-11-24 23:53 МСК
+a353d0354a wip(auto): hermes-agent @ 2026-11-24 23:43 МСК
+20ce7ea9d6 wip(auto): t_96fef625 @ 2026-11-24 23:38 МСК
+42ea2501fd wip(auto): t_96fef625 @ 2026-11-24 21:56 МСК
+e115477b3a wip(auto): t_96fef625 @ 2026-11-24 21:51 МСК
+01e0f16ca8 wip(auto): t_96fef625 @ 2026-11-24 21:41 МСК
+daeea4b4a1 wip(auto): t_96fef625 @ 2026-11-24 21:36 МСК
+07de634127 wip(auto): t_96fef625 @ 2026-11-24 21:31 МСК
+19b9577a2c kanban: every worker stop names its cause (limit/reassign/archive/shutdown)
+f2f8a59cc2 docs(checkpoints): correct the timeout=None rationale (no re-entrant use)
+39a23a4354 fix(checkpoints): per-profile prune housekeeping, bounded store-lock waits
+e2c04b920f provider_media: cache_path после cache_dir (порядок как в исходнике)
+145a19bd88 provider_media: санитайз prefix в cache_path (модель с '/' больше не ломает сохранение)
+79c96ab14d wip(auto): t_309963d8 @ 2026-11-24 10:50 МСК
+7e9b8f5ca9 wip(auto): t_309963d8 @ 2026-11-24 10:45 МСК
+dcf37f6448 merge: изоляция доски в тестах и предохранитель карточек без реального исполнителя (t_2d67ca7e)
+3dbb776481 wip(auto): t_2d67ca7e @ 2026-11-24 08:38 МСК
+84e7559923 wip(auto): t_2d67ca7e @ 2026-11-24 08:33 МСК
+04e297365e wip(auto): t_2d67ca7e @ 2026-11-24 08:27 МСК
+f369b248a4 merge: снимок wip(auto) 06:20 — дерево идентично локальному коммиту правки Telegram-раздела
+7e353981c2 docs(progress): уточнить ok=8 vs ok=16 и auto_prune:true
+1e1cd6e788 evidence: after-mgr.log + after-profile-race.log для приёмки t_00e47644
+ff780d6f2e docs(progress): прогон 2 итог
+63a679321f fix(checkpoints): wait for the store lock instead of refusing instantly
+478bea1918 wip(auto): t_9f42e621 @ 2026-11-24 06:41 МСК
+b6ebb51b27 wip(auto): t_9f42e621 @ 2026-11-24 06:36 МСК
+db7889c50b wip(auto): t_9f42e621 @ 2026-11-24 06:31 МСК
+c29dcac552 fix(acl,usage): раздел Telegram виден владельцу и пользователю
+c24e6b9177 wip(auto): t_9f42e621 @ 2026-11-24 06:26 МСК
+cec324e05a wip(auto): t_9f42e621 @ 2026-11-24 06:21 МСК
+44b6c857a4 wip(auto): hermes-agent @ 2026-11-24 06:20 МСК
+5948cdf28c wip(auto): t_9f42e621 @ 2026-11-24 06:15 МСК
+f45018bf16 fix(kanban): reap preserved events that never got a registry row
+25c55a8c65 fix(kanban): a sweep that cannot take the registry lock drops no events
+81e9ed6251 fix(kanban): a preserved dir gone with its parent is reliably gone, not "unknown"
+091a21a5f2 wip(auto): t_9f42e621 @ 2026-11-24 06:05 МСК
+a55688c656 test(offload): compare the call thread with the loop thread instead of a non-null check
+d5aaf71308 merge: t_5908e520 жёсткий предел прогона 7200 -> 10800 с (политика «3 часа»)
+618923d5e8 fix(kanban): жёсткий предел прогона 7200 -> 10800 с и инвариант «предел ≥ мягкий бюджет»
+5785a03252 Merge commit 'dfe14a57c81739d6560a4f9d90e9328fc7e6d77e' into feature/multiuser-access
+99ecb464c8 merge: t_f7ce31bf D-1 утечка временного файла при отмене загрузки
+7e1d0912c0 docs(audio): заменить заявленные 18 мкс на собственный замер mkstemp
+dfe14a57c8 wip(auto): t_ac0d8347 @ 2026-11-24 05:09 МСК
+ec0197c0d9 wip(auto): t_ac0d8347 @ 2026-11-24 05:04 МСК
+fc5b252798 fix(audio): создать файл загрузки до воркера, чтобы отмена не оставляла утечку
+0e23e08b98 merge: t_fc9c2a09 — политика доставки владельцу (фильтр нотификатора) как база для третьей категории
+279c7583d1 merge: t_04e5541b проверки предела прогона согласованы с политикой 7200 с
+34f7e1bae3 tests(kanban): читать предел прогона из политики, а не повторять литерал
+2a4136dd2f merge: t_5e861e7e оценка объёма карточки — окно замера, ось минут, калибровка по 766 прогонам
+cb844b0b84 calibration-report: воронка фильтра от строк, начавшихся в окне (882 -> 766)
+87a1640cdd card sizing: закрытое окно замера 17.11–23.11 21:30 UTC, воспроизводимый замер, PROGRESS
+ff69257357 wip(auto): t_5e861e7e @ 2026-11-24 03:17 МСК
+4639362c17 wip(auto): t_5e861e7e @ 2026-11-24 03:07 МСК
+5501d69b0b wip(auto): t_5e861e7e @ 2026-11-24 03:02 МСК
+96e1a40b82 Merge commit 'ee01c25521d90d0fcfc3a3e61c775dd7410d81a0' into feature/multiuser-access
+05095c953b Merge commit 'b5133be0b0efffb4e63390948a94e735f76e35e5' into feature/multiuser-access
+b5133be0b0 docs(progress): t_d220fb25 итог исполнения пяти точек offload
+87037e883d card sizing: закрытое окно замера, константы сверены с базой (766 прогонов)
+395271ba55 card sizing: закреплённое окно замера, константы 6->86/59, отчёт и PROGRESS
+24cd48c880 wip(auto): t_5e861e7e @ 2026-11-24 00:24 МСК
+c0d77490f3 card sizing: отчёт замера калибровки и PROGRESS
+68ca90e9fc wip(auto): t_5e861e7e @ 2026-11-24 00:08 МСК
+43c8d80c3b wip(auto): t_5e861e7e @ 2026-11-23 23:58 МСК
+83bdbf0915 wip(auto): t_5e861e7e @ 2026-11-23 23:53 МСК
+ffc95036c8 wip(auto): t_5e861e7e @ 2026-11-23 23:48 МСК
+f4f0c3ac9e wip(auto): t_5e861e7e @ 2026-11-23 23:43 МСК
+54dd217b2e wip(auto): t_d220fb25 @ 2026-11-23 23:38 МСК
+0435320b17 wip(auto): t_5e861e7e @ 2026-11-23 23:33 МСК
+92c0962b19 wip(auto): t_5e861e7e @ 2026-11-23 23:13 МСК
+91ea7b66da wip(auto): hermes-agent @ 2026-11-23 23:13 МСК
+3f894be1ca wip(auto): t_d220fb25 @ 2026-11-23 23:08 МСК
+5dd1c5260b wip(auto): t_5e861e7e @ 2026-11-23 23:02 МСК
+0129b5ec21 wip(auto): t_5e861e7e @ 2026-11-23 22:58 МСК
+df9612dfbe wip(auto): t_d220fb25 @ 2026-11-23 22:58 МСК
+ee01c25521 wip(auto): t_507a356e @ 2026-11-23 22:57 МСК
+f022407099 wip(auto): t_507a356e @ 2026-11-23 22:52 МСК
+f52aa8578d wip(auto): t_507a356e @ 2026-11-23 22:47 МСК
+fcbc226426 chore: убрать пробные файлы гейта из индекса (PROGRESS-probe.md, probe-normal.txt)
+39122059f9 wip(auto): t_507a356e @ 2026-11-23 22:42 МСК
+64b98bacbb wip(auto): t_507a356e @ 2026-11-23 22:32 МСК
+94da12ccfe probe: normal commit
+f3cb7907ff wip(auto): t_fc9c2a09 @ 2026-11-23 22:22 МСК
+53faf891a6 wip(auto): t_fc9c2a09 @ 2026-11-23 22:17 МСК
+b0132bafe3 wip(auto): t_fc9c2a09 @ 2026-11-23 22:11 МСК
+9304df6491 wip(auto): t_d220fb25 @ 2026-11-23 22:01 МСК
+20505fa606 t_fc9c2a09: убрать временные пробники из дерева
+3d020de06f wip(auto): t_d220fb25 @ 2026-11-23 21:56 МСК
+528b02ac84 wip(auto): t_fc9c2a09 @ 2026-11-23 21:51 МСК
+b6f5e22741 wip(auto): t_d220fb25 @ 2026-11-23 21:51 МСК
+dd5f1b07c8 wip(auto): t_507a356e @ 2026-11-23 21:51 МСК
+21c4a73194 wip(auto): t_fc9c2a09 @ 2026-11-23 21:46 МСК
+885eab3a49 wip(auto): t_507a356e @ 2026-11-23 21:46 МСК
+a426c51360 wip(auto): t_fc9c2a09 @ 2026-11-23 21:41 МСК
+5fd3565573 wip(auto): t_507a356e @ 2026-11-23 21:41 МСК
+85b9ffd45b wip(auto): t_fc9c2a09 @ 2026-11-23 21:36 МСК
+5206cb2fcf wip(auto): t_507a356e @ 2026-11-23 21:36 МСК
+e352ffbc6c wip(auto): t_fc9c2a09 @ 2026-11-23 21:31 МСК
+5b1996ecaf wip(auto): t_fc9c2a09 @ 2026-11-23 21:26 МСК
+0f0575af7c wip(auto): t_fc9c2a09 @ 2026-11-23 21:21 МСК
+5a961e1e4f wip(auto): t_fc9c2a09 @ 2026-11-23 21:15 МСК
+2d07d2e856 wip(auto): t_fc9c2a09 @ 2026-11-23 20:55 МСК
+927c2409ae wip(auto): t_fc9c2a09 @ 2026-11-23 20:50 МСК
+c1d9c35a94 wip(t_d220fb25): PROGRESS — сверены локаторы остатка §5.1, правок кода нет
+6092294ac8 wip(auto): t_fc9c2a09 @ 2026-11-23 20:40 МСК
+27880c7e69 wip(auto): t_fc9c2a09 @ 2026-11-23 20:35 МСК
+cdb4d3f349 wip(auto): t_fc9c2a09 @ 2026-11-23 20:30 МСК
+e7664d50c1 wip(auto): t_fc9c2a09 @ 2026-11-23 20:25 МСК
+3b0e786e9d wip(auto): t_fc9c2a09 @ 2026-11-23 20:20 МСК
+cb49757b5c wip(auto): t_fc9c2a09 @ 2026-11-23 20:15 МСК
+198e789cee wip(auto): t_fc9c2a09 @ 2026-11-23 20:10 МСК
+b09e9ab7b8 wip(auto): t_9f42e621 @ 2026-11-23 20:04 МСК
+62168360e7 wip(auto): t_9f42e621 @ 2026-11-23 19:54 МСК
+93f823edb8 wip(auto): t_9f42e621 @ 2026-11-23 19:49 МСК
+f39aaeffe2 Merge commit '08255afad6c5f72b6bb4dd32d4b10f924a953bca' into feature/multiuser-access
+0f07beb968 Merge commit '5b76968a43f413ac8be99f22d8afcc32749be8f5' into feature/multiuser-access
+5b76968a43 wip(auto): t_eca8cb15 @ 2026-11-23 18:38 МСК
+e21d2b4f19 wip(auto): t_eca8cb15 @ 2026-11-23 18:33 МСК
+09aa79b8cc wip(auto): hermes-agent @ 2026-11-23 18:23 МСК
+2e86fa5416 wip(auto): hermes-agent @ 2026-11-23 18:18 МСК
+08255afad6 wip(auto): t_7f4ff641 @ 2026-11-23 18:08 МСК
+a40c3cbb63 wip(auto): t_7f4ff641 @ 2026-11-23 17:57 МСК
+eecd3f670f wip(auto): t_7f4ff641 @ 2026-11-23 17:52 МСК
+509c465973 Merge commit '970e1862e961632a12f56ab54f1a2759397124f9' into feature/multiuser-access
+970e1862e9 t_eca8cb15 круг 3: выключатель приведён к читаемому имени, фактические числа body_ops, состояние §5.1 по дереву
+e7fe2d6c1f wip(auto): t_eca8cb15 @ 2026-11-23 17:32 МСК
+2fcbab639c wip(auto): t_eca8cb15 @ 2026-11-23 17:27 МСК
+5cbb9f411b wip(auto): t_eca8cb15 @ 2026-11-23 17:21 МСК
+de1aee7606 Merge commit 'dc607e9c38588eab1d16acbcba3202a0f302e112' into feature/multiuser-access
+dc607e9c38 chore(t_43a81a76): stop tracking progress journals (repo policy)
+b4a35d50d0 docs(t_43a81a76): correct the _dir_tree_signature docstring claim
+fd0b87a560 wip(auto): t_eca8cb15 @ 2026-11-23 17:16 МСК
+156bbc96ff Merge commit 'cf7cf25a1005787905225fb06569e89331256781' into feature/multiuser-access
+cf7cf25a10 docs(t_eca8cb15): круг 3 — цены по перегенерированному body_ops.json, python-команда в §6, состояние §5.1
+c7c80b4795 wip(auto): t_eca8cb15 @ 2026-11-23 16:51 МСК
+c79122cbf4 wip(auto): t_eca8cb15 @ 2026-11-23 16:46 МСК
+d08dc65099 wip(auto): hermes-agent @ 2026-11-23 16:41 МСК
+a20f1e9e4a wip(auto): hermes-agent @ 2026-11-23 16:36 МСК
+c68e627db0 wip(auto): t_eca8cb15 @ 2026-11-23 16:31 МСК
+2546f08f08 wip(auto): hermes-agent @ 2026-11-23 16:31 МСК
+1412531a15 chore(repo): снять PROGRESS-t_43a81a76.md из индекса (журнал карточки, правило «артефакты не в репозитории»)
+689586b0e5 Merge commit 'c38c50f35b422cf8fbf259a3f311d1fef4573939' into feature/multiuser-access
+c38c50f35b docs(t_43a81a76): progress, measured numbers and remaining work
+318c0bb696 perf(skills_tool): one scandir per dir for the catalog signature walk
+80e0dbce4d perf(secret_scope): skip the .env open on a settled signature hit
+d1493e22c1 wip(auto): hermes-agent @ 2026-11-23 15:09 МСК
+3bd9c87b74 chore(repo): снять PROGRESS.md и durable/ из индекса — журналы и доказательства карточек не в продуктовом репозитории
+bfd5c5ef51 Merge commit '0dd7973726f19c0f34d4ee3069265406ee4cdee8' into feature/multiuser-access
+0dd7973726 docs(t_6c16a6cb): REPORT.md — accurate audit list, real medians, sqlite probe result
+5d80caa598 fix(dashboard): blocking-work offload — close two defects it introduced, add durability
+9722eb3564 wip(auto): t_6c16a6cb @ 2026-11-23 14:59 МСК
+3147c76495 wip(auto): t_6c16a6cb @ 2026-11-23 14:54 МСК
+c07373dde6 wip(auto): t_6c16a6cb @ 2026-11-23 14:49 МСК
+95465bb243 wip(auto): t_6c16a6cb @ 2026-11-23 14:44 МСК
+2e6aea7fe4 wip(auto): t_6c16a6cb @ 2026-11-23 14:39 МСК
+c06b8cd594 wip(auto): t_6c16a6cb @ 2026-11-23 14:33 МСК
+22f6f72455 Merge commit '53a9c6c5377a8767f6a4d60defb9a12b00c83685' into feature/multiuser-access
+53a9c6c537 docs(t_eca8cb15): точная разбивка 301 async по слоям (290 HTTP + 1 api_route + 10 WS)
+748549d31b Merge commit '8efa74e31f2cc7b8b557a48c8a53abc7a59e7bb0' into feature/multiuser-access
+8efa74e31f docs(t_eca8cb15): объяснить расхождение переписи с независимым прогоном ревьюера (срезы одного множества)
+5ea0caf091 Merge commit 'f901c9744fcaccb8feda1ca8cb04b718580e7ea8' into feature/multiuser-access
+f901c9744f wip(auto): t_eca8cb15 @ 2026-11-23 14:29 МСК
+0bb4c0412b wip(auto): t_6c16a6cb @ 2026-11-23 14:28 МСК
+fb2ae11004 wip(auto): t_eca8cb15 @ 2026-11-23 14:23 МСК
+a098f71d4a wip(auto): t_6c16a6cb @ 2026-11-23 14:23 МСК
+a1d2d25e95 wip(auto): t_eca8cb15 @ 2026-11-23 14:18 МСК
+be8290e07a wip(auto): t_6c16a6cb @ 2026-11-23 14:18 МСК
+47d3ac2b44 wip(auto): t_eca8cb15 @ 2026-11-23 14:08 МСК
+3fd85f466f wip(auto): t_eca8cb15 @ 2026-11-23 13:57 МСК
+1d20730290 wip(auto): t_6c16a6cb @ 2026-11-23 13:57 МСК
+a25839e179 wip(auto): t_eca8cb15 @ 2026-11-23 13:52 МСК
+5ae77dcbe4 wip(auto): t_eca8cb15 @ 2026-11-23 13:47 МСК
+0dabefdc65 wip(auto): t_eca8cb15 @ 2026-11-23 13:42 МСК
+e2873a80ad wip(auto): t_6c16a6cb @ 2026-11-23 13:41 МСК
+c068be017a wip(auto): t_6c16a6cb @ 2026-11-23 13:36 МСК
+a7c9f0477f wip(auto): t_eca8cb15 @ 2026-11-23 13:31 МСК
+a9f33a41ac wip(auto): t_6c16a6cb @ 2026-11-23 13:31 МСК
+ad4ad0c107 wip(auto): t_eca8cb15 @ 2026-11-23 13:21 МСК
+e8ee0fb7a2 wip(auto): t_eca8cb15 @ 2026-11-23 13:16 МСК
+d6f521d36a wip(auto): t_eca8cb15 @ 2026-11-23 13:11 МСК
+1619da79b3 wip(auto): t_eca8cb15 @ 2026-11-23 13:06 МСК
+762abc960b wip(auto): t_eca8cb15 @ 2026-11-23 13:01 МСК
+b5ef564b68 wip(auto): t_eca8cb15 @ 2026-11-23 12:56 МСК
+dde0f0befb Merge commit '9eed43b79ec548c352d4a99e7f2832d81b1cb9f6' into feature/multiuser-access
+9eed43b79e wip(auto): t_a61becbc @ 2026-11-23 12:51 МСК
+3291ca2aa3 wip(auto): t_eca8cb15 @ 2026-11-23 12:46 МСК
+67150f7c34 wip(auto): t_a61becbc @ 2026-11-23 12:46 МСК
+e0b1bf4d2a wip(auto): t_a61becbc @ 2026-11-23 12:41 МСК
+1d9aa6e63a Merge commit 'e83ef876c564dacca692c6d00452c59ccc1f7071' into feature/multiuser-access
+e83ef876c5 t_77d98767: PROGRESS.md — замеры «до», разбор что уже закэшировано, пошаговый следующий шаг
+f3be8c9d10 wip(auto): t_a61becbc @ 2026-11-23 12:31 МСК
+73da05e3c7 wip(auto): t_77d98767 @ 2026-11-23 12:31 МСК
+1849e95ebf wip(auto): t_77d98767 @ 2026-11-23 12:25 МСК
+3da410c5cf wip(auto): t_77d98767 @ 2026-11-23 12:20 МСК
+7025af7dd0 wip(auto): t_77d98767 @ 2026-11-23 12:15 МСК
+f3562a503c merge(t_f80d31bd): оценка карточки в минутах при постановке + предел прогона 3600 по умолчанию
+4489b12768 Merge commit '404f0aa42a58cb34cfc5da5b9bfc036db35e2132' into feature/multiuser-access
+404f0aa42a design(t_eca8cb15): записка о конструкции параллельности HTTP-слоя — выбран вариант C
+3c89f359c4 wip(auto): t_f80d31bd @ 2026-11-23 11:55 МСК
+e80c2d503b wip(auto): t_f80d31bd @ 2026-11-23 11:50 МСК
+36bb9b7d88 wip(auto): t_f80d31bd @ 2026-11-23 11:40 МСК
+b300d43a99 wip(auto): t_f80d31bd @ 2026-11-23 11:35 МСК
+4656383204 fix(kanban): decomposed children inherit root priority and dispatch pins
+1456950ab7 Merge commit '64fae75fad686a6d95590bc7c7c51350907f21ab' into feature/multiuser-access
+64fae75fad t_f8450188: круг 3 хвост — снять 3 новых RUF100 (лишний noqa: E402) в стендах; в отчёте помечено, что цифры /api/status §2.3 сняты на ревизии круга 1
+3fd76bb714 WIP бюджет: 180/180 — предел
+ea87193db4 wip(auto): t_7f4ff641 @ 2026-11-23 08:46 МСК
+43da28d55e Merge commit 'bc25313c9b485ee7a9a5b3df3771658c13ed6875' into feature/multiuser-access
+67e13dcff9 wip(auto): t_7f4ff641 @ 2026-11-23 08:41 МСК
+21a84b82af wip(auto): t_7f4ff641 @ 2026-11-23 08:36 МСК
+e36710d551 wip(auto): t_7f4ff641 @ 2026-11-23 08:31 МСК
+bc25313c9b wip(auto): t_f8450188 @ 2026-11-23 07:55 МСК
+34cc02f713 Merge commit '654c9aed89668e468b4d4c9e4c9a49fe8126e108' into feature/multiuser-access
+654c9aed89 docs(kanban): Д3 — merge receipt and merged-tree test run
+58ee214c18 Merge commit '3ef90029031b72c228c108c2250c00dda400f5ce' into feature/multiuser-access
+c55b659d50 Merge commit '65d5631f050bcf59635268b2efdcbf881eac9f38' into feature/multiuser-access
+65d5631f05 t_f8450188: круг 3 — гонка счётчика idle в пуле read-only хэндлов устранена, счёт внутри лока, хэндл не теряется
+3ef9002903 chore(kanban): take the target branch's .gitignore verbatim — it already ignores /PROGRESS.md
+0c1dbc7776 chore(kanban): keep the progress journal out of the repo, as the target branch already does
+bd42e3b9f6 docs(kanban): Д3 round 2 — final wide-suite comparison, zero new failures
+2d274fc117 wip(auto): t_e414a3cc @ 2026-11-23 07:30 МСК
+888d167994 docs(kanban): Д3 round 2 — final checks, gc header rationale
+e10451c196 fix(kanban): Д3 round 2 — reliable negative for prune_gone, adopt legacy events before delete
+abbb3547c7 wip(auto): t_e414a3cc @ 2026-11-23 07:20 МСК
+68902f15d1 wip(auto): t_e414a3cc @ 2026-11-23 07:14 МСК
+2adea8d10a wip(auto): t_e414a3cc @ 2026-11-23 07:09 МСК
+f2d19c890e Merge commit '67cfb433ac5f1846db943a23275e35e349ebf565' into feature/multiuser-access
+d76bff705f wip(auto): t_e414a3cc @ 2026-11-23 07:04 МСК
+67cfb433ac test(kanban): board lifecycle fixture seeds its clone through one cwd-bound git helper
+47d080472b Merge commit '04774eab02b8f37e45fed7e9efbe215ada3ecd34' into feature/multiuser-access
+04774eab02 chore(repo): журнал прогресса карточки не держим в индексе (политика feature/multiuser-access)
+ac22ace289 t_f8450188: доработка круга 1 по ревью 09 — живость хэндла в пуле (acquire/release), неудачный WAL-зонд не мемоизируется, debug-метрика HIT/MISS, реальный LRU, изоляция пула в conftest
+3cb9f7cf5a wip(auto): t_f8450188 @ 2026-11-23 06:33 МСК
+7278e96c1a wip(auto): t_f8450188 @ 2026-11-23 06:28 МСК
+b2f959e8ff docs(kanban): Д3 baseline-vs-patched wide-suite comparison, no regressions
+3f1bc134b0 Merge commit 'e691404ee1094d2a5592c221bab4af864a6b723a' into feature/multiuser-access
+e2cd2c55ee docs(kanban): Д3 report, evidence and handoff for t_e414a3cc
+592cd826e0 wip(auto): t_e414a3cc @ 2026-11-23 05:53 МСК
+c990644921 chore(repo): PROGRESS-t_96d65020.md тоже не держим в индексе
+7330d99f5e merge: сужение мягкого сохранения — залежалый wip-partial.json и старые архивы (t_2c42e5ad)
+e0fb3cce03 wip(auto): t_e414a3cc @ 2026-11-23 05:33 МСК
+73865a8c37 wip(auto): t_2c42e5ad @ 2026-11-23 05:28 МСК
+b8bb7136e2 wip(auto): t_2c42e5ad @ 2026-11-23 05:23 МСК
+7bc3d8526d wip(auto): t_2c42e5ad @ 2026-11-23 05:18 МСК
+3a203dd3df wip(auto): t_2c42e5ad @ 2026-11-23 05:13 МСК
+25b49f5dde wip(auto): t_2c42e5ad @ 2026-11-23 05:07 МСК
+f65ce8b13e wip(auto): t_2c42e5ad @ 2026-11-23 05:02 МСК
+b89bfbb3c2 wip(auto): t_e414a3cc @ 2026-11-23 05:28 МСК
+08763ef565 wip(auto): t_e414a3cc @ 2026-11-23 05:23 МСК
+dbbdbcfe7f wip(auto): t_e414a3cc @ 2026-11-23 05:18 МСК
+eedf8dee03 wip(auto): t_e414a3cc @ 2026-11-23 05:12 МСК
+b5d4384e0e Merge commit 'bf708c7d549b4aa1bdd23fd29642e259bf6a4874' into feature/multiuser-access
+bf708c7d54 fix(kanban): a lost execution is a platform requeue, not a card crash
+b4d8049387 Merge commit 'fde0106401b6c790baabd3609ce367105bfbcc3c' into feature/multiuser-access
+fde0106401 chore(ws-deflate): PROGRESS.md не в дерево — он под .gitignore:346 и не вливается в целевую ветку
+cc221b1f1a bench(ws-deflate): измерение permessage-deflate — сжатие оставляем как есть
+ac1ab9705b WIP бюджет: 180/180 — предел
+3e18957294 chore(repo): журналы прогресса не в продуктовом дереве — PROGRESS.md в индексе не держим
+8e3d8b1a6f wip(auto): t_5bb8406e @ 2026-11-23 04:37 МСК
+9565b32e4d merge feature/multiuser-access в ветку карточки: конфликт PROGRESS.md сведён (оба раздела сохранены, код не тронут)
+c22f1fdcad Merge commit 'e4fdbe6d8a9b4f7240a5f3bfc06a5fcc71f5e3a0' into feature/multiuser-access
+f87e411f89 wip(auto): t_5bb8406e @ 2026-11-23 04:27 МСК
+cc9e0d15b9 Merge commit '41b7133634d937ffabdddf1556c7ad2ef7d903b1' into feature/multiuser-access
+41b7133634 docs(t_96d65020): handoff state — pushed head 5daedf19c1e, final run matrix
+5daedf19c1 docs(t_96d65020): final green run on the committed tree (114 passed)
+ed635e08c3 wip(auto): t_5bb8406e @ 2026-11-23 04:17 МСК
+764dda5229 wip(auto): t_5bb8406e @ 2026-11-23 04:12 МСК
+c245075f1c fix(kanban): boards rm --delete refuses before it mutates (t_96d65020 round 2)
+e4fdbe6d8a fix(checkpoints): keep ensure_checkpoint's "never raises" contract unconditional
+e14b5c6f6b wip(auto): t_5bb8406e @ 2026-11-23 04:01 МСК
+4a3ac37a53 t_754f37fe: PROGRESS — пометить недоступность чекпоинт-стора
+9837679b8b wip(auto): t_5bb8406e @ 2026-11-23 03:56 МСК
+f683da1597 t_754f37fe: не называть усечённый архив, не копить копии по потолку
+54dadbabd0 wip(auto): t_754f37fe @ 2026-11-23 03:51 МСК
+38cc5a5794 wip(auto): t_754f37fe @ 2026-11-23 03:46 МСК
+6bc6b6c64e wip(auto): t_5bb8406e @ 2026-11-23 03:46 МСК
+ca76879095 t_9bddc422: owner_unavailable без упоминания диска (17 локалей + строгие проверки)
+9c058a57ba wip(auto): t_9bddc422 @ 2026-11-23 03:41 МСК
+6667222942 wip(auto): t_754f37fe @ 2026-11-23 03:41 МСК
+bbd4c3f65e wip(auto): t_754f37fe @ 2026-11-23 03:36 МСК
+73d80f92f6 wip(auto): t_5bb8406e @ 2026-11-23 03:36 МСК
+7ad6e43a12 wip(auto): t_5bb8406e @ 2026-11-23 03:31 МСК
+5a2d986c61 wip(auto): t_5bb8406e @ 2026-11-23 03:26 МСК
+f83fd57014 wip(auto): t_5bb8406e @ 2026-11-23 03:21 МСК
+30f5c3897d wip(auto): t_5bb8406e @ 2026-11-23 03:16 МСК
+660c14d409 Merge commit '9d823baaa6d4cb5899fc10fc8f5b352b567ab61c' into feature/multiuser-access
+001054455d wip(auto): t_5bb8406e @ 2026-11-23 03:11 МСК
+f376b64a8b Merge commit '1b887de92c2a0320ea89d7ff91bea050ddd2aeb6' into feature/multiuser-access
+1b887de92c t_f8450188: отчёт с замерами до/после и стенды (пул read-only state.db + WAL раз на соединение)
+2f1bafe303 merge: t_63278be8 — Д-1 failure_limit в sweep'ах + Д-2 сплит вне dispatch-lock
+cc6a875c47 wip(auto): t_f8450188 @ 2026-11-23 02:30 МСК
+c2efab0856 wip(auto): t_f8450188 @ 2026-11-23 02:25 МСК
+307d5f92de revert: убрать посторонние файлы, попавшие в wip-чекпоинт из чужого stash (не относятся к t_f8450188)
+e2108a8640 chore(repo): keep card evidence/journals out of the tree (2nd pass)
+ab3f04b5d4 wip(auto): t_f8450188 @ 2026-11-23 02:09 МСК
+687cbd5d73 Merge commit 'd16ab5cc21b9be57d486f10e9925f8ab1ec72f74' into feature/multiuser-access
+77d520525a wip(auto): t_f8450188 @ 2026-11-23 02:04 МСК
+d16ab5cc21 wip(auto): t_0650ebf8 @ 2026-11-23 01:59 МСК
+60626efab9 fix(kanban): soft budget saves scratch cards to a board-side archive (t_0650ebf8)
+e04d6577dd wip(auto): t_f8450188 @ 2026-11-23 01:54 МСК
+c0d093b10a wip(auto): t_0650ebf8 @ 2026-11-23 01:54 МСК
+d924efbfa9 wip(auto): t_f8450188 @ 2026-11-23 01:49 МСК
+14fb438e94 wip(auto): t_0650ebf8 @ 2026-11-23 01:49 МСК
+cd6b1ecd97 Merge commit '5714a87a8686e04977d5c9973a841a670c812567' into feature/multiuser-access
+5714a87a86 t_b7850007: журнал карточки отдельным файлом, корневой PROGRESS.md как в целевой ветке
+7e954f1e5d wip(auto): t_0650ebf8 @ 2026-11-23 01:29 МСК
+4c6e35a45b wip(auto): t_0650ebf8 @ 2026-11-23 01:24 МСК
+7c6b15eae8 t_b7850007: дневное окно 08-18 МСК <=4 карточки и равномерная нагрузка по 7 ключам пула
+22132ba012 wip(auto): t_0650ebf8 @ 2026-11-23 01:19 МСК
+50c4e1c559 chore(repo): move card artifacts (evidence/REPORT/PROGRESS) out of tree root
+090717a5b1 wip(auto): t_b7850007 @ 2026-11-23 01:14 МСК
+7df03ca20b wip(auto): t_0650ebf8 @ 2026-11-23 01:13 МСК
+cec73b99fe wip(auto): t_b7850007 @ 2026-11-23 01:08 МСК
+7b52d5a1b3 wip(auto): t_0650ebf8 @ 2026-11-23 01:08 МСК
+a484250263 Merge commit '078de63559969ae22bc6a43749846a9c0b9218ce' into feature/multiuser-access
+68a3a462de wip(auto): t_b7850007 @ 2026-11-23 01:03 МСК
+55052b6728 wip(auto): t_0650ebf8 @ 2026-11-23 01:03 МСК
+078de63559 chore(t_97c86dea): scope the progress note to the card
+1bd48d2ca0 wip(auto): t_97c86dea @ 2026-11-23 00:58 МСК
+15cd5583da wip(auto): t_0650ebf8 @ 2026-11-23 00:58 МСК
+581a4d0c99 evidence(t_97c86dea): re-run code_health (5 files) and ruff on final tree
+35842be6c3 wip(auto): t_97c86dea @ 2026-11-23 00:53 МСК
+b0e3d0cd89 wip(auto): t_0650ebf8 @ 2026-11-23 00:53 МСК
+031d81b7ba WIP бюджет: 180/180 — предел
+dee3cfae1e wip(auto): t_b7850007 @ 2026-11-23 00:48 МСК
+3a11a8e650 wip(auto): t_0650ebf8 @ 2026-11-23 00:48 МСК
+8bed0d8a06 wip(auto): t_0650ebf8 @ 2026-11-23 00:43 МСК
+679407e406 wip(auto): t_97c86dea @ 2026-11-23 00:38 МСК
+f0e6fb06b3 wip(auto): t_b7850007 @ 2026-11-23 00:33 МСК
+7325cc0996 wip(auto): t_97c86dea @ 2026-11-23 00:33 МСК
+e691404ee1 wip(auto): t_dd5c9400 @ 2026-11-23 00:28 МСК
+a4f494e5a4 wip(auto): t_b7850007 @ 2026-11-23 00:28 МСК
+c8b476c13a wip(auto): t_97c86dea @ 2026-11-23 00:28 МСК
+aed4487929 merge: команда hermes user add — заведение пользователя целиком (t_54c6b6f2)
+ef617782b2 wip(auto): t_97c86dea @ 2026-11-23 00:22 МСК
+6433a1e4d8 WIP бюджет: 180/180 — предел
+d2a7fd4b4e wip(auto): t_63278be8 @ 2026-11-23 00:17 МСК
+9d5f80daeb wip(auto): t_97c86dea @ 2026-11-23 00:13 МСК
+eb62943a02 wip(auto): t_63278be8 @ 2026-11-23 00:12 МСК
+aa44c43ba1 wip(auto): t_b7850007 @ 2026-11-23 00:07 МСК
+26e54e37e7 wip(auto): t_97c86dea @ 2026-11-23 00:07 МСК
+b0c0235c54 wip(auto): t_63278be8 @ 2026-11-23 00:07 МСК
+44dd78eb07 test(kanban): evidence of card-sizing advisory — wide regression, code health, live probe
+48f19c2e93 wip(auto): t_b7850007 @ 2026-11-23 00:02 МСК
+ef419e5890 wip(auto): t_97c86dea @ 2026-11-23 00:02 МСК
+e0c441617f wip(auto): t_63278be8 @ 2026-11-23 00:02 МСК
+e6b4f53464 wip(auto): t_b7850007 @ 2026-11-22 23:57 МСК
+0b6a35e58f wip(auto): t_97c86dea @ 2026-11-22 23:57 МСК
+170a22a7a8 wip(auto): t_63278be8 @ 2026-11-22 23:57 МСК
+d4af5e7b04 wip(auto): t_b7850007 @ 2026-11-22 23:52 МСК
+6cfce65560 wip(auto): t_97c86dea @ 2026-11-22 23:52 МСК
+28b9aa50b6 wip(auto): t_63278be8 @ 2026-11-22 23:52 МСК
+a1454423ce wip(auto): t_b7850007 @ 2026-11-22 23:47 МСК
+addafde0b7 wip(auto): t_97c86dea @ 2026-11-22 23:47 МСК
+13bd173a63 wip(auto): t_97c86dea @ 2026-11-22 23:42 МСК
+d28a448879 wip(auto): t_63278be8 @ 2026-11-22 23:42 МСК
+84ba5a70c2 wip(auto): t_97c86dea @ 2026-11-22 23:37 МСК
+0d14059d66 wip(auto): t_63278be8 @ 2026-11-22 23:36 МСК
+a0abefc9a0 wip(auto): t_63278be8 @ 2026-11-22 23:31 МСК
+3340f2c9e1 WIP бюджет: 180/180 — предел
+8ddae76700 wip(auto): t_f8450188 @ 2026-11-22 23:26 МСК
+e0433a8a3b wip(auto): t_97c86dea @ 2026-11-22 23:26 МСК
+7f613f801d wip(auto): t_63278be8 @ 2026-11-22 23:26 МСК
+aa135cf63a wip(auto): t_f8450188 @ 2026-11-22 23:21 МСК
+46c438fcff wip(auto): t_63278be8 @ 2026-11-22 23:21 МСК
+821e5554b6 wip(auto): t_f8450188 @ 2026-11-22 23:16 МСК
+f023c7625d wip(auto): t_97c86dea @ 2026-11-22 23:11 МСК
+aec89f521d wip(auto): t_63278be8 @ 2026-11-22 23:06 МСК
+aee1af815a docs(t_96d65020): progress checkpoint for the two scratch-cleanup fixes
+8cbd0cde6e Merge commit 'd62c9c934b885a27526ed968deb60e6e35ab02c6' into feature/multiuser-access
+d62c9c934b docs: tui_gateway regression evidence vs base (same 3 failures, isolation-only noise)
+f9a0fa79a6 wip(auto): t_97c86dea @ 2026-11-22 22:56 МСК
+79ef7c11c1 fix(kanban): unreadable scratch dir is 'cannot verify', and boards rm --delete honours the unsaved-work guard (t_96d65020)
+0b63f52839 wip(auto): t_f8450188 @ 2026-11-22 22:51 МСК
+607706b52d wip(auto): t_96d65020 @ 2026-11-22 22:51 МСК
+ffb4d8c713 wip(auto): t_63278be8 @ 2026-11-22 22:51 МСК
+c207a2a7c0 wip(auto): t_97c86dea @ 2026-11-22 22:46 МСК
+88f55144c6 wip(auto): t_96d65020 @ 2026-11-22 22:46 МСК
+5c619da02b wip(auto): t_63278be8 @ 2026-11-22 22:46 МСК
+6eea5b8db3 wip(auto): t_97c86dea @ 2026-11-22 22:41 МСК
+653a844bd8 wip(auto): t_96d65020 @ 2026-11-22 22:41 МСК
+1157782624 wip(auto): t_63278be8 @ 2026-11-22 22:40 МСК
+b765dfac88 wip(auto): t_97c86dea @ 2026-11-22 22:36 МСК
+c216e0ab84 wip(auto): t_96d65020 @ 2026-11-22 22:36 МСК
+f1e789a72b wip(auto): t_63278be8 @ 2026-11-22 22:35 МСК
+e6c97ecf00 wip(auto): t_97c86dea @ 2026-11-22 22:30 МСК
+3cfe3e50e5 wip(auto): t_96d65020 @ 2026-11-22 22:30 МСК
+be1e9911d0 wip(auto): t_97c86dea @ 2026-11-22 22:25 МСК
+5390b56d40 wip(auto): t_96d65020 @ 2026-11-22 22:25 МСК
+f22ad60bfd wip(auto): t_63278be8 @ 2026-11-22 22:25 МСК
+efd852b603 Merge commit '4fafe5370ad0a44b298c7942a0ea2f620bb7455a' into feature/multiuser-access
+7a81f7a674 wip(auto): t_96d65020 @ 2026-11-22 22:20 МСК
+e5081cccdd wip(auto): t_63278be8 @ 2026-11-22 22:20 МСК
+1ddf093ba6 wip(auto): t_96d65020 @ 2026-11-22 22:15 МСК
+012fbfe537 wip(auto): t_96d65020 @ 2026-11-22 22:10 МСК
+4fafe5370a docs: review round 1 — corrected counts, post-merge re-measure and publication record
+a30408accc wip(auto): t_f4d564cb @ 2026-11-22 22:05 МСК
+c413cc54f1 wip(auto): t_96d65020 @ 2026-11-22 22:05 МСК
+de56c448d2 wip(auto): t_96d65020 @ 2026-11-22 22:00 МСК
+ccaa3c1395 wip(auto): t_63278be8 @ 2026-11-22 22:00 МСК
+ce4925016e wip(auto): t_63278be8 @ 2026-11-22 21:55 МСК
+ac766f3c85 wip(auto): t_63278be8 @ 2026-11-22 21:50 МСК
+5e1d99a387 wip(auto): t_63278be8 @ 2026-11-22 21:45 МСК
+5c88a75fa9 Merge commit 'wt/t_61269209' into feature/multiuser-access
+ac0d95dc71 wip(auto): t_63278be8 @ 2026-11-22 21:34 МСК
+539b92cfb2 wip(auto): t_63278be8 @ 2026-11-22 21:29 МСК
+61dcabeb14 wip(auto): t_63278be8 @ 2026-11-22 21:24 МСК
+c795ca5ddc wip(auto): t_63278be8 @ 2026-11-22 21:14 МСК
+0a50140d89 wip(auto): t_f4d564cb @ 2026-11-22 21:04 МСК
+ca380ac932 wip(auto): t_63278be8 @ 2026-11-22 21:04 МСК
+b9858092f7 wip(auto): t_f8450188 @ 2026-11-22 20:59 МСК
+d1ae725e05 merge ours/feature/multiuser-access: PROGRESS.md as in the target branch
+2e4da47b6b user add: report (t_54c6b6f2)
+8e2bcf3353 wip(auto): t_f8450188 @ 2026-11-22 20:54 МСК
+555971a4e2 wip(auto): t_63278be8 @ 2026-11-22 20:54 МСК
+42dfe97bc6 wip(auto): t_54c6b6f2 @ 2026-11-22 20:48 МСК
+859fe4502b wip(auto): t_54c6b6f2 @ 2026-11-22 20:43 МСК
+29e890f274 wip(auto): t_f8450188 @ 2026-11-22 20:43 МСК
+1a2bc0d203 wip(auto): t_63278be8 @ 2026-11-22 20:38 МСК
+412ef36c6f user add: log the defects instead of swallowing them; keep main.py at its size cap
+d2714020a7 wip(auto): t_54c6b6f2 @ 2026-11-22 20:33 МСК
+1d4b19c06a wip(auto): t_54c6b6f2 @ 2026-11-22 20:28 МСК
+9fd6dd528b wip(auto): t_54c6b6f2 @ 2026-11-22 20:18 МСК
+e2a44484de wip(auto): t_54c6b6f2 @ 2026-11-22 20:13 МСК
+87d8caf33f wip(auto): t_54c6b6f2 @ 2026-11-22 20:08 МСК
+797396796c wip(auto): t_f8450188 @ 2026-11-22 20:33 МСК
+e05872ba23 wip(auto): t_63278be8 @ 2026-11-22 20:33 МСК
+8ee112d9d3 wip(auto): t_63278be8 @ 2026-11-22 20:28 МСК
+7fcf3f03f3 wip(auto): t_63278be8 @ 2026-11-22 20:23 МСК
+74a55b701e wip(auto): t_f8450188 @ 2026-11-22 20:18 МСК
+65db1ee540 Merge commit 'e52584aa6ee13b78a3dbbf7fb3cec2f49f2493bc' into feature/multiuser-access
+e52584aa6e docs(t_dd5c9400): progress checkpoint for round 2
+b55cbeb3c6 Merge commit '7c9fc07399307e3b8b323ebeb31a917af07c5e85' into feature/multiuser-access
+7c9fc07399 fix(webapp): flush the deferred sessions pass on busy->idle
+fb31df558b Merge commit '558b08fddf8b54143bacecc5d67ce0c90580350e' into feature/multiuser-access
+558b08fddf chore(kanban): PROGRESS.md as in the target branch, card notes live in the report
+3982b525eb chore(kanban): keep PROGRESS.md conflict-free, notes live in the card report
+dda94528a3 wip(auto): t_dd5c9400 @ 2026-11-22 19:27 МСК
+19bb7313aa wip(auto): t_78e323fe @ 2026-11-22 19:27 МСК
+3b7eda6183 Merge commit 'c104f32b5fb1e3027917af83cb768ae674068356' into feature/multiuser-access
+843a81497d docs(kanban): _cleanup_workspace docstring states the scratch preservation rule
+3fb7b5b0ad fix(kanban): never delete a scratch workspace that holds unsaved git work
+02c4da97cb wip(auto): t_78e323fe @ 2026-11-22 19:12 МСК
+1a12fb5923 wip(auto): t_78e323fe @ 2026-11-22 19:07 МСК
+be32fe23f2 perf(webapp): thrash-free idle polling — dedupe config reads, gate $profiles identity, 60s disk/prefs, 30s lists
+96c43b1122 wip(auto): t_dd5c9400 @ 2026-11-22 19:02 МСК
+9e2d658709 wip(auto): t_78e323fe @ 2026-11-22 19:02 МСК
+c104f32b5f wip(auto): t_4cb8f83b @ 2026-11-22 19:02 МСК
+837bdc5c9b wip(auto): t_dd5c9400 @ 2026-11-22 18:57 МСК
+83617cf33f wip(auto): t_78e323fe @ 2026-11-22 18:57 МСК
+c129b97a84 wip(auto): t_4cb8f83b @ 2026-11-22 18:57 МСК
+38983c2e90 wip(auto): t_dd5c9400 @ 2026-11-22 18:52 МСК
+96645ece04 wip(auto): t_78e323fe @ 2026-11-22 18:52 МСК
+2a3118dedc wip(auto): t_4cb8f83b @ 2026-11-22 18:52 МСК
+3ef0b9b72e wip(auto): t_dd5c9400 @ 2026-11-22 18:47 МСК
+fd71e86b9c wip(auto): t_78e323fe @ 2026-11-22 18:47 МСК
+df59297ff1 wip(auto): t_4cb8f83b @ 2026-11-22 18:47 МСК
+fb8d2403b6 wip(auto): t_78e323fe @ 2026-11-22 18:42 МСК
+a378b52101 fix(checkpoints): repair abandoned index locks and surface every refusal
+907291447a wip(auto): t_78e323fe @ 2026-11-22 18:21 МСК
+f9ca4d80a1 wip(auto): t_78e323fe @ 2026-11-22 18:16 МСК
+86958732e7 wip(auto): t_4cb8f83b @ 2026-11-22 17:56 МСК
+7149339605 docs: signature cost and final test matrix in the report
+105d46248a wip(auto): t_dd5c9400 @ 2026-11-22 17:30 МСК
+2af161356a docs: report and progress for the status cache + rooms schema cache
+4e7f335813 wip(auto): t_f4d564cb @ 2026-11-22 17:20 МСК
+93d13c1877 wip(auto): t_f4d564cb @ 2026-11-22 17:10 МСК
+46af750060 wip(auto): t_4cb8f83b @ 2026-11-22 17:10 МСК
+43c5c0917b wip(auto): t_4cb8f83b @ 2026-11-22 17:00 МСК
+82b3f02bd4 wip(auto): t_4cb8f83b @ 2026-11-22 16:55 МСК
+e1c38461d7 wip(auto): t_dd5c9400 @ 2026-11-22 16:50 МСК
+fb213a5b10 status cache: sort __all__ for ruff RUF022
+c31ddab668 kanban: resolve leftover conflict markers from the foreign stash pop
+558310638a wip(auto): t_dd5c9400 @ 2026-11-22 16:45 МСК
+802ca47e44 wip(auto): t_4cb8f83b @ 2026-11-22 16:45 МСК
+b4234a598a wip(auto): t_f4d564cb @ 2026-11-22 16:40 МСК
+16fc4a7b76 wip(auto): t_4cb8f83b @ 2026-11-22 16:39 МСК
+25b324b515 wip(auto): t_f4d564cb @ 2026-11-22 16:34 МСК
+f0eeb4a3c6 wip(auto): t_dd5c9400 @ 2026-11-22 16:34 МСК
+a047bc265b wip(auto): t_4cb8f83b @ 2026-11-22 16:34 МСК
+84b1a8bf34 wip(auto): t_f4d564cb @ 2026-11-22 16:29 МСК
+1277f69bf9 wip(auto): t_dd5c9400 @ 2026-11-22 16:29 МСК
+9aebc4cf7e wip(auto): t_f4d564cb @ 2026-11-22 16:24 МСК
+e67371fd8f wip(auto): t_dd5c9400 @ 2026-11-22 16:24 МСК
+c5d40eb865 wip(auto): t_f4d564cb @ 2026-11-22 16:19 МСК
+396ac041e1 wip(auto): t_f4d564cb @ 2026-11-22 16:14 МСК
+0e5b048d0b wip(auto): t_dd5c9400 @ 2026-11-22 16:14 МСК
+a5d5b175ac wip(auto): t_dd5c9400 @ 2026-11-22 16:09 МСК
+6adaa05cae wip(auto): t_4cb8f83b @ 2026-11-22 16:09 МСК
+4663dfdf02 wip(auto): t_f4d564cb @ 2026-11-22 16:04 МСК
+db5d3566dd wip(auto): t_dd5c9400 @ 2026-11-22 16:04 МСК
+98239ddf4f wip(auto): t_dd5c9400 @ 2026-11-22 15:59 МСК
+ac3030492e wip(auto): t_dd5c9400 @ 2026-11-22 15:54 МСК
+26d9b58c29 wip(auto): t_dd5c9400 @ 2026-11-22 15:43 МСК
+beeb962353 docs(kanban): PROGRESS final state for t_4911f964
+16c2b7e34a docs(kanban): report + progress for the split secret-scope fix (t_4911f964)
+9dd90dc8cc fix(kanban): bind profile secret scope inside the auto-split phase
+9d823baaa6 kanban: baseline probe output for t_84ccbf64 (4/24 on bc8ecfaee2)
+f9e8fab993 api_server: refuse credential trees on the file surface; probe and report for t_84ccbf64
+74ba41834a api_server: read-only /api/fs download + read-data-url so chat downloads stop 404ing
+497c8986c3 merge: автопродолжение и авто-сплит упавших карточек (t_35fe5619)
+0942bc191a kanban: PROGRESS names the commit chain, not a self-referential hash
+7bb492dc5a kanban: PROGRESS records the finished tip and the one remaining manual step
+48c1beb911 kanban: pin the failed-card split contract (locators, refused tighten, closed card)
+d95cfff41b kanban: pin the crash-trip policy on both sides of the switch, report the live probes
+2250a20902 merge: насыщенный пул — не «dispatcher stuck» (t_30b89c61)
+82037b9193 docs: point the report at the code commit, not at its own sha
+75f2e0ba01 docs: final commit table in dispatcher report
+5da2c4c3f5 docs: correct the commit table in the dispatcher report
+1f3dd09424 docs: evidence report for the dispatcher-stuck false alarm (t_30b89c61)
+eda4feff3f Merge remote-tracking branch 'ours/feature/multiuser-access' into wt/t_30b89c61
+d8e2a4a634 kanban: auto-continue an exhausted card, split it when one worker cannot finish
+f60b97e0d5 merge: опросник — каждый напечатанный вопрос доходит до SOUL (t_819d3353, круг 2)
+806cefed81 PROGRESS: round 2 — address_style defect fixed, tests 89, branch tip 06faae7b4c
+06faae7b4c soul questionnaire: make every printed question reach the SOUL
+18ee183313 Merge remote-tracking branch 'ours/feature/multiuser-access' into wt/t_30b89c61
+6308ff67cc kanban keypool: карантин ключа карточки только по вердикту о КРЕДИТАХ
+272362757d kanban keypool: launch-ключ больше не перебивает бронь карточки в worker_route
+dce62d77eb kanban keypool: именованный эндпоинт проходит через пул (корень «все карточки на ключе #1»)
+9627c4cb5a kanban keypool: закрыть обход гейта на пути spawn_fn, opt-out по имени
+8c02518532 merge: клон SOUL и опросник персонализации при создании 01-<login> (t_819d3353)
+7ddd6106a6 PROGRESS: t_819d3353 done and committed at 1c4dce2c24
+1c4dce2c24 profiles: seed a personal SOUL clone and questionnaire for 01-<login>
+81bc8010b3 kanban: a capped tick stays saturation even when it also reaped a worker
+b7fe76e223 fix(aux): сессионный ключ пула перевешивает статический ключ записи
+caaf974547 Merge commit '943b5a6d72' into wt/t_30b89c61
+004deabe49 Merge remote-tracking branch 'ours/feature/multiuser-access' into wt/t_30b89c61
+943b5a6d72 fix(worker): keep receipt authorization off the owner loop; replay a timed-out persist once
+3bbf87774c merge: изоляция тестовой доски и предохранитель от безымянных карточек (t_e0c9e1ce)
+c0e8d0acd2 kanban: resolve the live board from pwd, not $HOME
+6f8c6bb758 kanban: saturated pool is not "dispatcher stuck"
+fe76f11aec kanban: isolate the test board and refuse authorless placeholder cards
+bc8ecfaee2 merge: МПД бюджет итераций — WIP-чекпоинт, честный признак остановки, правило размера карточки
+67d7928c62 kanban: PROGRESS records the committed tip and the remaining merge step
+3ab1936e05 kanban: drop the unused noqa directives from the sizing probe
+08c4d6fbd4 kanban: probe the create-time sizing warning on the real profile configs
+9f7f8b581c kanban: a budget stop saves the card's work instead of losing it
+0a1960695e Тревога подавляется только если событие случилось ПОСЛЕ закрытия карточки
+4f842d9392 kanban: bridge the worker's install key on the spawn path, not only by timer
+b8c2c25eaf kanban keypool: release a dead run's slot in the ending transition
+5c8aace0e2 cron/telegram: warm the one-shot client and settle delivery outcomes honestly
+a0232c10aa merge: МПД шаг 6 — результаты (файлы, скиллы, память, вложения)
+48d6e030dd t_f3d28e37 МПД шаг 6: результаты — файлы, скиллы, память, вложения (Т6)
+6f56a46a34 merge: МПД шаг 5 — профили (свои и общие), политика в hermes_acl_profiles.py
+9b2e01a4f5 Merge branch 'wt/t_a08e47a4' into wt/t_f3d28e37
+2d77ae2ad3 t_a08e47a4: PROGRESS.md — итог шага 5 (73 теста, проба 24/24), шаг 4 оставлен историей
+afaf9d8145 t_a08e47a4 МПД шаг 5: профили — свои и общие (свой оркестратор)
+f4f4e66bf9 gateway: keep the refusal's own traceback out of the wake-failure warning
+9159876c82 gateway: bound kanban wake retries on a store-proven receipt refusal
+8db3cd6c1c merge: МПД шаг 4 — актуальная верхушка (проба сокета, отчёт, тесты скоупа)
+9d2eecc822 WIP шаг 4 (t_4997de4c): проба сокета OK, отчёт и журнал обновлены — страховочный снимок
+3be55651bf WIP шаг 4 (t_4997de4c): сокет-скоуп субъекта — страховочный коммит оркестратора
+87eec8f554 merge: МПД шаг 4 — скоуп субъекта для сокета (t_4997de4c)
+7784f30bc2 merge: МПД шаг 3 — идентичность multi-user login и немедленный отзыв (t_00544442)
+9faf664d8f merge: МПД шаг 2 — реестр привязок person→profiles (t_e81e8826)
+d4105662cf WIP шаг 4 (t_4997de4c): скоуп субъекта для сокета — сохранение перед перезапуском шлюза
+c7534436fb МПД шаг 4 (t_4997de4c): PROGRESS — состояние, прогоны, ограничения
+7b9634c390 МПД шаг 4 (t_4997de4c): сессии и сокет ограничены владельцем
+787f022c9b feat(acl): multi-user login identity and immediate revocation (t_00544442)
+41bf8c8d9d merge: step2 bindings registry into step3 identity (t_00544442)
+f2596a3524 feat(acl): person→profiles bindings registry + owner bootstrap (t_e81e8826)
+e3d1ec0a52 merge: reconcile feature/multiuser-access with ours/fix/ops-reliability-2026-11
+9a0c75fa91 fix(kanban): quarantine must not free a live card's last key slot (D1)
+2ee0b03573 test(kanban): scope the key-pool fixture's module purge to the board modules
+227efbce19 feat(kanban): per-card API-key pool port (key-pool-per-card)
+ebba557418 fix(kanban): distinguish an unreadable worker log from an absent one
+d4f942985d fix(kanban): read the worker log when an unknown receipt has no saved result
+4b5a67b85f test(kanban): provoke a REAL persistence refusal and prove the lock probe cannot lie
+e5c46fe476 fix(explainer): probe storage facts only for capacity/permission/lock causes
+da7c38af8c fix(kanban): name a session-write failure as its own category on the board
+c39513736f fix(kanban): read worker_result before the receipt, so unknown cannot hide a saved failure
+ebd9e14b0e feat(auth): users file, multi-user password login, and import (step 1)
+1b783ddc1e feat(auth): users file, multi-user password login, and import (step 1)
+250e7ab0d2 auto: снимок рабочего дерева 2026-11-19 11:38 (hermes-agent)
+c5b8887222 test(acl): grant the tmp root pytest actually used, and be explicit about check=False
+4a26bf8bb1 merge: bring per-subject memory and the kernel network boundary in
+9df4fb4b6e merge: bring owner-scope of session history into feature/multiuser-access
+dc8fb30363 fix(kanban,dashboard): закрытая карточка и виджет не считают прогон провалом
+597d5b2cd6 fix(persistence): name the worker journal cap, not a full disk (PERSIST-1)
+8c1f28a26f fix(kanban): a worker's turn ends at handoff, so a closed card never burns another run (OPS-16)
+cc79014ef4 state check=False explicitly in the shim compiler call
+39f79d85b0 Compare two pytest runs by node id, not by counters
+3aa8dcb2d1 Proof probes for t_296c8418: memory buckets, prompt bytes, network EACCES, boundary
+362354a4ae Per-subject memory + kernel network boundary in the ACL shim
+abccf88f1e fix(ops12): detect the gateway cgroup by identity, not by unit name; let a managed Stop carry its message
+0afa73de93 fix(security): scope session history to its owner on every read path
+61789ba133 fix(gateway,kanban): the restart cause must reach the child, or every card a restart touches is booked as a crash (OPS-15)
+b71b8dd354 fix(ops): a gateway restart no longer kills its own workers (OPS-12)
+bdc9072677 fix(gateway): loud termination + break the restart-drain deadlock that killed Kanban cards (OPS-15)
+d829543801 wip(kanban): drain-aware restart, interruption budget, deferred self-restart
+ea3c392c90 fix(kanban): CLI-created tasks subscribe the chat that asked for the work
+== files changed by branch vs merge-base
+ .gitignore                                         |   18 +
+ .pilot/restart_pilot.py                            |  148 +
+ CONTRIBUTING.md                                    |    1 +
+ PROBE-budget-stop-output.txt                       |   45 +
+ PROBE-create-sizing-output.txt                     |   23 +
+ PROBE-fs-download-baseline.txt                     |   27 +
+ PROBE-fs-download-worktree.txt                     |   27 +
+ PROBE-step3-output.txt                             |   47 +
+ PROBE-step4-output.txt                             |   34 +
+ PROBE-step4-socket-output.txt                      |   36 +
+ PROBE-step5-output.txt                             |   42 +
+ PROBE-step6-output.txt                             |   34 +
+ REPORT-fixes.md                                    |  238 ++
+ REPORT-fs-download.md                              |   96 +
+ VERDICT-t_96fef625.md                              |   93 +
+ VERDICT-t_dd5c9400.md                              |  153 +
+ agent/agent_init.py                                |   13 +-
+ agent/agent_runtime_helpers.py                     |   56 +
+ agent/auxiliary_client.py                          |    6 +-
+ agent/chat_completion_helpers.py                   |   29 +
+ agent/error_surface.py                             |    5 +
+ agent/kanban_budget_checkpoint.py                  |  755 ++++
+ agent/kanban_card_sizing.py                        |  385 ++
+ agent/kanban_key_pool.py                           | 1999 ++++++++++
+ agent/kanban_key_pool_errors.py                    |   45 +
+ agent/kanban_key_pool_quarantine.py                |  215 ++
+ agent/kanban_key_pool_state.py                     |  181 +
+ agent/kanban_key_pool_usage.py                     |  172 +
+ agent/kanban_stop.py                               |   90 +-
+ agent/learning_graph.py                            |    6 +-
+ agent/learning_mutations.py                        |    5 +-
+ agent/managed_worker.py                            |   59 +-
+ agent/message_sanitization.py                      |   18 +-
+ agent/prompt_builder.py                            |    6 +-
+ agent/provider_media.py                            |   27 +-
+ agent/runtime_session_compression.py               |   17 +-
+ agent/runtime_session_store.py                     |  158 +-
+ agent/secret_scope.py                              |   74 +-
+ agent/transports/chat_completions.py               |   39 +-
+ agent/turn_explainers.py                           |  109 +-
+ agent/turn_finalizer.py                            |   71 +-
+ agent/turn_iteration_prep.py                       |   48 +-
+ agent/turn_tool_round.py                           |   35 +
+ .../app/contrib/hooks/use-background-sync.test.ts  |    3 +-
+ .../src/app/contrib/hooks/use-background-sync.ts   |   30 +-
+ apps/desktop/src/app/hooks/use-config-record.ts    |   10 +-
+ .../app/session/hooks/use-hermes-config.test.ts    |   48 +
+ .../src/app/session/hooks/use-hermes-config.ts     |   46 +-
+ .../src/app/settings/webapp-gateway-settings.tsx   |    7 +-
+ apps/desktop/src/contrib/runtime-loader.ts         |    6 +-
+ apps/desktop/src/i18n/ar_boot.ts                   |    6 +-
+ apps/desktop/src/i18n/de_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/en_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/es_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/fr_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/ja_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/ru_onboarding.ts             |    6 +-
+ apps/desktop/src/i18n/types_onboarding.ts          |    4 +
+ apps/desktop/src/i18n/zh-hant_boot.ts              |    5 +-
+ apps/desktop/src/i18n/zh_onboarding.ts             |    5 +-
+ apps/desktop/src/lib/browser-ui-preferences.ts     |    4 +-
+ apps/desktop/src/lib/runtime-readiness.test.ts     |   51 +
+ apps/desktop/src/lib/runtime-readiness.ts          |   36 +-
+ apps/desktop/src/plugins/hermes-bots/relay.test.ts |    3 +-
+ apps/desktop/src/plugins/hermes-bots/relay.ts      |    5 +-
+ apps/desktop/src/store/connections.ts              |   12 +-
+ apps/desktop/src/store/onboarding.test.ts          |  223 +-
+ apps/desktop/src/store/onboarding.ts               |  112 +-
+ .../src/store/profile-active-refresh.test.ts       |   74 +
+ apps/desktop/src/store/profile.test.ts             |   25 +
+ apps/desktop/src/store/profile.ts                  |   75 +-
+ .../src/store/startup-profile-restore.test.ts      |   25 +
+ apps/desktop/src/store/startup-profile-restore.ts  |   43 +-
+ apps/desktop/src/types/hermes.ts                   |    4 +
+ bench-ws-deflate/REPORT.md                         |  225 ++
+ bench-ws-deflate/cpu-precise-delta.json            |  122 +
+ bench-ws-deflate/cpu-precise.json                  |  140 +
+ bench-ws-deflate/cpu_bench.py                      |  111 +
+ bench-ws-deflate/cpu_precise.py                    |  152 +
+ bench-ws-deflate/d.log                             |    1 +
+ bench-ws-deflate/drive.py                          |   73 +
+ bench-ws-deflate/matrix-final.json                 |  811 ++++
+ bench-ws-deflate/matrix-final.log                  |    6 +
+ bench-ws-deflate/matrix-tuned.json                 |  811 ++++
+ bench-ws-deflate/matrix-v2.json                    | 1598 ++++++++
+ bench-ws-deflate/matrix-window.json                | 1822 +++++++++
+ bench-ws-deflate/matrix.json                       |  546 +++
+ bench-ws-deflate/matrix_v2.py                      |  171 +
+ bench-ws-deflate/noise-delta.json                  |   61 +
+ bench-ws-deflate/noise_floor.py                    |  141 +
+ bench-ws-deflate/profile-shares.jsonl              |   12 +
+ bench-ws-deflate/profile_share.py                  |  133 +
+ bench-ws-deflate/run_matrix.py                     |  168 +
+ bench-ws-deflate/run_profiles.sh                   |   23 +
+ bench-ws-deflate/server_app.py                     |  197 +
+ bench-ws-deflate/srv_off.log                       |    0
+ bench-ws-deflate/srv_on.log                        |    0
+ bench-ws-deflate/w.log                             |    1 +
+ bench_obv.py                                       |  190 +
+ bench_readonly_open.py                             |  116 +
+ bench_status_http.py                               |  107 +
+ calibration-report.md                              |  135 +
+ cron/delivery_outcome.py                           |   58 +-
+ cron/jobs.py                                       |   12 +-
+ cron/scheduler_delivery.py                         |   10 +-
+ durable/t_96d65020/.gitignore                      |    6 +
+ durable/t_96d65020/REPORT.md                       |  249 ++
+ durable/t_96d65020/evidence/base-boards.txt        |  108 +
+ .../t_96d65020/evidence/green-final-committed.txt  |   17 +
+ durable/t_96d65020/evidence/green-focus.txt        |    6 +
+ durable/t_96d65020/evidence/green-full.txt         |  108 +
+ durable/t_96d65020/evidence/green-neighbours.txt   |   12 +
+ durable/t_96d65020/evidence/green-round2.txt       |    7 +
+ durable/t_96d65020/evidence/red-base-dashboard.txt |   50 +
+ .../t_96d65020/evidence/red-base-pin-round2.txt    |   60 +
+ durable/t_96d65020/evidence/red-base.txt           |  194 +
+ .../t_96d65020/evidence/smoke-boards-rm-round2.txt |   25 +
+ durable/t_96d65020/evidence/smoke-boards-rm.txt    |   20 +
+ .../evidence/smoke-unreadable-dir-round2.txt       |    7 +
+ .../t_96d65020/evidence/smoke-unreadable-dir.txt   |    7 +
+ durable/t_96d65020/run_pytest.py                   |   43 +
+ durable/t_96d65020/smoke_boards_rm.py              |   89 +
+ durable/t_96d65020/smoke_unreadable_dir.py         |   66 +
+ durable/t_a61becbc/REPORT.md                       |  288 ++
+ durable/t_a61becbc/ab-curve.json                   |  196 +
+ durable/t_a61becbc/ab-loop.json                    |  564 +++
+ durable/t_a61becbc/ab_offload.py                   |  107 +
+ durable/t_a61becbc/after.json                      |   36 +
+ durable/t_a61becbc/audit_blocking.py               |  101 +
+ durable/t_a61becbc/before.json                     |   36 +
+ durable/t_a61becbc/bench_curve.py                  |  147 +
+ durable/t_a61becbc/bench_loop.py                   |  184 +
+ durable/t_a61becbc/bench_scenarios.py              |  198 +
+ durable/t_a61becbc/curve-after.json                |   99 +
+ durable/t_a61becbc/curve-before.json               |   99 +
+ durable/t_a61becbc/loop-before.json                |   77 +
+ durable/t_a61becbc/probe-handler-lag.json          |  122 +
+ durable/t_a61becbc/probe-pool.json                 |   36 +
+ durable/t_a61becbc/probe-sqlite-threads.json       |   35 +
+ durable/t_a61becbc/probe-write-off.json            |   31 +
+ durable/t_a61becbc/probe-write-on.json             |   31 +
+ durable/t_a61becbc/probe_blocking_write.py         |  265 ++
+ durable/t_a61becbc/probe_handler_lag.py            |  117 +
+ durable/t_a61becbc/probe_pool.py                   |  158 +
+ durable/t_a61becbc/probe_sqlite_threads.py         |  162 +
+ durable/t_a61becbc/proof_concurrent_save.py        |   69 +
+ durable/t_a61becbc/proof_status_cache.py           |   52 +
+ durable/t_c1c3cc78/PROGRESS.md                     |  119 +
+ durable/t_c1c3cc78/capture_evidence.py             |   39 +
+ durable/t_c1c3cc78/evidence/green-postfix.out      |    9 +
+ .../t_c1c3cc78/evidence/live-apply-manifest.json   |  227 ++
+ durable/t_c1c3cc78/evidence/live-apply.json        |  505 +++
+ durable/t_c1c3cc78/evidence/live-dry.json          |  501 +++
+ durable/t_c1c3cc78/evidence/red-prefix.out         |  132 +
+ durable/t_c1c3cc78/live_run.py                     |   76 +
+ durable/t_c1c3cc78/post-fix-disk_reclaim_cron.py   | 1153 ++++++
+ .../post-fix-test_disk_reclaim_readonly_removal.py |  232 ++
+ durable/t_c1c3cc78/pre-fix/disk_reclaim_cron.py    | 1118 ++++++
+ .../pre-fix/test_disk_reclaim_card_refs.py         |  205 +
+ durable/t_d220fb25/PROGRESS.md                     |  199 +
+ durable/t_e414a3cc/REPORT.md                       |  311 ++
+ durable/t_e414a3cc/checks.txt                      |    6 +
+ durable/t_e414a3cc/green-after.txt                 |   18 +
+ durable/t_e414a3cc/green-round2.txt                |   26 +
+ durable/t_e414a3cc/live-board-adoption.txt         |    4 +
+ durable/t_e414a3cc/live-smoke-round2.txt           |   57 +
+ durable/t_e414a3cc/live-smoke.txt                  |   22 +
+ durable/t_e414a3cc/merged-tree-tests.txt           |   23 +
+ durable/t_e414a3cc/red-before-round2.txt           |  221 ++
+ durable/t_e414a3cc/red-before.txt                  |  274 ++
+ durable/t_e414a3cc/wide-suite-baseline.txt         | 3590 ++++++++++++++++++
+ durable/t_e414a3cc/wide-suite-delta.txt            |    9 +
+ durable/t_e414a3cc/wide-suite-round2-final.txt     | 3522 +++++++++++++++++
+ durable/t_e414a3cc/wide-suite-round2.txt           | 3522 +++++++++++++++++
+ durable/t_e414a3cc/wide-suite.txt                  | 3522 +++++++++++++++++
+ durable/t_e8d5daf8/REPORT.md                       |   84 +
+ durable/t_e8d5daf8/ablation-guard-only.log         |   44 +
+ durable/t_e8d5daf8/ablation-prefix-shape.log       |  135 +
+ durable/t_e8d5daf8/enclosing-identity-after.txt    |    2 +
+ durable/t_e8d5daf8/enclosing-identity-before.txt   |    2 +
+ durable/t_e8d5daf8/ruff.txt                        |    6 +
+ durable/t_e8d5daf8/run-inside-git-tree.txt         |    8 +
+ durable/t_e8d5daf8/run-outside-git-tree.txt        |    8 +
+ durable/t_eca8cb15/DESIGN-MEMO.md                  |  621 +++
+ durable/t_eca8cb15/probes/body_ops.json            |  296 ++
+ durable/t_eca8cb15/probes/body_ops.md              |   28 +
+ durable/t_eca8cb15/probes/body_ops_run2.json       |  296 ++
+ durable/t_eca8cb15/probes/fs_cost.json             |   52 +
+ durable/t_eca8cb15/probes/head.json                |  117 +
+ durable/t_eca8cb15/probes/messaging_block.json     |   29 +
+ durable/t_eca8cb15/probes/offload_switch.json      |  118 +
+ durable/t_eca8cb15/probes/probe_body_ops.py        |  263 ++
+ durable/t_eca8cb15/probes/probe_client.py          |  130 +
+ durable/t_eca8cb15/probes/probe_fs_cost.py         |   91 +
+ durable/t_eca8cb15/probes/probe_messaging_block.py |   79 +
+ durable/t_eca8cb15/probes/probe_offload_switch.py  |   96 +
+ durable/t_eca8cb15/probes/probe_store.py           |  214 ++
+ durable/t_eca8cb15/probes/route_audit.json         |  622 +++
+ durable/t_eca8cb15/probes/route_audit.md           |   59 +
+ durable/t_eca8cb15/probes/route_audit.py           |  502 +++
+ durable/t_eca8cb15/probes/scale.json               |  200 +
+ durable/t_eca8cb15/probes/server_main.py           |   57 +
+ durable/t_eca8cb15/probes/twoproc_current.json     |  134 +
+ durable/t_eca8cb15/probes/writes.json              |   77 +
+ evals/kanban_pr_acceptance_live.py                 |   11 +
+ evals/prefix_rediet/worker.py                      |    3 +-
+ evidence-t63278be8/_t.txt                          |    1 +
+ evidence-t63278be8/kanban-suite-base.log           | 3979 ++++++++++++++++++++
+ evidence-t63278be8/kanban-suite-patched.log        | 3761 ++++++++++++++++++
+ evidence-t63278be8/perfile-base.json               |   14 +
+ evidence-t63278be8/perfile-patched.json            |   13 +
+ evidence-t63278be8/probe-fl-base.json              |   42 +
+ evidence-t63278be8/probe-fl-base.txt               |    7 +
+ evidence-t63278be8/probe-fl-default.txt            |    6 +
+ evidence-t63278be8/probe-fl-patched.json           |   42 +
+ evidence-t63278be8/probe-fl-patched.txt            |    8 +
+ evidence-t63278be8/probe-split-base.json           |   13 +
+ evidence-t63278be8/probe-split-patched.json        |   15 +
+ evidence-t63278be8/probe-split-patched.txt         |    7 +
+ evidence-t63278be8/probe_fl_exact.py               |  223 ++
+ evidence-t63278be8/probe_split_two_process.py      |  183 +
+ evidence-t63278be8/tests-base-3b7eda61838e.log     |  264 ++
+ evidence/MEMORY-01-testuser.md                     |    1 +
+ evidence/SOUL-01-testuser.md                       |   65 +
+ evidence/SOUL-QUESTIONNAIRE.md                     |   88 +
+ evidence/_cleanup_probe_residue.py                 |   35 +
+ evidence/_registry_probe.py                        |   16 +
+ evidence/live_probe.final.err                      |    1 +
+ evidence/live_probe.final.json                     |   77 +
+ evidence/live_probe.py                             |  231 ++
+ evidence/probe_scratch_guard.json                  |   33 +
+ evidence/probe_scratch_guard.py                    |  150 +
+ gateway/config.py                                  |   89 +-
+ gateway/hosted_room_context.py                     |    5 +-
+ gateway/hosted_rooms.py                            |  291 +-
+ gateway/hosted_rooms_gateway_import.py             |    5 +-
+ gateway/kanban_delivery.py                         |  128 +
+ gateway/kanban_watchers.py                         |   80 +-
+ gateway/kanban_watchers_common.py                  |   20 +-
+ gateway/kanban_watchers_dispatcher.py              |   17 +-
+ gateway/kanban_watchers_notifier.py                |  403 +-
+ gateway/owner_delivery_policy.py                   |  306 ++
+ gateway/owner_identity.py                          |  101 +-
+ gateway/platforms/api_server.py                    |  107 +-
+ gateway/platforms/api_server_fs.py                 |  304 ++
+ gateway/platforms/api_server_sse.py                |   36 +
+ gateway/platforms/base.py                          |  180 +-
+ gateway/restart.py                                 |  332 +-
+ gateway/run.py                                     |   21 +-
+ gateway/run_background.py                          |    5 +-
+ gateway/run_bootstrap.py                           |    9 +
+ gateway/run_notifications.py                       |    5 +-
+ gateway/run_runtime.py                             |   33 +
+ gateway/run_runtime_init.py                        |    2 +
+ gateway/run_shutdown.py                            |  319 +-
+ gateway/run_shutdown_kanban_gate.py                |  315 ++
+ gateway/run_shutdown_restart_launch.py             |  203 +
+ gateway/session_ancillary.py                       |    6 +-
+ gateway/session_authorities.py                     |  100 +-
+ gateway/session_authority.py                       |   19 +-
+ gateway/session_controls.py                        |  170 +-
+ gateway/session_group_controls.py                  |   29 +-
+ gateway/session_history_mount.py                   |    3 +-
+ gateway/session_kanban.py                          |   97 +-
+ gateway/session_listing.py                         |    4 +-
+ gateway/session_local.py                           |  106 +
+ gateway/session_local_recovery.py                  |   13 +-
+ gateway/session_managed_worker.py                  |   85 +-
+ gateway/session_prune.py                           |    3 +-
+ gateway/session_runtime_workers.py                 |   13 +
+ gateway/session_subject_scope.py                   |   82 +
+ gateway/session_worker.py                          |   59 +-
+ gateway/session_worker_construct.py                |   28 +-
+ gateway/slash_commands.py                          |    3 +-
+ gateway/status_inline_source.py                    |   60 +-
+ gateway/wake.py                                    |   16 +-
+ hermes_acl/__init__.py                             |   21 +
+ hermes_acl/landlock.py                             |  136 +
+ hermes_acl/native.py                               |  117 +
+ hermes_acl/native/shim.c                           |  267 ++
+ hermes_acl/policy.py                               |  257 ++
+ hermes_acl/shim.py                                 |  300 ++
+ hermes_acl/spawn_inventory.json                    |  147 +
+ hermes_acl/spawn_inventory.py                      |  515 +++
+ hermes_acl/spec.py                                 |  171 +
+ hermes_acl_bindings.py                             |  762 ++++
+ hermes_acl_identity.py                             |  448 +++
+ hermes_acl_profiles.py                             |  481 +++
+ hermes_acl_results.py                              | 1059 ++++++
+ hermes_acl_scope.py                                |  370 ++
+ hermes_acl_soul.py                                 |  680 ++++
+ hermes_cli/_early_recovery.py                      |   46 +
+ hermes_cli/auth_commands.py                        |   36 +-
+ hermes_cli/checkpoints.py                          |   59 +
+ hermes_cli/cli_agent_setup_mixin.py                |   19 +
+ hermes_cli/cli_voice_mixin.py                      |   11 +-
+ hermes_cli/code_skew_gate.py                       |  554 +++
+ hermes_cli/config.py                               |  230 +-
+ hermes_cli/config_defaults.py                      |  121 +-
+ hermes_cli/config_defaults_kanban.py               |   25 +
+ hermes_cli/config_key_notices.py                   |   45 +-
+ hermes_cli/config_write_lock.py                    |   70 +
+ hermes_cli/console_engine.py                       |    3 +-
+ hermes_cli/dashboard_auth/base.py                  |    4 +
+ hermes_cli/dashboard_auth/middleware.py            |   55 +
+ hermes_cli/dashboard_auth/ws_tickets.py            |   35 +-
+ hermes_cli/dashboard_users.py                      |  909 +++++
+ hermes_cli/data/soul-questionnaire.md              |   88 +
+ hermes_cli/data/user_soul_base.md                  |   17 +
+ hermes_cli/env_loader.py                           |   29 +-
+ hermes_cli/gateway.py                              |  123 +-
+ hermes_cli/gateway_deferred_restart.py             |  163 +
+ hermes_cli/kanban.py                               |  232 +-
+ hermes_cli/kanban_auto_continue.py                 |  674 ++++
+ hermes_cli/kanban_boards.py                        |    8 +-
+ hermes_cli/kanban_customer.py                      |  170 +
+ hermes_cli/kanban_db.py                            |  657 +++-
+ hermes_cli/kanban_db_boards.py                     |  108 +-
+ hermes_cli/kanban_db_capacity.py                   |   73 +
+ hermes_cli/kanban_db_connect.py                    |   39 +-
+ hermes_cli/kanban_db_context.py                    |   35 +
+ hermes_cli/kanban_db_day_window.py                 |  352 ++
+ hermes_cli/kanban_db_dispatch.py                   |  952 +++--
+ hermes_cli/kanban_db_dispatch_split.py             |  104 +
+ hermes_cli/kanban_db_graph.py                      |   83 +-
+ hermes_cli/kanban_db_keypool.py                    |  131 +
+ hermes_cli/kanban_db_promotion.py                  |   76 +
+ hermes_cli/kanban_db_retention.py                  |   72 +
+ hermes_cli/kanban_db_schedule.py                   |  363 ++
+ hermes_cli/kanban_db_sizing.py                     |  132 +
+ hermes_cli/kanban_db_stats.py                      |  155 +
+ hermes_cli/kanban_db_suppression.py                |   69 +
+ hermes_cli/kanban_db_worker_env.py                 |  206 +
+ hermes_cli/kanban_db_workspace.py                  |  170 +-
+ hermes_cli/kanban_decompose.py                     |  210 +-
+ hermes_cli/kanban_diagnostics.py                   |   63 +
+ hermes_cli/kanban_ops.py                           |  122 +-
+ hermes_cli/kanban_output.py                        |    1 +
+ hermes_cli/kanban_owner_recovery.py                |   24 +
+ hermes_cli/kanban_parser.py                        |   44 +-
+ hermes_cli/kanban_preserved_workspaces.py          |  380 ++
+ hermes_cli/kanban_profile_scope.py                 |   47 +
+ hermes_cli/kanban_specify.py                       |   42 +-
+ hermes_cli/kanban_stop_reason.py                   |  272 ++
+ hermes_cli/kanban_worker_client.py                 |  368 +-
+ hermes_cli/main.py                                 |    6 +-
+ hermes_cli/main_agent_cmds.py                      |   24 +-
+ hermes_cli/profile_cmd.py                          |    7 +
+ hermes_cli/profiles.py                             |   73 +-
+ hermes_cli/profiles_initialization.py              |   59 +-
+ hermes_cli/read_handle_pool.py                     |  274 ++
+ hermes_cli/runtime_provider.py                     |   35 +-
+ hermes_cli/sqlite_safe_read.py                     |   33 +-
+ hermes_cli/subcommands/auth.py                     |    9 +
+ hermes_cli/subcommands/auth_bindings.py            |  247 ++
+ hermes_cli/subcommands/auth_users.py               |  363 ++
+ hermes_cli/subcommands/gateway.py                  |    4 +
+ hermes_cli/subcommands/kanban_keypool.py           |  511 +++
+ hermes_cli/turn_exit.py                            |   56 +-
+ hermes_cli/update_cmd.py                           |   54 +
+ hermes_cli/user_admin.py                           |  756 ++++
+ hermes_cli/venv_sync.py                            |   18 +-
+ hermes_cli/web_host_terminal_sessions.py           |   20 +-
+ hermes_cli/web_models.py                           |   27 +
+ hermes_cli/web_routers/_common.py                  |   22 +
+ hermes_cli/web_routers/_session_acl.py             |  207 +
+ hermes_cli/web_routers/actions.py                  |   17 +-
+ hermes_cli/web_routers/audio.py                    |  104 +-
+ hermes_cli/web_routers/chat_ws.py                  |   66 +-
+ hermes_cli/web_routers/dashboard_ui.py             |    4 +-
+ hermes_cli/web_routers/files.py                    |  166 +-
+ hermes_cli/web_routers/handler_offload.py          |  244 ++
+ hermes_cli/web_routers/local_models.py             |   32 +-
+ hermes_cli/web_routers/messaging.py                |    4 +
+ hermes_cli/web_routers/ops.py                      |   77 +-
+ hermes_cli/web_routers/profiles.py                 |  454 ++-
+ hermes_cli/web_routers/sessions.py                 |  228 +-
+ hermes_cli/web_routers/skills.py                   |   74 +-
+ hermes_cli/web_routers/status.py                   |  286 +-
+ hermes_cli/web_routers/webapp.py                   |  122 +-
+ hermes_cli/web_server_app.py                       |   12 +-
+ hermes_cli/web_server_dashboard.py                 |   51 +-
+ hermes_cli/web_server_files.py                     |   40 +-
+ hermes_cli/web_server_sessions.py                  |   29 +-
+ hermes_cli/web_status_cache.py                     |  111 +
+ hermes_constants.py                                |  236 +-
+ hermes_state.py                                    |    3 +-
+ hermes_state_empty_hygiene.py                      |   69 +
+ hermes_state_errors.py                             |   32 +-
+ hermes_state_local.py                              |   16 +-
+ hermes_state_messages.py                           |   18 +-
+ hermes_state_mutation_binding.py                   |   10 +-
+ hermes_state_owner_scope.py                        |   68 +
+ hermes_state_readpool.py                           |  115 +-
+ hermes_state_runtime.py                            |   19 +-
+ hermes_state_search.py                             |   28 +-
+ hermes_state_sessions.py                           |  124 +-
+ hermes_state_usage.py                              |   40 +-
+ hermes_state_user_copy.py                          |   21 +
+ hermes_state_wal.py                                |   53 +-
+ justfile                                           |   10 +
+ kanban_mutation_gate_audit_report.txt              |   44 +
+ lefthook.yml                                       |    3 +
+ locales/af.yaml                                    |    4 +
+ locales/ar.yaml                                    |    4 +
+ locales/de.yaml                                    |    4 +
+ locales/en.yaml                                    |   16 +
+ locales/es.yaml                                    |    4 +
+ locales/fr.yaml                                    |    4 +
+ locales/ga.yaml                                    |    4 +
+ locales/hu.yaml                                    |    4 +
+ locales/it.yaml                                    |    4 +
+ locales/ja.yaml                                    |    4 +
+ locales/ko.yaml                                    |    4 +
+ locales/pt.yaml                                    |    4 +
+ locales/ru.yaml                                    |   16 +
+ locales/tr.yaml                                    |    4 +
+ locales/uk.yaml                                    |    4 +
+ locales/zh-hant.yaml                               |    4 +
+ locales/zh.yaml                                    |    4 +
+ measure-card-sizing-calibration.py                 |  141 +
+ model_tools.py                                     |    4 +-
+ noguard_probe.py                                   |    3 +
+ ops/deploy-wave2.py                                |  223 ++
+ plugins/dashboard_auth/basic/__init__.py           |  368 +-
+ plugins/kanban/dashboard/plugin_api.py             |  324 +-
+ plugins/platforms/telegram/standalone.py           |   71 +-
+ pm/environments.py                                 |   64 +
+ pm/extras.py                                       |    1 +
+ probe-create-sizing-warning.py                     |   95 +
+ probe/_client_create_connection.py                 |   13 +
+ probe/bench_overhead.py                            |  121 +
+ probe/compare_failures.py                          |   67 +
+ probe/net_probe.py                                 |  118 +
+ probe/net_probe_parent.py                          |   24 +
+ probe/prompt-A.txt                                 |   24 +
+ probe/prompt-B.txt                                 |   24 +
+ probe/prove_e2e.py                                 |  186 +
+ probe/smoke_real_commands.py                       |  107 +
+ probe/specs/acl-spec.txt                           |   27 +
+ probe/verify_boundary.py                           |  102 +
+ probe/verify_boundary.result.json                  |    3 +
+ probe/verify_memory_subject.py                     |  176 +
+ probe/verify_memory_subject.result.json            |   11 +
+ probe/verify_network.py                            |  154 +
+ probe/verify_network.result.json                   |   29 +
+ probe_hotpaths.py                                  |  121 +
+ probe_hotspot_cost.py                              |  135 +
+ probe_idle_cpu.py                                  |  111 +
+ probe_k5.py                                        |   16 +
+ probe_local_media.py                               |  138 +
+ probe_media.py                                     |   11 +
+ probe_pool_effect.py                               |  138 +
+ probe_read_path_cpu.py                             |   77 +
+ pyproject.toml                                     |   42 +-
+ scripts/boundary_lint_baseline.json                |    1 +
+ scripts/check_card_artifacts.sh                    |   78 +
+ scripts/install_git_hooks.sh                       |   40 +
+ scripts/kanban_mutation_gate_audit.py              |  144 +
+ spin_readonly.py                                   |   49 +
+ tests/AGENTS.md                                    |   20 +
+ tests/agent/test_kanban_budget_reminder_wip.py     |  425 +++
+ tests/agent/test_kanban_budget_wip_checkpoint.py   |  165 +
+ tests/agent/test_kanban_card_sizing.py             |  306 ++
+ tests/agent/test_kanban_handoff_ends_turn.py       |  126 +
+ tests/agent/test_kanban_key_pool.py                | 2841 ++++++++++++++
+ tests/agent/test_kanban_key_pool_fairness.py       |  386 ++
+ tests/agent/test_outbox_full_copy.py               |  218 ++
+ tests/agent/test_provider_media.py                 |   59 +
+ ...est_runtime_session_store_persist_provenance.py |   95 +
+ .../agent/test_runtime_worker_close_end_to_end.py  |   91 +
+ tests/agent/test_secret_scope_env_cache.py         |   73 +
+ tests/agent/test_skills_signature_cache.py         |  147 +
+ tests/agent/test_turn_completion_explainer.py      |   81 +
+ .../test_turn_finalizer_iteration_limit_exit.py    |   21 +-
+ tests/agent/test_worker_receipt_replay.py          |  121 +
+ tests/conftest.py                                  |  104 +
+ tests/cron/test_cron_live_delivery_confirmation.py |    4 +-
+ tests/cron/test_delivery_outcome_stranded.py       |   82 +
+ tests/cron/test_jobs.py                            |   18 +-
+ .../prompt_surface/tools/browser_exec.json         |    4 +-
+ tests/gateway/conftest.py                          |   19 +
+ tests/gateway/restart_test_helpers.py              |   10 +
+ tests/gateway/test_acl_bindings_scope.py           |  235 ++
+ tests/gateway/test_acl_identity_subject.py         |  159 +
+ tests/gateway/test_api_admission_off_loop.py       |  139 +-
+ tests/gateway/test_api_server_fs_download.py       |  350 ++
+ tests/gateway/test_authority_pause_recovery.py     |    7 +-
+ tests/gateway/test_bot_roster_fleet.py             |   30 +
+ .../gateway/test_checkpoint_prune_housekeeping.py  |   30 +
+ .../test_hosted_rooms_read_connection_reuse.py     |  152 +
+ tests/gateway/test_hosted_rooms_schema_cache.py    |  266 ++
+ tests/gateway/test_kanban_artifact_recipient.py    |  238 ++
+ tests/gateway/test_kanban_customer_delivery.py     |   98 +
+ .../test_kanban_dispatcher_saturation_telemetry.py |  126 +
+ tests/gateway/test_kanban_notifier.py              |  201 +
+ tests/gateway/test_kanban_result_exit.py           |   31 +
+ .../test_kanban_session_persist_category.py        |  108 +
+ .../gateway/test_kanban_wake_permanent_refusal.py  |  182 +
+ tests/gateway/test_local_media_delivery_text.py    |  150 +
+ tests/gateway/test_managed_turn_shutdown_drain.py  |    8 +-
+ tests/gateway/test_managed_worker_finished_exit.py |   53 +
+ tests/gateway/test_managed_worker_rpc_close.py     |   60 +
+ tests/gateway/test_managed_worker_scope.py         |   89 +
+ tests/gateway/test_managed_worker_stop_cause.py    |  191 +
+ tests/gateway/test_media_resend_dedup.py           |    6 +-
+ tests/gateway/test_named_route_applies_card_key.py |  153 +
+ .../gateway/test_normalize_empty_agent_response.py |   30 +
+ tests/gateway/test_owner_delivery_policy.py        |  629 ++++
+ tests/gateway/test_routed_profile_cost.py          |  281 ++
+ tests/gateway/test_routing_matrix_matches_base.py  |  322 ++
+ tests/gateway/test_routing_registry_shapes.py      |  143 +
+ tests/gateway/test_session_owner_scope.py          |  556 +++
+ tests/gateway/test_session_stored_read_leak.py     |  120 +
+ tests/gateway/test_session_subject_scope.py        |  372 ++
+ tests/gateway/test_shutdown_kanban_gate.py         |  443 +++
+ tests/gateway/test_status_inline_source_cache.py   |  137 +
+ tests/gateway/test_tool_response_drop_recovery.py  |    2 +-
+ tests/gateway/test_worker_persist_off_loop.py      |  129 +
+ tests/hermes_acl/test_exchange_write_authorship.py |  598 +++
+ tests/hermes_acl/test_media_delivery_gate.py       |  427 +++
+ tests/hermes_acl/test_policy.py                    |  185 +
+ tests/hermes_acl/test_shim_network.py              |  454 +++
+ tests/hermes_acl/test_spawn_backstop.py            |  148 +
+ .../hermes_cli/data_profile_bindings_snapshot.json |  315 ++
+ tests/hermes_cli/test_acl_bindings.py              |  654 ++++
+ tests/hermes_cli/test_acl_identity.py              |  461 +++
+ .../hermes_cli/test_acl_multi_user_inheritance.py  |   76 +
+ tests/hermes_cli/test_auth_bindings_cli.py         |  249 ++
+ tests/hermes_cli/test_auth_users_cli.py            |  297 ++
+ tests/hermes_cli/test_code_skew_gate.py            |  454 +++
+ tests/hermes_cli/test_config_cross_process_lock.py |  201 +
+ tests/hermes_cli/test_dashboard_users.py           |  617 +++
+ tests/hermes_cli/test_fs_write_text_offload.py     |   52 +
+ .../test_gateway_kanban_worker_refusal.py          |  103 +
+ tests/hermes_cli/test_handler_offload.py           |  209 +
+ .../hermes_cli/test_kanban_anonymous_card_fuse.py  |  126 +
+ tests/hermes_cli/test_kanban_auto_continue.py      |  508 +++
+ tests/hermes_cli/test_kanban_block_classify.py     |   19 +-
+ tests/hermes_cli/test_kanban_board_delete_guard.py |  246 ++
+ tests/hermes_cli/test_kanban_cli.py                |   26 +-
+ .../test_kanban_cli_failure_limit_config.py        |  101 +
+ .../test_kanban_closed_card_never_runs.py          |  280 ++
+ tests/hermes_cli/test_kanban_code_skew_requeue.py  |  223 ++
+ tests/hermes_cli/test_kanban_customer.py           |  191 +
+ .../test_kanban_dashboard_mutation_gates.py        |  491 +++
+ .../test_kanban_dashboard_priority_band_refusal.py |   84 +
+ tests/hermes_cli/test_kanban_day_window.py         |  479 +++
+ tests/hermes_cli/test_kanban_db.py                 |   10 +-
+ tests/hermes_cli/test_kanban_decompose.py          |  111 +
+ tests/hermes_cli/test_kanban_decompose_db.py       |  117 +
+ tests/hermes_cli/test_kanban_diagnostics.py        |   44 +
+ .../test_kanban_dispatcher_capacity_telemetry.py   |  110 +
+ .../test_kanban_edit_priority_band_refusal.py      |  120 +
+ .../hermes_cli/test_kanban_failure_limit_sweeps.py |  176 +
+ .../hermes_cli/test_kanban_keypool_integration.py  |  352 ++
+ tests/hermes_cli/test_kanban_keypool_red_proof.py  |  159 +
+ tests/hermes_cli/test_kanban_keypool_release.py    |  401 ++
+ .../test_kanban_live_board_probe_leak.py           |  265 ++
+ .../hermes_cli/test_kanban_managed_worker_loss.py  |   12 +-
+ .../test_kanban_open_runs_of_terminal_tasks.py     |  150 +
+ tests/hermes_cli/test_kanban_owner_lost_budget.py  |  294 ++
+ .../hermes_cli/test_kanban_preserved_provenance.py |  499 +++
+ tests/hermes_cli/test_kanban_promotion_sizing.py   |  314 ++
+ .../hermes_cli/test_kanban_real_persist_refusal.py |  122 +
+ .../hermes_cli/test_kanban_respawn_guard_stamp.py  |  127 +
+ tests/hermes_cli/test_kanban_restart_gate.py       |  336 ++
+ .../test_kanban_restart_interrupt_budget.py        |  190 +
+ .../test_kanban_restart_worker_survival.py         |  282 ++
+ .../test_kanban_review_lifecycle_complete.py       |   13 +-
+ tests/hermes_cli/test_kanban_scheduled_wake.py     |  380 ++
+ .../hermes_cli/test_kanban_scratch_unsaved_work.py |  398 ++
+ .../test_kanban_split_outside_dispatch_lock.py     |  182 +
+ tests/hermes_cli/test_kanban_split_secret_scope.py |  313 ++
+ .../test_kanban_stop_reason_review_defects.py      |  411 ++
+ .../test_kanban_terminal_worker_reaper.py          |  149 +-
+ .../hermes_cli/test_kanban_test_board_isolation.py |  125 +
+ .../test_kanban_unknown_with_saved_result.py       |  196 +
+ .../test_kanban_worker_env_provisioning.py         |  348 ++
+ .../hermes_cli/test_kanban_worker_exit_trailer.py  |   16 +-
+ ...est_kanban_worker_lost_is_a_platform_requeue.py |  255 ++
+ tests/hermes_cli/test_kanban_worker_stop_reason.py |  363 ++
+ tests/hermes_cli/test_multiuser_identity_wiring.py |  448 +++
+ tests/hermes_cli/test_profile_route_owner_scope.py |  563 +++
+ tests/hermes_cli/test_profile_soul_seed.py         |  468 +++
+ tests/hermes_cli/test_read_handle_pool_wiring.py   |  361 ++
+ tests/hermes_cli/test_remaining_off_loop_points.py |  468 +++
+ tests/hermes_cli/test_repo_artifact_guard.py       |  110 +
+ tests/hermes_cli/test_results_route_scope.py       |  988 +++++
+ .../test_session_default_profile_scope.py          |  333 ++
+ tests/hermes_cli/test_session_route_owner_scope.py |  429 +++
+ tests/hermes_cli/test_stale_restore_claim.py       |  119 +
+ tests/hermes_cli/test_status_offload_live.py       |   69 +
+ tests/hermes_cli/test_status_probe_cache.py        |  247 ++
+ .../hermes_cli/test_update_detached_off_branch.py  |  168 +
+ tests/hermes_cli/test_user_admin.py                |  335 ++
+ .../hermes_cli/test_venv_sync_worktree_no_sync.py  |   96 +
+ tests/hermes_cli/test_web_server_fs.py             |    5 +-
+ .../test_web_server_fs_session_workspace.py        |    6 +-
+ .../test_web_server_sessiondb_eventloop.py         |   24 +-
+ .../hermes_cli/test_web_server_ssh_media_stream.py |    4 +-
+ tests/hermes_cli/test_web_server_stt_lease.py      |    7 +-
+ .../test_webapp_host_terminal_live_registry.py     |  305 ++
+ .../test_webapp_host_terminal_mint_route.py        |  193 +
+ .../test_webapp_host_terminal_profile_gate.py      |  175 +
+ .../test_webapp_host_terminal_real_dial.py         |  258 ++
+ tests/hermes_cli/test_webapp_ticket_profile.py     |    9 +-
+ .../hermes_cli/test_webapp_ticket_profile_gate.py  |  179 +
+ tests/hermes_cli/test_ws_ticket_profile_gate.py    |  168 +
+ tests/hermes_cli/tools/live_check_t77.py           |  137 +
+ tests/hermes_cli/tools/live_check_tbd1ca283.py     |  116 +
+ tests/hermes_cli/tools/make_snapshot.py            |   91 +
+ tests/hermes_cli/tools/prove_red_green.sh          |   37 +
+ tests/hermes_cli/tools/verify_live_matrix.py       |  271 ++
+ .../test_compression_fence_slim_cas.py             |   55 +
+ tests/hermes_state/test_outbox_frame_budget.py     |  109 +
+ tests/hermes_state/test_readpool_fd_sampler.py     |  130 +
+ .../test_runtime_worker_cache_clock.py             |   77 +
+ tests/hermes_state/test_storage_failure_copy.py    |    5 +
+ .../hermes_state/test_usage_totals_owner_scope.py  |   70 +
+ tests/ops/test_deploy_wave2_guards.py              |  247 ++
+ tests/plugins/test_kanban_board_lifecycle_api.py   |   77 +
+ .../test_kanban_dashboard_creator_subject.py       |  120 +
+ tests/pm/test_linked_worktree_state.py             |  200 +
+ tests/scripts/test_card_artifacts_guard.py         |  132 +
+ tests/test_profile_matches_home_cache.py           |  288 ++
+ tests/test_profile_name_for_home_cache.py          |  113 +
+ tests/tools/test_checkpoint_index_locks.py         |  698 ++++
+ tests/tools/test_checkpoint_size_cap.py            |  149 +
+ tests/tools/test_checkpoint_store_contention.py    |  178 +
+ tests/tools/test_checkpoint_store_lock_wait.py     |  178 +
+ tests/tools/test_checkpoint_unstage_skip_states.py |  296 ++
+ tests/tools/test_kanban_body_path.py               |  109 +
+ tests/tools/test_kanban_tools.py                   |   32 +
+ tests/tools/test_memory_subject_scope.py           |  369 ++
+ tests/tools/test_refresh_agent_mcp_tools.py        |   24 +-
+ tests/tools/test_send_message_telegram_proxy.py    |    4 +
+ tests/tools/test_send_message_telegram_warmup.py   |  167 +
+ tests/tools/test_voice_mode.py                     |  180 +
+ tests/tui_gateway/test_ws_send_nonblocking.py      |  176 +
+ tools/browser_vault_tool.py                        |    6 +-
+ tools/checkpoint_locks.py                          |  513 +++
+ tools/checkpoint_maintenance.py                    |   33 +
+ tools/checkpoint_manager.py                        |  265 +-
+ tools/checkpoint_notice.py                         |   64 +
+ tools/checkpoint_pruning.py                        |   97 +-
+ tools/environments/local.py                        |    6 +
+ tools/file_operations_search.py                    |    5 +
+ tools/kanban_tools.py                              |  198 +-
+ tools/kanban_tools_schemas.py                      |   42 +-
+ tools/mcp_tool_agent.py                            |   20 +
+ tools/memory_tool.py                               |  106 +-
+ tools/process_registry.py                          |    4 +
+ tools/session_search_tool.py                       |  123 +-
+ tools/skills_tool.py                               |  106 +-
+ tools/stt_lease.py                                 |   31 +-
+ tools/voice_mode.py                                |   13 +-
+ tools/voice_mode_transcript.py                     |   13 +
+ tui_gateway/methods_groups_forward.py              |    5 +-
+ tui_gateway/methods_projects.py                    |   21 +-
+ tui_gateway/ws.py                                  |  114 +-
+ uv.lock                                            |  201 +-
+ verify-budget-stop-baseline-red.py                 |  297 ++
+ verify-budget-stop-live.py                         |  297 ++
+ verify-fs-download-live.py                         |  229 ++
+ verify-step3-live.py                               |  239 ++
+ verify-step4-live.py                               |  192 +
+ verify-step4-socket.py                             |  341 ++
+ verify-step4-tests.sh                              |   17 +
+ verify-step5-baseline-red.py                       |   59 +
+ verify-step5-live.py                               |  242 ++
+ verify-step6-counts.py                             |  153 +
+ verify-step6-live.py                               |  287 ++
+ website/docs/reference/cli-commands.md             |    2 +-
+ website/docs/user-guide/features/kanban.md         |   59 +-
+ website/docs/user-guide/features/voice-mode.md     |   16 +
+ 676 files changed, 121547 insertions(+), 2143 deletions(-)
