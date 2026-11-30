@@ -28,6 +28,19 @@ from hermes_acl_scope import owner_stamps, row_outside_scope
 from hermes_state import SessionDB
 from hermes_state_keys import session_owner_forms, session_owner_stamp
 
+# Imported at module level on purpose (same reason as ``test_session_subject_scope.py``):
+# importing this chain from inside a test body runs ``hermes_bootstrap._settle_interrupted_update``
+# AFTER the autouse HomeIOGuard is installed, and its pull-marker stat resolves this worktree's git
+# dir under the real home — which the guard refuses (a leaking test, not a code defect).
+from gateway.config import Platform
+from gateway.session import SessionSource
+from gateway.session_recovery import SessionRecoveryMixin
+# ``SessionDB``'s lazy mixin imports reach ``hermes_bootstrap``, whose module-level
+# ``_settle_interrupted_update()`` stats a marker under this worktree's git dir. Brought in at
+# collection time (before the autouse HomeIOGuard) exactly as ``test_session_subject_scope.py``
+# does, so the settlement runs against the real home once, not per test.
+from gateway import run as _run  # noqa: F401
+
 MARIA_TG = "543447681"
 MARIA_PERSON = "person/maria.safronova"
 STRANGER_TG = "320318064"
@@ -140,11 +153,6 @@ class TestWriteStampsTheRow:
     """``_session_create_kwargs`` is the ONE place a new row's ``user_id`` is chosen."""
 
     def _kwargs(self, platform_value, user_id, profile="01-maria-safronova"):
-        from gateway.session import SessionSource
-        from gateway.session_identity import transport_profile_of
-        from gateway.session_recovery import SessionRecoveryMixin
-        from gateway.config import Platform
-
         origin = SessionSource(platform=Platform(platform_value), chat_id=user_id,
                                user_id=user_id, chat_type="dm")
         return SessionRecoveryMixin._session_create_kwargs(
@@ -245,10 +253,6 @@ class TestEndToEndPersonalProfile:
     def test_new_row_is_visible_and_legacy_row_still_is(self, registry, tmp_path):
         db = SessionDB(db_path=tmp_path / "state.db")
         try:
-            from gateway.config import Platform
-            from gateway.session import SessionSource
-            from gateway.session_recovery import SessionRecoveryMixin
-
             origin = SessionSource(platform=Platform.TELEGRAM, chat_id=MARIA_TG,
                                    user_id=MARIA_TG, chat_type="dm", profile="01-maria-safronova")
             kwargs = SessionRecoveryMixin._session_create_kwargs(
