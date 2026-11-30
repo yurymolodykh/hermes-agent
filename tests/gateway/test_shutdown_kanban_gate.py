@@ -89,6 +89,7 @@ def _settings(state):
     s = state["settings"]
     return RestartGateSettings(
         max_running=s["max_running"], timeout_s=s["timeout_s"], poll_interval_s=s["poll_interval_s"],
+        turn_timeout_s=s.get("turn_timeout_s"),
     )
 
 
@@ -405,12 +406,15 @@ async def test_gate_open_line_names_the_ceiling_and_envelope(gate_env, monkeypat
     opens = [(f, a) for f, a in records if "kanban gate open" in f]
     assert len(opens) == 1
     fmt, args = opens[0]
-    assert "ceiling" in fmt and "envelope" in fmt and "max_running" in fmt, fmt
-    assert args[0] == 1 and args[2] == 600.0 and args[3] == "750s" and args[4] == 1, args
-    assert 0.0 <= float(args[1]) < 5.0, f"the gate opened at once, so elapsed must be ~0 ({args[1]})"
-    # The rendered line is what an operator reads: no float noise, both budgets on one line.
+    assert "cards_budget" in fmt and "turns_budget" in fmt and "envelope" in fmt and "max_running" in fmt, fmt
+    assert args[0] == 1 and args[1] == 1 and args[3] == 600.0 and args[4] == 600.0, args
+    assert args[5] == "750s" and args[6] == 1, args
+    assert 0.0 <= float(args[2]) < 5.0, f"the gate opened at once, so elapsed must be ~0 ({args[2]})"
+    # The rendered line is what an operator reads: no float noise, both budgets on one line. With
+    # ``turn_timeout_s`` unset the double keeps the pre-split behaviour, so both budgets are 600s.
     assert fmt % args == (
-        "kanban gate open: running=1 after 0s (ceiling 600s, envelope 750s; max_running=1)"
+        "kanban gate open: running=1 (cards=1) after 0s (cards_budget 600s, turns_budget 600s, "
+        "envelope 750s; max_running=1)"
     ), fmt % args
 
 
@@ -553,3 +557,115 @@ def test_envelope_is_unknown_outside_systemd(monkeypatch):
     assert gate_mod._systemd_stop_envelope_s() == 750.0
     assert asked == ["hermes-gateway.service"]
 
+
+
+# ─── the two budgets: cards keep the long fuse, live turns get their own short one ───
+#
+# 30.11.2026: the gate waited the full ``restart_gate_timeout`` (600s) while ONE live chat turn kept
+# ``running`` at 1, then the drain added 60s — every interactive restart cost 600-681s and the
+# service manager's stop budget was spent on a reply that resumes on the next message. The count is
+# still ``cards + turns`` (a live turn must not be interrupted by the drain), but the turn half may
+# only hold the gate for ``kanban.restart_gate_turn_timeout``, and the cards keep their own budget.
+
+@pytest.mark.asyncio
+async def test_live_turn_releases_the_gate_on_the_turn_budget(gate_env):
+    """``turns=1`` and ``cards=1`` forever: the gate opens on the TURN budget, not after 600s.
+
+    The card count is at ``max_running``, so nothing about the cards justifies the wait; only the
+    live turn holds it. When its 0.15s budget is spent the gate opens and the stop proceeds — with
+    no leftover drain budget, because an interrupted turn resumes from the next message.
+    """
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {
+        "max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01, "turn_timeout_s": 0.15,
+    }
+    gw = _GateGateway([])
+    gw._awaitable_turn_count = lambda: 1  # type: ignore[method-assign]
+    records: list[str] = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(fmt % args)
+
+        def warning(self, fmt, *args):
+            records.append(fmt % args)
+
+    started = time.monotonic()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gate_mod, "logger", _Capture())
+        await gw_mod.GatewayRunner.stop(gw)
+    elapsed = time.monotonic() - started
+
+    assert gw.drain_calls == 1
+    assert elapsed < 30.0, (
+        f"the gate charged the card ceiling (600s) for a live turn: stop took {elapsed:.1f}s"
+    )
+    assert elapsed >= 0.15, f"the gate closed before the turn budget was spent ({elapsed:.2f}s)"
+    assert gate_env["paused"] is False, "the gate left dispatch paused"
+    text = "\n".join(records)
+    assert "hold the gate; the turn budget is" in text, f"the turn fuse must be announced:\n{text}"
+    assert "turn budget spent" in text, f"the terminal line must name WHY the gate opened:\n{text}"
+    assert "cards_budget 600s" in text and "turns_budget 0s" in text, text
+
+
+@pytest.mark.asyncio
+async def test_cards_over_the_limit_still_wait_the_full_card_ceiling(gate_env):
+    """``cards=6`` forever: the card budget governs — wait to the ceiling and log ``kanban gate timeout``.
+
+    This is the behaviour the split must NOT change: six running cards are six lost runs if the drain
+    interrupts them, so the gate holds for the card ceiling and only then hands over to the drain.
+    """
+    gate_env["counts"] = [6]
+    gate_env["settings"] = {
+        "max_running": 1, "timeout_s": 0.2, "poll_interval_s": 0.01, "turn_timeout_s": 0.05,
+    }
+    gw = _GateGateway([])
+    gw._awaitable_turn_count = lambda: 0  # type: ignore[method-assign]
+
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(("info", fmt % args))
+
+        def warning(self, fmt, *args):
+            records.append(("warning", fmt % args))
+
+    started = time.monotonic()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gate_mod, "logger", _Capture())
+        await gw_mod.GatewayRunner.stop(gw)
+    elapsed = time.monotonic() - started
+
+    assert gw.drain_calls == 1, "the timeout path must still reach the drain"
+    assert elapsed >= 0.2, f"the gate opened before the card ceiling ({elapsed:.2f}s)"
+    timeouts = [line for level, line in records if level == "warning" and "kanban gate timeout" in line]
+    assert timeouts, f"the ceiling expiry must be logged as a timeout, got {records}"
+    line = timeouts[0]
+    assert "cards=6" in line and "cards_budget" in line and "turns_budget" in line, line
+
+
+def test_turn_budget_defaults_to_its_own_key_and_is_clamped_to_the_card_ceiling():
+    """``restart_gate_turn_timeout`` resolves independently and can never exceed the card ceiling."""
+    from gateway.restart import restart_gate_settings
+
+    resolved = restart_gate_settings(
+        {"kanban": {"restart_gate_max_running": 1, "restart_gate_timeout": 420,
+                    "restart_gate_turn_timeout": 90, "restart_gate_poll_interval": 5}}
+    )
+    assert resolved.timeout_s == 420.0 and resolved.turn_timeout_s == 90.0
+    assert resolved.effective_turn_timeout_s == 90.0
+
+    # Above the card ceiling: clamped, because a "turn" budget longer than the card one would make
+    # the card ceiling unreachable.
+    clamped = restart_gate_settings(
+        {"kanban": {"restart_gate_timeout": 100, "restart_gate_turn_timeout": 500}}
+    )
+    assert clamped.timeout_s == 100.0 and clamped.turn_timeout_s == 100.0
+    assert clamped.effective_turn_timeout_s == 100.0
+
+    # Absent key: the shipped default (90s) applies — a config written before the split gets the
+    # short turn fuse for free, so an un-updated config.yaml cannot keep the 600s stall forever.
+    legacy = restart_gate_settings({"kanban": {"restart_gate_timeout": 600}})
+    assert legacy.turn_timeout_s == 90.0
+    assert legacy.effective_turn_timeout_s == 90.0

@@ -301,20 +301,22 @@ class GatewayKanbanRunningGateMixin:
             )
         owner_budget = _owner_silence_budget_s()
         if owner_budget is not None:
-            # The invariant: the card fence plus the drain that follows it must stay inside the
-            # worker's patience, with the drain's own room reserved. Otherwise the gate burns the
-            # worker's owner-silence budget and a run that was well under the ceiling (30.11: 444s
-            # against 600s) still dies ``owner_lost`` instead of finishing.
+            # The invariant the config must satisfy: the card ceiling plus the drain that follows it
+            # stays inside the worker's owner-silence budget with the drain's own room reserved.
+            # Otherwise the gate burns the worker's patience and a run well under the ceiling
+            # (30.11: 444s against 600s) still dies ``owner_lost`` instead of finishing. Warned, not
+            # clamped: the configured value stays the operator's, and the journal names the number
+            # that is safe.
             drain = _drain_budget_s(self)
-            owner_room = max(0.0, owner_budget - drain - _GATE_OWNER_RESERVE_S)
-            if owner_room < ceiling:
+            safe_ceiling = max(0.0, owner_budget - drain - _GATE_OWNER_RESERVE_S)
+            if ceiling + drain + _GATE_OWNER_RESERVE_S > owner_budget:
                 logger.warning(
-                    "kanban gate: ceiling clamped to %.0fs (configured %.0fs) so the gate plus the "
-                    "%.0fs drain stays inside the worker owner-silence budget of %.0fs — a gate "
-                    "that reaches it makes every waiting worker exit ``owner_lost``",
-                    owner_room, configured, drain, owner_budget,
+                    "kanban gate: ceiling %.0fs plus the %.0fs drain exceeds the worker owner-silence "
+                    "budget of %.0fs minus the %.0fs reserve — waiting workers will exit "
+                    "``owner_lost`` when the gate reaches its own ceiling; keep "
+                    "kanban.restart_gate_timeout at or below %.0fs",
+                    ceiling, drain, owner_budget, _GATE_OWNER_RESERVE_S, safe_ceiling,
                 )
-                ceiling = owner_room
         return ceiling, configured
 
     def _record_gate_leftover(self, ctx: Any, runs: int, leftover_s: float) -> None:
@@ -387,7 +389,7 @@ class GatewayKanbanRunningGateMixin:
 
         settings = restart_gate_settings()
         card_ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
-        turn_budget_s = min(max(0.0, settings.turn_timeout_s), card_ceiling_s)
+        turn_budget_s = min(max(0.0, settings.effective_turn_timeout_s), card_ceiling_s)
         max_running = settings.max_running
         poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
 

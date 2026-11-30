@@ -541,7 +541,14 @@ class RestartGateSettings:
     max_running: int
     timeout_s: float
     poll_interval_s: float
-    turn_timeout_s: float = 0.0
+    #: ``None`` = "no separate turn budget was resolved" → the gate falls back to ``timeout_s``,
+    #: i.e. the pre-split behaviour. ``0.0`` is an explicit "the turn half never waits".
+    turn_timeout_s: float | None = None
+
+    @property
+    def effective_turn_timeout_s(self) -> float:
+        """The turn half's ceiling: its own budget when resolved, else the card ceiling."""
+        return self.timeout_s if self.turn_timeout_s is None else min(self.turn_timeout_s, self.timeout_s)
 
     @property
     def wait_forever(self) -> bool:
@@ -583,14 +590,7 @@ def restart_gate_settings(cfg=None) -> RestartGateSettings:
     )
     poll_interval_s = raw_poll if raw_poll > 0 else 1.0
     poll_interval_s = min(poll_interval_s, RESTART_GATE_MAX_POLL_INTERVAL_S)
-    # The turn budget defaults to the ordinary stop drain (the number the host already sizes to a
-    # chat reply); when that is 0 (interrupt-at-once) the shipped default stands, because a turn
-    # wait of 0 would open the gate with a live reply still running — the exact loss the gate
-    # exists to prevent. ``0`` is kept as a deliberate disable, and the value is clamped to
-    # ``timeout_s`` so the turn half can never become the effective ceiling of the card half.
-    default_turn_s = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT or float(
-        DEFAULT_CONFIG["kanban"]["restart_gate_turn_timeout"]
-    )
+    default_turn_s = float(DEFAULT_CONFIG["kanban"]["restart_gate_turn_timeout"])
     turn_timeout_s = _parse_timeout_keeping_zero(
         node.get("restart_gate_turn_timeout"), default_turn_s, finite=True,
     )
