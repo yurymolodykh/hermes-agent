@@ -522,11 +522,26 @@ RESTART_GATE_MAX_POLL_INTERVAL_S = 5.0
 
 @dataclass(frozen=True)
 class RestartGateSettings:
-    """Resolved ``kanban.restart_gate_*`` values for one gate run."""
+    """Resolved ``kanban.restart_gate_*`` values for one gate run.
+
+    Two budgets, because they protect two different things:
+
+    * ``timeout_s`` (card budget) — how long the gate waits for the ``running`` *cards* to fall.
+      Cards are long-lived work whose interruption is a lost run, so the operator wants the gate to
+      wait them out; the ceiling is the fuse, not a target.
+    * ``turn_timeout_s`` (turn budget) — how long the gate waits for live chat/managed *turns*.
+      A turn answers the user in the same message loop the restart is competing with; holding the
+      stop for the full card ceiling to let a chat reply finish turns every interactive restart into
+      a 10-minute stall. 90s covers a normal reply and then the drain proceeds.
+
+    Both are counted in the SAME open condition (``cards + turns <= max_running``); they only bound
+    how long each half may keep the gate closed. See ``gateway.run_shutdown_kanban_gate``.
+    """
 
     max_running: int
     timeout_s: float
     poll_interval_s: float
+    turn_timeout_s: float = 0.0
 
     @property
     def wait_forever(self) -> bool:
@@ -568,8 +583,22 @@ def restart_gate_settings(cfg=None) -> RestartGateSettings:
     )
     poll_interval_s = raw_poll if raw_poll > 0 else 1.0
     poll_interval_s = min(poll_interval_s, RESTART_GATE_MAX_POLL_INTERVAL_S)
+    # The turn budget defaults to the ordinary stop drain (the number the host already sizes to a
+    # chat reply); when that is 0 (interrupt-at-once) the shipped default stands, because a turn
+    # wait of 0 would open the gate with a live reply still running — the exact loss the gate
+    # exists to prevent. ``0`` is kept as a deliberate disable, and the value is clamped to
+    # ``timeout_s`` so the turn half can never become the effective ceiling of the card half.
+    default_turn_s = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT or float(
+        DEFAULT_CONFIG["kanban"]["restart_gate_turn_timeout"]
+    )
+    turn_timeout_s = _parse_timeout_keeping_zero(
+        node.get("restart_gate_turn_timeout"), default_turn_s, finite=True,
+    )
+    if turn_timeout_s > timeout_s:
+        turn_timeout_s = timeout_s
     return RestartGateSettings(
         max_running=max_running, timeout_s=timeout_s, poll_interval_s=poll_interval_s,
+        turn_timeout_s=turn_timeout_s,
     )
 
 

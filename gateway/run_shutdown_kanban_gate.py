@@ -216,20 +216,27 @@ class GatewayKanbanRunningGateMixin:
         disengage_restart_gate()
 
     def _kanban_gate_ceiling_s(self, ctx: Any) -> tuple[float, float]:
-        """``(ceiling_s, configured_s)`` — the wait budget after clamping under every hard leash.
+        """``(ceiling_s, configured_s)`` — the CARD wait budget after clamping under every hard leash.
 
-        ``kanban.restart_gate_timeout`` is the operator's ceiling, but two foreign budgets can end
-        the process first, and waiting past either is worse than draining early:
+        ``kanban.restart_gate_timeout`` is the operator's ceiling for the card half of the wait, but
+        three foreign budgets can end the process (or its workers) first, and waiting past any of
+        them is worse than draining early:
 
         * the live systemd ``TimeoutStopSec`` — past it systemd SIGKILLs the whole cgroup, taking the
           drain and every worker with it. The shipped unit is sized from the drain alone, so a gate
           of 1800s under a 120s envelope would spend 120s waiting and then die with the work still
           running: the exact loss the gate exists to prevent, only slower.
         * the shutdown watchdog (drain + grace) — past it the thread ``os._exit``s mid-teardown.
+        * the worker's owner-silence budget (``hermes_cli.kanban_worker_client.owner_wait_seconds``,
+          600s floor) — while the gateway is silent, a worker that loses its owner waits that long and
+          then kills itself with ``owner_lost``. A gate whose ceiling plus the following drain
+          reaches that budget burns the worker's patience and converts a recoverable interruption
+          into a lost run: on 30.11 run 2086 (444s, well under the 600s ceiling) died exactly this
+          way. The ceiling therefore has to leave the drain room *inside* the owner budget.
 
-        Each clamp is logged once, so a unit that no longer covers its gate is visible instead of
-        silent. A generated unit sizes ``TimeoutStopSec`` from this same key (``hermes_cli.gateway``),
-        so the warning appears only for units written before the gate existed.
+        Each clamp is logged once, so a unit or config that no longer covers its gate is visible
+        instead of silent. A generated unit sizes ``TimeoutStopSec`` from this same key
+        (``hermes_cli.gateway``), so the warning appears only for units written before the gate.
         """
         from gateway.restart import restart_gate_settings
 
@@ -260,6 +267,16 @@ class GatewayKanbanRunningGateMixin:
                 "raise TimeoutStopSec of that unit (or lower kanban.restart_gate_timeout) to give "
                 "the gate its full budget",
                 ceiling, envelope, _ENVELOPE_UNIT or "unknown", configured,
+            )
+        owner_budget = _owner_silence_budget_s()
+        if owner_budget is not None and _gate_reaches_owner_silence(configured, self, owner_budget):
+            logger.warning(
+                "kanban gate: configured ceiling %.0fs plus the %s drain reaches the worker "
+                "owner-silence budget of %.0fs — the fence will outlive the workers it shields and "
+                "they will exit ``owner_lost``; lower kanban.restart_gate_timeout below "
+                "%.0fs or raise HERMES_KANBAN_OWNER_WAIT_SECONDS",
+                configured, _drain_label(self), owner_budget,
+                owner_budget - _drain_budget_s(self),
             )
         return ceiling, configured
 

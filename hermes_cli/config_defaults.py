@@ -1920,6 +1920,13 @@ DEFAULT_CONFIG = {
         # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
         # entirely (gate reads the count once and proceeds).
         "restart_gate_timeout": 1800,
+        # Separate ceiling (seconds) for the live chat/managed *turn* half of the same open
+        # condition (``cards + turns <= restart_gate_max_running``). A turn is a user-facing reply
+        # that resumes on the next message, so holding an interactive restart for the full card
+        # ceiling is a stall with no saved work; the cards keep their own, longer budget. Defaults
+        # to the ordinary stop drain (``agent.restart_drain_timeout``) and is clamped to
+        # ``restart_gate_timeout``. 0 disables the turn wait (open as soon as cards allow).
+        "restart_gate_turn_timeout": 90,
         # How often (seconds) the gate re-reads the kanban ``running`` count. Capped at 5s: a slower
         # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
         # SQLite reads to a path that is already stopping.
