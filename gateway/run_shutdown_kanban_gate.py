@@ -389,7 +389,7 @@ class GatewayKanbanRunningGateMixin:
 
         settings = restart_gate_settings()
         card_ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
-        turn_budget_s = card_ceiling_s  # MUTANT: turn half charged the card ceiling
+        turn_budget_s = min(max(0.0, settings.effective_turn_timeout_s), card_ceiling_s)
         max_running = settings.max_running
         poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
 

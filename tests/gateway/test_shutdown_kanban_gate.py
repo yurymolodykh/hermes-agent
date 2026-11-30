@@ -577,7 +577,7 @@ async def test_live_turn_releases_the_gate_on_the_turn_budget(gate_env):
     """
     gate_env["counts"] = [1]
     gate_env["settings"] = {
-        "max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01, "turn_timeout_s": 0.15,
+        "max_running": 1, "timeout_s": 5.0, "poll_interval_s": 0.01, "turn_timeout_s": 0.15,
     }
     gw = _GateGateway([])
     gw._awaitable_turn_count = lambda: 1  # type: ignore[method-assign]
@@ -597,15 +597,15 @@ async def test_live_turn_releases_the_gate_on_the_turn_budget(gate_env):
     elapsed = time.monotonic() - started
 
     assert gw.drain_calls == 1
-    assert elapsed < 30.0, (
-        f"the gate charged the card ceiling (600s) for a live turn: stop took {elapsed:.1f}s"
+    assert elapsed < 3.0, (
+        f"the gate charged the card ceiling (5s) for a live turn: stop took {elapsed:.1f}s"
     )
     assert elapsed >= 0.15, f"the gate closed before the turn budget was spent ({elapsed:.2f}s)"
     assert gate_env["paused"] is False, "the gate left dispatch paused"
     text = "\n".join(records)
     assert "hold the gate; the turn budget is" in text, f"the turn fuse must be announced:\n{text}"
     assert "turn budget spent" in text, f"the terminal line must name WHY the gate opened:\n{text}"
-    assert "cards_budget 600s" in text and "turns_budget 0s" in text, text
+    assert "cards_budget 5s" in text and "turns_budget 0s" in text, text
 
 
 @pytest.mark.asyncio
@@ -669,3 +669,56 @@ def test_turn_budget_defaults_to_its_own_key_and_is_clamped_to_the_card_ceiling(
     legacy = restart_gate_settings({"kanban": {"restart_gate_timeout": 600}})
     assert legacy.turn_timeout_s == 90.0
     assert legacy.effective_turn_timeout_s == 90.0
+
+
+def test_ceiling_plus_drain_over_the_owner_silence_budget_is_warned(monkeypatch):
+    """A gate whose ceiling + drain reaches the worker owner-silence budget must be visible.
+
+    30.11.2026: the gate held exactly 600s with six live runs while the worker's owner-silence budget
+    was also 600s (``OWNER_WAIT_S``), and five workers died ``owner_lost`` in one second. The gate does
+    not silently clamp the operator's number — it warns with the safe value, so the deadly pairing
+    cannot come back unnoticed.
+    """
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_owner_silence_budget_s", lambda: 600.0)
+    monkeypatch.setattr(gate_mod, "_drain_budget_s", lambda runner: 60.0)
+
+    from gateway.restart import RestartGateSettings
+
+    monkeypatch.setattr(
+        "gateway.restart.restart_gate_settings",
+        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=600.0, poll_interval_s=5.0),
+    )
+
+    records: list[str] = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(fmt % args)
+
+        def warning(self, fmt, *args):
+            records.append("WARNING " + fmt % args)
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+
+    assert configured == 600.0 and ceiling == 600.0, "the operator's number must not be silently lowered"
+    warnings = [line for line in records if line.startswith("WARNING") and "owner-silence" in line]
+    assert warnings, f"the deadly ceiling+budget pairing must warn, got {records}"
+    # The safe value is named: 600 - 60 drain - 60 reserve = 480.
+    assert "480s" in warnings[0], warnings[0]
+
+    # The safe side of the line: 420 + 60 drain + 60 reserve = 540 < 600, so no warning.
+    records.clear()
+    monkeypatch.setattr(
+        "gateway.restart.restart_gate_settings",
+        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=420.0, poll_interval_s=5.0),
+    )
+    ceiling, _ = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert ceiling == 420.0
+    assert not [line for line in records if "owner-silence" in line], records
