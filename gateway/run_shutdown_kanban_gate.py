@@ -40,6 +40,10 @@ _FALLBACK_POLL_INTERVAL_S = 5.0
 #: the gate may not spend the whole watchdog leash. Kept small: the leash already carries a drain
 #: plus a 60s grace on top of the drain budget.
 _GATE_TAIL_RESERVE_S = 10.0
+#: Room the drain needs inside the worker's owner-silence budget when the gate clamps its ceiling.
+#: The drain itself is reserved separately (``_drain_budget_s``); this covers the restart's own
+#: stop+start before a worker's control socket answers again.
+_GATE_OWNER_RESERVE_S = 60.0
 
 
 def _systemd_stop_envelope_s() -> float | None:
@@ -175,6 +179,33 @@ def running_task_count_all_boards() -> int:
     return total
 
 
+def _owner_silence_budget_s() -> float | None:
+    """The worker's owner-silence budget (``HERMES_KANBAN_OWNER_WAIT_SECONDS``, floored at 600s).
+
+    A worker that loses its owner waits this long for the control socket and then exits
+    ``owner_lost``. The gate is the owner's side of that silence, so its ceiling and the drain that
+    follows have to fit inside this number — see ``_kanban_gate_ceiling_s``. Read through the real
+    accessor (never a copied constant) so a raise of the budget moves the warning with it.
+    """
+    try:
+        from hermes_cli.kanban_worker_client import owner_wait_seconds
+
+        budget = float(owner_wait_seconds())
+    except Exception:  # health: allow BLE001 -- an unreadable budget must not wedge the stop
+        return None
+    return budget if budget > 0 else None
+
+
+def _drain_budget_s(runner: Any) -> float:
+    """The drain budget the ordinary stop path would use for ``runner`` (0 when unknowable)."""
+    try:
+        from gateway.restart import effective_stop_drain_timeout
+
+        return max(0.0, float(effective_stop_drain_timeout(runner)))
+    except Exception:  # health: allow BLE001 -- an unknowable drain keeps the gate's own ceiling
+        return 0.0
+
+
 class GatewayKanbanRunningGateMixin:
     """The kanban running-gate phase of ``_stop_impl`` (see the module docstring)."""
 
@@ -269,15 +300,21 @@ class GatewayKanbanRunningGateMixin:
                 ceiling, envelope, _ENVELOPE_UNIT or "unknown", configured,
             )
         owner_budget = _owner_silence_budget_s()
-        if owner_budget is not None and _gate_reaches_owner_silence(configured, self, owner_budget):
-            logger.warning(
-                "kanban gate: configured ceiling %.0fs plus the %s drain reaches the worker "
-                "owner-silence budget of %.0fs — the fence will outlive the workers it shields and "
-                "they will exit ``owner_lost``; lower kanban.restart_gate_timeout below "
-                "%.0fs or raise HERMES_KANBAN_OWNER_WAIT_SECONDS",
-                configured, _drain_label(self), owner_budget,
-                owner_budget - _drain_budget_s(self),
-            )
+        if owner_budget is not None:
+            # The invariant: the card fence plus the drain that follows it must stay inside the
+            # worker's patience, with the drain's own room reserved. Otherwise the gate burns the
+            # worker's owner-silence budget and a run that was well under the ceiling (30.11: 444s
+            # against 600s) still dies ``owner_lost`` instead of finishing.
+            drain = _drain_budget_s(self)
+            owner_room = max(0.0, owner_budget - drain - _GATE_OWNER_RESERVE_S)
+            if owner_room < ceiling:
+                logger.warning(
+                    "kanban gate: ceiling clamped to %.0fs (configured %.0fs) so the gate plus the "
+                    "%.0fs drain stays inside the worker owner-silence budget of %.0fs — a gate "
+                    "that reaches it makes every waiting worker exit ``owner_lost``",
+                    owner_room, configured, drain, owner_budget,
+                )
+                ceiling = owner_room
         return ceiling, configured
 
     def _record_gate_leftover(self, ctx: Any, runs: int, leftover_s: float) -> None:
@@ -334,14 +371,23 @@ class GatewayKanbanRunningGateMixin:
         run. Waiting on cards alone would open the gate and then let the drain kill every managed turn
         (the 2026-11-28 14:04 shape: ``active_work=10``, 5 of them ``managed:*``).
 
+        The two halves carry DIFFERENT budgets (``kanban.restart_gate_timeout`` for cards,
+        ``kanban.restart_gate_turn_timeout`` for turns). Both halves join the same open condition,
+        but only the card half is worth a long fuse: an interrupted card is a lost run, while an
+        interrupted chat/managed turn resumes on the next message. Charging the card ceiling for a
+        live turn is what made every interactive restart take 600s; the turn budget (90s by default)
+        bounds exactly that share. When cards alone are already over ``max_running`` the card ceiling
+        governs — a turn does not shorten the wait the cards asked for.
+
         Logs exactly one journal line per count change plus one terminal line — ``kanban gate open:``
-        when the ceiling is reached, ``kanban gate timeout:`` on the ceiling — so an operator can
-        reconstruct the wait from the journal alone.
+        when it opens, ``kanban gate timeout:`` on the ceiling — naming both budgets so an operator
+        can reconstruct which one ran out from the journal alone.
         """
         from gateway.restart import restart_gate_settings
 
         settings = restart_gate_settings()
-        ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
+        card_ceiling_s, configured_s = self._kanban_gate_ceiling_s(ctx)
+        turn_budget_s = min(max(0.0, settings.turn_timeout_s), card_ceiling_s)
         max_running = settings.max_running
         poll_s = settings.poll_interval_s if settings.poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
 
@@ -350,6 +396,7 @@ class GatewayKanbanRunningGateMixin:
             return self._kanban_running_count(), self._awaitable_turn_count()
 
         started = time.monotonic()
+        turn_wait_started: float | None = None
         cards, turns = await asyncio.to_thread(_live_count)
         running = cards + turns
         last_logged = None
@@ -360,30 +407,69 @@ class GatewayKanbanRunningGateMixin:
                     "kanban gate: running=%d (cards=%d, turns=%d) waiting", running, cards, turns)
                 last_logged = running
             if running <= max_running:
-                # Name the budget on the terminal line: with only ``running=1 after 0s`` an
-                # operator cannot tell whether the gate opened under a 600s ceiling or a 5s one,
-                # and has to read the config to find out what the leftover run was granted.
-                _envelope = _systemd_stop_envelope_s()
-                _envelope_text = "unknown" if _envelope is None else f"{_envelope:.0f}s"
-                logger.info(
-                    "kanban gate open: running=%d after %.0fs (ceiling %.0fs, envelope %s; max_running=%d)",
-                    running, elapsed, ceiling_s, _envelope_text, max_running,
-                )
-                self._record_gate_leftover(ctx, running, ceiling_s - elapsed)
+                self._log_gate_open(ctx, running, cards, elapsed, card_ceiling_s, turn_budget_s,
+                                    max_running, card_ceiling_s - elapsed, trouble=None)
                 return running, False
-            if ceiling_s <= 0:
+            if card_ceiling_s <= 0:
                 # configured timeout 0 (or no leash left): the documented "read once and proceed".
                 logger.info("kanban gate open: running=%d after %.0fs (wait disabled)", running, elapsed)
                 self._record_gate_leftover(ctx, running, 0.0)
                 return running, False
-            remaining = ceiling_s - elapsed
+            # The turn half only gets its own fuse once the cards are already within the ceiling:
+            # with cards over the limit the wait is the cards' and the card ceiling governs it.
+            if turns > 0 and cards <= max_running:
+                if turn_wait_started is None:
+                    turn_wait_started = time.monotonic()
+                    logger.info(
+                        "kanban gate: turns=%d hold the gate; the turn budget is %.0fs "
+                        "(cards=%d within max_running=%d, card ceiling %.0fs)",
+                        turns, turn_budget_s, cards, max_running, card_ceiling_s,
+                    )
+                if time.monotonic() - turn_wait_started >= turn_budget_s:
+                    # Cards are done; only live turns remain, and their budget is spent. The drain
+                    # gets no leftover: an interrupted turn resumes, so extending it here would
+                    # rebuild the very stall this budget removes.
+                    self._log_gate_open(ctx, running, cards, elapsed, card_ceiling_s, turn_budget_s,
+                                        max_running, 0.0, trouble="turn budget spent")
+                    return running, True
+            remaining = card_ceiling_s - elapsed
             if remaining <= 0:
                 logger.warning(
-                    "kanban gate timeout: running=%d after %.0fs (ceiling %.0fs, configured %.0fs); "
-                    "proceeding to the ordinary drain", running, elapsed, ceiling_s, configured_s,
+                    "kanban gate timeout: running=%d (cards=%d, turns=%d) after %.0fs "
+                    "(cards_budget %.0fs, turns_budget %.0fs, ceiling %.0fs); proceeding to the "
+                    "ordinary drain",
+                    running, cards, turns, elapsed, card_ceiling_s, turn_budget_s, configured_s,
                 )
                 self._record_gate_leftover(ctx, running, 0.0)
                 return running, True
-            await asyncio.sleep(min(poll_s, remaining))
+            if turn_wait_started is not None and turn_budget_s > 0:
+                # Never sleep past the turn budget: a 5s poll on a 90s budget is fine, a 5s poll on
+                # a 2s budget would overshoot the only number an interactive restart can feel.
+                remaining = min(remaining, max(0.0, turn_budget_s - (time.monotonic() - turn_wait_started)))
+            await asyncio.sleep(min(poll_s, remaining) if remaining > 0 else poll_s)
             cards, turns = await asyncio.to_thread(_live_count)
             running = cards + turns
+
+    def _log_gate_open(
+        self, ctx: Any, running: int, cards: int, elapsed: float, card_ceiling_s: float,
+        turn_budget_s: float, max_running: int, leftover_s: float, *, trouble: str | None,
+    ) -> None:
+        """One terminal line naming BOTH budgets, then record what the drain may inherit.
+
+        ``leftover_s`` is what the gate did not spend of the CARD ceiling — the leftover the drain
+        inherits for the runs the gate let through (card ``t_ba40345f``). It is zero when the gate
+        opened on the turn budget or on the ceiling: nothing the cards were promised is left.
+        """
+        via = f", {trouble}" if trouble else ""
+        if max_running >= 0 and card_ceiling_s > 0:
+            _envelope = _systemd_stop_envelope_s()
+            _envelope_text = "unknown" if _envelope is None else f"{_envelope:.0f}s"
+            logger.info(
+                "kanban gate open: running=%d (cards=%d) after %.0fs (cards_budget %.0fs, "
+                "turns_budget %.0fs, envelope %s; max_running=%d%s)",
+                running, cards, elapsed, card_ceiling_s, turn_budget_s, _envelope_text,
+                max_running, via,
+            )
+        else:
+            logger.info("kanban gate open: running=%d after %.0fs (wait disabled%s)", running, elapsed, via)
+        self._record_gate_leftover(ctx, cards, leftover_s)
