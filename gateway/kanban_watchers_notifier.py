@@ -390,29 +390,42 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     return primary if profile == primary_profile else None
 
 
-def _policy_artifact_payload(event_payload: Any, extensions) -> Optional[dict]:
+def _policy_artifact_payload(task_id: str, platform: str, chat_id: str, event_payload: Any,
+                             extensions) -> Optional[dict]:
     """The payload handed to the shared delivery path under the owner policy.
 
-    Every artifact the card names rides out: a producer's ``.py`` script, log or JSON archive is a
-    result of the mission, not a lesser file, so the owner's *deliverable* extension list no longer
-    narrows this payload. It still annotates the delivery journal (:func:`_journal_offlist`), so a
-    future tightening has the evidence instead of a silent disappearance.
+    The owner's standing rule is that ``only`` final artifacts reach their Telegram chat —
+    "без каких-то джейсонов, промежуточных скриптов на питоне". The whitelist
+    (``owner_delivery_policy.artifact_extensions``) is therefore the GATE here again: a ``.py``,
+    ``.json``, ``.jsonl``, ``.sh``, ``.slice``, ``.diff`` or ``.log`` produced along the way stays
+    on the board. A file the card marks as final (``final: true`` on the payload,
+    ``final_artifacts: [...]`` or an ``artifacts`` entry ``{"path": ..., "final": true}``) rides
+    out anyway, so a legitimate final ``.md`` report is not lost to its suffix.
 
-    ``None`` is returned only for a payload that carries NO artifact at all — the caller then skips
-    artifact delivery (the text ping already went) without pretending a file was sent.
+    Every suppressed file is journalled with ``service:extension:<ext>`` — a file the owner does
+    not get is never a silent disappearance. ``None`` is returned when nothing survives the gate:
+    the caller still sent the text ping, so the card's closing remains visible.
     """
     raw = (event_payload or {}).get("artifacts") if isinstance(event_payload, dict) else None
-    kept = artifact_paths(raw if isinstance(raw, (list, tuple)) else ())
-    return {"artifacts": kept} if kept else None
+    entries = raw if isinstance(raw, (list, tuple)) else ()
+    delivered, suppressed = deliverable_artifacts(entries, extensions, payload=event_payload)
+    for path in suppressed:
+        record_suppressed(
+            task_id=task_id,
+            event_kind="completed",
+            platform=platform,
+            chat_id=chat_id,
+            reason=f"service:extension:{Path(path).suffix.lower() or '<none>'}",
+        )
+    return {"artifacts": delivered} if delivered else None
 
 
 def _journal_offlist(task_id: str, platform: str, chat_id: str, event_payload: Any,
                      extensions) -> None:
     """Record, per artifact the owner's list would have hidden, that it rode out anyway.
 
-    The DELIVERY journal, not the suppression one — the file IS delivered — so the row names the
-    extension gate as the would-be reason. Without it a later "why did this .py never arrive?" has
-    no trail, and the "how much did we hide" figure stays honest.
+    Retained for the desktop/mirror diagnostic path; the Telegram gate no longer uses it because
+    the files it once excused are now suppressed (and journalled by ``_policy_artifact_payload``).
     """
     raw = (event_payload or {}).get("artifacts") if isinstance(event_payload, dict) else None
     for path in offlist_artifacts(raw if isinstance(raw, (list, tuple)) else (), extensions):
@@ -1058,12 +1071,13 @@ class _KanbanNotification:
         if ev.kind in ("completed", "review_requested"):
             event_payload = getattr(ev, "payload", None)
             if self.policy_active:
-                # Owner policy: the artifact set is NOT narrowed by extension any more — a card's
-                # ``.py``/log/JSON is a result like a PDF. The extension list is journalled when it
-                # would have hidden a file, so nothing disappears without a trace.
-                _journal_offlist(self.task_id, self.platform_str, sub["chat_id"],
-                                 event_payload, self.owner_policy.artifact_extensions)
-                event_payload = _policy_artifact_payload(event_payload, self.owner_policy.artifact_extensions)
+                # Owner policy: only final deliverables ride out. The artifact set is narrowed to
+                # the owner's whitelist (plus any artifact the card marks final); every suppressed
+                # file is journalled ``service:extension:<ext>`` — nothing disappears silently.
+                event_payload = _policy_artifact_payload(
+                    self.task_id, self.platform_str, sub["chat_id"],
+                    event_payload, self.owner_policy.artifact_extensions,
+                )
                 if event_payload is None:
                     return True
             try:

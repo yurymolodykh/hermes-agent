@@ -84,37 +84,108 @@ def _string_tuple(value: Any, default: Sequence[str], *, normalize_ext: bool = F
 
 
 def filter_artifacts(paths: Iterable[Any], extensions: Optional[Sequence[str]] = None) -> list[str]:
-    """Keep only deliverable paths whose extension is whitelisted; order preserved.
+    """Keep only paths whose extension is whitelisted; order preserved.
 
-    A DIAGNOSTIC, not a gate: :func:`classify_kanban_event` and the notifier no longer discard a
-    card's artifact because of its suffix (a producer's ``.py`` script is a result like a PDF).
-    This stays so the caller can name, in the delivery journal, exactly which files the owner's
-    extension list would have dropped.
+    This is the GATE for the owner's Telegram chat: the deliverable list says what the owner
+    accepts as an attachment there, and everything else (scripts, logs, JSON, diffs) stays on the
+    board. A file the card itself marks as final passes regardless (:func:`deliverable_artifacts`),
+    so a legitimate ``.md`` report is never lost to its suffix.
     """
     allowed = {ext.lower() for ext in (extensions if extensions is not None else DEFAULT_ARTIFACT_EXTENSIONS)}
     kept: list[str] = []
     for path in paths or ():
-        if not isinstance(path, str) or not path.strip():
+        path = _artifact_entry_path(path)
+        if not path:
             continue
-        suffix = Path(path.strip()).suffix.lower()
+        suffix = Path(path).suffix.lower()
         if suffix in allowed and path not in kept:
             kept.append(path)
     return kept
 
 
+def _artifact_entry_path(entry: Any) -> str:
+    """The path named by one ``artifacts`` entry: a plain string or ``{"path": ..., "final": ...}``."""
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, Mapping):
+        value = entry.get("path") or entry.get("file") or entry.get("source")
+        if isinstance(value, str):
+            return value.strip()
+    return ""
+
+
 def artifact_paths(paths: Iterable[Any]) -> list[str]:
     """Every usable artifact path, unfiltered by extension (order preserved, de-duplicated).
 
-    The board's deliverable rule is about WHO the work belongs to, not about suffixes: a card's
-    script, log, JSON or archive is team material exactly as a PDF is.
+    Accepts both a plain path string and the annotated ``{"path": ..., "final": true}`` form, so
+    one payload shape carries the artifact set and each artifact's own deliverable marking.
     """
     out: list[str] = []
     for path in paths or ():
-        if not isinstance(path, str) or not path.strip():
-            continue
-        if path not in out:
-            out.append(path)
+        resolved = _artifact_entry_path(path)
+        if resolved and resolved not in out:
+            out.append(resolved)
     return out
+
+
+def final_artifact_marks(payload: Optional[Mapping[str, Any]]) -> tuple[bool, tuple[str, ...]]:
+    """``(whole_handoff_is_final, explicitly_final_paths)`` read off a completed payload.
+
+    Three spellings, all on the payload the card already carries — no new field was invented:
+
+    * ``final: true`` — the whole handoff is a final deliverable;
+    * ``final_artifacts: [...]`` — these paths are final (rest of the set still gated);
+    * an ``artifacts`` entry given as ``{"path": ..., "final": true}``.
+
+    A final artifact is delivered regardless of its extension: a legitimately final ``.md`` report
+    must not be dropped by a list that exists to silence intermediate scripts.
+    """
+    payload = payload or {}
+    whole = payload.get("final") is True or payload.get("is_final") is True
+    marked: list[str] = []
+    declared = payload.get("final_artifacts")
+    if isinstance(declared, (list, tuple)):
+        for item in declared:
+            resolved = _artifact_entry_path(item)
+            if resolved and resolved not in marked:
+                marked.append(resolved)
+    raw = payload.get("artifacts")
+    if isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if isinstance(entry, Mapping) and (entry.get("final") is True or entry.get("is_final") is True):
+                resolved = _artifact_entry_path(entry)
+                if resolved and resolved not in marked:
+                    marked.append(resolved)
+    return whole, tuple(marked)
+
+
+def deliverable_artifacts(
+    paths: Iterable[Any],
+    extensions: Optional[Sequence[str]] = None,
+    *,
+    payload: Optional[Mapping[str, Any]] = None,
+) -> tuple[list[str], list[str]]:
+    """``(delivered, suppressed)`` artifact paths for one completed handoff.
+
+    ``delivered`` = whitelisted extensions ∪ artifacts the card marks as final;
+    ``suppressed`` = the rest, in input order. The caller journals ``suppressed`` with
+    ``service:extension:<ext>`` — a file the owner does not get is never a silent loss.
+    """
+    raw = artifact_paths(paths)
+    whole_final, marked = final_artifact_marks(payload)
+    if whole_final:
+        return raw, []
+    allowed = {ext.lower() for ext in (extensions if extensions is not None else DEFAULT_ARTIFACT_EXTENSIONS)}
+    marked_set = set(marked)
+    delivered: list[str] = []
+    suppressed: list[str] = []
+    for path in raw:
+        suffix = Path(path).suffix.lower()
+        if suffix in allowed or path in marked_set:
+            delivered.append(path)
+        else:
+            suppressed.append(path)
+    return delivered, suppressed
 
 
 def offlist_artifacts(paths: Iterable[Any], extensions: Optional[Sequence[str]] = None) -> list[str]:
