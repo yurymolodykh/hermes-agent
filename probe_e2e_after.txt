@@ -1,0 +1,23 @@
+PASS document turn reported delivered
+PASS document path stays in the text the desktop receives
+PASS document tag is not split into an undeliverable attachment
+PASS no media fallback warning on the document turn
+PASS no 'native file send unavailable' notice
+PASS image turn reported delivered
+PASS image path stays in the text the desktop receives
+PASS no media fallback warning on the image turn
+PASS send_document succeeds
+PASS send_document publishes a preview card
+PASS send_document suppressed the failure notice
+PASS send_image_file succeeds
+PASS send_image_file publishes the image path
+PASS no media fallback warning on direct sends
+PASS outside-root path refused
+PASS outside-root path never reaches the chat
+PASS overrides send_document
+PASS overrides send_image_file
+PASS overrides send_video
+PASS overrides send_voice
+PASS overrides send_multiple_images
+
+FAILURES: none

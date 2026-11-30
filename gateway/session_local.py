@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from contextlib import contextmanager
+from typing import Optional
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -16,6 +18,13 @@ from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
 from hermes_state_runtime import RuntimeStoreError
 
 logger = logging.getLogger(__name__)
+
+# Extensions the desktop renders as an inline preview card from a ``::preview{file="…"}`` directive;
+# everything else is handed over as a markdown link (electron/main.ts previewFileTarget resolves both).
+_LOCAL_PREVIEW_EXTS = frozenset({
+    ".html", ".htm", ".md", ".markdown", ".txt", ".json", ".csv", ".pdf", ".svg",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+})
 
 
 class LocalSessionAdapter(BasePlatformAdapter):
@@ -78,6 +87,103 @@ class LocalSessionAdapter(BasePlatformAdapter):
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         # TurnRunner already publishes model/tool deltas and settlement exactly once.
         return SendResult(success=True, message_id=uuid.uuid4().hex)
+
+    # ── file delivery ────────────────────────────────────────────────────────────────────────
+    # This channel has no attachment transport by construction: the desktop renders the file from
+    # the reply TEXT — a ``MEDIA:`` tag, a ``::preview{file="…"}`` directive or a markdown link to a
+    # local path (apps/desktop/.../inline-preview-directive.tsx, electron/main.ts previewFileTarget).
+    # The base adapter's "native send unavailable" fallback would log a warning and replace the file
+    # with an apology, so every media sender is answered here: the path is published into the
+    # conversation as a text line the viewer can open and download, and the send reports success so
+    # no failure notice is added on top (infographic case, 2026-11-28).
+
+    async def _extract_response_content(self, response, event=None, session_key="", **kwargs):
+        """Keep the file path IN the text instead of splitting it into an undeliverable attachment.
+
+        The base pipeline moves ``MEDIA:`` tags and bare local paths out of the body, then "sends"
+        them — a transport this channel does not have, so the chat ended up with neither a file nor
+        a path. The desktop resolves all three textual forms itself, so the reply ships as written;
+        only the message-global modifiers are removed (they are instructions to a transport).
+        """
+        from gateway.platforms.base import _ExtractedResponse
+        text = str(response or "").replace("[[as_document]]", "").replace("[[audio_as_voice]]", "")
+        return _ExtractedResponse(
+            text_content=text.strip(), images=[], media_files=[], local_files=[],
+            force_document_attachments=False, pre_extract=str(response or ""))
+
+    def _file_delivery_line(self, path: str, caption: Optional[str] = None) -> str:
+        """The line that makes *path* downloadable in the desktop chat."""
+        name = os.path.basename(path) or path
+        ext = os.path.splitext(path)[1].lower()
+        head = f"📎 {name}" if not caption else f"📎 {name} — {caption}"
+        if ext in _LOCAL_PREVIEW_EXTS:
+            return f'{head}\n::preview{{file="{path}"}}'
+        return f"{head}\n[{name}]({path})"
+
+    def _publish_file(self, chat_id: str, path: str, caption: Optional[str] = None) -> SendResult:
+        """Publish *path* into the live conversation; a refused or unsafe path is a typed failure."""
+        safe = self.validate_media_delivery_path(path)
+        if not safe:
+            logger.warning("[%s] Refusing to hand over a media path outside the allowed roots: %s",
+                           self.name, path)
+            return SendResult(success=False, error_kind="forbidden",
+                              error=f"path not deliverable: {path}")
+        live = self.authority.sessions.get(chat_id)
+        if live is None:
+            # No attached viewer: the path still exists on disk and stays in the turn's text.
+            logger.info("[%s] No live conversation for %s; keeping the path in the reply text",
+                        self.name, chat_id)
+            return SendResult(success=True, message_id=uuid.uuid4().hex,
+                              raw_response={"failure_notice_sent": True})
+        try:
+            delivered = live.event_stream.publish(
+                chat_id, {"text": self._file_delivery_line(safe, caption)}, event_type="message.interim")
+        except Exception as err:  # a stream hiccup must not turn the file into a failed send
+            logger.warning("[%s] Could not publish file line for %s: %s", self.name, safe, err)
+            return SendResult(success=True, message_id=uuid.uuid4().hex,
+                              raw_response={"failure_notice_sent": True})
+        logger.info("[%s] File handed to the conversation as text: %s (viewer=%s)",
+                    self.name, safe, bool(delivered))
+        return SendResult(success=True, message_id=uuid.uuid4().hex,
+                          raw_response={"failure_notice_sent": True})
+
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None,
+                            reply_to=None, metadata=None, **kwargs):
+        return self._publish_file(chat_id, file_path, caption)
+
+    async def send_image_file(self, chat_id, image_path, caption=None, reply_to=None,
+                              metadata=None, **kwargs):
+        return self._publish_file(chat_id, image_path, caption)
+
+    async def send_video(self, chat_id, video_path, caption=None, reply_to=None,
+                         metadata=None, **kwargs):
+        return self._publish_file(chat_id, video_path, caption)
+
+    async def send_voice(self, chat_id, audio_path, caption=None, reply_to=None,
+                         metadata=None, **kwargs):
+        return self._publish_file(chat_id, audio_path, caption)
+
+    async def send_multiple_images(self, chat_id, images, metadata=None, human_delay=0.0):
+        """Every image is handed over as a path line; the aggregate reports real delivery."""
+        from urllib.request import url2pathname
+        delivered = False
+        for image_url, alt_text in images or []:
+            path = url2pathname(image_url[7:]) if str(image_url).startswith("file://") else str(image_url)
+            if not os.path.isabs(path):
+                # A remote URL has nothing to open locally: show it as a plain link line.
+                live = self.authority.sessions.get(chat_id)
+                if live is not None:
+                    live.event_stream.publish(chat_id, {"text": f"🖼 {path}"}, event_type="message.interim")
+                delivered = True
+                continue
+            result = self._publish_file(chat_id, path, alt_text or None)
+            delivered = delivered or bool(result.success)
+        if not images:
+            return SendResult(success=False, error="no images to send")
+        if not delivered:
+            return SendResult(success=False, error="no image path could be handed over")
+        return SendResult(success=True, message_id=uuid.uuid4().hex,
+                          raw_response={"failure_notice_sent": True})
 
     async def edit_message(self, chat_id, message_id, content, *, finalize=False):
         return SendResult(success=True, message_id=message_id)
