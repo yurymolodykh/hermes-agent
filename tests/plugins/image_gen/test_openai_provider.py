@@ -24,9 +24,12 @@ def _b64_png() -> str:
     return base64.b64encode(bytes.fromhex(_PNG_HEX)).decode()
 
 
-def _fake_response(*, b64=None, url=None, revised_prompt=None):
+def _fake_response(*, b64=None, url=None, revised_prompt=None, x_chain=None):
     item = SimpleNamespace(b64_json=b64, url=url, revised_prompt=revised_prompt)
-    return SimpleNamespace(data=[item])
+    resp = SimpleNamespace(data=[item])
+    if x_chain is not None:
+        resp.x_chain = x_chain
+    return resp
 
 
 @pytest.fixture(autouse=True)

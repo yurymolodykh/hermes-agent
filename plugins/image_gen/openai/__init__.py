@@ -16,9 +16,9 @@ from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
-    StaticImageGenProvider, collect_source_images, error_factory, import_openai, load_image_gen_config,
-    materialize_image, openai_importable, prompt_required_error, record_token_usage, resolve_static_model,
-    size_for)
+    StaticImageGenProvider, collect_source_images, error_factory, image_pixel_size, import_openai,
+    load_image_gen_config, materialize_image, normalize_size, openai_importable, prompt_required_error,
+    record_token_usage, resolve_static_model, size_for)
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,46 @@ def _named_bytes_io(ref: str) -> io.BytesIO:
     return bio
 
 
+def _chain_field(response: Any, name: str) -> Any:
+    """One field of the relay's ``x_chain`` extra (SDK object or plain dict), else None."""
+    chain = getattr(response, "x_chain", None)
+    if chain is None:
+        return None
+    if isinstance(chain, dict):
+        return chain.get(name)
+    return getattr(chain, name, None)
+
+
+def _actual_size_fields(response: Any, image_ref: str, *, requested: str) -> dict[str, Any]:
+    """Honest frame-size fields for an OpenAI-compatible response.
+
+    ``data[0]`` carries no size, so the requested ``size`` used to be echoed back as if it were
+    what was delivered: a relay that silently downgrades the frame (a 576x576 grid frame standing
+    in for a 1024x1024 request) then looked like a full-size success (#D2). The physical frame is
+    taken from the saved file's header; a relay that reports its own frame size (Hermes'
+    image_gen gateway exposes ``x_chain.size``) is consulted first when it is a valid ``WxH``.
+
+    Returns ``{}`` when nothing can be measured, so a stock OpenAI endpoint — no ``x_chain``, an
+    unreadable/remote file — keeps the previous behaviour exactly (``size`` = requested).
+    """
+    actual = normalize_size(_chain_field(response, "size"))
+    if actual is None:
+        try:
+            with open(image_ref, "rb") as fh:
+                actual = image_pixel_size(fh.read(64 * 1024))
+        except OSError:
+            actual = None
+    if actual is None:
+        return {}
+    fields: dict[str, Any] = {
+        "size": actual, "requested_size": requested, "size_honored": actual == requested,
+    }
+    note = _chain_field(response, "note")
+    if not fields["size_honored"] and isinstance(note, str) and note.strip():
+        fields["size_note"] = note.strip()
+    return fields
+
+
 class OpenAIImageGenProvider(StaticImageGenProvider):
     """OpenAI ``images.generate`` / ``images.edit`` backend with selectable API models."""
 
@@ -207,7 +247,11 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             model=tier_id, prompt=prompt, aspect=aspect, log=logger)
         if err:
             return err
+        if not image_ref:
+            return error_factory("openai", aspect, model=tier_id, prompt=prompt)(
+                "OpenAI image could not be materialized", "empty_response")
         extra: dict[str, Any] = {"size": size, "quality": meta["quality"]}
+        extra.update(_actual_size_fields(response, image_ref, requested=size))
         if getattr(first, "revised_prompt", None):
             extra["revised_prompt"] = first.revised_prompt
         return success_response(
