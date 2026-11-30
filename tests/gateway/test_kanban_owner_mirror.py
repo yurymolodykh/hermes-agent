@@ -95,6 +95,10 @@ def journals(tmp_path):
             "delivery": tmp_path / "logs" / "delivery-journal.log"}
 
 
+def _paths(journals):
+    return {"journal": journals["delivery"], "notify_journal": journals["journal"]}
+
+
 def _html(tmp_path, name="card.html"):
     path = tmp_path / name
     path.write_text("<html></html>", encoding="utf-8")
@@ -111,6 +115,8 @@ def _patch_identity(monkeypatch, chat_id="555000"):
 
 
 def _run(**kwargs):
+    # Every case gets both journal paths: a test must never write under the real HERMES_HOME.
+    kwargs.setdefault("journal", kwargs.get("notify_journal"))
     return asyncio.run(mirror.mirror_final_artifacts(**kwargs))
 
 
@@ -131,7 +137,7 @@ def test_desktop_card_artifact_is_mirrored_to_the_owner_telegram(tmp_path, monke
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-f80f324f",
                   event_payload={"artifacts": [artifact], "summary": "готово"},
-                  journal=journals["journal"])
+                  **_paths(journals))
 
     assert reason == "owner-mirror:delivered:1_artifact(s)"
     assert [d["path"] for d in telegram.documents] == [artifact]
@@ -150,7 +156,7 @@ def test_images_ride_the_image_batch_and_names_not_the_chat_id(tmp_path, monkeyp
 
     _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
          source_platform="local", source_chat_id="local-1",
-         event_payload={"artifacts": [str(png)]}, journal=journals["journal"])
+         event_payload={"artifacts": [str(png)]}, **_paths(journals))
 
     assert telegram.images and telegram.images[0]["chat_id"] == "555000"
     assert telegram.documents == []
@@ -166,7 +172,7 @@ def test_a_card_with_a_telegram_subscription_is_not_mirrored(tmp_path, monkeypat
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert reason == "owner-mirror:skipped:telegram-subscription-exists"
     assert telegram.documents == [], "the telegram subscription's own tick delivers the file"
@@ -180,7 +186,7 @@ def test_a_second_notifier_retry_does_not_send_the_file_twice(tmp_path, monkeypa
     artifact = _html(tmp_path)
     kwargs = dict(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [artifact]}, journal=journals["journal"])
+                  event_payload={"artifacts": [artifact]}, **_paths(journals))
 
     assert _run(**kwargs) == "owner-mirror:delivered:1_artifact(s)"
     assert _run(**kwargs) == "owner-mirror:skipped:already-mirrored"
@@ -194,7 +200,7 @@ def test_a_source_channel_that_attaches_files_is_left_alone(tmp_path, monkeypatc
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=AttachingAdapter(),
                   source_platform="telegram", source_chat_id="777",
-                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert reason is None
     assert telegram.documents == []
@@ -211,7 +217,7 @@ def test_transport_failure_is_journalled_with_its_cause(tmp_path, monkeypatch, j
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert reason is not None and reason.startswith("owner-mirror:failed:0/1")
     assert "chat not found" in (reason or "")
@@ -227,7 +233,7 @@ def test_an_unknown_owner_address_is_a_journalled_skip(tmp_path, monkeypatch, jo
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert reason == "owner-mirror:skipped:no-owner-telegram-address"
     assert telegram.documents == []
@@ -239,7 +245,7 @@ def test_a_disconnected_telegram_adapter_is_a_journalled_skip(tmp_path, monkeypa
 
     reason = _run(runner=_Runner(None), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert reason == "owner-mirror:skipped:telegram-adapter-unavailable"
     assert _rows(journals["journal"])[0]["verdict"] == "refused"
@@ -251,7 +257,7 @@ def test_a_missing_artifact_file_is_not_an_event_at_all(tmp_path, monkeypatch, j
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"artifacts": [str(tmp_path / "gone.html")]}, journal=journals["journal"])
+                  event_payload={"artifacts": [str(tmp_path / "gone.html")]}, **_paths(journals))
 
     assert reason is None
     assert telegram.documents == []
@@ -263,7 +269,7 @@ def test_a_completion_without_artifacts_is_not_mirrored(tmp_path, monkeypatch, j
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
                   source_platform="local", source_chat_id="local-1",
-                  event_payload={"summary": "только текст"}, journal=journals["journal"])
+                  event_payload={"summary": "только текст"}, **_paths(journals))
 
     assert reason is None
     assert telegram.documents == []

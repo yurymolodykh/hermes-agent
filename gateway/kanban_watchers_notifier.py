@@ -1057,6 +1057,9 @@ class _KanbanNotification:
         # rewound only when a send failed).
         if ev.kind in ("completed", "review_requested"):
             event_payload = getattr(ev, "payload", None)
+            # Kept whole for the owner mirror: the policy below may NARROW the set the source
+            # channel receives, and the owner's copy is of the card's final deliverables.
+            full_payload = event_payload
             if self.policy_active:
                 # Owner policy: the artifact set is NOT narrowed by extension any more — a card's
                 # ``.py``/log/JSON is a result like a PDF. The extension list is journalled when it
@@ -1081,10 +1084,11 @@ class _KanbanNotification:
             # announces the deliverable and drops it. The owner's rule is that a card's final
             # artifacts reach Telegram too, so the file is mirrored to the owner's own chat —
             # deduplicated against an existing telegram subscription and journalled either way.
-            await self._mirror_artifacts_to_owner(ev)
+            if ev.kind == "completed":
+                await self._mirror_artifacts_to_owner(ev, full_payload)
         return True
 
-    async def _mirror_artifacts_to_owner(self, ev: Any) -> None:
+    async def _mirror_artifacts_to_owner(self, ev: Any, event_payload: Any = None) -> None:
         """Mirror a final deliverable to the owner's Telegram when the source channel cannot attach.
 
         Never raises: the source-channel delivery already succeeded, and a mirror failure is a
@@ -1099,7 +1103,7 @@ class _KanbanNotification:
                 source_adapter=self.adapter,
                 source_platform=self.platform_str,
                 source_chat_id=self.sub.get("chat_id") or "",
-                event_payload=getattr(ev, "payload", None),
+                event_payload=event_payload if event_payload is not None else getattr(ev, "payload", None),
                 event_kind=str(getattr(ev, "kind", "") or ""),
                 board=self.board_slug,
             )

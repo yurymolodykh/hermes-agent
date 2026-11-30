@@ -168,17 +168,23 @@ def mirror_caption(task_id: str, title: str = "") -> str:
 
 
 def _record(*, task_id: str, platform: str, chat_id: str, reason: str, verdict: str,
-            subject: str, event_kind: str, artifacts: int, journal: Optional[Path]) -> None:
-    """Write BOTH journals (never raises): the delivery log and the handoff journal."""
+            subject: str, event_kind: str, artifacts: int,
+            journal: Optional[Path], notify_journal: Optional[Path]) -> None:
+    """Write BOTH journals (never raises): the delivery log and the handoff journal.
+
+    Two files on purpose — ``delivery-journal.log`` is the owner-policy record of what WAS
+    delivered, ``notify-delivery.jsonl`` the per-recipient handoff record; a reader scans one
+    without the other's noise, and both must carry the mirror's outcome.
+    """
     from gateway.kanban_delivery import record_delivery
     from gateway.owner_delivery_policy import record_delivered
 
-    if reason.startswith(MIRROR_DELIVERED):
-        record_delivered(task_id=task_id, event_kind=event_kind, platform=platform,
-                         chat_id=chat_id, reason=reason, path=journal)
+    record_delivered(task_id=task_id, event_kind=event_kind, platform=platform,
+                     chat_id=chat_id, reason=reason, path=journal)
     try:
         record_delivery(task_id=task_id, platform=platform, chat_id=chat_id, verdict=verdict,
-                        reason=reason, subject=subject, event_kind=event_kind, artifacts=artifacts)
+                        reason=reason, subject=subject, event_kind=event_kind, artifacts=artifacts,
+                        path=notify_journal)
     except Exception:  # health: allow BLE001 -- a journal failure is never a delivery failure
         logger.debug("owner mirror: handoff journal write failed", exc_info=True)
 
@@ -211,6 +217,7 @@ async def mirror_final_artifacts(
     event_kind: str = "completed",
     board: Optional[str] = None,
     journal: Optional[Path] = None,
+    notify_journal: Optional[Path] = None,
 ) -> Optional[str]:
     """Re-send *task*'s artifacts to the owner's Telegram; returns the journalled reason.
 
@@ -224,7 +231,8 @@ async def mirror_final_artifacts(
 
     def _skip(reason: str, artifacts: int = 0, subject: str = "") -> Optional[str]:
         _record(task_id=task_id, platform="telegram", chat_id="", reason=reason, verdict="refused",
-                subject=subject, event_kind=event_kind, artifacts=artifacts, journal=journal)
+                subject=subject, event_kind=event_kind, artifacts=artifacts,
+                journal=journal, notify_journal=notify_journal)
         logger.info("kanban owner mirror: %s for %s (%s)", reason, task_id or "?", source_platform or "?")
         return reason
 
@@ -292,13 +300,15 @@ async def mirror_final_artifacts(
     if errors:
         reason = f"{MIRROR_FAILED}:{sent}/{len(candidates)}-artifact(s); " + "; ".join(errors)[:400]
         _record(task_id=task_id, platform="telegram", chat_id=chat_id, reason=reason, verdict="failed",
-                subject=subject, event_kind=event_kind, artifacts=len(candidates), journal=journal)
+                subject=subject, event_kind=event_kind, artifacts=len(candidates),
+                journal=journal, notify_journal=notify_journal)
         logger.warning("[Telegram] kanban owner mirror FAILED for %s to %s: %s", task_id, chat_id, reason)
         return reason
 
     reason = f"{MIRROR_DELIVERED}:{sent}_artifact(s)"
     _record(task_id=task_id, platform="telegram", chat_id=chat_id, reason=reason, verdict="delivered",
-            subject=subject, event_kind=event_kind, artifacts=sent, journal=journal)
+            subject=subject, event_kind=event_kind, artifacts=sent,
+            journal=journal, notify_journal=notify_journal)
     logger.info("[Telegram] kanban owner mirror delivered %d artifact(s) of card %s to %s (source %s/%s)",
                 sent, task_id, chat_id, source_platform or "?", source_chat_id or "?")
     return reason
