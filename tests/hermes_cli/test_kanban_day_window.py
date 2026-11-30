@@ -29,8 +29,13 @@ Moscow = ZoneInfo("Europe/Moscow")
 SETTINGS = (4, (daywin.dt_time(8, 0), daywin.dt_time(18, 0)), Moscow)
 
 
-def at(hh: int, mm: int, day: int = 15) -> float:
-    """A real epoch timestamp for ``HH:MM`` Moscow time (mid-month, no DST)."""
+def at(hh: int, mm: int, day: int = 16) -> float:
+    """A real epoch timestamp for ``HH:MM`` Moscow time (March 2026, no DST).
+
+    The default day is 16 March 2026 — a Monday — because ``day_window_days``
+    ships with a Mon–Fri default: a test that only sets the hours must land on
+    a day the window applies to.
+    """
     return datetime(2026, 3, day, hh, mm, tzinfo=Moscow).timestamp()
 
 
@@ -142,7 +147,7 @@ def test_unknown_timezone_falls_back_to_fixed_utc_plus_3(monkeypatch):
                             "day_window_tz": "Mars/Olympus"}},
     )
     # 12:00 UTC+3 == 09:00 UTC: inside the window under the fallback zone.
-    noon_utc3 = datetime(2026, 3, 15, 12, 0, tzinfo=daywin.FALLBACK_TZ).timestamp()
+    noon_utc3 = datetime(2026, 3, 16, 12, 0, tzinfo=daywin.FALLBACK_TZ).timestamp()
     assert daywin.resolve_day_window_cap(7, now=noon_utc3) == 4
 
 
@@ -249,7 +254,6 @@ def test_numeric_day_values_are_accepted(monkeypatch):
     [
         ["mon", "funday"],
         "mon-fri",
-        [],
         [7],
         [-1],
         [True],
@@ -272,6 +276,121 @@ def test_bad_day_list_warns_once_and_keeps_every_day(bad_days, monkeypatch, capl
         assert daywin.resolve_day_window_cap(7, now=at(12, 0, day=21)) == 4
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
+
+
+# ── the shipped default, and the explicit off switch ───────────────────────
+#
+# A dispatcher started with a home whose config.yaml predates the key (every
+# profile config, on the day the key was introduced) must keep the weekday
+# rule. That is a property of the MERGED config — DEFAULT_CONFIG is merged
+# under every home's config.yaml — so these cases drive a real config file in
+# a temp HERMES_HOME rather than patching load_config_readonly.
+
+
+def _write_home(monkeypatch, tmp_path, kanban_yaml: str):
+    """A real ``HERMES_HOME`` whose config.yaml carries only the given kanban block."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(kanban_yaml, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from hermes_cli import config as config_mod
+
+    config_mod._LOAD_CONFIG_CACHE.clear()
+    config_mod._RAW_CONFIG_CACHE.clear()
+    daywin.reset_state()
+    return home
+
+
+WINDOW_ONLY = (
+    "kanban:\n"
+    "  max_in_progress: 6\n"
+    "  day_max_in_progress: 1\n"
+    "  day_window: [\"08:00\", \"20:00\"]\n"
+    "  day_window_tz: Europe/Moscow\n"
+)
+
+
+def test_home_without_the_key_still_gets_the_weekday_rule(monkeypatch, tmp_path):
+    """The profile-config case from the card: no ``day_window_days`` key at all."""
+    _write_home(monkeypatch, tmp_path, WINDOW_ONLY)
+    assert daywin._load_settings() == (
+        1, (daywin.dt_time(8, 0), daywin.dt_time(20, 0)), Moscow,
+        frozenset({0, 1, 2, 3, 4}),
+    )
+    # Saturday 14:00 → the base cap; Wednesday 14:00 → the day cap.
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=21)) == 6
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=18)) == 1
+
+
+@pytest.mark.parametrize(
+    "days_yaml",
+    [
+        "  day_window_days: []\n",          # explicit empty list
+        "  day_window_days: null\n",        # explicit null
+        "  day_window_days:\n",             # key present, value left blank (YAML None)
+    ],
+)
+def test_explicit_off_switch_disables_the_weekday_narrowing(
+    days_yaml, monkeypatch, tmp_path, caplog,
+):
+    """``[]``/``null`` is a decision, not a typo: the base cap rules every day, silently."""
+    _write_home(monkeypatch, tmp_path, WINDOW_ONLY + days_yaml)
+    with caplog.at_level(logging.WARNING):
+        for day in (16, 18, 21, 22):  # Mon, Wed, Sat, Sun
+            assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=day)) == 6
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_listed_days_narrow_to_exactly_those_days(monkeypatch, tmp_path):
+    """The key still does its original job when the owner names days."""
+    _write_home(
+        monkeypatch, tmp_path,
+        WINDOW_ONLY + "  day_window_days: [\"tue\", \"thu\"]\n",
+    )
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=17)) == 1  # Tue
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=16)) == 6  # Mon, unlisted
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=19)) == 1  # Thu
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=21)) == 6  # Sat, unlisted
+
+
+def test_missing_key_default_agrees_with_the_shipped_config_default():
+    """The module's own fallback must never drift from ``DEFAULT_CONFIG``.
+
+    ``_load_settings`` applies ``DEFAULT_DAY_WINDOW_DAYS`` when the dict it got
+    has no key (a non-yaml config backend, a stub), while a yaml home gets the
+    merged ``DEFAULT_CONFIG`` leaf. Two copies of one decision can drift; this
+    pins them together.
+    """
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    shipped = DEFAULT_CONFIG["kanban"]["day_window_days"]
+    assert tuple(shipped) == daywin.DEFAULT_DAY_WINDOW_DAYS
+    assert daywin._parse_days(shipped) == frozenset({0, 1, 2, 3, 4})
+    assert daywin._parse_days(daywin.DEFAULT_DAY_WINDOW_DAYS) == frozenset({0, 1, 2, 3, 4})
+
+
+def test_kanban_dict_without_the_key_gets_the_weekday_rule(monkeypatch):
+    """A config layer that does not merge defaults still gets Mon–Fri.
+
+    ``load_config_readonly()`` merges ``DEFAULT_CONFIG`` for a yaml home, but an
+    alternate backend or a stub may hand back only the keys the file had. The
+    dispatcher must not lose the weekday rule in that case either.
+    """
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"kanban": {"day_max_in_progress": 1,
+                            "day_window": ["08:00", "20:00"],
+                            "day_window_tz": "Europe/Moscow"}},
+    )
+    assert daywin._load_settings()[3] == frozenset({0, 1, 2, 3, 4})
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=21)) == 6  # Sat
+    daywin.reset_state()
+    assert daywin.resolve_day_window_cap(6, now=at(14, 0, day=18)) == 1  # Wed
 
 
 def test_load_settings_returns_four_elements(monkeypatch):

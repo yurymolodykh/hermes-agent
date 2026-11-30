@@ -12,14 +12,19 @@ kanban:
   day_max_in_progress: 4
   day_window: ["08:00", "18:00"]   # 08:00 inclusive, 18:00 exclusive
   day_window_tz: "Europe/Moscow"
-  day_window_days: ["mon", "tue", "wed", "thu", "fri"]  # optional; unset = every day
+  day_window_days: ["mon", "tue", "wed", "thu", "fri"]  # shipped default; the narrowing switch
 ```
 
 ``day_window_days`` narrows the layer to the listed weekdays (``mon``…``sun``, or
 ``0``…``6`` with Monday as 0); on any other weekday the base cap applies for the
 whole day, so a weekend keeps the full width while business days get the narrow
-lane. A malformed list warns once and keeps the pre-key behaviour (window every
-day) — a typo must not silently widen the weekday cap.
+lane. The Mon–Fri list is the SHIPPED default, not an optional extra: the
+dispatcher reads whichever ``HERMES_HOME`` it was started with, and a profile
+``config.yaml`` that predates the key must not silently turn the weekday rule
+off for seven days a week. An explicit ``[]`` or ``null`` is the off switch —
+the window then applies to no day and the base cap rules every day. A malformed
+non-empty list warns once and keeps the every-day window — a typo must not
+silently widen the weekday cap.
 
 It is a *layer*, never a replacement: with the day keys unset (their shipped
 default) :func:`resolve_day_window_cap` returns the base cap untouched, so
@@ -51,6 +56,11 @@ from typing import Any
 from typing import Optional
 
 DEFAULT_DAY_WINDOW_TZ = "Europe/Moscow"
+
+# Kept in lockstep with ``config_defaults.DEFAULT_CONFIG["kanban"]["day_window_days"]``
+# (asserted by a test): the weekday rule is the shipped behaviour, so an absent
+# key must resolve to these days rather than to "every day of the week".
+DEFAULT_DAY_WINDOW_DAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri")
 
 # UTC+3 — Moscow has no DST, so a fixed offset is a faithful fallback when the
 # platform has no tz database (and it keeps the window meaningful instead of
@@ -121,14 +131,28 @@ def _parse_day_of_week(raw: Any) -> Optional[int]:
 def _parse_days(raw: Any) -> Optional[frozenset[int]]:
     """``kanban.day_window_days`` -> the weekdays the window applies to.
 
-    ``None`` means "every day" — both when the key is unset (the shipped
-    default) and when it is unusable. A broken list deliberately keeps the
-    window running every day: falling back to "no day limit at all" would
-    silently hand the owner the wide cap on business days, the exact opposite
-    of the misconfiguration's likely intent.
+    Four outcomes, deliberately distinguishable:
+
+    * ``frozenset({...})`` — only the listed weekdays get the narrow lane;
+    * ``frozenset()`` — *no* weekday gets it: the explicit off switch. That is
+      what an explicit empty list, an explicit ``null`` and a present-but-blank
+      key all mean (an owner's decision, not a typo, so no warning);
+    * ``None`` — "every day", kept for an unusable non-empty list and for the
+      legacy 3-element settings tuple. A broken list keeps the window running
+      every day on purpose: falling back to "no day limit at all" would
+      silently hand the owner the wide cap on business days, the exact opposite
+      of the misconfiguration's likely intent.
+
+    An ABSENT key never reaches this function: :func:`_load_settings` resolves
+    it to the shipped Mon–Fri default, so a dispatcher started from a home
+    whose ``config.yaml`` predates the key keeps the weekday rule.
     """
     if raw is None:
-        return None
+        return frozenset()
+    if isinstance(raw, (list, tuple)) and not raw:
+        # Explicit off — not a typo, so no warning: the owner asked for the base
+        # cap on every day of the week.
+        return frozenset()
     days: set[int] = set()
     if isinstance(raw, (list, tuple)) and raw:
         for item in raw:
@@ -155,7 +179,8 @@ def _load_settings(
 
     Returns ``(day_cap, (start, end), tzinfo, days)``. ``day_cap is None`` means
     "the window is not configured, or is unusable — apply the base cap";
-    ``days is None`` means "the window applies to every day of the week".
+    ``days is None`` means "the window applies to every day of the week", and an
+    empty ``days`` means "it applies to no day" (the explicit off switch).
     """
     try:
         from hermes_cli.config import load_config_readonly
@@ -169,7 +194,14 @@ def _load_settings(
     raw_cap = kanban_cfg.get("day_max_in_progress")
     raw_window = kanban_cfg.get("day_window")
     raw_tz = kanban_cfg.get("day_window_tz")
-    raw_days = kanban_cfg.get("day_window_days")
+    # An ABSENT key must mean the shipped default, not "every day": the
+    # dispatcher reads whichever HERMES_HOME it was started with, and a profile
+    # config.yaml written before this key existed would otherwise turn the
+    # weekday rule off seven days a week. `load_config_readonly()` already
+    # merges DEFAULT_CONFIG under the file, but a dict from another backend (or
+    # a test double) may not carry it — so the default is applied here too.
+    # An explicit `null`, `[]` or blank key is present and stays "off".
+    raw_days = kanban_cfg.get("day_window_days", DEFAULT_DAY_WINDOW_DAYS)
 
     day_cap: Optional[int] = None
     if raw_cap is not None:
@@ -259,11 +291,12 @@ def resolve_day_window_cap(
     """The concurrency cap for ``now`` with the daytime window applied.
 
     Inside ``[day_window[0], day_window[1])`` of ``day_window_tz`` **and** on a
-    weekday listed in ``day_window_days`` (every day when that key is unset) the
-    result is ``min(base_cap, day_max_in_progress)`` — or ``day_max_in_progress``
-    alone when ``base_cap is None``. Outside the window, on an unlisted weekday,
-    and whenever the day config is unset or unusable, it is ``base_cap``
-    unchanged.
+    weekday listed in ``day_window_days`` the result is ``min(base_cap,
+    day_max_in_progress)`` — or ``day_max_in_progress`` alone when ``base_cap is
+    None``. Outside the window, on an unlisted weekday, and whenever the day
+    config is unset or unusable, it is ``base_cap`` unchanged. An unusable day
+    list reads as "every day" (fail-narrow, never fail-wide); an empty one reads
+    as "no day at all" — the explicit off switch.
 
     ``settings`` is a test seam: pass the tuple :func:`_load_settings` would
     return to avoid touching the real config. The historical 3-element tuple
