@@ -1,0 +1,301 @@
+"""Owner mirror: a desktop-born card's final artifacts must also reach the owner's Telegram.
+
+The bug this covers: a card created in a desktop (``local``) session has a single ``local``
+subscription; that adapter inherits ``BasePlatformAdapter.send_document``, which answers with a
+text notice instead of a file. The deliverable was therefore announced in the desktop chat and
+never attached anywhere, while the owner's standing rule says final artifacts reach Telegram.
+
+Tests here pin the three properties the fix must not lose: the file actually goes out over the
+Telegram adapter, a card that already has a Telegram subscription is not sent twice, and every
+non-delivery leaves a journal row naming its reason.
+"""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from gateway import kanban_owner_mirror as mirror
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+
+
+class NoAttachAdapter(BasePlatformAdapter):
+    """Stands in for the desktop channel: sends text, has no native file transport."""
+
+    def __init__(self):
+        super().__init__(PlatformConfig(enabled=True), Platform.LOCAL)
+        self.sent = []
+
+    async def connect(self, *, is_reconnect=False):
+        return True
+
+    async def disconnect(self):
+        return None
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.sent.append({"chat_id": chat_id, "text": content})
+        return SendResult(success=True, message_id="1")
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id, "type": "dm"}
+
+
+class AttachingAdapter(BasePlatformAdapter):
+    """A real Telegram-shaped adapter: keeps the deliverable."""
+
+    def __init__(self):
+        super().__init__(PlatformConfig(enabled=True), Platform.TELEGRAM)
+        self.documents = []
+        self.images = []
+        self.fail_documents = False
+
+    async def connect(self, *, is_reconnect=False):
+        return True
+
+    async def disconnect(self):
+        return None
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        return SendResult(success=True, message_id="1")
+
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None,
+                            reply_to=None, metadata=None, **kwargs):
+        if self.fail_documents:
+            return SendResult(success=False, error="chat not found")
+        self.documents.append({"chat_id": chat_id, "path": file_path, "caption": caption})
+        return SendResult(success=True, message_id="2")
+
+    async def send_multiple_images(self, chat_id, images, metadata=None, human_delay=0.0):
+        self.images.append({"chat_id": chat_id, "images": list(images)})
+        return SendResult(success=True, message_id="3")
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id, "type": "dm"}
+
+
+class _Runner:
+    def __init__(self, telegram=None):
+        self.adapters = {Platform.TELEGRAM: telegram} if telegram is not None else {}
+
+    def _authorization_adapter(self, platform, profile=None):
+        return self.adapters.get(platform)
+
+
+class _Task:
+    def __init__(self, task_id="t_desktop1", title="Инфографика СНО"):
+        self.id = task_id
+        self.title = title
+
+
+@pytest.fixture()
+def journals(tmp_path):
+    return {"journal": tmp_path / "logs" / "notify-delivery.jsonl",
+            "delivery": tmp_path / "logs" / "delivery-journal.log"}
+
+
+def _html(tmp_path, name="card.html"):
+    path = tmp_path / name
+    path.write_text("<html></html>", encoding="utf-8")
+    return str(path)
+
+
+def _patch_identity(monkeypatch, chat_id="555000"):
+    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: chat_id)
+    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: False)
+    # The per-recipient copy step needs a real ACL; the mirror's own logic is what is under test.
+    monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
+                        staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
+
+
+def _run(**kwargs):
+    return asyncio.run(mirror.mirror_final_artifacts(**kwargs))
+
+
+def _rows(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+# --- the core scenario ----------------------------------------------------------------
+
+
+def test_desktop_card_artifact_is_mirrored_to_the_owner_telegram(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    artifact = _html(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-f80f324f",
+                  event_payload={"artifacts": [artifact], "summary": "готово"},
+                  journal=journals["journal"])
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)"
+    assert [d["path"] for d in telegram.documents] == [artifact]
+    assert telegram.documents[0]["chat_id"] == "555000"
+    assert "t_desktop1" in telegram.documents[0]["caption"], "the copy names the card it belongs to"
+    # Both journals carry the success, and the delivery journal is what the dedup reads.
+    assert any(r["reason"].startswith("owner-mirror:delivered") for r in _rows(journals["journal"]))
+    assert any("owner-mirror:delivered" in r["reason"] for r in _rows(journals["delivery"]))
+
+
+def test_images_ride_the_image_batch_and_names_not_the_chat_id(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    png = tmp_path / "card.png"
+    png.write_bytes(b"\x89PNG\r\n")
+
+    _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+         source_platform="local", source_chat_id="local-1",
+         event_payload={"artifacts": [str(png)]}, journal=journals["journal"])
+
+    assert telegram.images and telegram.images[0]["chat_id"] == "555000"
+    assert telegram.documents == []
+
+
+# --- deduplication --------------------------------------------------------------------
+
+
+def test_a_card_with_a_telegram_subscription_is_not_mirrored(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: True)
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+
+    assert reason == "owner-mirror:skipped:telegram-subscription-exists"
+    assert telegram.documents == [], "the telegram subscription's own tick delivers the file"
+    assert _rows(journals["journal"])[0]["verdict"] == "refused"
+    assert _rows(journals["journal"])[0]["reason"] == reason
+
+
+def test_a_second_notifier_retry_does_not_send_the_file_twice(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    artifact = _html(tmp_path)
+    kwargs = dict(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [artifact]}, journal=journals["journal"])
+
+    assert _run(**kwargs) == "owner-mirror:delivered:1_artifact(s)"
+    assert _run(**kwargs) == "owner-mirror:skipped:already-mirrored"
+    assert len(telegram.documents) == 1, "one deliverable, one copy"
+
+
+def test_a_source_channel_that_attaches_files_is_left_alone(tmp_path, monkeypatch, journals):
+    """The mirror is a seam for channels that CANNOT attach — not a second copy for all."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=AttachingAdapter(),
+                  source_platform="telegram", source_chat_id="777",
+                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+
+    assert reason is None
+    assert telegram.documents == []
+    assert _rows(journals["journal"]) == [], "an inapplicable mirror is not a refusal event"
+
+
+# --- failures are journalled, never silent --------------------------------------------
+
+
+def test_transport_failure_is_journalled_with_its_cause(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    telegram.fail_documents = True
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+
+    assert reason is not None and reason.startswith("owner-mirror:failed:0/1")
+    assert "chat not found" in (reason or "")
+    row = _rows(journals["journal"])[0]
+    assert row["verdict"] == "failed"
+    assert row["task_id"] == "t_desktop1"
+    assert "chat not found" in row["reason"]
+
+
+def test_an_unknown_owner_address_is_a_journalled_skip(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch, chat_id="")
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+
+    assert reason == "owner-mirror:skipped:no-owner-telegram-address"
+    assert telegram.documents == []
+    assert _rows(journals["journal"])[0]["reason"] == reason
+
+
+def test_a_disconnected_telegram_adapter_is_a_journalled_skip(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+
+    reason = _run(runner=_Runner(None), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [_html(tmp_path)]}, journal=journals["journal"])
+
+    assert reason == "owner-mirror:skipped:telegram-adapter-unavailable"
+    assert _rows(journals["journal"])[0]["verdict"] == "refused"
+
+
+def test_a_missing_artifact_file_is_not_an_event_at_all(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [str(tmp_path / "gone.html")]}, journal=journals["journal"])
+
+    assert reason is None
+    assert telegram.documents == []
+
+
+def test_a_completion_without_artifacts_is_not_mirrored(tmp_path, monkeypatch, journals):
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"summary": "только текст"}, journal=journals["journal"])
+
+    assert reason is None
+    assert telegram.documents == []
+
+
+# --- identity -------------------------------------------------------------------------
+
+
+def test_owner_address_comes_from_the_users_file_role_not_a_literal(tmp_path, monkeypatch):
+    users = tmp_path / "dashboard-users.jsonl"
+    users.write_text(json.dumps({"login": "boss", "role": "owner", "telegram_id": "424242",
+                                 "password_hash": "scrypt$x"}) + "\n"
+                     + json.dumps({"login": "clerk", "role": "user", "telegram_id": "999",
+                                   "password_hash": "scrypt$y"}) + "\n", encoding="utf-8")
+    users.chmod(0o600)
+    monkeypatch.setattr("hermes_cli.config.load_config",
+                        lambda: {"dashboard": {"basic_auth": {"users_file": str(users)}}})
+
+    assert mirror.owner_telegram_chat_id() == "424242"
+
+
+def test_the_owner_address_is_empty_when_no_owner_binding_exists(tmp_path, monkeypatch):
+    users = tmp_path / "dashboard-users.jsonl"
+    users.write_text(json.dumps({"login": "clerk", "role": "user", "telegram_id": "999",
+                                 "password_hash": "scrypt$y"}) + "\n", encoding="utf-8")
+    users.chmod(0o600)
+    monkeypatch.setattr("hermes_cli.config.load_config",
+                        lambda: {"dashboard": {"basic_auth": {"users_file": str(users)}}})
+
+    assert mirror.owner_telegram_chat_id() == ""
+
+
+def test_adapter_capability_detection_follows_the_transport_not_the_name():
+    assert mirror.adapter_can_attach_files(NoAttachAdapter()) is False
+    assert mirror.adapter_can_attach_files(AttachingAdapter()) is True

@@ -1077,7 +1077,34 @@ class _KanbanNotification:
                 )
             except Exception as art_exc:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
+            # Second seam: a channel without a native file transport (desktop ``local``)
+            # announces the deliverable and drops it. The owner's rule is that a card's final
+            # artifacts reach Telegram too, so the file is mirrored to the owner's own chat —
+            # deduplicated against an existing telegram subscription and journalled either way.
+            await self._mirror_artifacts_to_owner(ev)
         return True
+
+    async def _mirror_artifacts_to_owner(self, ev: Any) -> None:
+        """Mirror a final deliverable to the owner's Telegram when the source channel cannot attach.
+
+        Never raises: the source-channel delivery already succeeded, and a mirror failure is a
+        journal row (``kanban_owner_mirror`` writes it), not a reason to rewind the claim.
+        """
+        from gateway import kanban_owner_mirror
+
+        try:
+            await kanban_owner_mirror.mirror_final_artifacts(
+                runner=self.runner,
+                task=self.task,
+                source_adapter=self.adapter,
+                source_platform=self.platform_str,
+                source_chat_id=self.sub.get("chat_id") or "",
+                event_payload=getattr(ev, "payload", None),
+                event_kind=str(getattr(ev, "kind", "") or ""),
+                board=self.board_slug,
+            )
+        except Exception as exc:  # health: allow BLE001 -- mirror must never break the delivery tick
+            logger.warning("kanban notifier: owner mirror for %s failed: %s", self.task_id, exc)
 
     async def _send_pings(self) -> bool:
         """Send every text ping; False when a send failed (claim already rewound/dropped)."""
