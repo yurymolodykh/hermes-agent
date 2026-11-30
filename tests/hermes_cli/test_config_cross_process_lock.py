@@ -59,7 +59,7 @@ def race_home(tmp_path: Path) -> Path:
     (home / ".env").write_text("", encoding="utf-8")
     # ``_config_version`` and the witness section are load-bearing state no writer may drop.
     (home / "config.yaml").write_text(
-        "_config_version: 1\nwitness:\n  keep: true\n", encoding="utf-8"
+        "_config_version: 1\nwitness:\n  keep: true\ndoomed:\n  marker: keep\n", encoding="utf-8"
     )
     return home
 
@@ -141,6 +141,82 @@ def test_lock_is_reentrant_for_the_same_thread(race_home: Path, monkeypatch):
 
     on_disk = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert on_disk["providers"]["nested"]["value"] == "1"
+
+
+_UNSET_SLOW_WRITE_WORKER = textwrap.dedent(
+    """
+    import json, sys, time
+    from hermes_cli import config as cfgmod
+
+    delay = float(sys.argv[1])
+    original = cfgmod._write_user_config
+
+    def slow_write(config_path, user_config):
+        # The snapshot is already taken and mutated; announce it, then hold the widest window.
+        print("snapshot-taken", flush=True)
+        time.sleep(delay)
+        original(config_path, user_config)
+
+    cfgmod._write_user_config = slow_write
+    cfgmod.unset_config_value("doomed.marker")
+    print(json.dumps({"ok": True, "unset": "doomed.marker"}))
+    """
+)
+
+
+def _spawn_set(name: str, home: Path) -> subprocess.Popen:
+    """A process that runs ``set_config_value`` for its OWN per-iteration keys, under the lock."""
+    return subprocess.Popen(
+        [sys.executable, "-c", _WORKER, name, str(SETS_PER_PROCESS), "plain"],
+        cwd=str(REPO_ROOT),
+        env=_env(home),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_unset_does_not_erase_a_concurrent_set(race_home: Path):
+    """Process A ``set`` vs process B ``unset`` of a DIFFERENT key: B's stale snapshot must not
+    erase A's writes.
+
+    ``unset_config_value`` used to read the document outside ``config_write_lock`` and write its
+    own copy back at the end; a concurrent ``config set`` that finished in between was lost. The
+    unset worker announces its snapshot and pauses before the write, so A's whole run lands inside
+    that window deterministically — on the pre-fix tree every one of A's keys disappears.
+    """
+    unsetter = subprocess.Popen(
+        [sys.executable, "-c", _UNSET_SLOW_WRITE_WORKER, "2.0"],
+        cwd=str(REPO_ROOT),
+        env=_env(race_home),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert unsetter.stdout is not None
+        # B holds its in-memory snapshot from here on; only now does A start writing.
+        assert unsetter.stdout.readline().strip() == "snapshot-taken"
+        setter = _spawn_set("proc_a", race_home)
+        set_out, set_err = setter.communicate(timeout=300)
+        assert setter.returncode == 0, set_err
+        assert json.loads(set_out.strip().splitlines()[-1])["name"] == "proc_a"
+        unset_out, unset_err = unsetter.communicate(timeout=300)
+        assert unsetter.returncode == 0, unset_err
+        assert json.loads(unset_out.strip().splitlines()[-1])["ok"] is True
+    finally:
+        if unsetter.poll() is None:
+            unsetter.kill()
+            unsetter.communicate(timeout=30)
+
+    on_disk = yaml.safe_load((race_home / "config.yaml").read_text(encoding="utf-8"))
+    written = {f"step_{i}": str(i) for i in range(SETS_PER_PROCESS)}
+    missing = written.keys() - (on_disk.get("providers", {}).get("proc_a") or {}).keys()
+    assert not missing, f"a concurrent set lost its keys to a stale unset write: {sorted(missing)}"
+    # B's own work still happened, and the load-bearing state survived both writers.
+    assert "marker" not in (on_disk.get("doomed") or {})
+    assert on_disk["witness"] == {"keep": True}
+    assert on_disk["_config_version"] == 1
 
 
 def test_held_lock_by_another_process_times_out_with_the_config_path(race_home: Path):
