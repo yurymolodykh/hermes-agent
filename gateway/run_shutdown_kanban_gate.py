@@ -263,6 +263,52 @@ class GatewayKanbanRunningGateMixin:
             )
         return ceiling, configured
 
+    def _record_gate_leftover(self, ctx: Any, runs: int, leftover_s: float) -> None:
+        """Remember how much of the gate ceiling is left for the runs the gate let through.
+
+        ``restart_gate_max_running > 0`` means the gate opens with live work on the promise that it
+        finishes; the drain that follows must get the rest of that promise, not the flat
+        ``restart_drain_timeout`` (60s), which killed exactly that leftover run on every restart
+        (30.11.2026: gate open at ``running=1``, drain out at 60s, run 2049 lost after 2813s).
+        Getattr-safe: bare shutdown-path doubles carry a plain ``_StopContext``.
+        """
+        try:
+            ctx.gate_leftover_runs = int(runs)
+            ctx.gate_leftover_budget_s = max(0.0, float(leftover_s))
+        except Exception:  # health: allow BLE001 -- an unrecordable leftover keeps the plain drain
+            pass
+
+    def _gate_leftover_drain_budget(self, ctx: Any, drain_timeout: float) -> float:
+        """Drain budget for stopping with ``running>0``: the rest of the gate ceiling, clamped.
+
+        The gate and the drain are one wait with one budget. If the gate opened while
+        ``max_running`` runs were still live, the drain may spend what the gate did not
+        (``ceiling - gate_elapsed``) instead of the flat ``restart_drain_timeout``; the total wait
+        then never exceeds ``kanban.restart_gate_timeout``, which is what the config comment
+        ("идущие воркеры дорабатывают") promises. Both foreign leashes still clamp it: the thread
+        watchdog (drain + grace) and the live systemd ``TimeoutStopSec`` — waiting past either
+        loses the drain *and* the work.
+        """
+        runs = int(getattr(ctx, "gate_leftover_runs", 0) or 0)
+        leftover = float(getattr(ctx, "gate_leftover_budget_s", 0.0) or 0.0)
+        budget = float(drain_timeout)
+        if runs <= 0 or leftover <= budget:
+            # Nothing the gate let through, or its remainder is smaller than the ordinary drain.
+            return budget
+        elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
+        try:
+            from gateway.run_shutdown import _effective_watchdog_leash
+
+            leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
+            budget = max(budget, min(leftover, leash))
+        except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the gate remainder
+            budget = max(budget, leftover)
+        envelope = _systemd_stop_envelope_s()
+        if envelope is not None:
+            room = envelope - elapsed - _GATE_TAIL_RESERVE_S
+            budget = max(float(drain_timeout), min(budget, room))
+        return budget
+
     async def _stop_kanban_running_gate(self, ctx: Any) -> tuple[int, bool]:
         """Wait (bounded) until live work is at or under its ceiling on BOTH senses of ``running``.
 
@@ -297,11 +343,21 @@ class GatewayKanbanRunningGateMixin:
                     "kanban gate: running=%d (cards=%d, turns=%d) waiting", running, cards, turns)
                 last_logged = running
             if running <= max_running:
-                logger.info("kanban gate open: running=%d after %.0fs", running, elapsed)
+                # Name the budget on the terminal line: with only ``running=1 after 0s`` an
+                # operator cannot tell whether the gate opened under a 600s ceiling or a 5s one,
+                # and has to read the config to find out what the leftover run was granted.
+                _envelope = _systemd_stop_envelope_s()
+                _envelope_text = "unknown" if _envelope is None else f"{_envelope:.0f}s"
+                logger.info(
+                    "kanban gate open: running=%d after %.0fs (ceiling %.0fs, envelope %s; max_running=%d)",
+                    running, elapsed, ceiling_s, _envelope_text, max_running,
+                )
+                self._record_gate_leftover(ctx, running, ceiling_s - elapsed)
                 return running, False
             if ceiling_s <= 0:
                 # configured timeout 0 (or no leash left): the documented "read once and proceed".
                 logger.info("kanban gate open: running=%d after %.0fs (wait disabled)", running, elapsed)
+                self._record_gate_leftover(ctx, running, 0.0)
                 return running, False
             remaining = ceiling_s - elapsed
             if remaining <= 0:
@@ -309,6 +365,7 @@ class GatewayKanbanRunningGateMixin:
                     "kanban gate timeout: running=%d after %.0fs (ceiling %.0fs, configured %.0fs); "
                     "proceeding to the ordinary drain", running, elapsed, ceiling_s, configured_s,
                 )
+                self._record_gate_leftover(ctx, running, 0.0)
                 return running, True
             await asyncio.sleep(min(poll_s, remaining))
             cards, turns = await asyncio.to_thread(_live_count)

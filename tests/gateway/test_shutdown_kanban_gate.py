@@ -17,6 +17,7 @@ The board probe is replaced by a scripted count: these are contract tests for th
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -300,6 +301,117 @@ async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monk
     )
     assert gate_env["paused"] is False
 
+
+
+# ─── the gate and the drain share ONE budget (card t_ba40345f) ───
+
+@pytest.mark.asyncio
+async def test_drain_inherits_the_gate_remainder_so_a_long_run_is_not_killed(gate_env):
+    """Gate opens at ``running=1`` with 600s configured and 5s spent: the drain gets the remaining 595s.
+
+    The defect this reproduces: the gate correctly opens while one run is live (``max_running=1``,
+    comment "идущие воркеры дорабатывают"), then the drain ran with the flat
+    ``restart_drain_timeout=60`` and interrupted that very run — on every restart (live journal
+    30.11: ``kanban gate open: running=1 after 0s`` → 60s → ``drain timed out ... interrupting``,
+    run 2049 lost after 2813s).
+    """
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 0.01          # the flat, deliberately tiny configured drain
+    drain_budgets = []
+
+    async def _drain(timeout, cron_timeout=None):
+        drain_budgets.append(timeout)
+        return {}, False
+
+    gw._drain_active_agents = _drain  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert len(drain_budgets) == 1, "the drain must run exactly once"
+    budget = drain_budgets[0]
+    assert budget > gw._restart_drain_timeout, (
+        "the drain kept the flat restart_drain_timeout and would kill the run the gate just let "
+        f"through (budget {budget}, configured {gw._restart_drain_timeout})"
+    )
+    assert 500 < budget <= 600, f"the drain must inherit the gate remainder, not exceed its ceiling ({budget})"
+
+
+@pytest.mark.asyncio
+async def test_drain_keeps_its_budget_when_the_gate_opened_idle(gate_env):
+    """``running=0`` at open: nothing was left over, so the plain drain budget stands unchanged."""
+    gate_env["counts"] = [0]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 7.0
+    drain_budgets = []
+
+    async def _drain(timeout, cron_timeout=None):
+        drain_budgets.append(timeout)
+        return {}, False
+
+    gw._drain_active_agents = _drain  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+    assert drain_budgets == [7.0], "an idle gate must not extend the drain"
+
+
+@pytest.mark.asyncio
+async def test_gate_leftover_budget_never_exceeds_the_configured_ceiling(gate_env, monkeypatch):
+    """Two runs left over at 590s of a 600s ceiling: the drain gets ~10s, never 600 more."""
+    import time as _time
+
+    from gateway.restart import RestartGateSettings
+
+    monkeypatch.setattr("gateway.restart.restart_gate_settings",
+                        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=600.0, poll_interval_s=0.01))
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic() - 590.0
+    ctx.gate_leftover_runs = 2
+    ctx.gate_leftover_budget_s = 10.0
+    assert gw_mod.GatewayRunner._gate_leftover_drain_budget(gw, ctx, 60.0) == 60.0, (
+        "a remainder smaller than the ordinary drain must not shorten it"
+    )
+    ctx.gate_leftover_budget_s = 595.0
+    budget = gw_mod.GatewayRunner._gate_leftover_drain_budget(gw, ctx, 60.0)
+    assert budget <= 595.0 + 1e-6, f"the drain must not outlive the gate ceiling ({budget})"
+
+
+# ─── the journal line names the budget (P3-2 of the t_4bd56794 acceptance) ───
+
+@pytest.mark.asyncio
+async def test_gate_open_line_names_the_ceiling_and_envelope(gate_env, monkeypatch):
+    """``kanban gate open: running=1 after 0s (ceiling 600s, envelope 750s; max_running=1)``."""
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: 750.0)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append((fmt, args))
+
+        def warning(self, fmt, *args):
+            records.append((fmt, args))
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    await gw._stop_kanban_running_gate(ctx)
+    opens = [(f, a) for f, a in records if "kanban gate open" in f]
+    assert len(opens) == 1
+    fmt, args = opens[0]
+    assert "ceiling" in fmt and "envelope" in fmt and "max_running" in fmt, fmt
+    assert args[0] == 1 and args[2] == 600.0 and args[3] == "750s" and args[4] == 1, args
+    assert 0.0 <= float(args[1]) < 5.0, f"the gate opened at once, so elapsed must be ~0 ({args[1]})"
+    # The rendered line is what an operator reads: no float noise, both budgets on one line.
+    assert fmt % args == (
+        "kanban gate open: running=1 after 0s (ceiling 600s, envelope 750s; max_running=1)"
+    ), fmt % args
 
 
 # ─── the unit that sizes the envelope: the leaf, never the per-user manager ───
