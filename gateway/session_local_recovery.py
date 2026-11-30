@@ -472,14 +472,18 @@ def _keep_alive_sql(owner_expr):
 # The trail is an ANDed exclusion, NOT part of the OR above: a keep-alive receipt (unsettled input or
 # a stored close) is boot's to restore whatever a previous boot recorded about where the row was
 # then — a stored close outlives a row that a salvage/move took away again (D1 of review round 1).
-# ``release_orphaned_receipts`` clears the trail as soon as the row is back in THIS store.
+# The exclusion also yields to a row that is HERE (``s.id IS NOT NULL``) and to an unreadable receipt
+# (``NOT json_valid``): such a receipt selects on the OR above, and a stale trail must never be able
+# to hide a live one — the heal clears the trail on its own pass, but boot must not depend on that
+# ordering. ``release_orphaned_receipts`` clears the trail as soon as the row is back in THIS store.
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
     "WHERE m.key LIKE ? AND (NOT json_valid(m.value) "
     "OR (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression')) "
     f"OR {_keep_alive_sql('substr(m.key, ?)')}) "
-    f"AND ({_keep_alive_sql('substr(m.key, ?)')} "
+    f"AND (NOT json_valid(m.value) OR s.id IS NOT NULL "
+    f"OR {_keep_alive_sql('substr(m.key, ?)')} "
     "OR NOT EXISTS (SELECT 1 FROM state_meta e WHERE e.key = ? || substr(m.key, ?)))")
 
 
