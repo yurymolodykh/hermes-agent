@@ -381,3 +381,118 @@ class TestGenerate:
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
 
+
+# ── Honest frame size (#D2) ─────────────────────────────────────────────────
+
+
+def _webp_vp8x(width: int, height: int) -> bytes:
+    """Minimal WEBP payload carrying a VP8X canvas size (header only, no pixel data)."""
+    body = b"VP8X" + (10).to_bytes(4, "little") + b"\x00\x00\x00\x00"
+    body += (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    return b"RIFF" + (4 + len(body)).to_bytes(4, "little") + b"WEBP" + body
+
+
+def _b64(raw: bytes) -> str:
+    import base64
+    return base64.b64encode(raw).decode()
+
+
+def _run(provider, *, response, aspect_ratio="square"):
+    fake_client = MagicMock()
+    fake_client.images.generate.return_value = response
+    with _patched_openai(fake_client):
+        return provider.generate("a cat", aspect_ratio=aspect_ratio)
+
+
+class TestHonestFrameSize:
+    """The plugin must report the frame it actually saved, not the size it asked for."""
+
+    def test_relay_downgrade_is_reported_not_hidden(self, provider):
+        """x_chain.size=576x576 for a 1024x1024 request → 576x576 plus an explicit mismatch."""
+        response = _fake_response(
+            b64=_b64(_webp_vp8x(576, 576)),
+            x_chain={"size": "576x576", "requested_size": "1024x1024",
+                     "note": "кадр 576x576 вместо заказанных 1024x1024 (лимит звена — 576 px)"})
+
+        result = _run(provider, response=response)
+
+        assert result["success"] is True
+        assert result["size"] == "576x576"
+        assert result["requested_size"] == "1024x1024"
+        assert result["size_honored"] is False
+        assert "576x576" in result["size_note"]
+        # the saved file really is what the result claims
+        from plugins.image_gen._common import image_pixel_size
+        assert image_pixel_size(Path(result["image"]).read_bytes()) == result["size"]
+
+    def test_relay_honoring_the_request_keeps_size_and_flags_true(self, provider):
+        response = _fake_response(
+            b64=_b64(_webp_vp8x(1024, 1024)), x_chain={"size": "1024x1024"})
+
+        result = _run(provider, response=response)
+
+        assert result["size"] == "1024x1024"
+        assert result["size_honored"] is True
+        assert "size_note" not in result
+
+    def test_plain_openai_endpoint_behaviour_is_unchanged(self, provider):
+        """No x_chain (stock/third-party endpoint): size stays the requested one, no new keys."""
+        response = _fake_response(b64=_b64_png())
+
+        result = _run(provider, response=response, aspect_ratio="landscape")
+
+        assert result["size"] == "1536x1024"
+        assert "size_honored" not in result
+        assert "requested_size" not in result
+
+    def test_x_chain_without_size_is_measured_from_the_saved_file(self, provider):
+        """A relay that omits x_chain.size still gets a measured frame (1×1 PNG fixture)."""
+        response = _fake_response(b64=_b64_png(), x_chain={"note": "partial"})
+
+        result = _run(provider, response=response)
+
+        assert result["size"] == "1x1"
+        assert result["size_honored"] is False
+
+    def test_x_chain_as_plain_mapping_is_accepted(self, provider):
+        response = _fake_response(b64=_b64(_webp_vp8x(576, 384)), x_chain={"size": "576x384"})
+
+        result = _run(provider, response=response, aspect_ratio="landscape")
+
+        assert result["size"] == "576x384"
+        assert result["requested_size"] == "1536x1024"
+        assert result["size_honored"] is False
+
+    def test_junk_x_chain_size_falls_back_to_measurement(self, provider):
+        response = _fake_response(b64=_b64_png(), x_chain={"size": "large"})
+
+        result = _run(provider, response=response)
+
+        assert result["size"] == "1x1"
+        assert result["requested_size"] == "1024x1024"
+
+
+class TestPixelSizeHelpers:
+    """Header-only frame measurement used by the honest-size path."""
+
+    def test_webp_vp8x_canvas_size(self):
+        from plugins.image_gen._common import image_pixel_size
+        assert image_pixel_size(_webp_vp8x(576, 576)) == "576x576"
+
+    def test_png_dimensions(self):
+        from plugins.image_gen._common import image_pixel_size
+        assert image_pixel_size(bytes.fromhex(_PNG_HEX)) == "1x1"
+
+    def test_unreadable_payload_returns_none(self):
+        from plugins.image_gen._common import image_pixel_size
+        assert image_pixel_size(b"not an image at all") is None
+        assert image_pixel_size(b"") is None
+
+    @pytest.mark.parametrize("value,expected", [
+        ("1024x1024", "1024x1024"), (" 1536 × 1024 ", "1536x1024"),
+        ("0x10", None), ("ax b", None), (None, None), (1024, None), ("", None),
+    ])
+    def test_normalize_size(self, value, expected):
+        from plugins.image_gen._common import normalize_size
+        assert normalize_size(value) == expected
+

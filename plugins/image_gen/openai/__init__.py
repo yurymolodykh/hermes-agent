@@ -139,17 +139,21 @@ def _chain_field(response: Any, name: str) -> Any:
 
 
 def _actual_size_fields(response: Any, image_ref: str, *, requested: str) -> dict[str, Any]:
-    """Honest frame-size fields for an OpenAI-compatible response.
+    """Honest frame-size fields for a response from a relay that reports the delivered frame.
 
     ``data[0]`` carries no size, so the requested ``size`` used to be echoed back as if it were
     what was delivered: a relay that silently downgrades the frame (a 576x576 grid frame standing
-    in for a 1024x1024 request) then looked like a full-size success (#D2). The physical frame is
-    taken from the saved file's header; a relay that reports its own frame size (Hermes'
-    image_gen gateway exposes ``x_chain.size``) is consulted first when it is a valid ``WxH``.
+    in for a 1024x1024 request) then looked like a full-size success (#D2). Only Hermes'
+    ``image_gen`` gateway sends ``x_chain`` (``size``/``requested_size``/``note`` for the link that
+    actually produced the frame), so the relay path is gated on its presence: a stock or
+    third-party OpenAI-compatible endpoint has no ``x_chain`` and keeps the previous behaviour
+    (``size`` = the requested one) untouched.
 
-    Returns ``{}`` when nothing can be measured, so a stock OpenAI endpoint — no ``x_chain``, an
-    unreadable/remote file — keeps the previous behaviour exactly (``size`` = requested).
+    When ``x_chain`` is present but carries no usable ``size``, the saved file's header is measured
+    instead. Returns ``{}`` when the frame cannot be determined at all.
     """
+    if getattr(response, "x_chain", None) is None:
+        return {}
     actual = normalize_size(_chain_field(response, "size"))
     if actual is None:
         try:
@@ -160,7 +164,8 @@ def _actual_size_fields(response: Any, image_ref: str, *, requested: str) -> dic
     if actual is None:
         return {}
     fields: dict[str, Any] = {
-        "size": actual, "requested_size": requested, "size_honored": actual == requested,
+        "size": actual, "requested_size": normalize_size(requested) or requested,
+        "size_honored": actual == (normalize_size(requested) or requested),
     }
     note = _chain_field(response, "note")
     if not fields["size_honored"] and isinstance(note, str) and note.strip():
