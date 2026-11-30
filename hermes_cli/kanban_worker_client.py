@@ -240,6 +240,7 @@ def _is_restart_wait_refusal(exc) -> bool:
     worker's patience exactly as before.
     """
     from hermes_cli.gateway_client import GatewayUnavailableError
+    from gateway.drain_control import RESTART_WAIT_REASON
 
     return isinstance(exc, GatewayUnavailableError) and exc.reason_code == RESTART_WAIT_REASON
 
@@ -277,11 +278,11 @@ async def _await_receipt(client, params, board_db, claim):
         print(f'Session: {claim.session_id}', file=sys.stderr)
     else:
         receipt = await _receipt(client, claim)
-    claim.answered = time.monotonic()
+    claim.note_answer()
     while receipt['status'] not in {'terminal', 'unknown'}:
         await asyncio.sleep(.2)
         receipt = await _receipt(client, claim)
-        claim.answered = time.monotonic()
+        claim.note_answer()
     return receipt
 
 

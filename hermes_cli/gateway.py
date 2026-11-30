@@ -3539,11 +3539,16 @@ def _get_restart_gate_timeout() -> float:
     Read from the same config the gateway itself reads at stop time, so the generated unit and the
     gate that runs under it agree. An unreadable/missing value yields the shipped default; the gate
     is what matters and a unit sized short would SIGKILL it mid-wait.
+
+    Capped at :func:`gateway.restart.gate_ceiling_cap_s` — the same clamp the shutdown path applies
+    while it waits. Sizing the unit from the UNCLAMPED key would reserve stop budget for a wait the
+    gate will never be allowed to take, and the two would drift apart the moment an operator raises
+    the key past the worker's owner-silence budget.
     """
-    from gateway.restart import restart_gate_settings
+    from gateway.restart import gate_ceiling_cap_s, restart_gate_settings
 
     try:
-        return float(restart_gate_settings().timeout_s)
+        return min(float(restart_gate_settings().timeout_s), max(0.0, float(gate_ceiling_cap_s())))
     except Exception:  # health: allow BLE001 -- a broken config must not produce a short unit
         return DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT
 

@@ -1919,7 +1919,14 @@ DEFAULT_CONFIG = {
         # drain, so a wedged card can never hold the gateway open forever. Keep it under the service
         # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
         # entirely (gate reads the count once and proceeds).
-        "restart_gate_timeout": 1800,
+        #
+        # It must ALSO stay strictly below the Kanban worker's owner-silence budget minus a restart
+        # reserve (``gateway.restart.GATE_OWNER_RESTART_RESERVE_S``, 90s): while the gate waits its
+        # owner is silent to every submitter, so a ceiling at the budget kills the very short runs it
+        # exists to save (30.11.2026: ceiling 600s == OWNER_WAIT_FLOOR_S, run 2086 at 444s died as
+        # ``owner_lost`` at 600s of silence). 480 + 90 = 570 < 600. The shutdown path clamps and logs
+        # any larger value, the generated unit sizes ``TimeoutStopSec`` from the clamped value.
+        "restart_gate_timeout": 480,
         # How often (seconds) the gate re-reads the kanban ``running`` count. Capped at 5s: a slower
         # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
         # SQLite reads to a path that is already stopping.

@@ -109,9 +109,90 @@ async def test_a_worker_cut_by_a_restart_wait_waits_outside_it(monkeypatch, tmp_
     assert owner.dials > 2
 
 
+@pytest.mark.asyncio
+async def test_a_restart_wait_does_not_spend_the_cards_patience(monkeypatch, tmp_path):
+    """The gate holds the owner silent ON PURPOSE; that silence must not read as a lost owner.
+
+    Live shape (30.11.2026, `t_01d4ea60`): gate ceiling 600 s == ``OWNER_WAIT_FLOOR_S``, so a run
+    444 s old at SIGTERM was killed at exactly 600 s of silence with ``owner_lost`` instead of
+    reaching ``done``. The worker now folds the wait's own refusals out of ``silent_for()``: it
+    survives a silence longer than the whole budget and still finishes when the next owner answers.
+    """
+    clock = [0.0]
+    monotonic = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(kanban_worker_client, "time", monotonic)
+
+    async def _sleep(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(kanban_worker_client.asyncio, "sleep", _sleep)
+
+    in_wait = {"dials": 0}
+
+    @asynccontextmanager
+    async def connect(*_, **__):
+        in_wait["dials"] += 1
+        if clock[0] < kanban_worker_client.owner_wait_seconds() + 300:
+            # A long restart: every dial inside it is refused with the owner's own verdict.
+            raise GUE(f"Gateway draining: {RESTART_WAIT_REASON}", "draining", RESTART_WAIT_REASON)
+
+        class _Client:
+            events = asyncio.Queue()
+
+            async def rpc(self, method, **params):
+                if method == "kanban.run":
+                    return {"session_id": "s1", "receipt": {"status": "pending", "admission_id": "a1"}}
+                return {"status": "terminal"}
+        yield _Client()
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    from gateway import session_kanban
+    monkeypatch.setattr(session_kanban, "worker_result",
+                        lambda *_: {"exit_code": 0, "last_output": "card closed"})
+
+    assert await kanban_worker_client.run({"task_id": "t1"}, str(tmp_path / "kanban.db")) == 0
+    assert clock[0] > kanban_worker_client.owner_wait_seconds(), (
+        "the worker must outlast the owner-silence budget when the silence is a published restart wait"
+    )
+    assert in_wait["dials"] > 3
+
+
+@pytest.mark.asyncio
+async def test_a_plain_draining_owner_still_spends_the_budget(monkeypatch, tmp_path):
+    """Only the owner's ``restart_wait`` verdict is forgiven: a wedged drain is still a lost owner."""
+    clock = [0.0]
+    monkeypatch.setattr(kanban_worker_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def _sleep(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(kanban_worker_client.asyncio, "sleep", _sleep)
+
+    @asynccontextmanager
+    async def connect(*_, **__):
+        raise GUE("Gateway draining: shutdown", "draining", "shutdown")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    from gateway import session_kanban
+    monkeypatch.setattr(session_kanban, "worker_result", lambda *_: {"exit_code": 0})
+
+    with pytest.raises(gateway_client.GatewayClientError, match="owner silent"):
+        await kanban_worker_client.run({"task_id": "t1"}, str(tmp_path / "kanban.db"))
+    assert clock[0] < kanban_worker_client.owner_wait_seconds() * 2
+
+
+def test_the_restart_wait_pause_is_bounded():
+    """A gateway that chain-restarts cannot keep a submitter alive forever."""
+    assert 0 < kanban_worker_client._RESTART_WAIT_PAUSE_CAP_S < float("inf")
+    from hermes_cli.kanban_worker_client import _Claim
+
+    claim = _Claim(answered=0.0)
+    claim.restart_wait_since = 0.0
+    # The cap holds even if the clock says the wait lasted hours.
+    assert claim._paused_s(10_000.0) == kanban_worker_client._RESTART_WAIT_PAUSE_CAP_S
+
+
 class _Attached(Exception):
     """The owner admitted the socket into its handler."""
-
 
 def _owner_rig(tmp_path, monkeypatch, *, old_owner=False):
     """A ready owner whose restart wait opens while the client mints its ticket: after discovery
