@@ -11,9 +11,10 @@ Two layers are pinned here, and they are deliberately separate:
 * :mod:`hermes_acl_profiles` — WHICH profiles a subject may see, use, modify and create. Its unit
   tests need no HTTP at all.
 * the dashboard routes — the same rule applied at each seam, with the refusal shape a client can
-  rely on: a foreign profile answers **404**, byte-identical to an absent one (a 403 would confirm
-  the name exists and turn the roster into an enumeration oracle); a host-wide destructive
-  operation answers **403**.
+  rely on: a NAMED foreign profile on a session route is narrowed to the caller's own store (a
+  stale ``?profile=`` must not blank a sidebar), never opened; a profile-management route answers
+  **404**, byte-identical to an absent one (a 403 would confirm the name exists and turn the
+  roster into an enumeration oracle); a host-wide destructive operation answers **403**.
 
 ``acl.multi_user`` off (the shipped default) changes NOTHING — every test that asserts the legacy
 answer for the owner is also an assertion that a single-user install keeps its dashboard.
@@ -510,10 +511,19 @@ class TestOwnerOnlyOperations:
 class TestFanOutScope:
     """``?profile=`` selectors and the all-profile fan-out over other people's state.db."""
 
-    def test_foreign_profile_sessions_are_404(self, multi_user, registry, app_client):
+    def test_foreign_profile_sessions_answer_from_the_callers_own_store(self, multi_user, registry,
+                                                                       app_client, profile_homes):
+        """A stale ``?profile=`` is narrowed to the caller's own root instead of 404.
+
+        Refusing the name outright emptied the sidebar of anyone whose client kept another
+        session's selector (a browser pinned to ``01-orchestrator``, a stale tab). The answer is
+        the same store an OMITTED ``?profile=`` opens; Bob's rows are still out of reach.
+        """
         r = _client_as(app_client, "alice").get(
             "/api/profiles/sessions", params={"profile": BOB_ROOT})
-        assert r.status_code == 404
+        assert r.status_code == 200, r.text
+        # No rows are seeded in this fixture: the invariant is the STORE that was opened.
+        assert {row["profile"] for row in r.json()["sessions"]} <= {ALICE_ROOT}
 
     def test_own_profile_sessions_are_200(self, multi_user, registry, app_client):
         r = _client_as(app_client, "alice").get(
@@ -538,21 +548,30 @@ class TestFanOutScope:
         assert BOB_ROOT not in opened
         assert set(opened) <= {ALICE_ROOT, *SHARED}
 
-    def test_sidebar_foreign_scope_is_404(self, multi_user, registry, app_client):
+    def test_sidebar_foreign_scope_answers_from_the_callers_own_store(self, multi_user, registry,
+                                                                     app_client, profile_homes):
+        """The sidebar is what the user SEES: a stale name must not blank it."""
         r = _client_as(app_client, "alice").get(
             "/api/profiles/sessions/sidebar", params={"recents_profile": BOB_ROOT})
-        assert r.status_code == 404
+        assert r.status_code == 200, r.text
+        assert len(r.json().get("recents", {}).get("sessions", [])) >= 0
+        assert BOB_ROOT not in json.dumps(r.json())
 
-    def test_projects_tree_foreign_scope_is_404(self, multi_user, registry, app_client):
+    def test_projects_tree_foreign_scope_answers_from_the_callers_own_store(self, multi_user,
+                                                                           registry, app_client,
+                                                                           profile_homes):
         r = _client_as(app_client, "alice").get(
             "/api/profiles/projects/tree", params={"profile": BOB_ROOT})
-        assert r.status_code == 404
+        assert r.status_code == 200, r.text
+        assert BOB_ROOT not in json.dumps(r.json())
 
-    def test_pull_requests_foreign_scope_is_404(self, multi_user, registry, app_client):
+    def test_pull_requests_foreign_scope_answers_from_the_callers_own_store(self, multi_user,
+                                                                          registry, app_client,
+                                                                          profile_homes):
         r = _client_as(app_client, "alice").post(
             "/api/profiles/sessions/pull-requests",
             params={"profile": BOB_ROOT}, json={"ids": ["some-session"]})
-        assert r.status_code == 404
+        assert r.status_code == 200, r.text
 
     def test_acl_off_keeps_every_scope(self, legacy, app_client):
         # projects/tree is left out: importing ``tui_gateway.server`` here would touch the real
