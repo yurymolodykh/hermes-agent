@@ -445,9 +445,10 @@ def _keep_alive_sql(owner_expr):
     ``_BOOT_RECEIPTS_SQL`` and ``release_orphaned_receipts``: written out twice, the heal's copy fell
     behind the boot's and retired exactly the receipts boot was restoring (#t_f4c494b3 D2).
 
-    *owner_expr* is an SQL scalar: a bound parameter for the heal, ``substr(m.key, ?)`` for boot. It
-    is referenced once (inside the derived table) so no caller has to bind it twice; the prefixes are
-    inlined as literals, so the predicate takes exactly the markers *owner_expr* itself carries."""
+    *owner_expr* is an SQL scalar: a bound parameter for the heal, ``substr(m.key, ?)`` for boot. Each
+    occurrence binds its own marker(s); the prefixes are inlined as literals. ``_BOOT_RECEIPTS_SQL``
+    uses it TWICE — as the third arm of the selection and again to exempt keep-alive receipts from
+    the ``elsewhere``-trail exclusion (#t_66159792 D1) — so it binds *owner_expr*'s markers twice."""
     from gateway.session_viewer_close import CLOSE_PREFIX
     statuses = ','.join(repr(status) for status in _PENDING_ADMISSION_STATUSES)
     close = "'" + CLOSE_PREFIX.replace("'", "''") + "'"
