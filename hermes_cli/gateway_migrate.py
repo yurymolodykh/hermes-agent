@@ -417,12 +417,16 @@ def _write_multiplex_flag(default_home: Path, value: bool) -> None:
     """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml through the config API
     (same read-guard + nested-set + atomic write ``hermes config set`` uses; no raw YAML edits)."""
     from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
+    from hermes_cli.config_write_lock import config_write_lock
     cfg_path = default_home / "config.yaml"
-    user_config = require_readable_config_before_write(cfg_path)
-    # A stale top-level alias would shadow the nested key the docs describe.
-    user_config.pop("multiplex_profiles", None)
-    _set_nested(user_config, "gateway.multiplex_profiles", value)
-    _write_user_config(cfg_path, user_config)
+    # Read-modify-write under the cross-process config lock (a different profile's file here, so the
+    # lock is keyed by that path): a concurrent writer's key must not be erased by this snapshot.
+    with config_write_lock(cfg_path):
+        user_config = require_readable_config_before_write(cfg_path)
+        # A stale top-level alias would shadow the nested key the docs describe.
+        user_config.pop("multiplex_profiles", None)
+        _set_nested(user_config, "gateway.multiplex_profiles", value)
+        _write_user_config(cfg_path, user_config)
 
 
 # --------------------------------------------------------------------------- preflight checks
