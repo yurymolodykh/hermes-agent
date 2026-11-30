@@ -15,23 +15,68 @@ legacy row is matched by an explicit empty stamp rather than silently escaping t
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 #: Matches no row. The fail-closed sentinel for "a scope was asked for and nobody is in it".
 NOTHING = "1 = 0"
 
+#: Sources whose rows are MACHINE work, not a person's conversation (kanban card runs, cron
+#: ticks, one-shot CLI/script runs, tool sessions, the API server). Taken from what is really
+#: written into ``state.db`` (see ``hermes_state_sessions.INTERNAL_LISTING_SOURCES`` plus the
+#: sources observed in the shared profile stores), not invented.
+MACHINE_SOURCES = ("kanban", "cron", "oneshot", "tool", "api_server")
 
-def owner_values(user_id: str | Sequence[str] | None) -> list[str] | None:
+
+@dataclass(frozen=True)
+class SharedRowScope:
+    """Row scope for a REGISTRY-SHARED profile: the caller's own stamps OR a machine row.
+
+    A shared profile is a team runtime, but a transcript is still somebody's: a colleague may
+    read the card runs and cron ticks done there, never another person's own conversation. So
+    the SQL arm admits a row when
+
+    * its ``user_id`` stamp is one of the caller's (their own chat in the common runtime), or
+    * its ``source`` is a machine one (:data:`MACHINE_SOURCES`) — the row has no human author
+      to protect, whoever's OS account happened to run it.
+
+    Any other row (a human source with somebody else's stamp) stays outside and is covered by
+    the next person's scope only. ``stamps`` empty is the fail-closed case: machine rows only,
+    never "everything".
+    """
+
+    stamps: tuple[str, ...]
+    machine_sources: tuple[str, ...] = MACHINE_SOURCES
+
+
+def owner_values(user_id: str | Sequence[str] | "SharedRowScope" | None) -> list[str] | None:
     """``None`` for an unscoped call, else the non-empty stamps (possibly an empty list)."""
     if user_id is None:
         return None
+    if isinstance(user_id, SharedRowScope):
+        return [stamp for stamp in user_id.stamps if stamp]
     if isinstance(user_id, str):
         return [user_id] if user_id else []
     return [str(owner) for owner in user_id if owner]
 
 
-def owner_arm(column: str, user_id: str | Sequence[str] | None) -> tuple[str, list[Any]]:
-    """A ``(sql, params)`` AND-arm for *column*; ``("", [])`` when the caller is unscoped."""
+def owner_arm(column: str, user_id: str | Sequence[str] | "SharedRowScope" | None,
+              source_column: str = "source") -> tuple[str, list[Any]]:
+    """A ``(sql, params)`` AND-arm for *column*; ``("", [])`` when the caller is unscoped.
+
+    A :class:`SharedRowScope` yields the OR arm described on it; *source_column* names the
+    source column of the same table (``s.source`` from a SQL caller).
+    """
+    if isinstance(user_id, SharedRowScope):
+        machine = [str(src) for src in user_id.machine_sources if src]
+        if not machine:
+            return owner_arm(column, list(user_id.stamps))
+        machine_sql = f"COALESCE({source_column}, '') IN ({', '.join('?' for _ in machine)})"
+        stamps = [stamp for stamp in user_id.stamps if stamp]
+        if not stamps:
+            return machine_sql, list(machine)
+        stamp_sql = f"COALESCE({column}, '') IN ({', '.join('?' for _ in stamps)})"
+        return f"({stamp_sql} OR {machine_sql})", [*stamps, *machine]
     owners = owner_values(user_id)
     if owners is None:
         return "", []
@@ -41,9 +86,10 @@ def owner_arm(column: str, user_id: str | Sequence[str] | None) -> tuple[str, li
     return f"COALESCE({column}, '') IN ({placeholders})", list(owners)
 
 
-def scoped_where(base: str, column: str, user_id: str | Sequence[str] | None) -> tuple[str, list[Any]]:
+def scoped_where(base: str, column: str, user_id: str | Sequence[str] | "SharedRowScope" | None,
+                 source_column: str = "source") -> tuple[str, list[Any]]:
     """*base* WHERE clause narrowed by the owner arm (``base`` is assumed already non-empty)."""
-    arm, params = owner_arm(column, user_id)
+    arm, params = owner_arm(column, user_id, source_column)
     if not arm:
         return base, params
     return f"{base} AND {arm}", params
@@ -55,7 +101,7 @@ def message_count_sql(session_id: str | None, user_id: str | Sequence[str] | Non
     A scoped count joins ``sessions`` so the owner stamp of the row's session decides — the same
     column the listing filters on, so a count can never disagree with the rows it counts.
     """
-    arm, params = owner_arm("s.user_id", user_id)
+    arm, params = owner_arm("s.user_id", user_id, "s.source")
     if not arm:
         sql = "SELECT COUNT(*) FROM messages" + (" WHERE session_id = ?" if session_id else "")
         return sql, ([session_id] if session_id else [])
