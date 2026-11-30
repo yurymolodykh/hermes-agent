@@ -75,8 +75,8 @@ def _keyed_keenable_env(monkeypatch):
     yield
 
 
-def _ring_ok(vendor="exa"):
-    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}]}}
+def _ring_ok(vendor="keenable"):
+    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}], "served_by": vendor}}
 
 
 class TestEligibility:
@@ -199,6 +199,47 @@ class TestSearchRescue:
         assert out["success"] is False
         assert "HTTP 500 upstream exploded" in out["error"]
         assert "keyless rescue also failed" in out["error"]
+
+    def test_rescue_returns_rows_marks_the_answer_partial(self, monkeypatch):
+        """(б) Rescue served rows: success stays true but the caller is told it is a fallback."""
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert out["data"]["status"] == "degraded"
+        assert out["data"]["rescued_from"] == "keenable"
+        assert "PARTIAL RESULT" in out["notice"]
+        assert "keenable" in out["notice"]  # names the backend whose rows these actually are
+        assert "not from the configured backend" in out["notice"]
+
+    def test_rescue_serves_nothing_reports_failure_not_success(self, monkeypatch):
+        """(а) Engines down AND the rescue empty: the caller must see a failure, never ``success``."""
+        empty = {"success": True, "data": {"web": [], "served_by": "keenable"}}
+        with patch.object(keyless_mcp, "search_with_failover", return_value=empty):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+        assert out["success"] is False
+        assert "no results" in out["error"]
+        assert "keenable" in out["error"]
+        assert "HTTP 500 upstream exploded" in out["error"]  # the original cause survives
+        assert out["data"]["status"] == "failed_after_rescue"
+        assert out["data"]["web"] == []
+
+    def test_normal_search_is_not_marked_degraded(self, monkeypatch):
+        """(в) A healthy backend answer carries no degradation marker at all."""
+        ok = {"success": True, "data": {"web": [{"url": "https://ok.example"}]}}
+
+        class _Healthy(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {k: (dict(v) if isinstance(v, dict) else v) for k, v in ok.items()}
+
+        with patch.object(keyless_mcp, "search_with_failover") as ring:
+            out = self._dispatch(monkeypatch, _Healthy())
+        assert out["success"] is True
+        assert "degraded" not in out
+        assert "status" not in out["data"]
+        assert "rescued_from" not in out["data"]
+        ring.assert_not_called()
 
     def test_no_rescue_when_disabled(self, monkeypatch):
         monkeypatch.setattr(

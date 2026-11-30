@@ -64,12 +64,11 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
     if not resp.get("success"):
         logger.warning("managed Firecrawl fallback failed too: %s", str(resp.get("error", ""))[:200])
         return None
-    resp.setdefault("data", {}).update(
-        fallback_from="managed_primary",
-        backend_error=f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
-                      "result served by the managed fallback. The next call will use the primary again.",
+    return _annotate_degraded(
+        resp, "managed_primary",
+        f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
+        "result served by the managed fallback. The next call will use the primary again.",
     )
-    return resp
 
 
 def _rescue_eligible(provider) -> bool:
@@ -90,6 +89,39 @@ def _rescue_eligible(provider) -> bool:
         return False
 
 
+def _search_rows(resp: dict) -> list:
+    """The usable rows of a search response (``data.web``), or an empty list."""
+    data = resp.get("data")
+    web = data.get("web") if isinstance(data, dict) else None
+    return web if isinstance(web, list) else []
+
+
+def _annotate_degraded(resp: dict, served_from: str, explanation: str):
+    """Mark a fallback-served response as degraded; None when it served nothing.
+
+    A fallback that returned rows must not read as an ordinary success: the configured backend
+    is still broken, so the caller gets both a top-level ``degraded`` flag and a ``status`` in
+    ``data`` next to the provenance (``rescued_from``/``fallback_from``). A fallback that
+    answered with zero rows means the search never worked, and None sends the caller down the
+    failure path instead of a silent empty success.
+    """
+    if not resp.get("success") or not _search_rows(resp):
+        return None
+    field = "rescued_from" if served_from != "managed_primary" else "fallback_from"
+    resp.setdefault("data", {}).update({field: served_from, "status": "degraded", "backend_error": explanation})
+    # Top-level markers too: an agent that reads the response as text (and a program that only
+    # checks ``success``) must be able to see that the results came from a fallback, not from the
+    # configured backend. ``notice`` states it in one sentence.
+    resp["degraded"] = True
+    resp["status"] = "degraded"
+    rows_source = (resp.get("data") or {}).get("served_by") or served_from
+    resp["notice"] = (
+        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call; these rows came "
+        f"from '{rows_source}', not from the configured backend. Treat coverage as reduced."
+    )
+    return resp
+
+
 def _rescue_search(provider_name: str, original_error: str, query: str, limit: int) -> dict:
     """Rescue a failed search via the ring; annotate the result with the original failure."""
     from plugins.web.keyless_mcp import search_with_failover
@@ -98,16 +130,37 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
         provider_name, (original_error or "")[:200],
     )
     rescued = search_with_failover(provider_name, query, limit)
+    data = rescued.get("data") if isinstance(rescued.get("data"), dict) else {}
+    annotated = _annotate_degraded(
+        rescued, provider_name,
+        f"Configured backend '{provider_name}' failed this call "
+        f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
+        f"The next call will use '{provider_name}' again.",
+    )
+    if annotated is not None:
+        return annotated
     if rescued.get("success"):
-        rescued.setdefault("data", {}).update(
-            rescued_from=provider_name,
-            backend_error=(
-                f"Configured backend '{provider_name}' failed this call "
-                f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
-                f"The next call will use '{provider_name}' again."
-            ),
+        # The ring answered without an error but served nothing: an empty result set is not
+        # evidence that the query has no answers, it is the outage wearing success's clothes.
+        # Report a failure that names both causes so the caller cannot read this as "no data".
+        vendor = data.get("served_by") or "the keyless free tier"
+        logger.warning(
+            "web_search one-shot keyless rescue served 0 results via %s; reporting failure", vendor,
         )
-        return rescued
+        return {
+            "success": False,
+            "error": (
+                f"{original_error or 'search failed'} "
+                f"(keyless rescue reached {vendor} but returned no results — search did not work; "
+                f"retry later or configure another backend via `hermes tools`)"
+            ),
+            "data": {
+                "web": [],
+                "status": "failed_after_rescue",
+                "rescued_from": provider_name,
+                "backend_error": (original_error or "unknown error")[:300],
+            },
+        }
     # Ring also failed: the ORIGINAL error names the user's setup, so lead with it.
     return {
         "success": False,
