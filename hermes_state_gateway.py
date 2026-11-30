@@ -16,6 +16,7 @@ from hermes_state_common import (
     _RECOVERABLE_END_REASONS_SQL, _RESET_CHILD_SQL, _RESET_END_REASONS_SQL, _sql_json_extract,
     _sql_session_last_active)
 from hermes_state_local import API_BINDING_PREFIX, POLICY_PREFIX, _receipt
+from hermes_state_keys import session_owner_forms
 
 # Log-record parity with the origin module (caplog tests pin "hermes_state").
 logger = logging.getLogger("hermes_state")
@@ -76,7 +77,7 @@ _PEER_BY_KEY_SQL = f"""{_PEER_SELECT_HEAD}                WHERE s.session_key = 
                 LIMIT 1
                 """
 _PEER_BY_TUPLE_SQL = f"""{_PEER_SELECT_HEAD}                WHERE s.source = ?
-                  AND COALESCE(s.user_id, '') = COALESCE(?, '')
+                  AND COALESCE(s.user_id, '') IN (COALESCE(?, ''), COALESCE(?, ''))
                   AND COALESCE(s.chat_id, '') = COALESCE(?, '')
                   AND COALESCE(s.chat_type, '') = COALESCE(?, '')
                   AND COALESCE(s.thread_id, '') = COALESCE(?, '')
@@ -589,9 +590,12 @@ class SessionGatewayMixin:
             # owner; a row is ours when its profile_name is the owner or NULL (legacy rows this store
             # minted). Stores outside the tree derive no owner and keep the historical unfenced behavior.
             owner = self._own_profile_name()
+            forms = session_owner_forms(source, user_id)
+            canonical, alternate = forms[0], (forms[1] if len(forms) > 1 else forms[0])
             row = conn.execute(
                 _PEER_BY_TUPLE_SQL,
-                (source, user_id, chat_id, chat_type, thread_id, owner, owner, owner, owner, owner, owner),
+                (source, canonical, alternate, chat_id, chat_type, thread_id,
+                 owner, owner, owner, owner, owner, owner),
             ).fetchone()
         return self._session_row_dict(row) if row else None
 

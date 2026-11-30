@@ -336,8 +336,12 @@ class SessionRecoveryMixin:
         from gateway.session_api import api_storage_source
         from gateway.session_a2a import storage_source
         from gateway.session_identity import transport_profile_of
+        from hermes_state_keys import session_owner_stamp
         peer = dict(
-            source=storage_source(db, source, session_id, api_storage_source(db, session_id, source.platform.value)), user_id=source.user_id, session_key=session_key,
+            source=storage_source(db, source, session_id, api_storage_source(db, session_id, source.platform.value)),
+            # Same canonical form ``_session_create_kwargs`` writes: the per-turn peer refresh must
+            # not re-stamp a row back to the bare id it was just normalised away from.
+            user_id=session_owner_stamp(source.platform.value, source.user_id), session_key=session_key,
             chat_id=source.chat_id, chat_type=source.chat_type, thread_id=source.thread_id)
         try:
             recorder(
@@ -433,10 +437,14 @@ class SessionRecoveryMixin:
         (parent/_reset_from) land atomically in the INSERT so a crash right after cannot strand the
         row unroutable."""
         from gateway.session_identity import transport_profile_of
+        from hermes_state_keys import session_owner_stamp
         return {
             "session_id": session_id,
             "source": source_value,
-            "user_id": origin.user_id if origin else None,
+            # The row's owner stamp is the FORM the ACL registry names the person by (``tg:<id>``
+            # for Telegram), not the transport's bare id: a bare row and the person's own
+            # ``owner_stamps`` compare unequal and their own chat is hidden from them.
+            "user_id": session_owner_stamp(source_value, origin.user_id) if origin else None,
             "session_key": session_key,
             "chat_id": origin.chat_id if origin else None,
             "chat_type": origin.chat_type if origin else None,
