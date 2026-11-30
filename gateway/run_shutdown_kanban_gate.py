@@ -40,10 +40,44 @@ _FALLBACK_POLL_INTERVAL_S = 5.0
 #: the gate may not spend the whole watchdog leash. Kept small: the leash already carries a drain
 #: plus a 60s grace on top of the drain budget.
 _GATE_TAIL_RESERVE_S = 10.0
-#: Room the drain needs inside the worker's owner-silence budget when the gate clamps its ceiling.
+#: Room the drain needs inside the worker's owner-silence budget when the gate warns about it.
 #: The drain itself is reserved separately (``_drain_budget_s``); this covers the restart's own
 #: stop+start before a worker's control socket answers again.
 _GATE_OWNER_RESERVE_S = 60.0
+#: Drain reserve floor for the owner-wait clamp: ``agent.restart_drain_timeout`` may be 0 (chat
+#: turns only), but the gate must still leave room for teardown (agents, adapters, DB close).
+_OWNER_WAIT_DRAIN_FLOOR_S = _GATE_TAIL_RESERVE_S
+
+
+def _owner_wait_ceiling_s(runner: Any, poll_interval_s: float) -> tuple[float, float] | None:
+    """``(ceiling_s, owner_wait_s)`` — the gate ceiling the kanban worker's patience allows.
+
+    A kanban submitter treats a silent owner as gone after
+    :func:`hermes_cli.kanban_worker_client.owner_wait_seconds` and exits ``owner_lost``, which is a
+    *kill from the worker's side*, not a gate timeout: the drain never runs and every live run dies
+    in the same second. Equal budgets make the gate spend the worker's last second on waiting, so the
+    gate is clamped to ``owner_wait - drain - 2*poll``: one drain to finish the work the gate let
+    through, plus two poll intervals — one for the gate overshooting its own ceiling, one for the
+    worker noticing the owner again.
+
+    The owner budget is read through its own function, never hardcoded: the operator can raise it
+    with ``HERMES_KANBAN_OWNER_WAIT_SECONDS`` (10-minute floor), and the clamp follows.
+    ``None`` when the budget cannot be read — an unreadable worker must not clamp the gate.
+    """
+    try:
+        from hermes_cli.kanban_worker_client import owner_wait_seconds
+
+        owner_wait = float(owner_wait_seconds())
+    except Exception:  # health: allow BLE001 -- an unreadable budget keeps the configured ceiling
+        return None
+    try:
+        from gateway.restart import effective_stop_drain_timeout
+
+        drain = float(effective_stop_drain_timeout(runner))
+    except Exception:  # health: allow BLE001 -- a bare shutdown double keeps the reserve floor
+        drain = 0.0
+    poll = float(poll_interval_s) if poll_interval_s and poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
+    return owner_wait - max(drain, _OWNER_WAIT_DRAIN_FLOOR_S) - 2.0 * poll, owner_wait
 
 
 def _systemd_stop_envelope_s() -> float | None:
@@ -267,15 +301,39 @@ class GatewayKanbanRunningGateMixin:
 
         Each clamp is logged once, so a unit or config that no longer covers its gate is visible
         instead of silent. A generated unit sizes ``TimeoutStopSec`` from this same key
-        (``hermes_cli.gateway``), so the warning appears only for units written before the gate.
+        (``hermes_cli.gateway``), so the warning appears only for units written before the gate
+        existed.
+
+        The third leash is the worker itself: a kanban submitter gives up on a silent owner at
+        ``hermes_cli.kanban_worker_client.owner_wait_seconds()`` (10-minute floor, raised by
+        ``HERMES_KANBAN_OWNER_WAIT_SECONDS``) and exits ``owner_lost``. A gate that may spend that
+        whole budget turns the wait into the kill: on 30.11.2026 20:39:48 a 600s gate against a 600s
+        owner wait left five live runs no room to drain and they all died ``owner_lost`` in the same
+        second — one of them after only 444s. The gate therefore opens strictly earlier than the
+        worker's patience, with room for a full drain and for the poll granularity (the gate can
+        overshoot its ceiling by up to one interval). Two layers enforce it: ``_owner_wait_ceiling_s``
+        clamps the ceiling, and the check at the end of this method warns when the configured pair
+        would burn the worker's patience anyway.
         """
         from gateway.restart import restart_gate_settings
 
-        configured = restart_gate_settings().timeout_s
+        settings = restart_gate_settings()
+        configured = settings.timeout_s
         if configured <= 0:  # deliberate disable: read the count once, proceed
             return 0.0, configured
         elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
         ceiling = configured
+        owner_budget = _owner_wait_ceiling_s(self, settings.poll_interval_s)
+        if owner_budget is not None and owner_budget[0] < ceiling:
+            ceiling, owner_wait = owner_budget
+            ceiling = max(0.0, ceiling)
+            logger.warning(
+                "kanban gate: ceiling clamped to %.0fs so the gate cannot outlive the worker's "
+                "owner-wait (%.0fs; configured kanban.restart_gate_timeout=%.0fs); raise "
+                "HERMES_KANBAN_OWNER_WAIT_SECONDS to give the gate a longer wait than the worker "
+                "will allow",
+                ceiling, owner_wait, configured,
+            )
         leash = None
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
