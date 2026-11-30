@@ -46,7 +46,7 @@ def test_defaults_document_the_gate():
 
     kanban = DEFAULT_CONFIG["kanban"]
     assert kanban["restart_gate_max_running"] == 1
-    assert kanban["restart_gate_timeout"] == 1800
+    assert kanban["restart_gate_timeout"] == 480
     assert kanban["restart_gate_poll_interval"] == 5
 
 
@@ -73,6 +73,48 @@ def test_settings_honour_zero_timeout_and_read_live_config(gate_home):
 
 
 # ─── the pause state: one state, read by the dispatcher ───
+
+# ─── the gate may not outlive the worker's owner-silence patience ───
+
+def test_default_gate_timeout_leaves_room_under_the_owner_silence_budget():
+    """The gate holds the owner silent; a ceiling that reaches the worker's budget kills short runs.
+
+    Live proof (30.11.2026, `t_01d4ea60`): gate ceiling 600 s == ``OWNER_WAIT_FLOOR_S`` 600 s, run
+    2086 was 444 s old at SIGTERM and got ``owner_lost`` at exactly 600 s of silence instead of
+    ``done``. The invariant is strict: the configured ceiling plus the restart reserve (stop + start
+    + platform re-attach) must fit INSIDE the budget, with at least 60 s to spare.
+    """
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_cli.kanban_worker_client import owner_wait_seconds
+    from gateway.restart import GATE_OWNER_RESTART_RESERVE_S
+
+    gate = float(DEFAULT_CONFIG["kanban"]["restart_gate_timeout"])
+    budget = owner_wait_seconds()
+    assert GATE_OWNER_RESTART_RESERVE_S >= 60.0, "the reserve must cover a real restart"
+    assert gate + GATE_OWNER_RESTART_RESERVE_S < budget, (
+        f"restart_gate_timeout {gate}s + reserve {GATE_OWNER_RESTART_RESERVE_S}s must be strictly "
+        f"below the owner-silence budget {budget}s, or the gate burns every short run's patience"
+    )
+
+
+def test_the_gate_cap_follows_the_owner_silence_budget():
+    """One cap for every writer of the ceiling: config, the gate clamp and the generated unit."""
+    from gateway.restart import GATE_OWNER_RESTART_RESERVE_S, gate_ceiling_cap_s
+    from hermes_cli.kanban_worker_client import owner_wait_seconds
+
+    assert gate_ceiling_cap_s() == owner_wait_seconds() - GATE_OWNER_RESTART_RESERVE_S
+
+
+def test_a_tuned_owner_budget_moves_the_gate_cap(monkeypatch):
+    """A larger ``HERMES_KANBAN_OWNER_WAIT_SECONDS`` buys the gate a larger cap, never the reverse."""
+    from gateway.restart import GATE_OWNER_RESTART_RESERVE_S, gate_ceiling_cap_s
+
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "900")
+    assert gate_ceiling_cap_s() == 900.0 - GATE_OWNER_RESTART_RESERVE_S
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "60")
+    # Below the floor the worker still waits 600 s, so the cap does not shrink under the floor.
+    assert gate_ceiling_cap_s() == 600.0 - GATE_OWNER_RESTART_RESERVE_S
+
 
 def test_pause_state_round_trips_and_is_live_only(gate_home):
     """Engage → paused; disengage → not paused; a dead pid or another epoch reads as not paused."""

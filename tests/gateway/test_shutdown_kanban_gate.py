@@ -240,8 +240,58 @@ def test_ceiling_is_clamped_under_the_watchdog_leash(gate_env, monkeypatch):
     assert 0 < ceiling < configured
 
 
-@pytest.mark.asyncio
-async def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
+# ─── the ceiling also fits inside the worker's owner-silence budget ───
+
+def test_ceiling_is_clamped_under_the_owner_silence_budget(gate_env, monkeypatch, caplog):
+    """A gate longer than the worker's patience turns \"short run survives\" into \"owner_lost\".
+
+    Live shape (30.11.2026): ceiling 600 s == ``OWNER_WAIT_FLOOR_S``, so every run still alive when
+    the gate closed was killed at exactly 600 s of silence. The clamp names the budget in the log,
+    because a ceiling cut by code is otherwise indistinguishable from a configured one.
+    """
+    import logging
+    import time as _time
+
+    from gateway import restart as gr
+
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 1800.0, "poll_interval_s": 0.01}
+    monkeypatch.setpending = None  # noqa: F841 -- keep the monkeypatch object referenced
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr(gr, "gate_ceiling_cap_s", lambda: 540.0)
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic()
+
+    with caplog.at_level(logging.WARNING, logger="gateway.run"):
+        ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+
+    assert configured == 1800.0
+    assert ceiling == 540.0, f"the owner-silence budget must cap the ceiling (got {ceiling})"
+    assert any("owner-silence budget" in rec.message % rec.args if rec.args else
+               "owner-silence budget" in rec.getMessage() for rec in caplog.records), \
+        "the clamp must say why in the journal; a silent clamp looks like a configured ceiling"
+
+
+def test_a_ceiling_already_under_the_budget_is_not_clamped(gate_env, monkeypatch):
+    """The shipped 480 s default needs no clamp — and must not be logged as one."""
+    import time as _time
+
+    from gateway import restart as gr
+
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 480.0, "poll_interval_s": 0.01}
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr(gr, "gate_ceiling_cap_s", lambda: 540.0)
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic()
+
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert (ceiling, configured) == (480.0, 480.0)
+
+
+def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
     """A failing teardown phase must not leave dispatch paused forever (``finally``)."""
     gate_env["counts"] = [0]
     gw = _GateGateway([])
