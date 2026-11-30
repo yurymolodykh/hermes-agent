@@ -127,3 +127,143 @@ async def test_a_receipt_whose_row_exists_but_ended_still_restores_on_first_touc
     ref = SessionRef(second.profile_id, ended)
     second.authorize(SessionActor('owner', second.profile_id, _CAPS, 'socket'), ref, 'session:read')
     assert ended in second.sessions
+
+
+# ---------------------------------------------------------------------------------------------------
+# D1: the heal decides on a row set that must not move between the finding and the DELETE.
+# ---------------------------------------------------------------------------------------------------
+
+def _reinsert_row(authority, row):
+    """Put a session row back exactly as the store had it, as a concurrent restore would."""
+    def write(conn):
+        conn.execute(
+            'INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,model,cwd,'
+            'origin_json,started_at) VALUES(?,?,?,?,?,?,\'dm\',?,?,?,?) ON CONFLICT(id) DO NOTHING',
+            (row['id'], row['source'], row.get('created_source') or row['source'], row.get('user_id'),
+             row.get('session_key'), row.get('chat_id'), row.get('model'), row.get('cwd'),
+             row.get('origin_json'), row['started_at']))
+    authority.db._execute_write(write)
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_appears_after_the_scan_keeps_its_receipt(authority_for):
+    """D1: a concurrent writer inserts the row *between* the heal's look and its DELETE.
+
+    The probe interleaves exactly where the defect lives — a separate sqlite connection commits the
+    row before the heal's write transaction opens — so a heal that decides on a snapshot taken
+    outside that transaction retires a receipt for a session that now exists, and writes a false
+    ``row_missing`` trail. The receipt must survive and no trail may be written.
+    """
+    from hermes_state_local import ORPHANED_PREFIX
+    authority = await authority_for()
+    sid = _create(authority, 'raced').session_id
+    row = authority.db.get_session(sid)
+    _orphan(authority, sid)
+    assert authority.db.get_session(sid) is None
+
+    db = authority.db
+    original = db._execute_write
+    state = {'armed': True}
+
+    def interleaved(fn, *args, **kwargs):
+        if state['armed']:
+            state['armed'] = False
+            # Another process (or a re-mounted route) restores the row right before the heal writes:
+            # on the pre-fix code the snapshot has already been read, so this is the losing half.
+            import sqlite3
+            with sqlite3.connect(str(db.db_path)) as concurrent:
+                concurrent.execute(
+                    'INSERT OR IGNORE INTO sessions(id,source,created_source,user_id,session_key,chat_id,'
+                    'chat_type,model,cwd,origin_json,started_at) VALUES(?,?,?,?,?,?,\'dm\',?,?,?,?)',
+                    (row['id'], row['source'], row.get('created_source') or row['source'], row.get('user_id'),
+                     row.get('session_key'), row.get('chat_id'), row.get('model'), row.get('cwd'),
+                     row.get('origin_json'), row['started_at']))
+                concurrent.commit()
+        return original(fn, *args, **kwargs)
+
+    db._execute_write = interleaved
+    try:
+        from gateway.session_local_recovery import release_orphaned_receipts
+        release_orphaned_receipts(db, epoch=authority.epoch)
+    finally:
+        db._execute_write = original
+
+    assert authority.db.get_session(sid) is not None, 'the concurrent insert must land'
+    assert authority.db.get_meta(POLICY_PREFIX + sid) is not None, 'a receipt whose row exists is untouched'
+    assert authority.db.get_meta(ORPHANED_PREFIX + sid) is None, 'no false row_missing trail'
+
+
+# ---------------------------------------------------------------------------------------------------
+# D2: boot's keep-alive branches (unsettled admission, stored close) must survive the heal.
+# ---------------------------------------------------------------------------------------------------
+
+def _admit(authority, sid, status='queued'):
+    """An input admission whose turn never landed: exactly what boot SQL restores.
+
+    Written on a raw connection with ``foreign_keys=OFF`` because the shape being tested is the
+    store split itself: the admission ledger row survives in THIS store while its ``sessions`` row
+    went to another profile's store, and a foreign key cannot see across stores. On a store where no
+    such split happened the FK refuses this row (``ON DELETE RESTRICT``), which is why the defect is
+    latent rather than live.
+    """
+    import json as _json
+    import sqlite3
+    from gateway.session_admission import admission_fingerprint
+    payload = {'text': 'PENDING'}
+    digest = admission_fingerprint(canonical_target=sid, payload={'input': payload, 'intent': 'queue'})
+    with sqlite3.connect(str(authority.db.db_path)) as conn:
+        conn.execute('PRAGMA foreign_keys=OFF')
+        conn.execute(
+            'INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,'
+            "lineage_json,payload_json,payload_digest,intent,status) VALUES('adm',?,?,?,?,?,?,'queue',?)",
+            ('rq', 'owner', sid, _json.dumps([sid]), _json.dumps(payload), digest, status))
+        conn.commit()
+
+
+def _store_close(authority, sid):
+    from gateway.session_viewer_close import CLOSE_PREFIX
+    authority.db._execute_write(lambda conn: conn.execute(
+        'INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+        (CLOSE_PREFIX + sid, '{"op":"o","reason":"viewer_close"}')))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('keep', ['admission', 'close'])
+async def test_a_receipt_boot_keeps_alive_is_never_retired(authority_for, keep):
+    """D2: a row-less receipt with unsettled admittance (or a stored close) is boot's to restore.
+
+    ``_BOOT_RECEIPTS_SQL`` selects it on purpose; the heal used to look only at ``sessions`` and
+    retired exactly that receipt with a ``row_missing`` trail, cancelling the restore the boot was
+    about to run. Both branches come from ``_keep_alive_sql``, so this is the same predicate in both.
+    """
+    from gateway.session_local_recovery import local_receipt_ids
+    from hermes_state_local import ORPHANED_PREFIX
+    first = await authority_for()
+    sid = _create(first, keep).session_id
+    _orphan(first, sid)
+    if keep == 'admission':
+        _admit(first, sid, 'queued')
+    else:
+        _store_close(first, sid)
+    assert sid in local_receipt_ids(first), 'boot SQL must select the receipt it will restore'
+
+    second = await authority_for('second')
+    assert second.db.get_meta(POLICY_PREFIX + sid) is not None, 'the receipt boot restores must survive the heal'
+    assert second.db.get_meta(ORPHANED_PREFIX + sid) is None, 'no row_missing trail for a kept receipt'
+    assert sid in local_receipt_ids(second)
+
+
+@pytest.mark.asyncio
+async def test_an_admitted_receipt_restores_once_its_row_is_back(authority_for):
+    """The kept receipt is not a dead end: when the admitted turn's row lands, boot restores it."""
+    first = await authority_for()
+    sid = _create(first, 'later').session_id
+    row = first.db.get_session(sid)
+    _orphan(first, sid)
+    _admit(first, sid, 'queued')
+    await authority_for('second')  # heals nothing; the row is still missing
+
+    _reinsert_row(first, row)      # the admitted turn writes its row
+    third = await authority_for('third')
+    assert third.db.get_meta(POLICY_PREFIX + sid) is not None
+    assert sid in third.sessions, 'the kept receipt restores the session'
