@@ -9,7 +9,7 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from hermes_state_keys import local_identity
-from hermes_state_local import POLICY_PREFIX, local_receipt
+from hermes_state_local import POLICY_PREFIX, _policy_target, local_receipt
 from hermes_state_runtime import RuntimeStoreError, list_session_admissions
 
 
@@ -111,7 +111,14 @@ def _checked_entry(authority, receipt, source, route):
             or entry.origin.to_dict() != source.to_dict()):
         raise ValueError('entry mismatch')
     row = authority.db.get_session(entry.session_id)
-    if row is None or (row['session_key'], row['chat_id'], row['user_id']) != (route, source.chat_id, source.user_id):
+    if row is None:
+        # Two different cases, two different consequences: no row at all means the receipt outlived
+        # its row (a store split, a moved profile home), which boot heals once
+        # (``release_orphaned_receipts``); a row that exists but names another route/chat/user is a
+        # repointed session, which ``release_handed_off_receipts`` retires. Reporting both as
+        # "stored identity mismatch" made the log line useless and hid the missing row (#t_f4c494b3).
+        raise ValueError('stored row missing')
+    if (row['session_key'], row['chat_id'], row['user_id']) != (route, source.chat_id, source.user_id):
         raise ValueError('stored identity mismatch')
     return entry
 
@@ -426,16 +433,44 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     return entry
 
 
+#: Admission statuses of input that has not settled: boot must restore such a receipt (its turn is
+#: about to be replayed), so the heal must never retire it (``_keep_alive_sql``).
+_PENDING_ADMISSION_STATUSES = ('queued', 'started', 'unknown')
+
+
+def _keep_alive_sql(owner_expr):
+    """SQL predicate true when the receipt of *owner_expr* must be KEPT by boot instead of healed
+    away: its admitted input has not settled, or a viewer close is stored for it — the two cases where
+    the row's absence means "restore it", not "it is gone". Defined ONCE and pasted into both
+    ``_BOOT_RECEIPTS_SQL`` and ``release_orphaned_receipts``: written out twice, the heal's copy fell
+    behind the boot's and retired exactly the receipts boot was restoring (#t_f4c494b3 D2).
+
+    *owner_expr* is an SQL scalar: a bound parameter for the heal, ``substr(m.key, ?)`` for boot. It
+    is referenced once (inside the derived table) so no caller has to bind it twice; the prefixes are
+    inlined as literals, so the predicate takes exactly the markers *owner_expr* itself carries."""
+    from gateway.session_viewer_close import CLOSE_PREFIX
+    statuses = ','.join(repr(status) for status in _PENDING_ADMISSION_STATUSES)
+    close = "'" + CLOSE_PREFIX.replace("'", "''") + "'"
+    return (f"(SELECT 1 FROM (SELECT {owner_expr} AS owner) o WHERE "
+            f"EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = o.owner "
+            f"AND a.status IN ({statuses})) "
+            f"OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = {close} || o.owner))")
+
+
 # The receipts boot restores: an open row (or one compressed away, for its catch-up), unsettled input
 # or a stored close. An ended session keeps its receipt and stays resumable; ``authorize`` restores it
 # on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
+# ``s.id IS NOT NULL`` is load-bearing: without a row the LEFT JOIN yields NULL ``ended_at``, which
+# reads as "open" and re-selected an orphaned receipt on every boot, forever (#t_f4c494b3). Such a
+# receipt is healed once, by ``release_orphaned_receipts``. An UNREADABLE receipt stays selected: it
+# names no row to check, and its one-per-restore warning is the only diagnosis it has (#140099).
+# Both keep-alive branches come from ``_keep_alive_sql`` so the heal cannot undo them (D2).
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
-    "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
-    "AND a.status IN ('queued','started','unknown')) "
-    "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
+    "WHERE m.key LIKE ? AND (NOT json_valid(m.value) "
+    "OR (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression')) "
+    f"OR {_keep_alive_sql('substr(m.key, ?)')})")
 
 
 def restore_completion_route(runner, session_key):
@@ -472,12 +507,69 @@ def release_handed_off_receipts(db, *, epoch):
             'Local session %s was handed off to %s (row %s); released its local receipt', owner, source, target)
 
 
+def release_orphaned_receipts(db, *, epoch):
+    """Boot heal for #t_f4c494b3: a local receipt whose target row is in NO store this authority
+    serves — the receipt outlived its row (a store split across profile homes, a moved home). Every
+    boot re-selected it (a LEFT JOIN's NULL ``ended_at`` read as "open"), ``restore_local_session``
+    refused it as ``stored identity mismatch`` and nothing retired it: one warning per boot, forever.
+
+    Nothing is deleted silently: the transcript is gone from THIS store, so the session cannot be
+    restored here, and the receipt is the only thing left that names it. It is retired once, and the
+    retirement leaves a durable, readable trail (``ORPHANED_PREFIX``: sid, target, former route and
+    the store that held the receipt) instead of an unbounded warning loop. Idempotent: a healed
+    receipt is gone, so the next boot writes nothing. A receipt whose row exists is untouched.
+    """
+    from hermes_state_local import ORPHANED_PREFIX
+    from hermes_state_runtime import _epoch
+
+    def write(conn):
+        # The whole decision runs INSIDE the writer's BEGIN IMMEDIATE transaction, not from a snapshot
+        # taken before it: read-then-DELETE across two contexts left a window in which a concurrent
+        # process (or a re-mounted route) inserts the row this heal had just found missing, and the
+        # DELETE below then retired a receipt for a session that exists — a false ``row_missing``
+        # trail on a live session (#t_f4c494b3 D1). Inside one transaction the row set cannot move:
+        # SQLite serialises the readers of this writer connection against every other writer's commit.
+        # (The cheaper-looking alternative — keep the snapshot and add ``AND NOT EXISTS (SELECT 1 FROM
+        # sessions WHERE id=?)`` to the DELETE — still writes the trail row for a target that turned
+        # live between the two statements, so the heal would announce a retirement it did not make.)
+        _epoch(conn, epoch)
+        healed = []
+        for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
+                                       (POLICY_PREFIX + '*',)).fetchall():
+            target = _policy_target(value)
+            if not target:
+                continue
+            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
+                continue
+            owner = key[len(POLICY_PREFIX):]
+            if conn.execute('SELECT 1 WHERE ' + _keep_alive_sql('?'), (owner,)).fetchone():
+                # Boot's own keep-alive branches (unsettled admission, stored close): the row's
+                # absence means "restore it", not "it is gone" (#t_f4c494b3 D2).
+                continue
+            try:
+                receipt = json.loads(value)
+            except (TypeError, ValueError):
+                continue  # unreadable: its own reads already refuse it as storage_unavailable
+            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+            conn.execute('INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)', (
+                ORPHANED_PREFIX + owner,
+                json.dumps({'session_id': owner, 'target': target, 'route': receipt.get('route'),
+                            'profile_id': receipt.get('profile_id'), 'store': str(db.db_path),
+                            'reason': 'row_missing'}, ensure_ascii=False, sort_keys=True)))
+            healed.append((owner, target))
+        return healed
+
+    for owner, target in db._execute_write(write):
+        logging.getLogger(__name__).info(
+            'Local session %s: its row %s is not in this store (%s); retired the orphaned receipt once',
+            owner, target, db.db_path)
+
+
 def local_receipt_ids(authority):
-    from gateway.session_viewer_close import CLOSE_PREFIX
     start = len(POLICY_PREFIX) + 1
     with authority.db._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, CLOSE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start))]
 
 
 def recover_local_sessions(authority, *, schedule=False):
