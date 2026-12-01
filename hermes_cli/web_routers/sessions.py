@@ -29,8 +29,8 @@ from hermes_cli.web_routers._common import (
 )
 from hermes_cli.web_routers._session_acl import (
     NOT_FOUND as _ACL_NOT_FOUND, refuse_writes, require_row, require_transcript, row_outside,
-    row_scope, scoped_ids, session_profile, session_scope, strip_foreign_previews, transcript_scope,
-    visible_row,
+    row_scope, scoped_ids, session_profile, session_scope, strip_foreign_previews,
+    transcript_outside, transcript_scope, visible_row,
 )
 from hermes_state import is_malformed_db_error
 from hermes_state_errors import SessionActiveWriteGuardError, StateDbReplacedError, is_transient_sqlite_error
@@ -388,8 +388,15 @@ async def search_sessions(
                     return
                 payload = dict(payload)
                 sid = lineage_tip(raw_sid)
-                if not visible_row(get_session(sid), scope, profile):
+                tip_row = get_session(sid)
+                if not visible_row(tip_row, scope, profile):
                     return
+                body_readable = not transcript_outside(tip_row, scope, profile)
+                if not body_readable:
+                    # The card is visible, its body is not: a snippet and a preview ARE body.
+                    # Keep the hit addressable by id, drop what the run actually said.
+                    payload["snippet"] = f"Session ID: {sid}"
+                    payload.pop("preview", None)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -414,7 +421,7 @@ async def search_sessions(
                         "tool_call_count": row.get("tool_call_count") or 0,
                         "input_tokens": row.get("input_tokens") or 0,
                         "output_tokens": row.get("output_tokens") or 0,
-                        "preview": row.get("preview"),
+                        "preview": row.get("preview") if body_readable else None,
                         "parent_session_id": row.get("parent_session_id"),
                         "profile": _serving_profile(profile),
                         "archived": bool(row.get("archived"))})
@@ -854,8 +861,10 @@ async def get_session_messages(
             return None
         sid = db.resolve_resume_session_id(sid)
         # The READ is refused before a single message is loaded: a foreign id must not answer
-        # an empty transcript (that would still be a difference from "no such id").
-        require_row(db.get_session(sid), scope, _serving_profile(profile))
+        # an empty transcript (that would still be a difference from "no such id"). A card the
+        # caller may see, whose transcript they may not, answers the same 404 — the card itself
+        # stays readable at GET /api/sessions/{id}.
+        require_transcript(db.get_session(sid), scope, _serving_profile(profile))
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None
@@ -895,12 +904,14 @@ def _timeline_session_id(db, session_id: str, owner: str, scope=None, profile=No
     # legacy owner belongs to this profile's store, just like /messages pages.
     # ``scope`` adds the CALLER's owner scope on both the requested id and the resume tip, so a
     # timeline cannot be read by naming a foreign id (the profile-name arm alone is a profile
-    # check, not a person check).
+    # check, not a person check). Timeline entries are PROMPTS — the transcript — so this surface
+    # answers to the transcript rule, not the (wider) card rule: a shared profile's machine run
+    # stays listed but its prompts do not open.
     def owned(sid):
         if sid is None:
             return False
         row = db.get_session(sid)
-        if row is None or row_outside(row, scope, profile):
+        if row is None or transcript_outside(row, scope, profile):
             return False
         return row.get("profile_name") in (None, owner)
 
@@ -1080,7 +1091,8 @@ async def export_session_endpoint(session_id: str, request: Request, profile: Op
     """Stream a single session (metadata + messages) as JSON.
 
     The scope is checked ONCE, before the stream starts, so a foreign id answers the same 404
-    a missing one does and no byte of its transcript is ever written to the response.
+    a missing one does and no byte of its transcript is ever written to the response. An export
+    IS the transcript — a listed card whose body the caller may not read exports nothing.
     """
     scope = session_scope(request)
     profile = session_profile(request, profile)
@@ -1088,7 +1100,7 @@ async def export_session_endpoint(session_id: str, request: Request, profile: Op
     def _prepare_export(db):
         sid = _resolve_session_id(db, session_id)
         row_profile = _serving_profile(profile)
-        return (sid, require_row(db.get_session(sid) if sid else None, scope, row_profile)) if sid else None
+        return (sid, require_transcript(db.get_session(sid) if sid else None, scope, row_profile)) if sid else None
 
     prepared = await asyncio.to_thread(_with_db, profile, _prepare_export, read_only=True)
     if prepared is None or prepared[1] is None:
