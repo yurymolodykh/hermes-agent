@@ -224,6 +224,7 @@ class TestSurfacesUseTheTranscriptRule:
 # ---------------------------------------------------------------------------
 
 import json
+import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -292,12 +293,27 @@ def live_shared_store(tmp_path, monkeypatch):
                 ("sess-alice", "local", ALICE, ALICE_TEXT),
                 ("sess-bob", "local", BOB, "переписка коллеги")):
             db.create_session(sid, source=source, user_id=stamp, profile_name=SHARED)
-            db.append_messages_batch(sid, [
-                {"role": "user", "content": text},
-                {"role": "assistant", "content": f"ответ на: {text}"},
-            ])
     finally:
         db.close()
+
+    # Raw rows instead of ``append_messages_batch``: the writer reaches the agent's turn splitter,
+    # whose import chain touches the launcher's own home. The read paths under test backfill the
+    # display index themselves, so a plain INSERT is enough to exercise them.
+    conn = sqlite3.connect(homes[SHARED] / "state.db")
+    try:
+        for offset, (sid, _source, _stamp, text) in enumerate((
+                ("sess-kanban", "kanban", "uid:1001", KANBAN_TEXT),
+                ("sess-alice", "local", ALICE, ALICE_TEXT),
+                ("sess-bob", "local", BOB, "переписка коллеги"))):
+            for role, body in (("user", text), ("assistant", f"ответ на: {text}")):
+                conn.execute(
+                    "INSERT INTO messages (session_id, role, content, timestamp, observed,"
+                    " _compressed_summary, active, compacted) VALUES (?,?,?,?,0,0,1,0)",
+                    (sid, role, body, 1700000000.0 + offset))
+            conn.execute("UPDATE sessions SET message_count = 2 WHERE id = ?", (sid,))
+        conn.commit()
+    finally:
+        conn.close()
 
     yield homes
     hb.reset_cache()
