@@ -113,6 +113,12 @@ async def _close_unless_sidecar_allowed(ws: WebSocket, *, allow_internal: bool =
     if not _ws_request_is_allowed(ws):
         await ws.close(code=4403)
         return False
+    # Same seam, same 404 as the HTTP leg: this socket's own identity (stamped by ``_ws_auth_ok``
+    # just above) may not reach a profile it does not own. Checked before ``accept()``.
+    from hermes_cli.web_routers._profile_gate import refuse_ws_profile
+
+    if not await refuse_ws_profile(ws, ws.query_params.get("profile")):
+        return False
     return True
 
 

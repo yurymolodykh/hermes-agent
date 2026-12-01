@@ -477,6 +477,13 @@ async def _ws_gate(ws: WebSocket, kind: str) -> Optional[tuple[str, str, str]]:
         _log.warning("%s refused: %s", kind, client_reason)
         await ws.close(code=4408, reason=_ws_close_reason(client_reason))
         return None
+    # Identity is settled above (it stamps ``_hermes_auth_identity``), so the ``?profile=`` this
+    # socket names can finally be judged — before ``accept()``, with the 404 the HTTP leg gives.
+    from hermes_cli.web_routers._profile_gate import refuse_ws_profile
+
+    if not await refuse_ws_profile(ws, ws.query_params.get("profile")):
+        _log.warning("%s refused: foreign profile %r peer=%s", kind, ws.query_params.get("profile"), peer)
+        return None
     return peer, mode, cred
 
 
