@@ -38,9 +38,13 @@ _QUERY_BASIC_RE = re.compile(
 # ``Authorization: …`` / ``Proxy-Authorization: …`` headers. The header name and the scheme word
 # (``Basic``, ``Bearer``) are kept — they name the auth kind and carry no secret — but the payload
 # must not sit in the header-value position, or the shared redactor masks the scheme too and the
-# cause stops being readable. Hence: ``Authorization(Basic) [REDACTED]``.
+# cause stops being readable. Hence: ``Authorization (Basic) [REDACTED]``. A match needs either a
+# ``:``/``=`` separator or a scheme word, so plain prose ("authorization failed") is untouched.
+_AUTH_SCHEMES = r"(?:basic|bearer|token|digest|apikey)"
 _AUTH_HEADER_VALUE_RE = re.compile(
-    r"(?P<lead>(?:proxy-)?authorization\s*[:=]?\s*(?P<scheme>(?:basic|bearer|token|digest|apikey)\s+)?)"
+    r"(?P<lead>(?:proxy-)?authorization\s*)"
+    r"(?:(?P<sep>[:=])\s*(?P<scheme1>" + _AUTH_SCHEMES + r")?\s*"
+    r"|(?P<scheme2>" + _AUTH_SCHEMES + r")\s+)"
     r"(?P<value>[^\s'\",;]+)",
     re.IGNORECASE,
 )
@@ -48,8 +52,8 @@ _AUTH_HEADER_VALUE_RE = re.compile(
 
 def _mask_auth_header(m) -> str:
     """``Authorization: Bearer TOKEN`` → ``Authorization (Bearer) [REDACTED]``."""
-    scheme = (m.group("scheme") or "").strip()
-    name = m.group("lead").split(":")[0].split("=")[0].strip().rstrip()
+    scheme = (m.group("scheme1") or m.group("scheme2") or "").strip()
+    name = re.sub(r"[=:\s]+$", "", m.group("lead")) or "Authorization"
     return f"{name}{f' ({scheme})' if scheme else ''} {_REDACTED}"
 # ``name=value`` anywhere in prose (``invalid token, api_key=SECRET123``): the query form above
 # needs a ``?&;`` lead, this one catches the same name families in free text. The name must be a
@@ -193,7 +197,7 @@ def _scrub_known_shapes(text: str) -> str:
     """
     scrubbed = _QUERY_SECRET_RE.sub(lambda m: m.group("lead") + _REDACTED, text)
     scrubbed = _QUERY_BASIC_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
-    scrubbed = _AUTH_HEADER_VALUE_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    scrubbed = _AUTH_HEADER_VALUE_RE.sub(_mask_auth_header, scrubbed)
     # Last among the name/value forms: it would otherwise rewrite a query value the earlier,
     # value-aware pattern has already fully consumed, leaving the tail visible.
     scrubbed = _NAMED_ASSIGN_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
