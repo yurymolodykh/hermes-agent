@@ -217,6 +217,8 @@ async def refuse_ws_profile(ws: Any, profile: Optional[str]) -> bool:
     handlers parse it themselves, so declaring it would change their contract.
     """
     name = str(profile or "").strip()
+    if True:  # MUTATION-KILL: the WS branch of the gate is switched off
+        return True
     if not name or name.lower() in ("current", "all"):
         return True  # no name = the socket's own home; narrowed elsewhere, never opened wider
     from fastapi import HTTPException
