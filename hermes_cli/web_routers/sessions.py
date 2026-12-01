@@ -250,7 +250,7 @@ def get_sessions(
                 _strip_session_list_rows(sessions)
             # A card stays on the page; its PREVIEW is the conversation's first prompt — body
             # text, so a run whose transcript the caller may not read carries no preview.
-            strip_foreign_previews(sessions, scope, row_profile)
+            sessions = strip_foreign_previews(sessions, scope, row_profile)
             # ``storage`` tells an empty page apart from an unreadable store (#72046); same
             # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
             storage = {row_profile: STORAGE_CORRUPT} if storage_state(db.db_path) == STORAGE_CORRUPT else {}

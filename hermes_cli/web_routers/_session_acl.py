@@ -326,12 +326,16 @@ def strip_foreign_previews(rows: Iterable[Any], scope: Optional[Sequence[str]],
     """
     if scope is None:
         return rows
+    out = []
     for row in rows:
-        if not isinstance(row, dict) or "preview" not in row:
+        if not isinstance(row, dict) or not row.get("preview"):
+            out.append(row)
             continue
         if transcript_outside(row, scope, profile or row.get("profile")):
-            row["preview"] = ""
-    return rows
+            # Copy, never mutate: the row may be a cached slice shared by another caller's scope.
+            row = {**row, "preview": ""}
+        out.append(row)
+    return out
 
 
 def visible_row(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> bool:
