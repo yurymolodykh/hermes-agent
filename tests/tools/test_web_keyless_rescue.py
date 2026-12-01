@@ -525,3 +525,43 @@ class TestDegradedReasonRedaction:
             out = self._dispatch(monkeypatch, _PlainProvider())
 
         assert cause in out["degraded_reason"]
+
+    # --- One named test per secret kind from the card; grep -c == 1 for each name -----------
+    # The parametrized cases above cover more shapes, but these five are the card's acceptance
+    # list and must stay individually greppable and individually diagnosable.
+
+    def _assert_clean(self, monkeypatch, error, secret="SECRET123"):
+        class _One(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _One())
+
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert secret not in out["degraded_reason"]
+        assert secret not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+        assert out["degraded_reason"], "the cause must stay readable"
+        return out
+
+    def test_x_api_key_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?x-api-key=SECRET123 failed")
+        assert "x-api-key" in out["degraded_reason"]
+
+    def test_key_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?key=SECRET123 failed")
+        assert "?key=" in out["degraded_reason"]
+
+    def test_password_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?password=SECRET123 failed")
+        assert "password" in out["degraded_reason"]
+
+    def test_basic_scheme_in_query_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?Basic SECRET123 failed")
+        assert "Basic" in out["degraded_reason"]
+
+    def test_bare_key_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "upstream rejected key SECRET123")
+        assert "rejected" in out["degraded_reason"]
