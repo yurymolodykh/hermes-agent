@@ -14,6 +14,7 @@ Guard 2 — :func:`kb.create_task` gives a development profile's card a worktree
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -174,7 +175,7 @@ def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch
 
     board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
     board_metadata_path("default").write_text(
-        '{"default_workdir": %r}' % str(repo), encoding="utf-8")
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
 
     tid = kb.create_task(conn, title="fix the parser", assignee="02-hermes-platform",
@@ -200,7 +201,7 @@ def test_create_task_leaves_non_code_profiles_on_scratch(conn, tmp_path, monkeyp
 
     board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
     board_metadata_path("default").write_text(
-        '{"default_workdir": %r}' % str(repo), encoding="utf-8")
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
 
     tid = kb.create_task(conn, title="write the brief", assignee="05-documentalist")
