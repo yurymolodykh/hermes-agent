@@ -202,7 +202,7 @@ def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, mon
     # The policy governs this channel and withholds one file from the deliverable set.
     monkeypatch.setattr(odp.OwnerDeliveryConfig, "covers", lambda self, platform: True)
     monkeypatch.setattr(kwn, "_policy_artifact_payload",
-                        lambda payload, ext: {"artifacts": [str(artifact)]})
+                        lambda task_id, platform, chat_id, payload, ext: {"artifacts": [str(artifact)]})
 
     seen = {}
 
