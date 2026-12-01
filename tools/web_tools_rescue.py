@@ -68,6 +68,7 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         resp, "managed_primary",
         f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
         "result served by the managed fallback. The next call will use the primary again.",
+        cause=(original_error or "unknown error")[:300],
     )
 
 
@@ -115,7 +116,7 @@ def _redact_degraded_text(text: str) -> str:
         return text
 
 
-def _annotate_degraded(resp: dict, served_from: str, explanation: str):
+def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: str = ""):
     """Mark a fallback-served response as degraded; None when it served nothing.
 
     A fallback that returned rows must not read as an ordinary success: the configured backend
@@ -140,11 +141,13 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     resp["status"] = "degraded"
     resp["degraded_reason"] = safe_reason
     rows_source = (resp.get("data") or {}).get("served_by") or served_from
-    # The notice quotes the provider's own cause, so it is built from the RAW text and passed through
-    # the same redactor as a whole — one scrubbed field cannot vouch for an unscrubbed neighbour.
+    # The notice quotes the provider's own error, so it is built from the RAW cause and the whole
+    # line passes the redactor — one scrubbed field cannot vouch for an unscrubbed neighbour.
     notice = (
-        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call ({explanation}); "
-        f"these rows came from '{rows_source}', not from the configured backend. Treat coverage as reduced."
+        f"PARTIAL RESULT: the configured backend '{served_from}' failed this call"
+        + (f" ({cause})" if cause else "")
+        + f" — these rows came from '{rows_source}', not from the configured backend."
+        " Treat coverage as reduced."
     )
     resp["notice"] = _redact_degraded_text(notice)
     return resp
@@ -164,6 +167,7 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
         f"Configured backend '{provider_name}' failed this call "
         f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
         f"The next call will use '{provider_name}' again.",
+        cause=(original_error or "unknown error")[:300],
     )
     if annotated is not None:
         return annotated
