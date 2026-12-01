@@ -818,6 +818,77 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     return entry, release
 
 
+_KANBAN_WAKE_CARD_RE = re.compile(r"\[kanban\]\s+Task\s+(t_[0-9A-Za-z]+)\s+([a-z_]+)\.")
+
+# Producers whose text carries a board card reference the route must not be woken about once the
+# card is closed. Everything else (cron ticks, goal continuations, loop ticks) is left alone.
+_CARD_BOUND_PRODUCERS = frozenset({"kanban-wake"})
+
+# A *closed* card. `done` is still open to `completed`: that is the one event a person reads after
+# the worker finished, and the requirement says so explicitly. `archived` takes no wake at all —
+# the card left the board, so nothing about it is actionable.
+_CLOSED_CARD_STATUSES = frozenset({"archived", "done"})
+_SUPPRESSED_ON_DONE = frozenset({
+    "crashed", "timed_out", "gave_up", "review_requested", "changes_requested", "auto_continued",
+})
+
+
+def _board_card_status(task_id):
+    """The card's status straight from the board, or None when it cannot be read.
+
+    Read-only and fail-open on purpose: a wake must never be dropped (nor the route stalled)
+    because the board is missing, locked or being migrated.
+    """
+    try:
+        import sqlite3
+        from hermes_cli.kanban_db import kanban_db_path
+        path = kanban_db_path().resolve()
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = conn.execute("select status from tasks where id = ?", (task_id,)).fetchone()
+        finally:
+            conn.close()
+        return str(row[0] or "") or None if row else None
+    except Exception as exc:  # noqa: BLE001 - any read failure keeps the wake
+        logger.debug("kanban wake: status of %s unreadable: %s", task_id, exc)
+        return None
+
+
+def closed_card_wake_reason(text):
+    """``(task_id, kind, status)`` when this board wake must not reach the route, else None.
+
+    The wake text is the board's own template — ``[kanban] Task <id> <status>.`` — so the card and
+    the event kind are read from it, and the card's *current* status comes from the board: a wake
+    queued while the card was open can reach delivery after it closed (measured: delivered 43 min
+    after `archived`).
+    """
+    match = _KANBAN_WAKE_CARD_RE.search(text or "")
+    if match is None:
+        return None
+    task_id, kind = match.group(1), match.group(2).lower()
+    status = _board_card_status(task_id)
+    if status not in _CLOSED_CARD_STATUSES:
+        return None
+    if status == "done" and kind not in _SUPPRESSED_ON_DONE:
+        return None
+    return task_id, kind, status
+
+
+def note_closed_card_wake(task_id, kind, status, source, phase):
+    """Journal a suppressed wake; the journal never raises, so delivery stays unaffected."""
+    try:
+        from gateway.owner_delivery_policy import record_suppressed
+        record_suppressed(
+            task_id=task_id,
+            event_kind=kind,
+            platform=str(getattr(source, "platform", "")),
+            chat_id=str(getattr(source, "chat_id", "") or ""),
+            reason=f"card_{status}@{phase}",
+        )
+    except Exception as exc:  # noqa: BLE001 - a journal problem is not a delivery problem
+        logger.debug("kanban wake: cannot journal suppressed %s: %s", task_id, exc)
+
+
 async def admit_route_wake(runner, adapter, source, text, producer, metadata=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the
     authority FIFO, like heartbeats and process completions, instead of a classic turn that
@@ -833,6 +904,13 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     entry = route_entry(authority, key) if authority is not None else None
     if authority is None or entry is None:
         return False
+    if producer in _CARD_BOUND_PRODUCERS:
+        # The card may have closed between the board event and this admission: dropping it here
+        # keeps the FIFO lean, and the claim-side check below catches the ones already queued.
+        suppressed = closed_card_wake_reason(text)
+        if suppressed is not None:
+            note_closed_card_wake(*suppressed, source, "admit")
+            return True
     import uuid
     identity = json.dumps([producer, key, uuid.uuid4().hex], separators=(',', ':'))
     if source.platform == Platform.LOCAL or detached_route_of(source):
