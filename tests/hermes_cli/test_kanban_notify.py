@@ -1289,20 +1289,25 @@ def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(
         conn.close()
 
 
-def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate_rows(kanban_home):
+def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate_rows(
+    kanban_home, monkeypatch
+):
     """The delivery seam: two DM rows of one person on one task, both carrying an
-    unseen event, must yield ONE delivery in a tick. Mutation: remove
-    ``_Collector._dedupe_dm_deliveries`` (or its call in ``collect``) and this
-    test reddens with two deliveries."""
-    from gateway.kanban_watchers_notifier import _Collector
+    unseen event, must yield ONE delivery in a tick.
+
+    Mutation: delete the ``self._dedupe_dm_deliveries()`` call at the end of
+    ``_Collector.collect`` (or make it a no-op) and this test reddens with two
+    deliveries for ``uid:1001``. It drives ``collect()`` itself, so the call site
+    is what is under test — not just the helper.
+    """
+    from gateway import kanban_watchers_notifier as kwn
 
     def _delivery(chat_id, created_at):
         return {"sub": {"task_id": "t1", "platform": "local", "chat_id": chat_id,
                         "thread_id": "", "user_id": "uid:1001", "chat_type": "dm",
                         "created_at": created_at}, "events": [], "board": "default"}
 
-    collector = object.__new__(_Collector)
-    collector.deliveries = [
+    seeded = [
         _delivery("local-old", 1000),
         _delivery("local-new", 2000),
         {"sub": {"task_id": "t1", "platform": "telegram", "chat_id": "g1", "thread_id": "",
@@ -1312,7 +1317,28 @@ def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate
                  "thread_id": "", "user_id": "uid:2002", "chat_type": "dm",
                  "created_at": 1200}, "events": [], "board": "default"},
     ]
-    collector._dedupe_dm_deliveries()
 
-    kept = [(d["sub"]["platform"], d["sub"]["chat_id"]) for d in collector.deliveries]
-    assert sorted(kept) == [("local", "local-new"), ("local", "local-other"), ("telegram", "g1")]
+    class _Kb:
+        DEFAULT_BOARD = "default"
+
+        def kanban_db_path(self, slug):
+            from pathlib import Path
+            return Path("/tmp/unused-kanban.db")
+
+    collector = object.__new__(kwn._Collector)
+    collector.kb = _Kb()
+    collector.active_platforms = {"local"}
+    collector.deliveries = list(seeded)
+
+    monkeypatch.setattr(kwn, "_list_boards", lambda kb: [{"slug": "default"}])
+    # collect_board is the DB walk; the seeded rows stand in for what it would append.
+    collector.collect_board = lambda slug: None
+
+    deliveries = collector.collect()
+
+    kept = [(d["sub"]["platform"], d["sub"]["chat_id"]) for d in deliveries]
+    assert sorted(kept) == [
+        ("local", "local-new"),
+        ("local", "local-other"),
+        ("telegram", "g1"),
+    ], kept
