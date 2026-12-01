@@ -573,7 +573,7 @@ def get_profiles_sessions(
         _strip_session_list_rows(window)
     # The card (id, title, counters) stays in the page; the PREVIEW is the conversation's first
     # prompt, i.e. transcript, so a run whose body the caller may not read carries none.
-    strip_foreign_previews(window, owner_scope)
+    window = strip_foreign_previews(window, owner_scope)
     return {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
             "limit": limit, "offset": offset, "errors": errors,
             "storage": _corrupt_profile_stores(targets)}
@@ -887,10 +887,11 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000,
     # A tree row is a card (it may appear under a project); its ``preview`` is the run's first
     # prompt — transcript. Blank it wherever the caller may not read that run's body.
     for project in projects:
-        strip_foreign_previews(project.get("previewSessions") or [], owner_scope)
+        project["previewSessions"] = list(
+            strip_foreign_previews(project.get("previewSessions") or [], owner_scope))
         for repo in project.get("repos") or []:
             for lane in repo.get("groups") or []:
-                strip_foreign_previews(lane.get("sessions") or [], owner_scope)
+                lane["sessions"] = list(strip_foreign_previews(lane.get("sessions") or [], owner_scope))
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
 
