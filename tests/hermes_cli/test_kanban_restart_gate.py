@@ -41,13 +41,39 @@ def _fake_spawn(*args, **kwargs):
 # ─── config ───
 
 def test_defaults_document_the_gate():
-    """The three keys exist in DEFAULT_CONFIG with the values the gate and PROGRESS.md cite."""
+    """The three keys exist in DEFAULT_CONFIG with values that fit the worker's patience.
+
+    ``restart_gate_timeout`` is 420, not 1800: the shipped default is what a clean install runs, and
+    1800 only survived because the owner-wait clamp cut it to 450. Documenting 1800 made an operator
+    believe a 530s gate was safe while 530 + 60 drain + 42 measured path = 632s killed every live
+    worker (``t_0964b7dc``). It also has to agree with the live ``config.yaml`` (420).
+    """
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 
     kanban = DEFAULT_CONFIG["kanban"]
     assert kanban["restart_gate_max_running"] == 1
-    assert kanban["restart_gate_timeout"] == 1800
+    assert kanban["restart_gate_timeout"] == 420
+    assert kanban["restart_gate_turn_timeout"] == 90
     assert kanban["restart_gate_poll_interval"] == 5
+    # The shipped pair has to fit the 600s owner-silence floor even after the drain and the measured
+    # path back to a control socket: 420 + 60 + 69 = 549 (the clamp already guarantees the sum).
+    assert (
+        kanban["restart_gate_timeout"] + 60 + 69 <= 600
+    ), "the shipped gate must fit the worker's owner-silence budget with the measured path"
+
+
+def test_restart_gate_timeout_default_cannot_outlive_the_owner_budget():
+    """The code default must fit the worker's 600s owner-silence floor even before the clamp runs.
+
+    The default is what a clean install ships and what the clamp math is written against; if it grows
+    past ``600 - drain - measured path`` the clamp silently becomes the real setting and the
+    documented number lies again (that is exactly how 1800 hid a 530s gate that killed every worker).
+    """
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    shipped = DEFAULT_CONFIG["kanban"]["restart_gate_timeout"]
+    assert shipped == 420, "keep the shipped default equal to the live config.yaml (420)"
+    assert shipped + 60 + 69 <= 600, "the shipped gate must fit the owner-silence budget"
 
 
 def test_settings_clamp_poll_interval_to_five_seconds():
@@ -66,7 +92,7 @@ def test_settings_honour_zero_timeout_and_read_live_config(gate_home):
     from gateway.restart import restart_gate_settings
 
     assert restart_gate_settings({"kanban": {"restart_gate_timeout": 0}}).timeout_s == 0.0
-    assert restart_gate_settings({"kanban": {"restart_gate_timeout": "bogus"}}).timeout_s == 1800.0
+    assert restart_gate_settings({"kanban": {"restart_gate_timeout": "bogus"}}).timeout_s == 420.0
     assert restart_gate_settings({"kanban": {"restart_gate_max_running": -5}}).max_running == 0
     live = restart_gate_settings()  # cfg=None -> load_config_readonly()
     assert live.poll_interval_s > 0 and live.timeout_s >= 0

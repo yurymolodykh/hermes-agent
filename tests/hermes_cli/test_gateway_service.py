@@ -23,6 +23,7 @@ from gateway import status
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
+    DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT,
     GATEWAY_FATAL_CONFIG_EXIT_CODE,
     GATEWAY_SERVICE_RESTART_EXIT_CODE,
     resolve_systemd_timeout_stop_sec,
@@ -277,17 +278,12 @@ class TestGetCronDrainTimeout:
 
 
 class TestGeneratedSystemdUnits:
-    def _expected_timeout_stop_sec(self) -> str:
-        timeout = resolve_systemd_timeout_stop_sec(
-            DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
-            DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
-        )
-        return f"TimeoutStopSec={timeout}"
-
     def test_timeout_stop_sec_covers_default_cron_drain_floor(self, monkeypatch):
-        """#94759: default restart_drain_timeout=0 still leaves a 30s cron
-        floor plus cleanup reserve. The old max(60, drain+30)=60 unit
-        SIGKILLed that in-budget drain."""
+        """#94759: default restart_drain_timeout=0 still leaves a cron floor plus cleanup reserve.
+
+        The unit is sized from drains AND the pre-drain restart gate (a gate firing under a unit
+        sized from the drain alone gets SIGKILLed mid-wait), so the expected value names the gate too.
+        """
         monkeypatch.delenv("HERMES_RESTART_DRAIN_TIMEOUT", raising=False)
         monkeypatch.delenv("HERMES_CRON_DRAIN_TIMEOUT", raising=False)
         monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
@@ -296,6 +292,7 @@ class TestGeneratedSystemdUnits:
             "_get_cron_drain_timeout",
             lambda: DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
         )
+        monkeypatch.setattr(gateway_cli, "_get_restart_gate_timeout", lambda: 0.0)
 
         unit = gateway_cli.generate_systemd_unit(system=False)
         expected = resolve_systemd_timeout_stop_sec(
@@ -303,14 +300,42 @@ class TestGeneratedSystemdUnits:
         )
         assert f"TimeoutStopSec={expected}" in unit
         assert expected > 60
-        assert self._expected_timeout_stop_sec() in unit
+        # The default gate is part of the shipped leash; the opt-out above only narrows this probe.
+        assert (
+            resolve_systemd_timeout_stop_sec(
+                DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
+                DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
+                restart_gate_timeout=DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT,
+            )
+            >= DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT
+        )
 
+    def test_timeout_stop_sec_grows_with_the_restart_gate(self, monkeypatch):
+        """The pre-drain gate is part of the stop path, so TimeoutStopSec must carry it.
+
+        A gate sized out of the unit gets SIGKILLed mid-wait by systemd, which loses both the drain
+        and every waiting worker — the same loss as no gate, only slower.
+        """
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        monkeypatch.setattr(
+            gateway_cli, "_get_cron_drain_timeout", lambda: DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT
+        )
+        monkeypatch.setattr(gateway_cli, "_get_restart_gate_timeout", lambda: 420.0)
+
+        unit = gateway_cli.generate_systemd_unit(system=False)
+        expected = resolve_systemd_timeout_stop_sec(
+            0.0, DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, restart_gate_timeout=420.0
+        )
+        assert f"TimeoutStopSec={expected}" in unit
+        assert expected >= 420 + 60, f"the unit must cover the gate itself (got {expected})"
 
     def test_timeout_stop_sec_keeps_the_floor_when_cron_drain_is_opted_out(
         self, monkeypatch
     ):
         monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
         monkeypatch.setattr(gateway_cli, "_get_cron_drain_timeout", lambda: 0.0)
+        # The gate is a separate budget; opt it out too so this stays a floor test.
+        monkeypatch.setattr(gateway_cli, "_get_restart_gate_timeout", lambda: 0.0)
 
         unit = gateway_cli.generate_systemd_unit(system=False)
         assert "TimeoutStopSec=60" in unit
@@ -2807,7 +2832,8 @@ class TestTimeoutStopSecCoversCronFloor:
         unit = self._unit_with_config(
             tmp_path,
             monkeypatch,
-            "agent:\n  restart_drain_timeout: 0\n  cron_drain_timeout: 120\n",
+            "agent:\n  restart_drain_timeout: 0\n  cron_drain_timeout: 120\n"
+            "kanban:\n  restart_gate_timeout: 0\n",
         )
         expected = resolve_systemd_timeout_stop_sec(0.0, 120.0)
         assert f"TimeoutStopSec={expected}" in unit
@@ -2817,7 +2843,7 @@ class TestTimeoutStopSecCoversCronFloor:
         unit = self._unit_with_config(
             tmp_path,
             monkeypatch,
-            "agent:\n  restart_drain_timeout: 60\n",
+            "agent:\n  restart_drain_timeout: 60\nkanban:\n  restart_gate_timeout: 0\n",
         )
         # An explicit restart drain above the default cron floor keeps the old
         # formula's result — no regression for restart-drain-dominated installs.
@@ -2827,7 +2853,7 @@ class TestTimeoutStopSecCoversCronFloor:
         unit = self._unit_with_config(
             tmp_path,
             monkeypatch,
-            "agent:\n  restart_drain_timeout: 0\n",
+            "agent:\n  restart_drain_timeout: 0\nkanban:\n  restart_gate_timeout: 0\n",
             env={"HERMES_CRON_DRAIN_TIMEOUT": "200"},
         )
         assert f"TimeoutStopSec={resolve_systemd_timeout_stop_sec(0.0, 200.0)}" in unit

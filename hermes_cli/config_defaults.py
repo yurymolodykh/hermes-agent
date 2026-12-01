@@ -1919,7 +1919,13 @@ DEFAULT_CONFIG = {
         # drain, so a wedged card can never hold the gateway open forever. Keep it under the service
         # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
         # entirely (gate reads the count once and proceeds).
-        "restart_gate_timeout": 1800,
+        # 420, not 1800: the gate plus the drain it hands over to must fit inside the kanban
+        # worker's owner-silence budget (``HERMES_KANBAN_OWNER_WAIT_SECONDS``, 600s floor) minus the
+        # MEASURED path back to a control socket (42s gate → socket, 69s gate → ``Gateway running``,
+        # t_0964b7dc). 420 + 60 drain + 90 reserve = 570 < 600. A 1800 default only survived because
+        # the owner-wait clamp cut it to 450; shipping it as the documented value made the operator
+        # believe a 530s gate was safe when it produced 611s of silence and ``owner_lost``.
+        "restart_gate_timeout": 420,
         # Separate ceiling (seconds) for the live chat/managed *turn* half of the same open
         # condition (``cards + turns <= restart_gate_max_running``). A turn is a user-facing reply
         # that resumes on the next message, so holding an interactive restart for the full card
