@@ -171,7 +171,7 @@ def make_rpc(owner, tmp_path, monkeypatch):
 
 def test_one_stalled_dial_then_a_real_upgrade_succeeds(owner, make_rpc, caplog):
     """The defect itself: a single 5 s timeout used to be the whole budget. Now it retries."""
-    build, store = make_rpc
+    build, _store = make_rpc
     owner.script = ['stall']  # first dial says nothing past one open_timeout, the rest answer
     rpc = build()
     with caplog.at_level('WARNING', logger='agent.runtime_session_store'):
@@ -183,7 +183,7 @@ def test_one_stalled_dial_then_a_real_upgrade_succeeds(owner, make_rpc, caplog):
 
 def test_every_dial_stalls_so_the_call_fails_with_the_attempt_count_and_budget(owner, make_rpc):
     """Server dead for the whole window: refuse with the attempt count, total <= the budget."""
-    build, store = make_rpc
+    build, _store = make_rpc
     owner.script = ['stall'] * 10  # every dial stalls
     rpc = build()
     started = time.monotonic()
@@ -201,7 +201,7 @@ def test_every_dial_stalls_so_the_call_fails_with_the_attempt_count_and_budget(o
 
 def test_a_protocol_refusal_is_not_retried(owner, make_rpc):
     """Valid TCP, wrong answer (HTTP 503): the owner answered — retrying multiplies the refusal."""
-    build, store = make_rpc
+    build, _store = make_rpc
     owner.script = ['refuse'] * 10
     rpc = build()
     with pytest.raises(Exception) as caught:  # websockets.InvalidStatus
@@ -212,7 +212,7 @@ def test_a_protocol_refusal_is_not_retried(owner, make_rpc):
 
 def test_a_garbled_upgrade_answer_is_not_retried(owner, make_rpc):
     """Non-HTTP bytes are a protocol failure, not a stall: one attempt only."""
-    build, store = make_rpc
+    build, _store = make_rpc
     owner.script = ['bad'] * 10
     rpc = build()
     with pytest.raises(Exception) as caught:
@@ -223,11 +223,31 @@ def test_a_garbled_upgrade_answer_is_not_retried(owner, make_rpc):
 
 def test_a_peer_that_drops_mid_handshake_is_retried(owner, make_rpc):
     """Accepts TCP then closes: websockets reports InvalidMessage caused by EOFError — transient."""
-    build, store = make_rpc
+    build, _store = make_rpc
     owner.script = ['drop']  # first dial drops, the rest answer
     rpc = build()
     assert rpc('worker.persist') == {'n': 1}
     assert owner.dials == 2, owner.dials
+
+
+def test_the_budget_truncates_the_ladder_with_production_dial_times(owner, make_rpc, monkeypatch):
+    """Production shape: 5 s dials and an 8 s budget admit two attempts, not four.
+
+    The ladder is bounded by WALL-CLOCK, not by attempt count, so a stalled owner can never hold
+    a worker for 4 x 5 s. The reported count is the number actually attempted.
+    """
+    build, store = make_rpc
+    monkeypatch.setattr(store.WorkerRPC, '_HANDSHAKE_OPEN_TIMEOUT_S', 1.2)
+    monkeypatch.setattr(store.WorkerRPC, 'handshake_budget_s', classmethod(lambda cls: 2.5))
+    owner.script = ['stall'] * 10
+    rpc = build()
+    started = time.monotonic()
+    with pytest.raises(TimeoutError) as caught:
+        rpc('worker.persist')
+    elapsed = time.monotonic() - started
+    assert elapsed <= 2.5 + 1.2, elapsed  # budget plus the one dial that was already in flight
+    assert owner.dials < 4, f'the budget must stop the ladder early, dialed {owner.dials}'
+    assert f'after {owner.dials} attempt(s)' in str(caught.value), str(caught.value)
 
 
 def test_the_production_single_dial_timeout_is_still_five_seconds():
@@ -242,7 +262,7 @@ def test_the_production_single_dial_timeout_is_still_five_seconds():
 
 def test_a_connection_refused_endpoint_is_transient_and_reported_with_the_count(owner, make_rpc, monkeypatch):
     """Nothing listening (ECONNREFUSED) is a transient dial failure: retried, then reported."""
-    build, store = make_rpc
+    build, _store = make_rpc
     from hermes_cli import gateway_runtime
 
     probe = socket.socket()
