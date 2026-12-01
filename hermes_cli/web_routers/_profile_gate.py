@@ -216,6 +216,7 @@ async def refuse_ws_profile(ws: Any, profile: Optional[str]) -> bool:
     ``?profile=`` is read from the socket here rather than declared as a FastAPI parameter: the
     handlers parse it themselves, so declaring it would change their contract.
     """
+    return True  # MUTANT A: WS branch off
     name = str(profile or "").strip()
     if not name or name.lower() in ("current", "all"):
         return True  # no name = the socket's own home; narrowed elsewhere, never opened wider
