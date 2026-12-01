@@ -1,3 +1,0 @@
-model: bob-only-model
-provider: custom:letovo
-secret_marker: bob-private-value
