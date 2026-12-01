@@ -92,17 +92,17 @@ def _common_repo(path: Path) -> Optional[Path]:
     return common.parent if common.name == ".git" else common
 
 
-def _ops_root(live_board: bool) -> Optional[Path]:
+def _ops_root() -> Optional[Path]:
     """The ops working repository, where a legitimate share of code cards lands.
 
-    Only consulted for the live board: a test board in a temp ``HERMES_HOME`` must not
-    resolve against this host's real checkout, or a fixture commit could look verifiable
-    here and be missing in CI.
+    Gated on the checkout existing, not on which board is asking: a copy of the live
+    board (an acceptance run) must see it exactly as production does, and a board whose
+    commit sits in ops must verify. Tests stay isolated by pinning ``OPS_ROOT`` to a
+    fixture repo; with no such checkout (CI, a fresh host) there is nothing extra to
+    check, which is the correct answer there too.
     """
     raw = os.environ.get("OPS_ROOT")
     if not raw:
-        if not live_board:
-            return None
         raw = "/home/hermes/workspaces/01-orchestrator/ops"
     path = Path(raw).expanduser()
     return path if path.is_dir() else None
@@ -114,7 +114,7 @@ def candidate_repos(
 ) -> list[Path]:
     """Every repository a reported commit may legitimately live in, deduplicated."""
     found: list[Path] = []
-    ops = _ops_root(live_board)
+    ops = _ops_root()
     for raw in (workspace_path, board_default_workdir, *extra, str(ops or "")):
         if not raw:
             continue
@@ -257,7 +257,7 @@ def code_card_workspace_kind(
     except Exception:  # health: allow BLE001 -- unreadable config cannot justify a refusal
         return "scratch"
     if not anchor:
-        anchor = str(_ops_root(live_board) or "") or None
+        anchor = str(_ops_root() or "") or None
     if anchor and _common_repo(Path(anchor).expanduser()) is not None:
         return "worktree"
     raise ValueError(

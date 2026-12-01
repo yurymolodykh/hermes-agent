@@ -213,7 +213,7 @@ def test_create_task_refuses_code_card_when_no_repo_can_anchor_it(conn, tmp_path
     """No default_workdir and no ops checkout: refuse rather than lose the work."""
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
     monkeypatch.delenv("OPS_ROOT", raising=False)
-    monkeypatch.setattr(guards, "_ops_root", lambda live_board: None)
+    monkeypatch.setattr(guards, "_ops_root", lambda: None)
 
     with pytest.raises(ValueError) as exc:
         kb.create_task(conn, title="fix the parser", assignee="03-software-engineer")
