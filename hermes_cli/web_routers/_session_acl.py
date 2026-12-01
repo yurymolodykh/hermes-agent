@@ -252,10 +252,90 @@ def row_outside(row: Any, scope: Optional[Sequence[str]], profile: Optional[str]
 
 
 def require_row(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> Any:
-    """Return *row* when the caller may see it, else raise the same 404 a missing id gives."""
+    """Return *row* when the caller may see it, else raise the same 404 a missing id gives.
+
+    This is the CARD check: in a shared profile a machine-authored row (a kanban card run, a cron
+    tick) is team work, so its row/status/metadata open for any verified person. The transcript of
+    that run is NOT part of the card — see :func:`transcript_scope`.
+    """
     if row is None or row_outside(row, scope, profile):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return row
+
+
+def transcript_scope(scope: Optional[Sequence[str]], profile: Optional[str] = None) -> Optional[Any]:
+    """The scope deciding whether the BODY of a run may be read (its messages, files, snippets).
+
+    Two levels, one seam: :func:`row_scope` answers "may I see this card", this answers "may I
+    read what the run said". They differ for exactly one caller, and only in a REGISTRY-SHARED
+    profile:
+
+    * ``None`` (ACL off) — unscoped, the legacy single-user path, byte-identical.
+    * the HOST OWNER of a shared profile — ``None``: the shared runtime is theirs.
+    * a PERSONAL profile — *scope* verbatim (unchanged: already own stamps only).
+    * any other verified person in a SHARED profile — their own stamps, with the machine arm
+      DROPPED. The machine rows stay visible as cards (they carry no human author to protect, and
+      the team needs to see that a card ran), but their transcript is somebody's work product at
+      best and often a credential at worst: a ``uid:1001`` kanban file holds tool output, and a
+      cron row the scheduler's. Own stamps only means an empty scope reads no transcript at all.
+
+    The result is a plain tuple (never a :class:`SharedRowScope`) so no store layer can widen it
+    back to the machine arm by accident.
+    """
+    if scope is None:
+        return None
+    if not profile_is_shared(profile):
+        return scope
+    if scope_is_host_owner(scope):
+        return None
+    return tuple(str(stamp) for stamp in (scope or ()) if stamp)
+
+
+def transcript_outside(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> bool:
+    """Whether the TRANSCRIPT of *row* is outside the caller's read scope (``True`` = refuse)."""
+    if scope is None:
+        return False
+    if shared_access(scope, profile):
+        return False
+    effective = transcript_scope(scope, profile)
+    if effective is None:  # host owner over a shared store — the transcript is theirs too
+        return False
+    from hermes_acl_scope import row_outside_scope
+    return row_outside_scope(row, effective)
+
+
+def require_transcript(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> Any:
+    """Return *row* when its transcript may be read, else raise the same 404 a missing id gives.
+
+    Same body as :func:`require_row`'s refusal: a card that is visible but whose transcript is
+    not must not become a directory of ids (404 indistinguishable from "no such session").
+    """
+    if row is None or transcript_outside(row, scope, profile):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return row
+
+
+def strip_foreign_previews(rows: Iterable[Any], scope: Optional[Sequence[str]],
+                           profile: Optional[str] = None) -> Iterable[Any]:
+    """Blank the ``preview`` of every row whose transcript the caller may not read.
+
+    A list row's ``preview`` is the first human prompt of the conversation — body, not card. It
+    rides the same rule as :func:`transcript_outside`; the row itself stays in the page (its id,
+    title, source, counters are the card). *profile* defaults to the row's own ``profile`` stamp,
+    which is what the cross-profile fan-out routes set on every row.
+    """
+    if scope is None:
+        return rows
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("preview"):
+            out.append(row)
+            continue
+        if transcript_outside(row, scope, profile or row.get("profile")):
+            # Copy, never mutate: the row may be a cached slice shared by another caller's scope.
+            row = {**row, "preview": ""}
+        out.append(row)
+    return out
 
 
 def visible_row(row: Any, scope: Optional[Sequence[str]], profile: Optional[str] = None) -> bool:
