@@ -21,12 +21,30 @@ from typing import Any, Sequence
 #: Matches no row. The fail-closed sentinel for "a scope was asked for and nobody is in it".
 NOTHING = "1 = 0"
 
-#: Sources whose rows are MACHINE work, not a person's conversation — enumerated from what is
-#: actually written into ``state.db`` (counted across every profile store on 2026-12-01:
-#: ``kanban`` 1153, ``oneshot`` 145, ``cron`` 86, ``api_server`` 5), not invented. A source that
-#: does not occur in the stores is not listed: admitting an unused label would be a guess, and
-#: the machine seam is the one place where "we forgot a source" leaks somebody's rows.
-MACHINE_SOURCES = ("kanban", "cron", "oneshot", "api_server")
+#: Sources whose rows are MACHINE work, not a person's conversation. The test is evidence, not
+#: naming: a source is machine only when its rows carry NO human stamp and the producer is the
+#: system itself. Counted across every live store on 2026-12-01 (root store + all profile
+#: stores, ``sessions`` table, read-only):
+#:
+#: * ``kanban``   1163 rows, every one stamped ``uid:1001`` — the dispatcher's worker account,
+#:                never a person typing. MACHINE.
+#: * ``cron``       89 rows, every one stamped ``cron-owner`` — the scheduler. MACHINE.
+#: * ``oneshot``   147 rows, stamped ``uid:1001`` (56 in 01-orchestrator, 36 in the root store):
+#:                a finite ``hermes chat -q`` run the owner started by hand. A HUMAN conversation
+#:                with a human stamp — it obeys the ordinary "own stamp" rule, never this list.
+#: * ``api_server``  5 rows, stamped ``api`` — the dashboard chat, and the stamp does not even
+#:                identify the person. A human channel with no identity is the worst case to treat
+#:                as machine. HUMAN.
+#: * ``local`` / ``gui`` / ``tui`` / ``desktop`` / ``telegram`` — human surfaces, several people
+#:                each. HUMAN.
+#:
+#: ``probe`` (1 row, empty stamp) is neither: it is unlabelled, so it is closed to everyone but the
+#: host owner by the ordinary rule, exactly like any row nobody's identity claims.
+MACHINE_SOURCES = ("kanban", "cron")
+
+#: Sources that LOOK machine-ish by name and must never be admitted here — pinned by a test so a
+#: later "we forgot a source" edit cannot quietly re-open somebody's transcript.
+HUMAN_SOURCES_NEVER_MACHINE = ("oneshot", "api_server", "local", "gui", "tui", "desktop", "telegram")
 
 
 @dataclass(frozen=True)
