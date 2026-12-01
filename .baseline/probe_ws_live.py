@@ -190,6 +190,22 @@ for surface in ("/api/console?profile=01-bob", "/api/pty?profile=01-bob"):
     print("  close:", res["close"], "denial:", res["denial"])
     print("  LEAKED:", leaked or "none")
 
+# --- the refusal body must be the HTTP 404 body, byte for byte --------------------------
+http_foreign = http_client.get("/api/config", params={"profile": "01-bob"})
+http_absent = http_client.get("/api/config", params={"profile": "99-nobody"})
+print("\n== HTTP leg for comparison ==")
+print("  GET /api/config?profile=01-bob ->", http_foreign.status_code, http_foreign.text)
+print("  GET /api/config?profile=99-nobody ->", http_absent.status_code, http_absent.text)
+ws_body = (results["/api/console?profile=01-bob"]["denial"] or {}).get("body")
+print("  WS denial body identical to HTTP foreign:",
+      ws_body == http_foreign.text, "| to absent:", ws_body == http_absent.text)
+
+# --- the console must still serve the caller's OWN profile -------------------------------
+own = try_console("/api/console?profile=01-alice")
+print("\n== /api/console?profile=01-alice (OWN profile, must still work) ==")
+print("  opened:", own["opened"], "close:", own["close"], "denial:", own["denial"])
+print("  frames:", own["frames"][:2])
+
 # --- empty-mapping write through the console (foreign profile) -------------------------------
 console_write = {"attempted": False, "sha_after": None}
 if not BASELINE and results["/api/console?profile=01-bob"]["opened"] is False:
@@ -210,9 +226,11 @@ else:
         console_write["error"] = f"{type(exc).__name__}: {exc}"
     console_write["sha_after"] = sha(bob_cfg)
 print("\n== console write to foreign profile ==")
+console_write["sha_after"] = sha(bob_cfg)
 print(json.dumps({k: v for k, v in console_write.items() if k != "frames"}, ensure_ascii=False))
-print("bob sha after console write:", console_write["sha_after"],
-      "CHANGED=", console_write["sha_after"] != before["bob"])
+print("bob sha before:", before["bob"], "after:", console_write["sha_after"],
+      "UNCHANGED=", console_write["sha_after"] == before["bob"],
+      "size:", bob_cfg.stat().st_size, "content:", repr(bob_cfg.read_text()[:60]))
 
 # --- PUT /api/config/raw with an empty mapping ----------------------------------------------
 raw = {}

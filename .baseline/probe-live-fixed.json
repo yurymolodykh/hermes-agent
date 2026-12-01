@@ -25,7 +25,7 @@
   },
   "console_write": {
     "attempted": false,
-    "sha_after": null,
+    "sha_after": "b1168b78ffc4e78a56f323a4a5337bd196b4aff6d809c83d4123026a2d6d24d6",
     "skipped": "console refused the handshake, so there is no write path"
   },
   "raw": {

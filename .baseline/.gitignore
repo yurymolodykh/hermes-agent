@@ -1,0 +1,4 @@
+# Generated probe homes: recreated by the probes, never part of the diff.
+probehome-*/
+tmp/
+dbg/
