@@ -254,6 +254,42 @@ def test_retry_delays_double_and_stay_within_budget():
     assert sum(sleeps) < sqlite_util.LOCK_RETRY_BUDGET_S
 
 
+def test_default_busy_timeout_is_unchanged(monkeypatch, tmp_path):
+    """The fix is a replay, not a longer wait: the documented 5 s default stays exactly as it was,
+    and only inside a retry is the in-statement wait clipped to a share of the budget."""
+    from hermes_cli.sqlite_util import open_db
+
+    conn = open_db(tmp_path / "probe.db", db_label="probe.db", wal=False)
+    try:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    finally:
+        conn.close()
+
+    seen: list[int] = []
+    real_open = sqlite_util.open_db
+
+    def spy(path, **kwargs):
+        conn = real_open(path, **kwargs)
+        seen.append(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.close()
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite_util, "open_db", spy)
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_ATTEMPTS", 4)
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_BUDGET_S", 4.0)
+
+    with pytest.raises(sqlite3.OperationalError):
+        sqlite_util.retry_on_lock(
+            lambda: sqlite_util.open_db(tmp_path / "probe2.db", db_label="probe2.db", wal=False),
+            db_label="probe", logger=logging.getLogger("probe"),
+            sleep=lambda _s: None, rand=lambda: 0.0,
+        )
+
+    assert len(seen) == 4, "every attempt re-opens, so the replay is real"
+    assert all(5000 >= ms >= 50 for ms in seen), seen
+    assert all(ms < 5000 for ms in seen), "inside a retry the wait is clipped to a budget share"
+
+
 def test_retry_stops_at_budget_boundary():
     """When the elapsed time reaches the budget, the loop stops even with attempts to spare."""
     now = {"t": 0.0}
