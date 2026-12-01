@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import random
 import sys
 import threading
 import time
@@ -277,8 +278,9 @@ class WorkerRPC:
             except retryable as exc:
                 elapsed = time.monotonic() - started
                 if attempt == attempts or not self._retry_in_handshake(attempt, attempts, exc, elapsed, delays):
-                    raise type(exc)(
-                        f'handshake timeout after {attempt} attempt(s) in {elapsed:.2f}s: {exc}'
+                    raise OwnerHandshakeUnavailable(
+                        f'handshake timeout after {attempt} attempt(s) in {elapsed:.2f}s: '
+                        f'{type(exc).__name__}: {exc}'
                     ) from exc
         raise AssertionError('unreachable')  # health: allow BLE001 -- the loop always returns or raises
 
@@ -351,7 +353,8 @@ class WorkerRPC:
                     response = link.receive(budget)
                 except TimeoutError as exc:
                     # Only the receipt budget is replayable. A connect/handshake timeout means the
-                    # request was never sent, and that path already redials on its own.
+                    # request was never sent, so it surfaces (``_connection`` already ran its own
+                    # bounded retry ladder; retrying a receipt here would replay an unsent call).
                     if str(exc) != 'worker_receipt_timeout':
                         self._drop()
                         raise
