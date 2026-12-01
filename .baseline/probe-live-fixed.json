@@ -1,0 +1,55 @@
+{
+  "results": {
+    "/api/console?profile=01-bob": {
+      "opened": false,
+      "frames": [],
+      "close": null,
+      "denial": {
+        "type": "WebSocketDenialResponse",
+        "status": 404,
+        "body": "{\"detail\":\"Profile '01-bob' does not exist.\"}"
+      },
+      "leaked": []
+    },
+    "/api/pty?profile=01-bob": {
+      "opened": false,
+      "frames": [],
+      "close": null,
+      "denial": {
+        "type": "WebSocketDenialResponse",
+        "status": 404,
+        "body": "{\"detail\":\"Profile '01-bob' does not exist.\"}"
+      },
+      "leaked": []
+    }
+  },
+  "console_write": {
+    "attempted": false,
+    "sha_after": null,
+    "skipped": "console refused the handshake, so there is no write path"
+  },
+  "raw": {
+    "01-bob": {
+      "status": 404,
+      "body": "{\"detail\":\"Profile '01-bob' does not exist.\"}",
+      "sha_same": true,
+      "size": 79
+    },
+    "01-alice": {
+      "status": 400,
+      "body": "{\"detail\":\"Refusing to write an empty config mapping: use the schema editor to remove individual settings, or delete the profile.\"}",
+      "sha_same": true,
+      "size": 3
+    },
+    "default": {
+      "status": 400,
+      "body": "{\"detail\":\"Refusing to write an empty config mapping: use the schema editor to remove individual settings, or delete the profile.\"}",
+      "sha_same": true,
+      "size": 3
+    }
+  },
+  "sha_before": {
+    "bob": "b1168b78ffc4e78a56f323a4a5337bd196b4aff6d809c83d4123026a2d6d24d6",
+    "alice": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+  }
+}

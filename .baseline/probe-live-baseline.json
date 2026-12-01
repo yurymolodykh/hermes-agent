@@ -1,0 +1,62 @@
+{
+  "results": {
+    "/api/console?profile=01-bob": {
+      "opened": true,
+      "frames": [
+        "{\"type\":\"ready\",\"profile\":\"01-bob\",\"prompt\":\"hermes> \"}",
+        "{\"type\":\"output\",\"id\":1,\"stream\":\"stdout\",\"data\":\"\\nActive profile: 01-bob\\nPath:           ~/.hermes/hermes-agent/.worktrees/t_acl_ws/.baseline/probehome-baseline/profiles/01-bob\\nModel:          bob-only-model\\nGateway:        running\\nSkills:         0 installed\",\"command\":\"profile\"}",
+        "{\"type\":\"complete\",\"id\":1,\"status\":\"ok\",\"command\":\"profile\",\"prompt\":\"hermes> \"}",
+        "{\"type\":\"error\",\"message\":\"A console command is already running.\",\"prompt\":\"hermes> \"}"
+      ],
+      "close": null,
+      "denial": null,
+      "leaked": [
+        "bob-only-model",
+        "profiles/01-bob"
+      ]
+    },
+    "/api/pty?profile=01-bob": {
+      "opened": true,
+      "frames": [],
+      "close": null,
+      "denial": {
+        "type": "CalledProcessError",
+        "status": null,
+        "body": "None"
+      },
+      "leaked": []
+    }
+  },
+  "console_write": {
+    "attempted": true,
+    "sha_after": "b1168b78ffc4e78a56f323a4a5337bd196b4aff6d809c83d4123026a2d6d24d6",
+    "frames": [
+      "{\"type\":\"confirm_required\",\"id\":1,\"command\":\"config set ui.theme dark\",\"message\":\"Update Hermes configuration?\",\"prompt\":\"hermes> \"}",
+      "{\"type\":\"complete\",\"id\":1,\"status\":\"confirm_required\",\"command\":\"config set ui.theme dark\",\"prompt\":\"hermes> \"}"
+    ]
+  },
+  "raw": {
+    "01-bob": {
+      "status": 400,
+      "body": "{\"detail\":\"Refusing to write an empty config mapping: use the schema editor to remove individual settings, or delete the profile.\"}",
+      "sha_same": true,
+      "size": 79
+    },
+    "01-alice": {
+      "status": 400,
+      "body": "{\"detail\":\"Refusing to write an empty config mapping: use the schema editor to remove individual settings, or delete the profile.\"}",
+      "sha_same": true,
+      "size": 3
+    },
+    "default": {
+      "status": 400,
+      "body": "{\"detail\":\"Refusing to write an empty config mapping: use the schema editor to remove individual settings, or delete the profile.\"}",
+      "sha_same": true,
+      "size": 3
+    }
+  },
+  "sha_before": {
+    "bob": "b1168b78ffc4e78a56f323a4a5337bd196b4aff6d809c83d4123026a2d6d24d6",
+    "alice": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+  }
+}

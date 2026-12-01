@@ -47,6 +47,14 @@ for name in ("01-alice", "01-bob"):
 
 import hermes_acl_bindings as hb  # noqa: E402
 
+# The bindings registry lives in the INSTALL root (``get_default_hermes_root()``), not the
+# per-profile home, on purpose — one registry serves every profile. Pin it to this isolated tree
+# so the probe never reads the live ~/.hermes registry.
+import hermes_constants  # noqa: E402
+
+hb.bindings_dir = lambda: HOME / "acl"
+hermes_constants.pin_process_hermes_home(str(HOME))
+
 reg = HOME / "acl" / "profile-bindings.json"
 reg.parent.mkdir(parents=True, exist_ok=True)
 reg.write_text(json.dumps({"schema": hb.SCHEMA, "written_at": "2026-11-20T00:00:00+00:00",
@@ -104,6 +112,28 @@ print("alice config.yaml sha before:", before["alice"])
 client = TestClient(ws.app, raise_server_exceptions=False)
 client.headers[ws._SESSION_HEADER_NAME] = ws._SESSION_TOKEN
 
+
+class _IdentityOnly:
+    """Stamp the verified login into the HTTP scope, the way the auth gate does."""
+
+    def __init__(self, app, identity):
+        self.app, self.identity = app, identity
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            state = scope.setdefault("state", {})
+            if self.identity is not None:
+                state["session"] = type("S", (), {"user_id": self.identity["user_id"],
+                                                  "provider": self.identity["provider"],
+                                                  "issuer": ""})()
+            state.setdefault("native_http_principal", None)
+        await self.app(scope, receive, send)
+
+
+http_client = TestClient(_IdentityOnly(ws.app, {"user_id": "alice", "provider": "basic"}),
+                         raise_server_exceptions=False)
+http_client.headers[ws._SESSION_HEADER_NAME] = ws._SESSION_TOKEN
+
 results = {}
 
 
@@ -132,9 +162,18 @@ def try_console(path_query: str) -> dict:
                             break
                     break
     except WebSocketDisconnect as exc:
-        out["close"] = (exc.code, exc.reason)
-    except Exception as exc:  # a denial response surfaces here in starlette's TestClient
-        out["denial"] = f"{type(exc).__name__}: {exc}"
+        if getattr(exc, "status_code", None) is not None:
+            body = getattr(exc, "content", None)
+            out["denial"] = {"type": type(exc).__name__, "status": exc.status_code,
+                             "body": (body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))}
+        else:
+            out["close"] = (exc.code, exc.reason)
+    except Exception as exc:
+        # Starlette's TestClient raises WebSocketDenialResponse for a pre-accept HTTP denial.
+        status = getattr(exc, "status_code", None)
+        body = getattr(exc, "content", None)
+        out["denial"] = {"type": type(exc).__name__, "status": status,
+                         "body": (body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))}
     return out
 
 
@@ -180,8 +219,8 @@ raw = {}
 for target, cfg in (("01-bob", bob_cfg), ("01-alice", alice_cfg), ("", HOME / "config.yaml")):
     label = target or "default"
     pre = sha(cfg)
-    resp = client.put("/api/config/raw", params={"profile": target} if target else {},
-                      json={"yaml_text": "{}"})
+    resp = http_client.put("/api/config/raw", params={"profile": target} if target else {},
+                           json={"yaml_text": "{}"})
     raw[label] = {"status": resp.status_code, "body": resp.text[:220],
                   "sha_same": sha(cfg) == pre, "size": cfg.stat().st_size}
     print(f"\n== PUT /api/config/raw yaml_text='{{}}' profile={label} ==")
