@@ -306,8 +306,11 @@ class TestHumanStampBeatsMachineSource:
         listing while the detail route happily opened it. Samples cannot close a class; the loop
         below enumerates the class itself, so a future whitespace code point cannot slip through.
         """
+        from hermes_state_owner_scope import STAMP_WHITESPACE
+
         whitespace = [chr(code) for code in range(0x110000) if chr(code).isspace()]
-        assert len(whitespace) >= 25, "the whitespace class suddenly shrank — check str.isspace()"
+        # The module's class IS the standard library's class — not a subset someone typed out.
+        assert tuple(whitespace) == STAMP_WHITESPACE
         cases = []  # (stamp, must_stay_visible): a service stamp padded with it, and a person's
         for ch in whitespace:
             cases += [
@@ -399,7 +402,10 @@ class TestHumanStampBeatsMachineSource:
 
         from hermes_state_owner_scope import is_human_stamp, service_stamp_sql
 
+        from hermes_state_owner_scope import STAMP_WHITESPACE
+
         whitespace = [chr(code) for code in range(0x110000) if chr(code).isspace()]
+        assert tuple(whitespace) == STAMP_WHITESPACE, "the module's whitespace class drifted"
         stamps = []
         for ch in whitespace:
             stamps += [f"{ch}uid:1001", f"uid:1001{ch}", f"{ch}uid:1001{ch}", f"{ch}api",
