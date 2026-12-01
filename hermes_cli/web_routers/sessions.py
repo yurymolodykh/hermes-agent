@@ -28,8 +28,9 @@ from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, log as _log, destructive_profile, http_failure,
 )
 from hermes_cli.web_routers._session_acl import (
-    NOT_FOUND as _ACL_NOT_FOUND, refuse_writes, require_row, row_outside, row_scope, scoped_ids,
-    session_profile, session_scope, visible_row,
+    NOT_FOUND as _ACL_NOT_FOUND, refuse_writes, require_row, require_transcript, row_outside,
+    row_scope, scoped_ids, session_profile, session_scope, strip_foreign_previews, transcript_scope,
+    visible_row,
 )
 from hermes_state import is_malformed_db_error
 from hermes_state_errors import SessionActiveWriteGuardError, StateDbReplacedError, is_transient_sqlite_error
@@ -247,6 +248,9 @@ def get_sessions(
                 s["pinned"] = bool(s.get("pinned"))
             if not full:
                 _strip_session_list_rows(sessions)
+            # A card stays on the page; its PREVIEW is the conversation's first prompt — body
+            # text, so a run whose transcript the caller may not read carries no preview.
+            strip_foreign_previews(sessions, scope, row_profile)
             # ``storage`` tells an empty page apart from an unreadable store (#72046); same
             # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
             storage = {row_profile: STORAGE_CORRUPT} if storage_state(db.db_path) == STORAGE_CORRUPT else {}
@@ -447,9 +451,11 @@ async def search_sessions(
             matches = db.search_messages(
                 query=prefix_query, source_filter=include_sources,
                 exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                # A shared profile's transcripts are team material, so its store is searched
-                # whole; a personal one keeps the stamp scope exactly as before.
-                user_id=row_scope(scope, row_profile),
+                # Message CONTENT is the transcript, not the card: a shared profile's own
+                # conversations are searchable, a machine run's body is not (own stamps only —
+                # the machine arm that admits the card in the listing is dropped here). A
+                # personal profile keeps the stamp scope exactly as before.
+                user_id=transcript_scope(scope, row_profile),
                 fields=("session_id", "role", "snippet", "source", "model", "session_started"))
             for m in matches:
                 if len(seen) >= safe_limit:
