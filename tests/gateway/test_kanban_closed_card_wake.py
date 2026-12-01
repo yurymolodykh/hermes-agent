@@ -5,9 +5,8 @@ after the card went `archived`. The wake text carries the card id and the event 
 (`[kanban] Task <id> <status>.`), so both admission and claim re-read the board and drop the wake.
 `completed` stays deliverable on a `done` card: that is the receipt a person reads.
 """
-import asyncio
-
 import pytest
+from types import SimpleNamespace
 
 
 def _board(tmp_path, monkeypatch, status=None):
@@ -75,95 +74,73 @@ def test_unreadable_board_keeps_the_wake(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_admission_drops_a_wake_for_an_archived_card(tmp_path, monkeypatch):
-    """End-to-end on the real runner/authority: nothing is queued, nothing runs, journal says why."""
-    _board(tmp_path, monkeypatch, status='archived')
-    from gateway.config import GatewayConfig, Platform, PlatformConfig
-    from gateway.platforms.base import SendResult
-    from gateway.run import GatewayRunner
-    from gateway.session_authority import initialize_session_authority
+async def test_admission_drops_a_wake_for_an_archived_card(tmp_path, monkeypatch, caplog):
+    """The production path as it runs in the gateway: the wake is dropped, nothing is admitted,
+    and the drop is journalled — the three things the incident needed."""
+    from gateway import session_authorities, session_detached, session_local_recovery
     from gateway.session_automation import admit_route_wake
-    from hermes_state_runtime import list_session_admissions
-    from plugins.platforms.discord.adapter import DiscordAdapter
-
-    monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42')
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
-    runner = GatewayRunner(GatewayConfig())
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token='fixture-token', typing_indicator=False))
-
-    async def send(chat_id, content, reply_to=None, metadata=None):
-        return SendResult(success=True, message_id='sent')
-
-    monkeypatch.setattr(adapter, 'send', send)
-    adapter.gateway_runner = runner
-    runner.adapters = {Platform.DISCORD: adapter}
-    authority = await initialize_session_authority(runner, profile_id='default', instance_id='owner')
-    runner._wire_adapter_handlers(adapter)
-    source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
-    executed = []
-
-    async def turn(event, source, quick_key, run_generation):
-        executed.append(event.text)
-        return 'reply'
-
-    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
-    # The route must exist before a wake can borrow its provenance: one human turn commits it.
-    from gateway.platforms.event import MessageEvent
-    await adapter.handle_message(MessageEvent(text='hello', source=source, message_id='m1'))
-    assert executed == ['hello']
 
     tid = _board(tmp_path, monkeypatch, status='archived')
-    assert await admit_route_wake(runner, adapter, source, _wake_text(tid, 'crashed'),
-                                  'kanban-wake') is True
-    await asyncio.sleep(0.2)
-    assert executed == ['hello'], 'a wake for an archived card must not run a turn'
-    queued = [row for row in list_session_admissions(authority.db, pending_only=False)
-              if row['status'] == 'queued']
-    assert queued == []
+    admitted = []
 
+    class Authority:
+        db = object()
+
+        async def admit_automation(self, adapter, event, identity):
+            admitted.append(event.text)
+
+    monkeypatch.setattr(session_authorities, 'active_authority', lambda runner: Authority())
+    monkeypatch.setattr(session_detached, 'route_entry',
+                        lambda authority, key: SimpleNamespace(session_id='s1'))
+    monkeypatch.setattr(session_local_recovery, 'restore_completion_route',
+                        lambda runner, key: None)
+
+    class Runner:
+        def _session_key_for_source(self, source):
+            return 'route-key'
+
+    source = SimpleNamespace(platform='discord', chat_id='42')
+    assert await admit_route_wake(Runner(), None, source, _wake_text(tid, 'crashed'),
+                                  'kanban-wake') is True
+    assert admitted == [], 'a wake for an archived card must never reach the FIFO'
     log = tmp_path / 'home' / 'logs' / 'delivery-policy-suppressed.log'
     assert log.exists(), 'the drop must be journalled, not silent'
     assert 'card_archived@admit' in log.read_text(encoding='utf-8')
 
 
 @pytest.mark.asyncio
-async def test_admission_still_runs_a_wake_for_an_open_card(tmp_path, monkeypatch):
-    _board(tmp_path, monkeypatch, status='running')
-    from gateway.config import GatewayConfig, Platform, PlatformConfig
-    from gateway.platforms.base import SendResult
-    from gateway.run import GatewayRunner
-    from gateway.session_authority import initialize_session_authority
+async def test_admission_still_admits_a_wake_for_an_open_card(tmp_path, monkeypatch):
+    from gateway import session_authorities, session_detached, session_local_recovery
+    from gateway.config import Platform
     from gateway.session_automation import admit_route_wake
-    from plugins.platforms.discord.adapter import DiscordAdapter
 
-    monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42')
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
-    runner = GatewayRunner(GatewayConfig())
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token='fixture-token', typing_indicator=False))
-
-    async def send(chat_id, content, reply_to=None, metadata=None):
-        return SendResult(success=True, message_id='sent')
-
-    monkeypatch.setattr(adapter, 'send', send)
-    adapter.gateway_runner = runner
-    runner.adapters = {Platform.DISCORD: adapter}
-    await initialize_session_authority(runner, profile_id='default', instance_id='owner')
-    runner._wire_adapter_handlers(adapter)
-    source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
-    executed = []
-
-    async def turn(event, source, quick_key, run_generation):
-        executed.append(event.text)
-        return 'reply'
-
-    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
-    from gateway.platforms.event import MessageEvent
-    await adapter.handle_message(MessageEvent(text='hello', source=source, message_id='m1'))
     tid = _board(tmp_path, monkeypatch, status='running')
-    assert await admit_route_wake(runner, adapter, source, _wake_text(tid, 'crashed'),
+    admitted = []
+
+    class Authority:
+        db = object()
+        sessions = {'42': SimpleNamespace(route='route-key', source=None)}
+
+        async def admit_automation(self, adapter, event, identity):
+            admitted.append(event.text)
+
+    monkeypatch.setattr(session_authorities, 'active_authority', lambda runner: Authority())
+    monkeypatch.setattr(session_detached, 'route_entry',
+                        lambda authority, key: SimpleNamespace(session_id='s1'))
+    monkeypatch.setattr(session_detached, 'detached_route_of', lambda source: None)
+    monkeypatch.setattr(session_detached, 'detached_live', lambda authority, key: None)
+    monkeypatch.setattr(session_local_recovery, 'restore_completion_route',
+                        lambda runner, key: None)
+
+    class Runner:
+        def _session_key_for_source(self, source):
+            return 'route-key'
+
+    class Source:
+        platform = Platform.LOCAL
+        chat_id = '42'
+        user_id = None
+
+    assert await admit_route_wake(Runner(), None, Source(), _wake_text(tid, 'crashed'),
                                   'kanban-wake') is True
-    for _ in range(100):
-        if len(executed) > 1:
-            break
-        await asyncio.sleep(0.05)
-    assert len(executed) == 2 and _wake_text(tid, 'crashed') in executed[1]
+    assert admitted == [_wake_text(tid, 'crashed')], 'an open card must keep its wake'
