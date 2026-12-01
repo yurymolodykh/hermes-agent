@@ -231,6 +231,51 @@ def caller_subject() -> str:
         return str(os.getenv("HERMES_SESSION_ACTOR_ID", "") or "").strip()
 
 
+def _turn_platform() -> str:
+    """The transport of the running turn (``telegram``/``discord``/…), else ``""``.
+
+    Read alongside the actor because the OWNER-STAMP folding below is per transport: a bare
+    numeric id means a Telegram person only on a Telegram turn, so the platform must come from
+    the same bound context as the subject rather than be guessed from the id's shape.
+    """
+    try:
+        from gateway.session_context import get_session_env
+        return str(get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip().lower()
+    except Exception:  # CLI / script context without the gateway modules
+        import os
+        return str(os.getenv("HERMES_SESSION_PLATFORM", "") or "").strip().lower()
+
+
+def turn_owner_scope(subject: str, platform: str) -> list[str]:
+    """The owner stamps a turn's *subject* may hold, CANONICAL FORM INCLUDED, for *platform*.
+
+    A Telegram turn binds its actor with the sender's BARE id (``543447681``), while the row the
+    same turn writes carries the canonical stamp (``tg:543447681``, ``session_owner_stamp``). The
+    registry names that person ``tg:<id>``, so :func:`owner_stamps` of the bare id resolves to
+    nothing registered and the turn cannot read the row it just wrote. Both forms are therefore
+    resolved and merged — the canonical one for the new row, the bare one for the rows written
+    before the canonicalisation — which is what makes a turn's own history readable in both.
+
+    The widening is deliberately PLATFORM-GATED and lives here rather than in
+    :func:`owner_stamps`: a bare numeric id is a Discord/Slack id too, and folding it into a
+    ``tg:`` stamp on those transports would let a Discord sender numerically equal to a
+    registered Telegram id inherit that person's history. Only a Telegram turn folds.
+
+    A subject that is not a bare numeric id (already ``tg:``-stamped, an ``auth:v1:[...]``
+    dashboard subject, ``uid:1001``) is resolved exactly as before, so no other surface changes.
+    """
+    text = (subject or "").strip()
+    if not text:
+        return owner_stamps(text)
+    if (platform or "").strip().lower() != "telegram" or not text.isdigit():
+        return owner_stamps(text)
+    merged: list[str] = []
+    for stamp in [*owner_stamps(text), *owner_stamps(f"tg:{text}")]:
+        if stamp and stamp not in merged:
+            merged.append(stamp)
+    return merged
+
+
 def caller_owner_scope() -> Optional[list[str]]:
     """Owner scope for a tool read: ``None`` when unscoped, else the stamps (possibly empty).
 
@@ -238,11 +283,14 @@ def caller_owner_scope() -> Optional[list[str]]:
     established: an empty subject yields ``[]``, which the store renders as ``1 = 0``. A bindings
     registry that cannot be validated also yields ``[]`` — the rights check refuses instead of
     falling back to the narrower stamp set.
+
+    The subject is canonicalised for its own transport (:func:`turn_owner_scope`) so a Telegram
+    turn compares the same ``tg:<id>`` form its row was written with.
     """
     if not acl_enabled():
         return None
     try:
-        return owner_stamps(caller_subject())
+        return turn_owner_scope(caller_subject(), _turn_platform())
     except _bindings_errors() as exc:
         logger.warning("acl scope: bindings registry unusable — DENYING session history (%s)", exc)
         return []
