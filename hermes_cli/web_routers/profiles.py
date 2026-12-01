@@ -713,8 +713,9 @@ def _sidebar_payload(
         win = _pinned_window(rows[key], 0, cap[key])
         _strip_session_list_rows(win)
         # Card only: a run whose transcript the caller may not read carries no preview text.
-        strip_foreign_previews(win, owner_scope)
-        return win
+        # ``strip_foreign_previews`` returns COPIES, so the result must be assigned — a bare call
+        # would leave the sidebar shipping the very prompt text this rule removes.
+        return list(strip_foreign_previews(win, owner_scope))
 
     storage = _corrupt_profile_stores(scanned)
     retryable = _retryable_profile_errors(errors, scanned)
