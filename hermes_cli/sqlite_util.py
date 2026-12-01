@@ -78,11 +78,14 @@ def retry_on_lock(
     started = clock()
     delay = base_delay_s
     previous = getattr(_retry_deadline, "value", None)
-    # Published so ``open_db`` can clip the in-statement ``busy_timeout`` to what is left: 6
-    # attempts that each wait the full 5 s would spend 30 s and overrun the documented bound.
-    _retry_deadline.value = time.monotonic() + budget_s
+    deadline = time.monotonic() + budget_s
     try:
         for attempt in range(1, attempts + 1):
+            # Each attempt gets an equal share of what is left, so one attempt's in-statement
+            # ``busy_timeout`` cannot eat the whole budget: the replay — not one long wait — is
+            # what survives a hold longer than any single timeout.
+            share = max((deadline - time.monotonic()) / max(attempts - attempt + 1, 1), 0.05)
+            _retry_deadline.value = time.monotonic() + share
             try:
                 result = write()
             except sqlite3.OperationalError as exc:
@@ -139,6 +142,11 @@ def open_db(
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Inside a lock retry the in-statement wait is clipped to the retry budget: the replay, not one
+    # statement's busy timeout, is what survives a long hold.
+    remaining = remaining_lock_budget_s()
+    if remaining is not None:
+        busy_timeout_ms = min(busy_timeout_ms, max(int(remaining * 1000), 50))
     # Resolved at call time: fd-leak tests patch ``sqlite3.connect`` through the caller's module.
     conn = sqlite3.connect(path, timeout=busy_timeout_ms / 1000, check_same_thread=check_same_thread)
     try:

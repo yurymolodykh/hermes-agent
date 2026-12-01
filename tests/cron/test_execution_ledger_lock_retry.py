@@ -106,24 +106,19 @@ def test_adopt_claimed_execution_survives_a_hold_that_outlives_busy_timeout(
     executions, execution_id = ledger_with_claim
     db_path = executions.EXECUTIONS_FILE
 
-    # Force the un-retried path to lose: the in-statement wait is far shorter than the hold.
-    real_connect = sqlite_util.open_db
-    monkeypatch.setattr(
-        executions, "_connect",
-        lambda: real_connect(executions.EXECUTIONS_FILE, db_label="cron/executions.db",
-                             busy_timeout_ms=50, synchronous_full=True))
-    # Tighten the policy so the test is fast but still exercises several attempts.
-    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_ATTEMPTS", 8)
-    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_BASE_DELAY_S", 0.05)
-    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_MAX_DELAY_S", 0.2)
-    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_BUDGET_S", 20.0)
+    # A short budget makes each attempt's in-statement wait a fraction of the hold, so the retry
+    # loop — not one `busy_timeout` — is what carries the call across the hold.
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_ATTEMPTS", 16)
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_BASE_DELAY_S", 0.02)
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_MAX_DELAY_S", 0.1)
+    monkeypatch.setattr(sqlite_util, "LOCK_RETRY_BUDGET_S", 8.0)
 
-    hold_s = 3.0
+    hold_s = 2.0
     holder = _hold_in_thread(db_path, hold_s)
     try:
         assert _wait_lock_held(db_path), "probe never saw the write lock held"
 
-        # Baseline: the bare statement really does refuse at the busy timeout.
+        # Baseline: a bare statement with the old 5 s-less budget refuses while the lock is held.
         started = time.monotonic()
         with pytest.raises(sqlite3.OperationalError) as bare:
             conn = sqlite3.connect(str(db_path), timeout=0.05, isolation_level=None)
@@ -136,13 +131,16 @@ def test_adopt_claimed_execution_survives_a_hold_that_outlives_busy_timeout(
         assert "database is locked" in str(bare.value)
         assert bare_elapsed < hold_s, "the bare path must fail while the lock is still held"
 
+        attempt_started = time.monotonic()
         with caplog.at_level(logging.WARNING, logger="cron.executions"):
             record = executions.adopt_claimed_execution(execution_id)
+        retry_elapsed = time.monotonic() - attempt_started
     finally:
         holder.join(timeout=hold_s + 10)
 
     assert record is not None, "adoption must succeed once the holder releases"
     assert record["status"] == "running"
+    assert retry_elapsed >= 0.5, "the call really had to wait out the hold"
     # The retry is proven by effect: the row is durably running.
     assert executions.get_execution(execution_id)["status"] == "running"
     retry_logs = [r for r in caplog.records if "cron/executions.db" in r.getMessage()]
