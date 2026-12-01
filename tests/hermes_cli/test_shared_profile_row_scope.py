@@ -62,17 +62,23 @@ class TestSharedRowScopeArm:
         scope = SharedRowScope(stamps=(ALICE, "tg:111"))
         sql, params = owner_arm("s.user_id", scope, "s.source")
         machine_marks = ", ".join("?" for _ in MACHINE_SOURCES)
-        assert sql == (
+        assert sql.startswith(
             "(COALESCE(s.user_id, '') IN (?, ?) "
-            f"OR COALESCE(s.source, '') IN ({machine_marks}))"
+            f"OR (COALESCE(s.source, '') IN ({machine_marks}) AND "
         )
-        assert params == [ALICE, "tg:111", *MACHINE_SOURCES]
+        # The machine half is NARROWED by "this stamp names no person": the narrower claim wins.
+        assert "COALESCE(s.user_id, '') IN (" in sql.split(" OR ")[1]
+        assert "LIKE ?" in sql
+        assert params[:2] == [ALICE, "tg:111"]
+        assert params[2:2 + len(MACHINE_SOURCES)] == list(MACHINE_SOURCES)
+        assert "uid:%" in params and "cron-owner" in params
 
     def test_an_empty_scope_admits_machine_rows_only(self):
         # Fail closed: no identity is never "everything" — the machine seam is not a person.
         sql, params = owner_arm("s.user_id", SharedRowScope(stamps=()), "s.source")
-        assert "s.user_id" not in sql
-        assert params == list(MACHINE_SOURCES)
+        assert sql.startswith("(COALESCE(s.source, '') IN (")
+        assert "AND" in sql and "LIKE ?" in sql
+        assert params[:len(MACHINE_SOURCES)] == list(MACHINE_SOURCES)
 
     def test_machine_sources_come_from_evidence_not_from_names(self):
         # Counted read-only across every live store on 2026-12-01 (root + all profile stores,
@@ -212,3 +218,119 @@ class TestRowOutside:
     def test_a_personal_profile_is_unchanged(self, registry):
         assert registry.row_outside({"user_id": ALICE}, [ALICE], PERSONAL) is False
         assert registry.row_outside({"user_id": BOB}, [ALICE], PERSONAL) is True
+
+
+# ---------------------------------------------------------------------------
+# the human stamp is the NARROWER claim: it always beats the machine source
+# ---------------------------------------------------------------------------
+#
+# О-3 of the acceptance of ``t_45040aed``: the rule used to be "source first", so a row with a
+# machine ``source`` AND a person's ``user_id`` was admitted to everybody's shared-profile
+# listing. Live count of such rows on 2026-12-01: 0, so nothing is hidden today — but one future
+# producer is enough. The two directions below are pinned in BOTH seams (the SQL arm executed
+# against a real table, and the single-row gate), and the stamp classifier is executed against
+# the SQL predicate so a future edit cannot move one without the other.
+
+
+def _scope_table(sql: str, params, rows) -> list[str]:
+    """Run the arm against a real ``sessions``-shaped table; return the visible ids."""
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT, source TEXT)")
+        conn.executemany(
+            "INSERT INTO sessions (id, user_id, source) VALUES (?, ?, ?)",
+            [(sid, stamp, source) for sid, stamp, source in rows],
+        )
+        cursor = conn.execute(f"SELECT id FROM sessions s WHERE {sql} ORDER BY id", params)
+        return [row[0] for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+#: One table, every combination the two rules can meet in. Ids say what the row is.
+ROWS = (
+    ("machine-no-stamp", "uid:1001", "kanban"),      # the dispatcher's own run
+    ("machine-cron", "cron-owner", "cron"),          # the scheduler
+    ("machine-human", BOB, "kanban"),                # <- О-3: machine source, a PERSON's stamp
+    ("machine-human-tg", "tg:777", "cron"),          # <- О-3 through the other machine source
+    ("human-own", ALICE, "local"),
+    ("human-foreign", BOB, "local"),
+    ("machine-bare-api", "api", "kanban"),           # anonymous dashboard principal on kanban
+    ("machine-empty-stamp", "", "cron"),             # unlabelled legacy machine row
+)
+
+
+class TestHumanStampBeatsMachineSource:
+    def test_a_machine_run_stamped_by_a_person_is_not_the_teams(self, registry):
+        """(a) machine source + a HUMAN author -> a colleague does not see the row, its owner does."""
+        foreign = {"user_id": BOB, "source": "kanban"}
+        assert registry.row_outside(foreign, [ALICE], SHARED) is True
+        # The person it is stamped with still sees it: the ordinary own-stamp arm admits it.
+        assert registry.row_outside(foreign, [BOB], SHARED) is False
+        # Both machine sources, and a Telegram-shaped stamp, behave the same way.
+        assert registry.row_outside({"user_id": "tg:777", "source": "cron"}, [ALICE], SHARED) is True
+
+    def test_a_machine_run_with_a_service_stamp_is_still_visible(self, registry):
+        """(b) machine source + a SERVICE stamp -> the team sees it (the rule must not flip over)."""
+        assert registry.row_outside({"user_id": "uid:1001", "source": "kanban"}, [ALICE], SHARED) is False
+        assert registry.row_outside({"user_id": "cron-owner", "source": "cron"}, [ALICE], SHARED) is False
+        assert registry.row_outside({"user_id": "api", "source": "kanban"}, [ALICE], SHARED) is False
+        assert registry.row_outside({"user_id": "", "source": "cron"}, [ALICE], SHARED) is False
+
+    def test_the_listing_sql_answers_the_same_way(self):
+        """The SQL arm (executed against a real table) hides the human-stamped machine rows too."""
+        sql, params = owner_arm("s.user_id", SharedRowScope(stamps=(ALICE,)), "s.source")
+        visible = _scope_table(sql, params, ROWS)
+        assert "machine-human" not in visible, "О-3: a machine row with a person's stamp leaked to the team"
+        assert "machine-human-tg" not in visible
+        assert "human-foreign" not in visible
+        # Own row and every service-stamped machine row stay visible.
+        assert set(visible) == {
+            "human-own", "machine-no-stamp", "machine-cron", "machine-bare-api",
+            "machine-empty-stamp",
+        }
+
+    def test_an_unidentified_caller_also_gets_no_human_stamped_machine_row(self):
+        """The fail-closed empty scope keeps the same narrowing (machine + nobody, not machine)."""
+        sql, params = owner_arm("s.user_id", SharedRowScope(stamps=()), "s.source")
+        visible = _scope_table(sql, params, ROWS)
+        assert set(visible) == {
+            "machine-no-stamp", "machine-cron", "machine-bare-api", "machine-empty-stamp",
+        }
+
+    def test_the_stamp_classifier_and_the_sql_predicate_cannot_disagree(self):
+        """Both readings of "no person" executed over the same stamps — one table, one answer."""
+        import sqlite3
+
+        from hermes_state_owner_scope import is_human_stamp, service_stamp_sql
+
+        stamps = sorted({stamp for _sid, stamp, _source in ROWS} | {
+            "system", "tool", "system:tick", "svc:gateway", "service:cron", "cron:nightly",
+            "uid:0", "person/alice", "tg:543447681", "449439313", "basic:yury", "cron-ownering",
+        })
+        sql, params = service_stamp_sql("stamp")
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE t (stamp TEXT)")
+            conn.executemany("INSERT INTO t VALUES (?)", [(stamp,) for stamp in stamps])
+            by_sql = {row[0] for row in conn.execute(f"SELECT stamp FROM t WHERE {sql}", params)}
+        finally:
+            conn.close()
+        by_python = {stamp for stamp in stamps if not is_human_stamp(stamp)}
+        assert by_sql == by_python
+        # And the classification itself, so the expectation is stated rather than derived.
+        assert by_python == {
+            "", "api", "system", "tool", "cron-owner", "uid:1001", "uid:0",
+            "system:tick", "svc:gateway", "service:cron", "cron:nightly",
+        }
+        for human in (ALICE, BOB, "tg:777", "person/alice", "449439313", "basic:yury", "cron-ownering"):
+            assert is_human_stamp(human) is True, f"{human} must count as a person"
+
+    def test_an_unrecognised_stamp_is_treated_as_a_person(self):
+        """Fail-closed: a new principal nobody listed loses team visibility, it does not gain it."""
+        from hermes_state_owner_scope import is_human_stamp
+
+        for unknown in ("person/new.colleague", "oauth:xyz", "tg:1", "123456"):
+            assert is_human_stamp(unknown) is True

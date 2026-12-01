@@ -46,6 +46,54 @@ MACHINE_SOURCES = ("kanban", "cron")
 #: later "we forgot a source" edit cannot quietly re-open somebody's transcript.
 HUMAN_SOURCES_NEVER_MACHINE = ("oneshot", "api_server", "local", "gui", "tui", "desktop", "telegram")
 
+#: Stamps that name NO PERSON. A machine stamp is the account/principal the runtime itself used,
+#: never somebody who typed: the dispatcher's OS account (``uid:1001``), the scheduler
+#: (``cron-owner``), the dashboard's anonymous ``api`` principal, and the unlabelled legacy row
+#: (``''``).
+#:
+#: The list is EXACT VALUES plus PREFIXES, and it decides the one question that used to be
+#: answered by the source alone: "may this row be read by everyone in a shared profile?" A row is
+#: machine work only when its source is machine-like AND nobody's identity is on it. Ordering the
+#: two rules the other way round (source first) made a single future row — machine ``source`` plus
+#: a human ``user_id`` — open to the whole team, which is the wrong way round for a
+#: fail-closed rule: the narrower reading must win.
+SERVICE_STAMPS = frozenset({"", "api", "system", "tool", "cron-owner"})
+
+#: Prefixes of stamps minted by the runtime for its own account, not for a person:
+#: ``uid:<n>`` (POSIX account of the service user — on this install ``uid:1001``, the dispatcher's
+#: worker account), plus the explicit ``system:``/``svc:``/``service:``/``cron:`` namespaces.
+SERVICE_STAMP_PREFIXES = ("uid:", "system:", "svc:", "service:", "cron:")
+
+
+def is_human_stamp(stamp: Any) -> bool:
+    """Whether *stamp* names a PERSON (``True``) rather than the runtime's own account.
+
+    This is the sole authority for "does this row have a human author": the SQL arm builds its
+    narrowing from the SAME two constants, and a test executes both against one table so they can
+    never drift into a wider and a narrower reading of the same rule.
+
+    An unrecognised stamp counts as HUMAN — the fail-closed direction. A new service principal
+    that nobody added here therefore loses team visibility instead of gaining it.
+    """
+    text = str(stamp or "").strip()
+    if not text:
+        return False
+    if text in SERVICE_STAMPS:
+        return False
+    lowered = text.lower()
+    return not lowered.startswith(SERVICE_STAMP_PREFIXES)
+
+
+def service_stamp_sql(column: str) -> tuple[str, list[Any]]:
+    """A ``(sql, params)`` predicate: "the stamp in *column* names no person" (:func:`is_human_stamp`)."""
+    col = f"COALESCE({column}, '')"
+    exact = sorted(SERVICE_STAMPS)
+    patterns = [f"{prefix}%" for prefix in SERVICE_STAMP_PREFIXES]
+    parts = [f"{col} IN ({', '.join('?' for _ in exact)})"]
+    parts += [f"{col} LIKE ?" for _ in patterns]
+    return f"({' OR '.join(parts)})", [*exact, *patterns]
+
+
 
 @dataclass(frozen=True)
 class SharedRowScope:
@@ -56,12 +104,18 @@ class SharedRowScope:
     the SQL arm admits a row when
 
     * its ``user_id`` stamp is one of the caller's (their own chat in the common runtime), or
-    * its ``source`` is a machine one (:data:`MACHINE_SOURCES`) — the row has no human author
-      to protect, whoever's OS account happened to run it.
+    * its ``source`` is a machine one (:data:`MACHINE_SOURCES`) AND its ``user_id`` names no
+      person (:func:`is_human_stamp`) — the row has no human author to protect, whoever's OS
+      account happened to run it.
 
-    Any other row (a human source with somebody else's stamp) stays outside and is covered by
-    the next person's scope only. ``stamps`` empty is the fail-closed case: machine rows only,
-    never "everything".
+    The "nobody's stamp" half is not decoration: a machine source is written by the runtime, but
+    a future producer can stamp such a row with the person who asked for it. A human stamp is
+    ALWAYS the narrower claim, so it wins over the machine source — otherwise one such row would
+    silently open to the whole team. See :data:`SERVICE_STAMPS`.
+
+    Any other row (a human source with somebody else's stamp, or a machine source carrying a
+    person's stamp) stays outside and is covered by the next person's scope only. An empty
+    ``stamps`` is the fail-closed case: machine rows only, never "everything".
     """
 
     stamps: tuple[str, ...]
@@ -85,17 +139,24 @@ def owner_arm(column: str, user_id: str | Sequence[str] | "SharedRowScope" | Non
 
     A :class:`SharedRowScope` yields the OR arm described on it; *source_column* names the
     source column of the same table (``s.source`` from a SQL caller).
+
+    The machine half is ``source IN (MACHINE_SOURCES) AND <no human stamp>``: the human stamp is
+    the NARROWER claim and therefore wins. A row the runtime can stamp with the person who asked
+    for it is that person's, never the team's.
     """
     if isinstance(user_id, SharedRowScope):
         machine = [str(src) for src in user_id.machine_sources if src]
         if not machine:
             return owner_arm(column, list(user_id.stamps))
         machine_sql = f"COALESCE({source_column}, '') IN ({', '.join('?' for _ in machine)})"
+        stamp_absent_sql, stamp_absent_params = service_stamp_sql(column)
+        machine_sql = f"({machine_sql} AND {stamp_absent_sql})"
+        machine_params = [*machine, *stamp_absent_params]
         stamps = [stamp for stamp in user_id.stamps if stamp]
         if not stamps:
-            return machine_sql, list(machine)
+            return machine_sql, machine_params
         stamp_sql = f"COALESCE({column}, '') IN ({', '.join('?' for _ in stamps)})"
-        return f"({stamp_sql} OR {machine_sql})", [*stamps, *machine]
+        return f"({stamp_sql} OR {machine_sql})", [*stamps, *machine_params]
     owners = owner_values(user_id)
     if owners is None:
         return "", []
