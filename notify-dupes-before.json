@@ -1,0 +1,736 @@
+[
+ {
+  "task_id": "t_01d4ea60",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796048968,
+   "last_event_id": 96868,
+   "last_ping_event_id": 96868,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796048968,
+    "last_event_id": 96868,
+    "last_ping_event_id": 96868,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796048968,
+    "last_event_id": 96868,
+    "last_ping_event_id": 96868,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796048968,
+    "last_event_id": 96868,
+    "last_ping_event_id": 96868,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_0964b7dc",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796065420,
+   "last_event_id": 97566,
+   "last_ping_event_id": 97566,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796065420,
+    "last_event_id": 97566,
+    "last_ping_event_id": 97566,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796065420,
+    "last_event_id": 97566,
+    "last_ping_event_id": 97566,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796065420,
+    "last_event_id": 97566,
+    "last_ping_event_id": 97566,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_0d59231c",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-a349eedf6f94ef9e6096f475a7467fed626b84cbbd07def635a85da6a6d47143",
+   "thread_id": "",
+   "created_at": 1795955975,
+   "last_event_id": 87636,
+   "last_ping_event_id": 87636,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-36424c0a30689b660aebf6e80645e9418b5122b370e6ae66b856f243c8752bfb",
+    "thread_id": "",
+    "created_at": 1795955975,
+    "last_event_id": 87636,
+    "last_ping_event_id": 87636,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_2f01d2d9",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+   "thread_id": "",
+   "created_at": 1796026666,
+   "last_event_id": 97835,
+   "last_ping_event_id": 97835,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-bebd780195ab883065aa025f4738190836cdb2436f7af83a75941a3eb57782a8",
+    "thread_id": "",
+    "created_at": 1796021872,
+    "last_event_id": 97835,
+    "last_ping_event_id": 97835,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_4457e711",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796065433,
+   "last_event_id": 98147,
+   "last_ping_event_id": 98147,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796065433,
+    "last_event_id": 98147,
+    "last_ping_event_id": 98147,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796065433,
+    "last_event_id": 98147,
+    "last_ping_event_id": 98147,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796065433,
+    "last_event_id": 98147,
+    "last_ping_event_id": 98147,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_4bd56794",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796020220,
+   "last_event_id": 95644,
+   "last_ping_event_id": 95644,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1795900580,
+    "last_event_id": 95644,
+    "last_ping_event_id": 95644,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1795900580,
+    "last_event_id": 95644,
+    "last_ping_event_id": 95644,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1795900580,
+    "last_event_id": 95644,
+    "last_ping_event_id": 95644,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_568441b8",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1795977551,
+   "last_event_id": 95678,
+   "last_ping_event_id": 95678,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1795977551,
+    "last_event_id": 95678,
+    "last_ping_event_id": 95678,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1795977551,
+    "last_event_id": 95678,
+    "last_ping_event_id": 95678,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1795977551,
+    "last_event_id": 95678,
+    "last_ping_event_id": 95678,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_5a067036",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796035711,
+   "last_event_id": 95591,
+   "last_ping_event_id": 95591,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796035711,
+    "last_event_id": 95591,
+    "last_ping_event_id": 95591,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796035711,
+    "last_event_id": 95591,
+    "last_ping_event_id": 95591,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796035711,
+    "last_event_id": 95591,
+    "last_ping_event_id": 95591,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_65d17495",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796020209,
+   "last_event_id": 95003,
+   "last_ping_event_id": 95003,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796020209,
+    "last_event_id": 95003,
+    "last_ping_event_id": 95003,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796020209,
+    "last_event_id": 95003,
+    "last_ping_event_id": 95003,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796020209,
+    "last_event_id": 95003,
+    "last_ping_event_id": 95003,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_6d42989f",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-0157514198926aca5b8cecdad62d9eaeab1f06f45e44439a39997f0c28b71759",
+   "thread_id": "",
+   "created_at": 1796018662,
+   "last_event_id": 96135,
+   "last_ping_event_id": 96135,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+    "thread_id": "",
+    "created_at": 1796018662,
+    "last_event_id": 96135,
+    "last_ping_event_id": 96135,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796018662,
+    "last_event_id": 96135,
+    "last_ping_event_id": 96135,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796018662,
+    "last_event_id": 96135,
+    "last_ping_event_id": 96135,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796018662,
+    "last_event_id": 96135,
+    "last_ping_event_id": 96135,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_75c04ef5",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1795937243,
+   "last_event_id": 94968,
+   "last_ping_event_id": 94968,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1795931287,
+    "last_event_id": 94968,
+    "last_ping_event_id": 94968,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1795931287,
+    "last_event_id": 94968,
+    "last_ping_event_id": 94968,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1795931287,
+    "last_event_id": 94968,
+    "last_ping_event_id": 94968,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_793c1a26",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+   "thread_id": "",
+   "created_at": 1796065722,
+   "last_event_id": 96854,
+   "last_ping_event_id": 0,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796065722,
+    "last_event_id": 96854,
+    "last_ping_event_id": 0,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_86f44bb4",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+   "thread_id": "",
+   "created_at": 1796071940,
+   "last_event_id": 99263,
+   "last_ping_event_id": 99263,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796071820,
+    "last_event_id": 99263,
+    "last_ping_event_id": 99263,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_92056608",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+   "thread_id": "",
+   "created_at": 1796065675,
+   "last_event_id": 97228,
+   "last_ping_event_id": 97228,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796065675,
+    "last_event_id": 97228,
+    "last_ping_event_id": 97228,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_b15471e1",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+   "thread_id": "",
+   "created_at": 1796078152,
+   "last_event_id": 99022,
+   "last_ping_event_id": 99022,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-bebd780195ab883065aa025f4738190836cdb2436f7af83a75941a3eb57782a8",
+    "thread_id": "",
+    "created_at": 1796078152,
+    "last_event_id": 99022,
+    "last_ping_event_id": 99022,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_b977e2c7",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+   "thread_id": "",
+   "created_at": 1796087945,
+   "last_event_id": 101323,
+   "last_ping_event_id": 101323,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796081517,
+    "last_event_id": 101323,
+    "last_ping_event_id": 101323,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_c5d67ad1",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-0157514198926aca5b8cecdad62d9eaeab1f06f45e44439a39997f0c28b71759",
+   "thread_id": "",
+   "created_at": 1796014384,
+   "last_event_id": 99586,
+   "last_ping_event_id": 99586,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+    "thread_id": "",
+    "created_at": 1796014384,
+    "last_event_id": 99586,
+    "last_ping_event_id": 99586,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796014384,
+    "last_event_id": 99586,
+    "last_ping_event_id": 99586,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796014384,
+    "last_event_id": 99586,
+    "last_ping_event_id": 99586,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796014384,
+    "last_event_id": 99586,
+    "last_ping_event_id": 99586,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_c9de874e",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+   "thread_id": "",
+   "created_at": 1796073916,
+   "last_event_id": 98305,
+   "last_ping_event_id": 98305,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-bebd780195ab883065aa025f4738190836cdb2436f7af83a75941a3eb57782a8",
+    "thread_id": "",
+    "created_at": 1796073916,
+    "last_event_id": 98305,
+    "last_ping_event_id": 98305,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_cfc70b16",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1795963445,
+   "last_event_id": 95327,
+   "last_ping_event_id": 95327,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1795963445,
+    "last_event_id": 95327,
+    "last_ping_event_id": 95327,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1795963445,
+    "last_event_id": 95327,
+    "last_ping_event_id": 95327,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1795552331,
+    "last_event_id": 95327,
+    "last_ping_event_id": 95327,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ },
+ {
+  "task_id": "t_fbb8bf95",
+  "platform": "local",
+  "user_id": "uid:1001",
+  "keep": {
+   "chat_id": "local-bd842bdbbb89207aa4a016d4eabc346c7082534c1ee2f20e5e5c0b2a450e480c",
+   "thread_id": "",
+   "created_at": 1796035393,
+   "last_event_id": 95343,
+   "last_ping_event_id": 95343,
+   "delivery_mode": "notify+wake",
+   "notifier_profile": "01-orchestrator"
+  },
+  "redundant": [
+   {
+    "chat_id": "local-3f659b7b5343c7c6912cd5f91015f87de57646cbc8386418ee1e59ffd31a9f0e",
+    "thread_id": "",
+    "created_at": 1796035393,
+    "last_event_id": 95343,
+    "last_ping_event_id": 95343,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-ff0d6894bce6b719f260e2929c263579e2e92f30a03de459844784cd563d134e",
+    "thread_id": "",
+    "created_at": 1796035393,
+    "last_event_id": 95343,
+    "last_ping_event_id": 95343,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   },
+   {
+    "chat_id": "local-808538287e6b90c21588bec9acc51204cfcfbc8a9547d552c4ad4e063bcba7e9",
+    "thread_id": "",
+    "created_at": 1796035393,
+    "last_event_id": 95343,
+    "last_ping_event_id": 95343,
+    "delivery_mode": "notify+wake",
+    "notifier_profile": "01-orchestrator"
+   }
+  ]
+ }
+]
