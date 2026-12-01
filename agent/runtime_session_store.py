@@ -242,6 +242,8 @@ class WorkerRPC:
     # workers whose owner stalls does not redial in lockstep when it recovers.
     _HANDSHAKE_DELAYS_S = (0.1, 0.25, 0.6)
     _HANDSHAKE_BUDGET_S = 8.0
+    # One dial's own handshake wait. 5 s, unchanged: a retry adds attempts, never length.
+    _HANDSHAKE_OPEN_TIMEOUT_S = 5.0
 
     @classmethod
     def handshake_budget_s(cls) -> float:
@@ -264,7 +266,7 @@ class WorkerRPC:
         budget_left = self._handshake_deadline - time.monotonic()
         # One connection's own timeout stays 5 s (requirement: do not shrink the single dial);
         # a retry only gets the budget that is still left, so the ladder cannot overrun it.
-        open_timeout = min(5.0, budget_left)
+        open_timeout = min(self._HANDSHAKE_OPEN_TIMEOUT_S, budget_left)
         ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
         url, protocols = gateway_ws_target(endpoint, ticket)
         # The owner is loopback, like connect_gateway's peer: an inherited HTTPS_PROXY must not carry it.
