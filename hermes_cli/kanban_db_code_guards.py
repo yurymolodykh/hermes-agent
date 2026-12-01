@@ -13,6 +13,15 @@ report were all gone while the handoff was honest.
    historical handoffs resolve, in both trees; `t_e7b45598`'s `a861733` is an ops commit,
    `t_40d830b1`'s branch is already deleted after a merge though the commit is reachable).
 
+   The claim is read from the structured handoff (``metadata`` keys) **and** from the
+   handoff prose (:func:`reported_prose_commits`) — almost every worker names the commit
+   in ``summary``/``result`` instead: ``t_f73bae50`` named its phantom sha in prose and the
+   metadata-only gate let it through. Prose is read narrowly, because a false refusal is
+   its own failure: only full 40-hex ids, only next to a claim marker (``commit``,
+   ``коммит``, ``sha``, ``хед``) on the same line or inside the same paragraph, only for
+   code profiles (a document card quoting a sha is not claiming one), and a hash any repo
+   simply *holds* is never a refusal.
+
 2. **Code-card branch guard** (:func:`code_card_workspace_kind`). A development profile's
    card created without an explicit workspace kind gets a **worktree** (and therefore a
    branch), never the disposable scratch directory whose cleanup deletes the work — or,
@@ -26,14 +35,30 @@ refusal would break every other card. The live board always has its repository.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 #: Handoff keys that carry a commit id. ``commit`` is what every real handoff uses;
 #: ``commit_sha`` is the alias some cards have emitted.
 COMMIT_KEYS = ("commit", "commit_sha", "commits")
+
+#: A full git object id. Abbreviated ids (``4b0cf32``, ``4e80b1731155``) are deliberately
+#: not read from prose: they are what a handoff quotes when it is *narrating* something
+#: (a merge, a sibling card) and git resolves them ambiguously across repositories.
+FULL_SHA_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+
+#: Words that turn a neighbouring hash into a claim rather than a quotation.
+CLAIM_MARKER_RE = re.compile(r"(?i)(?:\bcommit|\bcommits|\bкоммит|\bsha\b|\bхед)")
+
+#: How far from the hash a marker still counts as "next to it" inside one paragraph.
+CLAIM_WINDOW = 200
+
+#: Prose fields a handoff claim may appear in, in reading order.
+PROSE_FIELDS = ("result", "summary")
 
 #: The refusal text the board contract names verbatim.
 COMMIT_MISSING_MESSAGE = "заявленный коммит не найден в репозитории"
