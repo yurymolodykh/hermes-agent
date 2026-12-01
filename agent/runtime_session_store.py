@@ -49,6 +49,16 @@ class WorkerPersistenceError(RuntimeError):
     pass
 
 
+class OwnerHandshakeUnavailable(TimeoutError):
+    """The owner's WebSocket handshake never completed inside the dial budget.
+
+    A ``TimeoutError`` subclass on purpose: it IS the connect/handshake timeout class the caller
+    already distinguishes from a replayable receipt timeout (``worker_receipt_timeout``), so the
+    request was never sent and the failure must surface, not replay. Carries the attempt count and
+    the elapsed time so one JSON line in ``persist-failures.log`` shows the whole ladder.
+    """
+
+
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
     locals or argument values: best-effort callers swallow the guard's raise (#139029)."""
@@ -189,35 +199,100 @@ class WorkerRPC:
         self.link = None
         self.request_id = 0
 
+    # Pause before each handshake retry. The owner's loop can stall past one connect timeout
+    # (measured 01.12: 'ws write slow (loop stalled >10s)' with 7+ workers); a lone 5 s attempt
+    # inside the call made EVERY persist during that stall fail identically, because the only
+    # retry lived on the next call, with the same budget and no backoff. Jittered so a fleet of
+    # workers whose owner stalls does not redial in lockstep when it recovers.
+    _HANDSHAKE_DELAYS_S = (0.1, 0.25, 0.6)
+    _HANDSHAKE_BUDGET_S = 8.0
+
+    @classmethod
+    def handshake_budget_s(cls) -> float:
+        """Wall-clock budget for the whole dial ladder: ``HERMES_WORKER_HANDSHAKE_BUDGET_S``.
+
+        Retries must never turn a stalled owner into a hang: at most one ``open_timeout`` plus
+        this budget elapses before the call gives up. Clamped to [5, 60].
+        """
+        raw = os.environ.get('HERMES_WORKER_HANDSHAKE_BUDGET_S', '').strip()
+        try:
+            value = float(raw) if raw else cls._HANDSHAKE_BUDGET_S
+        except ValueError:
+            return cls._HANDSHAKE_BUDGET_S
+        return min(60.0, max(5.0, value))
+
+    def _dial(self, endpoint):
+        """One authenticated dial: fresh ticket, one WS handshake. Raises on any failure."""
+        from hermes_cli.gateway_client import _session_ticket, gateway_ws_target
+        from websockets.sync.client import connect
+        budget_left = self._handshake_deadline - time.monotonic()
+        # One connection's own timeout stays 5 s (requirement: do not shrink the single dial);
+        # a retry only gets the budget that is still left, so the ladder cannot overrun it.
+        open_timeout = min(5.0, budget_left)
+        ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
+        url, protocols = gateway_ws_target(endpoint, ticket)
+        # The owner is loopback, like connect_gateway's peer: an inherited HTTPS_PROXY must not carry it.
+        # No library keepalive: its pong deadline would run independently of (and could fail) a call
+        # inside its receipt budget; that budget and the observed close are the liveness checks.
+        return _OwnerLink(connect(url, subprotocols=protocols, open_timeout=open_timeout,
+                                  close_timeout=1, max_size=8 * 1024 * 1024, proxy=None,
+                                  ping_interval=None))
+
     def _connection(self):
         if self.link is not None:
             if self.link.reader.is_alive():
                 return self.link
             # The owner closed it while idle, before any send: redial with a fresh ticket.
             self._drop()
-        from hermes_cli.gateway_client import _session_ticket, gateway_ws_target
-        from hermes_cli.gateway_runtime_discovery import query_identify
-        from websockets.sync.client import connect
+        from websockets.exceptions import ConnectionClosed
         # A served secondary has no socket; its multiplexer's descriptor names it.
-        from hermes_cli.gateway_runtime import discover_gateway_endpoint
+        from hermes_cli.gateway_runtime import discover_gateway_endpoint, control_home_for
+        from hermes_cli.gateway_runtime_discovery import query_identify
         discovery = discover_gateway_endpoint(self.home, timeout=5)
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
         elif discovery.state != 'draining' or self.endpoint is None:
             raise WorkerPersistenceError('owner_unavailable')
-        from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
         descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
         if descriptor.get('pid') == os.getpid():
             raise WorkerPersistenceError('synchronous_self_rpc')
-        ticket = _session_ticket(self.home, endpoint, purpose='worker-adoption')
-        url, protocols = gateway_ws_target(endpoint, ticket)
-        # The owner is loopback, like connect_gateway's peer: an inherited HTTPS_PROXY must not carry it.
-        # No library keepalive: its pong deadline would run independently of (and could fail) a call
-        # inside its receipt budget; that budget and the observed close are the liveness checks.
-        self.link = _OwnerLink(connect(url, subprotocols=protocols, open_timeout=5, close_timeout=1,
-                                       max_size=8 * 1024 * 1024, proxy=None, ping_interval=None))
-        return self.link
+        # Retry ONLY "no connection / handshake never completed": a timeout waiting for the
+        # owner's 101, a refused/reset TCP dial, the owner closing mid-handshake. A protocol
+        # refusal (an HTTP status or an invalid upgrade answer, i.e. websockets' InvalidHandshake
+        # family) is not transient — it propagates from the first attempt, so a mis-versioned or
+        # refusing owner is reported at once instead of five times.
+        retryable = (TimeoutError, OSError, ConnectionClosed)
+        delays = self._HANDSHAKE_DELAYS_S
+        attempts = len(delays) + 1
+        self._handshake_deadline = time.monotonic() + self.handshake_budget_s()
+        started = time.monotonic()
+        for attempt in range(1, attempts + 1):
+            try:
+                self.link = self._dial(endpoint)
+                if attempt > 1:
+                    logger.warning('owner handshake succeeded on attempt %d/%d after %.2fs', attempt,
+                                   attempts, time.monotonic() - started)
+                return self.link
+            except retryable as exc:
+                elapsed = time.monotonic() - started
+                if attempt == attempts or not self._retry_in_handshake(attempt, attempts, exc, elapsed, delays):
+                    raise type(exc)(
+                        f'handshake timeout after {attempt} attempt(s) in {elapsed:.2f}s: {exc}'
+                    ) from exc
+        raise AssertionError('unreachable')  # health: allow BLE001 -- the loop always returns or raises
+
+    def _retry_in_handshake(self, attempt, attempts, exc, elapsed, delays):
+        """Sleep the backoff before the next dial; False when the budget cannot fit another try."""
+        delay = delays[attempt - 1] * random.uniform(0.6, 1.0)  # jitter: no lockstep redial fleet-wide
+        remaining = self._handshake_deadline - time.monotonic()
+        if remaining <= delay + 0.25:
+            return False
+        logger.warning('owner handshake attempt %d/%d failed after %.2fs (%s: %s); retrying in %.0f ms '
+                       '(budget %.1fs)', attempt, attempts, elapsed, type(exc).__name__, exc,
+                       delay * 1000, self.handshake_budget_s())
+        time.sleep(delay)
+        return True
 
     def _drop(self):
         link, self.link = self.link, None
