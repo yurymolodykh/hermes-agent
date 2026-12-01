@@ -1182,6 +1182,7 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
 
         require_path(request, target)
 <<<<<<< Updated upstream
+<<<<<<< Updated upstream
     from hermes_acl_results import (
         exchange_write_target,
         record_exchange_authorship,
@@ -1202,10 +1203,15 @@ async def fs_write_text(payload: FsWriteText, request: Request, profile: Optiona
                        "only inside your own folder")
         target = redirected
 =======
+=======
+>>>>>>> Stashed changes
     from hermes_acl_results import record_exchange_authorship, require_exchange_authorship
 
     # The exchange has no OS-level owner (L2-c): the spot editor is a write like any other, so a
     # colleague's file is not saved over. No-op outside the exchange and when unscoped.
+<<<<<<< Updated upstream
+>>>>>>> Stashed changes
+=======
 >>>>>>> Stashed changes
     require_exchange_authorship(request, target)
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:

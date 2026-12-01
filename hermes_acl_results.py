@@ -771,6 +771,7 @@ def require_exchange_authorship(request: Any, target: Any) -> None:
 
 def require_exchange_removal(request: Any, target: Any) -> None:
 <<<<<<< Updated upstream
+<<<<<<< Updated upstream
     """Refuse DELETING an exchange entry that is not this subject's own. No-op when unscoped.
 
     Destroying a colleague's deliverable is the same harm as overwriting it, and the delete route
@@ -783,12 +784,17 @@ def require_exchange_removal(request: Any, target: Any) -> None:
     "foreign folder" test would refuse the author's own legacy file. For those the journal decides,
     and an unrecorded root file keeps the pre-change behaviour (deletable).
 =======
+=======
+>>>>>>> Stashed changes
     """Refuse DELETING an exchange file that is not this subject's own. No-op when unscoped.
 
     Destroying a colleague's deliverable is the same harm as overwriting it, and the delete route
     only asked whether the path was inside the caller's roots. A file in another person's
     subfolder, or one the journal attributes to another subject, is refused; everything outside
     the exchange is untouched by this rule.
+<<<<<<< Updated upstream
+>>>>>>> Stashed changes
+=======
 >>>>>>> Stashed changes
     """
     if not scoped(request):
@@ -802,6 +808,7 @@ def require_exchange_removal(request: Any, target: Any) -> None:
     if not subject or not slug:
         _refuse_exchange_write(OUTSIDE_ROOT)
     relative = resolved.relative_to(exchange)
+<<<<<<< Updated upstream
 <<<<<<< Updated upstream
     if not relative.parts:
         # The exchange directory itself: a scoped caller never removes the shared tree.
@@ -818,6 +825,9 @@ def require_exchange_removal(request: Any, target: Any) -> None:
         # A single segment is either this person's own folder or an entry at the exchange root;
         # only a DIFFERENT DIRECTORY there has no author to consult.
         foreign_folder = resolved.is_dir() and first != slug
+=======
+    foreign_folder = bool(relative.parts) and relative.parts[0] != slug
+>>>>>>> Stashed changes
 =======
     foreign_folder = bool(relative.parts) and relative.parts[0] != slug
 >>>>>>> Stashed changes
