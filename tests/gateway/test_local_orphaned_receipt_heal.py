@@ -437,6 +437,106 @@ async def test_an_unreadable_sibling_store_never_retires_the_receipt(authority_f
     shutil.rmtree(broken.parent, ignore_errors=True)
 
 
+def _schema_less_store(root, name, *, empty=False):
+    """A sibling ``state.db`` the way the LIVE tree has two of them: no ``sessions`` table.
+
+    ``profiles/default/state.db`` is 0 bytes and ``profiles/01-testuser/state.db`` holds only
+    ``hosted_rooms*`` tables; both answer ``no such table: sessions`` to every ``sessions`` query.
+    Such a store cannot hold a row — that is a PROVEN "no", not incomplete evidence (D4).
+    """
+    import sqlite3
+    home = root / 'profiles' / name
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / 'state.db'
+    if empty:
+        path.write_bytes(b'')
+    else:
+        with sqlite3.connect(str(path)) as conn:
+            conn.execute('CREATE TABLE hosted_rooms(id TEXT PRIMARY KEY)')
+            conn.commit()
+    return home
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shape', ['zero-bytes', 'no-sessions-table'])
+async def test_a_schema_less_sibling_does_not_make_a_true_orphan_immortal(authority_for, caplog, shape):
+    """D4: a sibling that CANNOT hold a row is "no", so the real orphan is still healed.
+
+    On the live tree two such siblings exist permanently, and treating their error as "I cannot
+    tell" turned every receipt of the launch store into an unhealable one: kept, no trail, no log
+    line. Here a genuine orphan (its row in NO store) plus a schema-less sibling must still be
+    retired once with a ``row_missing`` trail — the old, local-only verdict.
+    """
+    from hermes_state_local import ELSEWHERE_PREFIX
+
+    first = await authority_for()
+    sid = _create(first, 'gone').session_id
+    _orphan(first, sid)
+
+    home = _schema_less_store(first.db.db_path.parent, 'borg', empty=shape == 'zero-bytes')
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            second = await authority_for('second')
+        assert second.db.get_meta(POLICY_PREFIX + sid) is None, \
+            'a store without a sessions table cannot hold the row — heal must proceed'
+        trail = _trail(second, sid)
+        assert trail is not None and trail['reason'] == 'row_missing'
+        assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None
+        assert [r for r in caplog.records
+                if sid in r.getMessage() and 'retired the orphaned receipt' in r.getMessage()]
+
+        # Idempotent: the next start has nothing to heal.
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+            await authority_for('third')
+        assert not [r for r in caplog.records if sid in r.getMessage()]
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        try:
+            home.parent.rmdir()
+        except OSError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_a_true_orphan_is_healed_in_the_live_profiles_topology(authority_for, caplog):
+    """The LIVE launch-store topology: two permanent schema-less siblings + one readable one.
+
+    ``profiles/default/state.db`` (0 bytes) and ``profiles/01-testuser/state.db`` (``hosted_rooms*``
+    only) are always present on the production tree, so a heal that reads their error as "unknown"
+    never retires anything there. With those two present and one ordinary sibling that simply does
+    not hold the row, a true orphan must still be retired once (D4).
+    """
+    from hermes_state_local import ELSEWHERE_PREFIX
+
+    first = await authority_for()
+    sid = _create(first, 'gone').session_id
+    _orphan(first, sid)
+
+    default_home = _schema_less_store(first.db.db_path.parent, 'default', empty=True)
+    borg_home = _schema_less_store(first.db.db_path.parent, '01-testuser')
+    try:
+        with _profile_store(first.db.db_path.parent, 'unrelated'):
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger='gateway.session_local_recovery'):
+                second = await authority_for('second')
+        assert second.db.get_meta(POLICY_PREFIX + sid) is None, 'a true orphan is still retired'
+        trail = _trail(second, sid)
+        assert trail is not None and trail['reason'] == 'row_missing'
+        assert second.db.get_meta(ELSEWHERE_PREFIX + sid) is None
+        assert [r for r in caplog.records
+                if sid in r.getMessage() and 'retired the orphaned receipt' in r.getMessage()]
+    finally:
+        for home in (default_home, borg_home):
+            shutil.rmtree(home, ignore_errors=True)
+        for parent in (default_home.parent,):
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
+
+
 # ---------------------------------------------------------------------------------------------------
 # D1 (review round 1): the ``elsewhere`` trail is a statement about NOW and must not outlive its truth.
 # ---------------------------------------------------------------------------------------------------

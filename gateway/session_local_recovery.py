@@ -445,10 +445,9 @@ def _keep_alive_sql(owner_expr):
     ``_BOOT_RECEIPTS_SQL`` and ``release_orphaned_receipts``: written out twice, the heal's copy fell
     behind the boot's and retired exactly the receipts boot was restoring (#t_f4c494b3 D2).
 
-    *owner_expr* is an SQL scalar: a bound parameter for the heal, ``substr(m.key, ?)`` for boot. Each
-    occurrence binds its own marker(s); the prefixes are inlined as literals. ``_BOOT_RECEIPTS_SQL``
-    uses it TWICE — as the third arm of the selection and again to exempt keep-alive receipts from
-    the ``elsewhere``-trail exclusion (#t_66159792 D1) — so it binds *owner_expr*'s markers twice."""
+    *owner_expr* is an SQL scalar: a bound parameter for the heal, ``substr(m.key, ?)`` for boot. It
+    is referenced once (inside the derived table) so no caller has to bind it twice; the prefixes are
+    inlined as literals, so the predicate takes exactly the markers *owner_expr* itself carries."""
     from gateway.session_viewer_close import CLOSE_PREFIX
     statuses = ','.join(repr(status) for status in _PENDING_ADMISSION_STATUSES)
     close = "'" + CLOSE_PREFIX.replace("'", "''") + "'"
@@ -467,24 +466,20 @@ def _keep_alive_sql(owner_expr):
 # names no row to check, and its one-per-restore warning is the only diagnosis it has (#140099).
 # Both keep-alive branches come from ``_keep_alive_sql`` so the heal cannot undo them (D2).
 # A receipt whose row lives in ANOTHER store is not restorable HERE (#t_66159792): it is kept (its
-# transcript is alive) and its ``ELSEWHERE_PREFIX`` trail makes boot skip it, so the refusal it would
-# log on every start does not become the same forever-loop this heal removed for orphans.
-# The trail is an ANDed exclusion, NOT part of the OR above: a keep-alive receipt (unsettled input or
-# a stored close) is boot's to restore whatever a previous boot recorded about where the row was
-# then — a stored close outlives a row that a salvage/move took away again (D1 of review round 1).
-# The exclusion also yields to a row that is HERE (``s.id IS NOT NULL``) and to an unreadable receipt
-# (``NOT json_valid``): such a receipt selects on the OR above, and a stale trail must never be able
-# to hide a live one — the heal clears the trail on its own pass, but boot must not depend on that
-# ordering. ``release_orphaned_receipts`` clears the trail as soon as the row is back in THIS store.
+# transcript is alive) and gets an ``ELSEWHERE_PREFIX`` trail recording WHERE the row is, so an
+# operator can find it instead of reading "not in this store" forever. The trail needs no boot
+# clause of its own: the OR above already excludes a receipt with no row here (``s.id IS NOT NULL``)
+# unless it is unreadable or keep-alive — and those two must be selected whatever a previous boot
+# recorded. An ``AND NOT EXISTS (trail)`` here was dead code (ablation: no test could tell it apart)
+# while it still bound two markers on the hot boot path, so it is gone (D5, review round 2).
+# ``release_orphaned_receipts`` clears the trail when the row is found in THIS store again and writes
+# it when the row is found elsewhere; both branches live in that one writer.
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
     "WHERE m.key LIKE ? AND (NOT json_valid(m.value) "
     "OR (s.id IS NOT NULL AND (s.ended_at IS NULL OR s.end_reason = 'compression')) "
-    f"OR {_keep_alive_sql('substr(m.key, ?)')}) "
-    f"AND (NOT json_valid(m.value) OR s.id IS NOT NULL "
-    f"OR {_keep_alive_sql('substr(m.key, ?)')} "
-    "OR NOT EXISTS (SELECT 1 FROM state_meta e WHERE e.key = ? || substr(m.key, ?)))")
+    f"OR {_keep_alive_sql('substr(m.key, ?)')})")
 
 
 def restore_completion_route(runner, session_key):
@@ -571,7 +566,16 @@ def _store_holding_row(db_path, target):
             with closing(sqlite3.connect(read_only_db_uri(candidate), uri=True, timeout=1.0)) as conn:
                 if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
                     return candidate
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if 'no such table: sessions' in str(exc):
+                # A store WITHOUT a ``sessions`` table cannot hold a row: its answer is a PROVEN
+                # "no", not incomplete evidence (#t_66159792 D4). The live tree always carries
+                # such siblings — ``profiles/default/state.db`` (0 bytes) and
+                # ``profiles/01-testuser/state.db`` (hosted_rooms* only) — and counting them as
+                # unreadable made EVERY receipt of the launch store immortal: kept, no trail, no
+                # log line, true orphans never healed. A 0-byte file lands here too: SQLite opens
+                # an empty db fine and the first query is what reports the missing table.
+                continue
             unreadable = True
     return _UNKNOWN if unreadable else None
 
@@ -678,10 +682,9 @@ def release_orphaned_receipts(db, *, epoch):
 
 def local_receipt_ids(authority):
     start = len(POLICY_PREFIX) + 1
-    from hermes_state_local import ELSEWHERE_PREFIX
     with authority.db._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, start, ELSEWHERE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start))]
 
 
 def recover_local_sessions(authority, *, schedule=False):
