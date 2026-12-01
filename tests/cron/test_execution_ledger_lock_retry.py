@@ -58,12 +58,14 @@ class _WriterLock:
 
 
 def _hold_in_thread(db_path, hold_s):
-    """Hold the write lock for ``hold_s`` in a background thread; return a join handle."""
+    """Hold the write lock for ``hold_s`` in a background thread; return the join handle."""
     holder: dict[str, object] = {}
 
     def _run():
         with _WriterLock(db_path):
-            time.sleep(hold_s)
+            # The hold duration IS the behaviour under test: it stands in for the 21-72 s nightly
+            # maintenance write lock that the bare busy_timeout could not outlast.
+            time.sleep(hold_s)  # health: allow HX013 -- the hold is the condition being simulated
 
     thread = threading.Thread(target=_run, daemon=True)
     thread.start()
@@ -82,8 +84,9 @@ def ledger_with_claim(monkeypatch, tmp_path):
 
 def _wait_lock_held(db_path, timeout_s=5.0):
     """Block until ``BEGIN IMMEDIATE`` on the store would actually fail, so the retry is exercised."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    from tests.waiting import wait_until
+
+    def _probe():
         probe = sqlite3.connect(str(db_path), timeout=0, isolation_level=None)
         try:
             try:
@@ -92,10 +95,15 @@ def _wait_lock_held(db_path, timeout_s=5.0):
                 return True
             else:
                 probe.execute("ROLLBACK")
+                return False
         finally:
             probe.close()
-        time.sleep(0.02)
-    return False
+
+    try:
+        return bool(wait_until(_probe, timeout=timeout_s, interval=0.02,
+                               what="the probe connection loses the write lock"))
+    except AssertionError:
+        return False
 
 
 def test_adopt_claimed_execution_survives_a_hold_that_outlives_busy_timeout(
