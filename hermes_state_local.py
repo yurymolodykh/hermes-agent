@@ -10,6 +10,11 @@ POLICY_PREFIX = 'gateway.local_policy.v1:'
 #: The trail a receipt whose row is gone leaves when boot retires it once (#t_f4c494b3): not a
 #: live receipt (every ``POLICY_PREFIX`` scan skips it), but a readable record of what was healed.
 ORPHANED_PREFIX = 'gateway.local_orphaned.v1:'
+#: A receipt whose row lives in ANOTHER store under the same hermes root (a store split across
+#: profile homes). Boot does not retire it — deleting the only pointer to a live transcript because
+#: THIS store cannot see the row is the defect of #t_66159792 — it records where the row is instead.
+#: Like ``ORPHANED_PREFIX`` it is not a live receipt (every ``POLICY_PREFIX`` scan skips it).
+ELSEWHERE_PREFIX = 'gateway.local_elsewhere.v1:'
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
 

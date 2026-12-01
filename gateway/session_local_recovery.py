@@ -465,6 +465,15 @@ def _keep_alive_sql(owner_expr):
 # receipt is healed once, by ``release_orphaned_receipts``. An UNREADABLE receipt stays selected: it
 # names no row to check, and its one-per-restore warning is the only diagnosis it has (#140099).
 # Both keep-alive branches come from ``_keep_alive_sql`` so the heal cannot undo them (D2).
+# A receipt whose row lives in ANOTHER store is not restorable HERE (#t_66159792): it is kept (its
+# transcript is alive) and gets an ``ELSEWHERE_PREFIX`` trail recording WHERE the row is, so an
+# operator can find it instead of reading "not in this store" forever. The trail needs no boot
+# clause of its own: the OR above already excludes a receipt with no row here (``s.id IS NOT NULL``)
+# unless it is unreadable or keep-alive — and those two must be selected whatever a previous boot
+# recorded. An ``AND NOT EXISTS (trail)`` here was dead code (ablation: no test could tell it apart)
+# while it still bound two markers on the hot boot path, so it is gone (D5, review round 2).
+# ``release_orphaned_receipts`` clears the trail when the row is found in THIS store again and writes
+# it when the row is found elsewhere; both branches live in that one writer.
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
@@ -507,6 +516,73 @@ def release_handed_off_receipts(db, *, epoch):
             'Local session %s was handed off to %s (row %s); released its local receipt', owner, source, target)
 
 
+def _sibling_stores(db_path):
+    """Every OTHER ``state.db`` under the same hermes root as *db_path*: the root store and each
+    profile's — the set one multiplexed gateway serves. A store outside that layout (an ad-hoc path,
+    a test temp dir) has no siblings, so the heal keeps its old, local-only verdict.
+
+    Layout: ``<root>/state.db`` and ``<root>/profiles/<name>/state.db``. A profile store finds its
+    root through ``profiles/``; the launch store's root is its own directory."""
+    path = Path(db_path).resolve()
+    if path.name != 'state.db':
+        return []
+    parent = path.parent
+    # ``<root>/profiles/<name>/state.db`` → root is up two levels; ``<root>/state.db`` → its own dir.
+    root = parent.parent.parent if parent.parent.name == 'profiles' else parent
+    candidates = []
+    root_store = root / 'state.db'
+    if root_store != path and root_store.is_file():
+        candidates.append(root_store)
+    profiles_dir = root / 'profiles'
+    if profiles_dir.is_dir():
+        try:
+            for entry in sorted(profiles_dir.iterdir()):
+                candidate = entry / 'state.db'
+                if candidate != path and entry.is_dir() and candidate.is_file():
+                    candidates.append(candidate)
+        except OSError:
+            pass
+    return candidates
+
+
+_UNKNOWN = object()
+
+
+def _store_holding_row(db_path, target):
+    """The sibling store whose ``sessions`` table holds *target*, None if no sibling has it, or
+    ``_UNKNOWN`` when some sibling could not be read at all.
+
+    The two negative answers are not interchangeable: "no store has this row" retires the receipt,
+    so it must never be the answer when the evidence is incomplete. A store that fails to open
+    leaves us unable to say where the row is — the caller then keeps the receipt (the row may well
+    be alive there) instead of deleting the only pointer to it.
+
+    A store whose ``sessions`` table is absent is a different case: it cannot hold a row at all, so
+    its answer is a PROVEN "no" and it must not make the whole scan inconclusive (#t_66159792 D4).
+    """
+    import sqlite3
+    from contextlib import closing
+    from hermes_state_holders import read_only_db_uri
+    unreadable = False
+    for candidate in _sibling_stores(db_path):
+        try:
+            with closing(sqlite3.connect(read_only_db_uri(candidate), uri=True, timeout=1.0)) as conn:
+                if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
+                    return candidate
+        except sqlite3.Error as exc:
+            if 'no such table: sessions' in str(exc):
+                # A store WITHOUT a ``sessions`` table cannot hold a row: its answer is a PROVEN
+                # "no", not incomplete evidence (#t_66159792 D4). The live tree always carries
+                # such siblings — ``profiles/default/state.db`` (0 bytes) and
+                # ``profiles/01-testuser/state.db`` (hosted_rooms* only) — and counting them as
+                # unreadable made EVERY receipt of the launch store immortal: kept, no trail, no
+                # log line, true orphans never healed. A 0-byte file lands here too: SQLite opens
+                # an empty db fine and the first query is what reports the missing table.
+                continue
+            unreadable = True
+    return _UNKNOWN if unreadable else None
+
+
 def release_orphaned_receipts(db, *, epoch):
     """Boot heal for #t_f4c494b3: a local receipt whose target row is in NO store this authority
     serves — the receipt outlived its row (a store split across profile homes, a moved home). Every
@@ -518,8 +594,17 @@ def release_orphaned_receipts(db, *, epoch):
     retirement leaves a durable, readable trail (``ORPHANED_PREFIX``: sid, target, former route and
     the store that held the receipt) instead of an unbounded warning loop. Idempotent: a healed
     receipt is gone, so the next boot writes nothing. A receipt whose row exists is untouched.
+
+    A receipt whose row is absent HERE but present in ANOTHER store under the same hermes root is
+    NOT retired (#t_66159792): the row is alive, this store simply is not its home, and deleting the
+    only pointer to a live transcript is not this heal's to do. It is left in place and a trail
+    (``ELSEWHERE_PREFIX``: sid, target, route, both stores) records where the row actually lives.
+    That trail is NOT permanent: as soon as the row is found in THIS store again (a salvage, a moved
+    home, ``session_lost_and_found``), it is dropped here so boot selects and restores the receipt
+    again. A trail nothing cleared was a receipt boot could never see again — a silent, permanent
+    divergence (review round 1, D1).
     """
-    from hermes_state_local import ORPHANED_PREFIX
+    from hermes_state_local import ELSEWHERE_PREFIX, ORPHANED_PREFIX
     from hermes_state_runtime import _epoch
 
     def write(conn):
@@ -533,15 +618,22 @@ def release_orphaned_receipts(db, *, epoch):
         # sessions WHERE id=?)`` to the DELETE — still writes the trail row for a target that turned
         # live between the two statements, so the heal would announce a retirement it did not make.)
         _epoch(conn, epoch)
-        healed = []
+        healed, elsewhere, restored = [], [], []
         for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                        (POLICY_PREFIX + '*',)).fetchall():
             target = _policy_target(value)
             if not target:
                 continue
-            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
-                continue
             owner = key[len(POLICY_PREFIX):]
+            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
+                # The row is back in THIS store (a salvage or ``session_lost_and_found`` write, a moved
+                # home): the ``elsewhere`` trail was true when it was written and is false now. A trail
+                # nothing clears would keep a live receipt invisible to boot forever, so it is removed
+                # here — this branch is the only writer of that key (#t_66159792 D1).
+                if conn.execute('DELETE FROM state_meta WHERE key=?',
+                                (ELSEWHERE_PREFIX + owner,)).rowcount:
+                    restored.append((owner, target))
+                continue
             if conn.execute('SELECT 1 WHERE ' + _keep_alive_sql('?'), (owner,)).fetchone():
                 # Boot's own keep-alive branches (unsettled admission, stored close): the row's
                 # absence means "restore it", not "it is gone" (#t_f4c494b3 D2).
@@ -550,6 +642,23 @@ def release_orphaned_receipts(db, *, epoch):
                 receipt = json.loads(value)
             except (TypeError, ValueError):
                 continue  # unreadable: its own reads already refuse it as storage_unavailable
+            home = _store_holding_row(db.db_path, target)
+            if home is not None:
+                if home is _UNKNOWN:
+                    # Some sibling could not be read: we cannot say the row is gone, so we cannot
+                    # retire the receipt. Kept, no trail (nothing specific to record yet).
+                    continue
+                trail = json.dumps({'session_id': owner, 'target': target, 'route': receipt.get('route'),
+                                    'profile_id': receipt.get('profile_id'), 'store': str(db.db_path),
+                                    'row_store': str(home), 'reason': 'row_elsewhere'},
+                                   ensure_ascii=False, sort_keys=True)
+                stored = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                      (ELSEWHERE_PREFIX + owner,)).fetchone()
+                if stored is None or stored[0] != trail:
+                    conn.execute('INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)',
+                                 (ELSEWHERE_PREFIX + owner, trail))
+                    elsewhere.append((owner, target, home))
+                continue
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             conn.execute('INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)', (
                 ORPHANED_PREFIX + owner,
@@ -557,9 +666,18 @@ def release_orphaned_receipts(db, *, epoch):
                             'profile_id': receipt.get('profile_id'), 'store': str(db.db_path),
                             'reason': 'row_missing'}, ensure_ascii=False, sort_keys=True)))
             healed.append((owner, target))
-        return healed
+        return healed, elsewhere, restored
 
-    for owner, target in db._execute_write(write):
+    healed, elsewhere, restored = db._execute_write(write)
+    for owner, target in restored:
+        logging.getLogger(__name__).info(
+            'Local session %s: its row %s is back in this store (%s); dropped the row_elsewhere trail',
+            owner, target, db.db_path)
+    for owner, target, home in elsewhere:
+        logging.getLogger(__name__).info(
+            'Local session %s: its row %s is not in this store (%s) but lives in %s; kept its receipt',
+            owner, target, db.db_path, home)
+    for owner, target in healed:
         logging.getLogger(__name__).info(
             'Local session %s: its row %s is not in this store (%s); retired the orphaned receipt once',
             owner, target, db.db_path)
