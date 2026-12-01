@@ -27,6 +27,7 @@ from hermes_state_owner_scope import (
     MACHINE_SOURCES,
     SharedRowScope,
     owner_arm,
+    stamp_trim_sql,
 )
 
 ALICE = "person/alice"
@@ -62,8 +63,9 @@ class TestSharedRowScopeArm:
         scope = SharedRowScope(stamps=(ALICE, "tg:111"))
         sql, params = owner_arm("s.user_id", scope, "s.source")
         machine_marks = ", ".join("?" for _ in MACHINE_SOURCES)
-        trim = "TRIM(TRIM(TRIM(TRIM(TRIM(TRIM(COALESCE({col}, ''), ' '), '\t'), '\n'), '\r'), '\v'), '\f')"
-        stamp_expr = trim.format(col="s.user_id")
+        # The stamp normalisation is asked of the module, not re-spelled here: a test that copies
+        # the expression cannot notice when the module's normalisation changes.
+        stamp_expr = stamp_trim_sql("s.user_id")
         assert sql.startswith(
             f"(COALESCE(s.user_id, '') IN (?, ?) "
             f"OR (COALESCE(s.source, '') IN ({machine_marks}) AND "
@@ -295,16 +297,30 @@ class TestHumanStampBeatsMachineSource:
             "machine-empty-stamp",
         }
 
-    def test_the_listing_and_the_gate_give_one_answer_for_padded_stamps(self, registry):
-        """A padded service stamp must be on ONE side of both seams — either both in or both out.
+    def test_the_listing_and_the_gate_give_one_answer_for_every_python_whitespace(self, registry):
+        """PROPERTY, not samples: for EVERY character ``str.strip`` removes, listing == gate.
 
-        The defect this pins: SQL compared the raw column, Python stripped it, so ``' uid:1001'``
-        vanished from the listing while the detail route happily opened it. That is not a
-        visibility policy, that is two policies for one row.
+        The defect this pins has been reproduced twice from a hand-written sample: SQL compared a
+        normalised-by-hand column while Python used ``str.strip``, so a service stamp padded with a
+        character the list forgot (``' uid:1001'``, then ``'\\xa0uid:1001'``) vanished from the
+        listing while the detail route happily opened it. Samples cannot close a class; the loop
+        below enumerates the class itself, so a future whitespace code point cannot slip through.
         """
-        padded_service = (" uid:1001", "uid:1001 ", " uid:1001 ", "uid:1001\t", "\tapi", "api ",
-                          " system ", "cron-owner ", "\nservice:cron ")
-        for stamp in padded_service:
+        whitespace = [chr(code) for code in range(0x110000) if chr(code).isspace()]
+        assert len(whitespace) >= 25, "the whitespace class suddenly shrank — check str.isspace()"
+        cases = []  # (stamp, must_stay_visible): a service stamp padded with it, and a person's
+        for ch in whitespace:
+            cases += [
+                (f"{ch}uid:1001", True),
+                (f"uid:1001{ch}", True),
+                (f"{ch}uid:1001{ch}", True),
+                (f"{ch}api", True),
+                (f"{ch}cron-owner", True),
+                (f"{ch}", True),
+                (f"{ch}person/bob", False),
+                (f"person/bob{ch}", False),
+            ]
+        for stamp, must_stay_visible in cases:
             rows = [("r", stamp, "kanban")]
             sql, params = owner_arm("s.user_id", SharedRowScope(stamps=(ALICE,)), "s.source")
             listed = _scope_table(sql, params, rows) == ["r"]
@@ -313,7 +329,10 @@ class TestHumanStampBeatsMachineSource:
             assert listed == gate_open, (
                 f"{stamp!r}: listing says visible={listed}, gate says openable={gate_open}"
             )
-            assert listed is True, f"{stamp!r} is the runtime's own stamp and must stay visible"
+            assert listed is must_stay_visible, (
+                f"{stamp!r} (codepoint {ord(stamp.strip()[:1] or stamp[:1]):#06x}): expected "
+                f"visible={must_stay_visible}, got {listed}"
+            )
 
     def test_an_unidentified_caller_also_gets_no_human_stamped_machine_row(self):
         """The fail-closed empty scope keeps the same narrowing (machine + nobody, not machine)."""
@@ -367,6 +386,45 @@ class TestHumanStampBeatsMachineSource:
                       "cron-ownering", '""', " SYSTEM "):
             assert is_human_stamp(human) is True, f"{human!r} must count as a person"
             assert human not in by_sql, f"{human!r} leaked into the SQL 'no person' arm"
+
+    def test_the_stamp_classifier_and_the_sql_predicate_agree_on_every_python_whitespace(self):
+        """The SQL predicate and ``is_human_stamp`` answer the same for EVERY ``str.isspace()`` char.
+
+        The previous version of this check fed a remembered sample (space, tab, newline), which is
+        exactly how an NBSP- or ideographic-space-padded service stamp read as MACHINE in Python
+        (row openable by id) and as a PERSON in SQL (row missing from the listing). The class is
+        enumerated here, so the two arms cannot be built from different definitions of whitespace.
+        """
+        import sqlite3
+
+        from hermes_state_owner_scope import is_human_stamp, service_stamp_sql
+
+        whitespace = [chr(code) for code in range(0x110000) if chr(code).isspace()]
+        stamps = []
+        for ch in whitespace:
+            stamps += [f"{ch}uid:1001", f"uid:1001{ch}", f"{ch}uid:1001{ch}", f"{ch}api",
+                       f"api{ch}", f"{ch}cron-owner", f"{ch}person/bob", f"person/bob{ch}", f"{ch}"]
+        sql, params = service_stamp_sql("stamp")
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE t (stamp TEXT)")
+            conn.executemany("INSERT INTO t VALUES (?)", [(stamp,) for stamp in stamps])
+            by_sql = {row[0] for row in conn.execute(f"SELECT stamp FROM t WHERE {sql}", params)}
+        finally:
+            conn.close()
+        by_python = {stamp for stamp in stamps if not is_human_stamp(stamp)}
+        assert by_sql == by_python, (
+            "the SQL predicate and is_human_stamp disagree on a Python-whitespace character: "
+            f"sql-only={sorted(by_sql - by_python)} python-only={sorted(by_python - by_sql)}"
+        )
+        # Direction, stated rather than derived: padded SERVICE stamps are the runtime's,
+        # padded PERSON stamps stay the person's.
+        for ch in whitespace:
+            for stamp in (f"{ch}uid:1001", f"uid:1001{ch}", f"{ch}api", f"{ch}cron-owner"):
+                assert stamp in by_python, f"{stamp!r} must read as the runtime's own stamp"
+            for stamp in (f"{ch}person/bob", f"person/bob{ch}"):
+                assert is_human_stamp(stamp) is True, f"{stamp!r} must stay a person's row"
+                assert stamp not in by_sql, f"{stamp!r} leaked into the SQL 'no person' arm"
 
     def test_an_unrecognised_stamp_is_treated_as_a_person(self):
         """Fail-closed: a new principal nobody listed loses team visibility, it does not gain it."""

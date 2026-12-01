@@ -64,27 +64,48 @@ SERVICE_STAMPS = frozenset({"", "api", "system", "tool", "cron-owner"})
 #: worker account), plus the explicit ``system:``/``svc:``/``service:``/``cron:`` namespaces.
 SERVICE_STAMP_PREFIXES = ("uid:", "system:", "svc:", "service:", "cron:")
 
-#: Whitespace that is not part of a stamp. Python's ``str.strip()`` knows all of Unicode's
-#: whitespace; SQL's ``TRIM`` knows one character at a time, so the SQL normalisation
-#: (:func:`stamp_trim_sql`) peels exactly this class, one ``TRIM`` per character. Derived from the
-#: same idea, but spelled out because the set must also be usable as SQL literals.
-STAMP_WHITESPACE = (" ", "\t", "\n", "\r", "\v", "\f")
+#: Whitespace is not part of a stamp. Python's :meth:`str.strip` removes the whole
+#: ``str.isspace()`` class while SQL's ``TRIM`` knows one character at a time — and every
+#: hand-written list of that class has been wrong: the first six ASCII blanks still let an
+#: NBSP-padded ``uid:1001`` read as a PERSON in SQL (row hidden) and as the runtime's in Python
+#: (row openable by id). So the class is DERIVED from the standard library here, once, at import
+#: (≈90 ms; a loop over these code points in a module-level expression is the only way to state
+#: "everything ``str.strip`` removes, nothing else"):
+#:
+#: * :data:`STAMP_WHITESPACE` — the characters themselves, for tests and for readers;
+#: * :data:`STAMP_WHITESPACE_SET` — one string, the second argument of a single ``sqlite``
+#:   ``TRIM(expr, <set>)``. ``TRIM`` reads that argument as a SET of characters, not a string, so
+#:   one call peels all 29.
+#:
+#: ``str.isspace()`` is the SAME predicate ``str.strip`` uses, so ``SQL(TRIM)`` and ``Python``
+#: cannot be built from different classes — a future edit to Python's definition moves both.
+STAMP_WHITESPACE = tuple(chr(code) for code in range(0x110000) if chr(code).isspace())
+
+#: The same class as ONE string for ``TRIM(expr, ?)``. SQL literals, not parameters: the
+#: predicate is built once and executed with the caller's params, and every character here is a
+#: plain code point (no quote, no backslash), so the literal cannot be misparsed.
+STAMP_WHITESPACE_SET = "".join(STAMP_WHITESPACE)
+
+
+def _sql_literal(text: str) -> str:
+    """*text* as a quoted SQL string literal (doubling any quote — there are none here)."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+#: Normalisation of a stamp column for BOTH readings: ``TRIM(COALESCE(col, ''), <isspace set>)``.
+_STAMP_NORMALISED_SQL = f"TRIM(COALESCE({{column}}, ''), {_sql_literal(STAMP_WHITESPACE_SET)})"
 
 
 def is_human_stamp(stamp: Any) -> bool:
     """Whether *stamp* names a PERSON (``True``) rather than the runtime's own account.
 
     This is the sole authority for "does this row have a human author": the SQL arm builds its
-    narrowing from the SAME two constants, and a test executes both against one table — including
-    edge values such as ``' uid:1001 '`` and ``'\\tapi'`` — so the two cannot drift into a wider
-    and a narrower reading of the same rule.
+    narrowing from the SAME two constants, and the tests execute both over one table — for every
+    code point Python calls whitespace, not for a remembered sample — so the two cannot drift into
+    a wider and a narrower reading of the same rule.
 
     An unrecognised stamp counts as HUMAN — the fail-closed direction. A new service principal
     that nobody added here therefore loses team visibility instead of gaining it.
-
-    Leading/trailing whitespace is not part of a stamp. This covers every character Python's
-    :meth:`str.strip` removes (SQL's ``TRIM`` only knows spaces), so the SQL predicate uses
-    :data:`STAMP_WHITESPACE` + :func:`stamp_trim_sql` for the same normalisation.
     """
     text = str(stamp or "").strip()
     if not text:
@@ -98,13 +119,10 @@ def is_human_stamp(stamp: Any) -> bool:
 def stamp_trim_sql(column: str) -> str:
     """A SQL expression equal to Python's ``str(v or "").strip()`` for the same value.
 
-    ``TRIM`` alone strips spaces only, so a tab- or newline-padded service stamp would read as a
-    person in SQL while the Python gate reads it as the runtime's — one row, two answers.
+    One ``TRIM(expr, <set>)`` with the whole ``str.isspace()`` set (``TRIM``'s second argument is
+    a set of characters), so a padded service stamp reads the same in SQL and in Python.
     """
-    expr = f"COALESCE({column}, '')"
-    for char in STAMP_WHITESPACE:
-        expr = f"TRIM({expr}, '{char}')"
-    return expr
+    return _STAMP_NORMALISED_SQL.format(column=column)
 
 
 def service_stamp_sql(column: str) -> tuple[str, list[Any]]:
