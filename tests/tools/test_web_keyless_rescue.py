@@ -397,20 +397,118 @@ class TestDegradedReasonRedaction:
         assert "PARTIAL RESULT" in out["notice"]
         assert "not from the configured backend" in out["notice"]
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "Known boundary, tracked separately: redact_sensitive_text leaves bare URL query "
-            "strings alone, so a token inside ?key=… survives. The pre-parse fix is a separate card."
-        ),
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "GET https://h/x?x-api-key=SECRET123 failed",
+            "GET https://h/x?api_key=SECRET123 failed",
+            "GET https://h/x?apikey=SECRET123 failed",
+            "GET https://h/x?key=SECRET123 failed",
+            "GET https://h/x?API_KEY=SECRET123 failed",
+            'url https://h/x?key="SECRET123" 401',
+        ],
     )
-    def test_query_string_secret_is_redacted(self, monkeypatch):
+    def test_query_param_secret_is_redacted(self, monkeypatch, error):
+        """Values of sensitive query parameters are cut before the shared redactor runs.
+
+        ``redact_sensitive_text(force=True)`` is documented to leave URL query strings alone
+        (OAuth callbacks, pre-signed URLs), so the pre-parse layer in
+        ``web_tools_rescue._scrub_known_shapes`` has to remove them for degradation prose.
+        """
         class _UrlLeakProvider(_KeyedBoomProvider):
             def search(self, query, limit=5):
-                return {"success": False, "error": "GET https://h/x?key=SECRET123 failed"}
+                return {"success": False, "error": error}
 
         with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
             out = self._dispatch(monkeypatch, _UrlLeakProvider())
 
+        assert out["degraded"] is True
         assert "SECRET123" not in out["degraded_reason"]
         assert "SECRET123" not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "GET https://h/x?password=SECRET123 failed",
+            "upstream said passwd=SECRET123 is expired",
+            "auth failed: token=SECRET123 expired",
+        ],
+    )
+    def test_password_and_token_param_secrets_are_redacted(self, monkeypatch, error):
+        class _PwProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _PwProvider())
+
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "GET https://h/x?Basic SECRET123 failed",
+            "Authorization: Basic U0VDUkVUMTIzOnAK rejected",
+            "Authorization: Basic SECRET123 rejected",
+            "Proxy-Authorization: Bearer SECRET123 rejected",
+        ],
+    )
+    def test_auth_scheme_payloads_are_redacted(self, monkeypatch, error):
+        class _SchemeProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _SchemeProvider())
+
+        for field in ("degraded_reason", "notice"):
+            assert "SECRET123" not in out[field]
+            assert "U0VDUkVUMTIzOnAK" not in out[field]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # bare key with a keyword lead
+            "upstream rejected key SECRET123",
+            # bare high-entropy token with no keyword at all
+            "upstream rejected aGVsbG8xMjM0NTY3ODkwYWJjZGVmZ2hpams",
+            "invalid credential a3f9c2e1b74d8a06f5e93c1d72b48a6e",
+        ],
+    )
+    def test_bare_key_secrets_are_redacted(self, monkeypatch, error):
+        class _BareProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _BareProvider())
+
+        for field in ("degraded_reason", "notice"):
+            assert "SECRET123" not in out[field]
+            assert "aGVsbG8xMjM0NTY3ODkwYWJjZGVmZ2hpams" not in out[field]
+            assert "a3f9c2e1b74d8a06f5e93c1d72b48a6e" not in out[field]
+            assert out[field], "the cause must stay readable, only the value goes"
+
+    @pytest.mark.parametrize(
+        "cause",
+        [
+            "HTTP 500 from api.example.com, request id 12345678 (upstream)",
+            "HTTP 502 Bad Gateway (Retry-After: 30)",
+            "Connection refused: https://api.search.io/v1/search?q=cats",
+            "TLS handshake failed: certificate verify failed",
+            "token expired at noon",
+            "quota exceeded: keys used 3 of 5",
+        ],
+    )
+    def test_ordinary_causes_survive_the_scrubber(self, monkeypatch, cause):
+        """A redactor that mangles every plausible cause destroys the diagnostics it protects."""
+        class _PlainProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": cause}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _PlainProvider())
+
+        assert cause in out["degraded_reason"]

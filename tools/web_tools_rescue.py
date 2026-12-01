@@ -35,10 +35,38 @@ _QUERY_BASIC_RE = re.compile(
     r"(?P<lead>[?&;](?:basic|bearer)\s+)(?P<value>[^&\s'\"]+)",
     re.IGNORECASE,
 )
-# ``Authorization: …`` / ``Proxy-Authorization: …`` headers, with or without a scheme word.
+# ``Authorization: …`` / ``Proxy-Authorization: …`` headers. The header name and the scheme word
+# (``Basic``, ``Bearer``) are kept — they name the auth kind and carry no secret — but the payload
+# must not sit in the header-value position, or the shared redactor masks the scheme too and the
+# cause stops being readable. Hence: ``Authorization(Basic) [REDACTED]``.
 _AUTH_HEADER_VALUE_RE = re.compile(
-    r"(?P<lead>(?:proxy-)?authorization\s*[:=]\s*)"
-    r"(?P<value>(?:(?:basic|bearer|token|digest|apikey)\s+)?[^\s'\",;]+)",
+    r"(?P<lead>(?:proxy-)?authorization\s*[:=]?\s*(?P<scheme>(?:basic|bearer|token|digest|apikey)\s+)?)"
+    r"(?P<value>[^\s'\",;]+)",
+    re.IGNORECASE,
+)
+
+
+def _mask_auth_header(m) -> str:
+    """``Authorization: Bearer TOKEN`` → ``Authorization (Bearer) [REDACTED]``."""
+    scheme = (m.group("scheme") or "").strip()
+    name = m.group("lead").split(":")[0].split("=")[0].strip().rstrip()
+    return f"{name}{f' ({scheme})' if scheme else ''} {_REDACTED}"
+# ``name=value`` anywhere in prose (``invalid token, api_key=SECRET123``): the query form above
+# needs a ``?&;`` lead, this one catches the same name families in free text. The name must be a
+# whole word, so ``keenable=...`` and ``monkey=...`` stay untouched.
+_NAMED_ASSIGN_RE = re.compile(
+    r"(?P<lead>(?<![\w\-])(?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")\s*=\s*)"
+    r"(?P<quote>['\"]?)"
+    r"(?P<value>[^&\s'\",;]*[^&\s'\",;])"
+    r"(?P=quote)",
+    re.IGNORECASE,
+)
+# ``key SECRET123`` / ``token: abc…`` — a sensitive word followed by a bare value with no ``=``
+# (the ``=`` forms are above). The candidate is filtered by ``_looks_like_credential`` so prose
+# like "token expired at noon" keeps its words.
+_KEYWORD_VALUE_RE = re.compile(
+    r"(?P<lead>(?<![\w\-])(?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")(?:\s*:\s*|\s+))"
+    r"(?P<value>[^\s'\",;]{6,})",
     re.IGNORECASE,
 )
 # A bare credential: a long, mixed-class token with no URL-path punctuation around it.
@@ -47,6 +75,25 @@ _BARE_TOKEN_RE = re.compile(
     r"(?=[A-Za-z0-9_\-]*[0-9])[A-Za-z0-9_\-]{16,})(?![\w./%:=])"
 )
 _REDACTED = "[REDACTED]"
+_WORD_ONLY_RE = re.compile(r"^[A-Za-z]+$")
+
+
+def _looks_like_credential(value: str) -> bool:
+    """A token, not an English word or a hostname: mixed classes or an obvious key shape.
+
+    Keeps the keyword form from eating ordinary prose ("token expired at noon"): a plain
+    alphabetic word, or a dotted hostname, is not a credential even when the length fits.
+    """
+    if not value:
+        return False
+    if "://" in value or value.startswith(("http", "www.")):
+        return False
+    if _WORD_ONLY_RE.match(value):
+        return False
+    if "." in value and "/" not in value:  # api.example.com — a host, not a secret
+        return False
+    return True
+
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
 _RING_KEY_VARS = {
@@ -147,6 +194,17 @@ def _scrub_known_shapes(text: str) -> str:
     scrubbed = _QUERY_SECRET_RE.sub(lambda m: m.group("lead") + _REDACTED, text)
     scrubbed = _QUERY_BASIC_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
     scrubbed = _AUTH_HEADER_VALUE_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    # Last among the name/value forms: it would otherwise rewrite a query value the earlier,
+    # value-aware pattern has already fully consumed, leaving the tail visible.
+    scrubbed = _NAMED_ASSIGN_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    # A sensitive word followed by a bare value (``key SECRET123``, ``token: abc…``).
+    def _keyword(m):
+        value = m.group("value")
+        if not _looks_like_credential(value):
+            return m.group(0)
+        return m.group("lead") + _REDACTED
+
+    scrubbed = _KEYWORD_VALUE_RE.sub(_keyword, scrubbed)
     scrubbed = _BARE_TOKEN_RE.sub(_REDACTED, scrubbed)
     return scrubbed
 
