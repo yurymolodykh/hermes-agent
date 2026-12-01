@@ -41,12 +41,24 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
 def _profile_users_file_path() -> Optional[Path]:
-    """The active home's own sign-in table (a profile that names one), or ``None``."""
-    try:
-        from hermes_cli.user_admin import users_file_path
+    """The active home's own sign-in table, resolved against THAT home, or ``None``.
 
-        resolved = users_file_path()
-        return Path(resolved) if resolved is not None else None
+    ``hermes_cli.user_admin.users_file_path`` is the wrong resolver here: it resolves a
+    relative ``users_file`` against :func:`get_default_hermes_root`, so under a profile scope
+    (``HERMES_HOME=~/.hermes/profiles/<name>``) ``users_file: users.jsonl`` was turned into
+    ``~/.hermes/users.jsonl`` — a four-row file nobody signs in against — while the profile's
+    own table sat unused one directory down. A relative value belongs to the home whose config
+    names it, exactly like every other config-relative path.
+    """
+    try:
+        from hermes_cli.config import cfg_get, load_config
+        from hermes_constants import get_hermes_home
+
+        raw = str(cfg_get(load_config(), "dashboard", "basic_auth", "users_file", default="") or "").strip()
+        if not raw:
+            return None
+        path = Path(raw).expanduser()
+        return path if path.is_absolute() else Path(get_hermes_home()) / path
     except Exception:  # health: allow BLE001 -- no profile table is a normal single-table install
         logger.debug("owner mirror: cannot resolve the active home's users_file", exc_info=True)
         return None
