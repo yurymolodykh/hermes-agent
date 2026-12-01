@@ -1048,11 +1048,13 @@ class GatewayStartupMixin:
             ]
             if flipped:
                 logger.warning(
-                    "Access separation (acl.enabled) is ON for %d profile(s) that do not set it "
-                    "themselves — inherited from the root config.yaml: %s. Session listings there "
-                    "now show only the caller's own rows; anyone used to the unscoped list will "
-                    "see fewer conversations from this start on. Set `acl: {enabled: false}` in a "
-                    "profile's own config.yaml to opt one out.",
+                    "Access separation (acl.enabled) is ON for %d profile store(s) that do not set "
+                    "it themselves — inherited from the root config.yaml: %s. Session listings "
+                    "there now show the caller's own rows (plus machine rows in registry-shared "
+                    "profiles) instead of every row, so anyone used to the unscoped list sees "
+                    "fewer conversations from this start on. A profile that stores nothing is "
+                    "unaffected in practice. To opt one out deliberately, set "
+                    "`acl: {enabled: false}` in that profile's own config.yaml.",
                     len(flipped), ", ".join(sorted(flipped)),
                 )
 
