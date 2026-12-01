@@ -15,8 +15,13 @@ import os
 import tempfile
 from pathlib import Path
 
-home = Path(tempfile.mkdtemp(prefix='probe-attempts-'))
+home = Path(tempfile.mkdtemp(prefix='probe-attempts-', dir='/tmp'))
 os.environ['HERMES_HOME'] = str(home)
+os.environ['HERMES_KANBAN_HOME'] = str(home)
+os.environ.pop('HERMES_KANBAN_DB', None)
+# This probe owns its whole temporary board home; the inherited worker fence would
+# otherwise force every connection read-only (it fences the real /home/hermes/.hermes).
+os.environ.pop('HERMES_DELEGATED_CHILD_CONTEXT', None)
 os.environ['HERMES_KANBAN_CRASH_GRACE_SECONDS'] = '0'
 
 from gateway import session_kanban
@@ -26,6 +31,7 @@ from hermes_cli.auth import AuthError
 from hermes_cli.kanban_db_connect import connect_closing
 
 kb._pid_alive = lambda _pid: False
+kb.kanban_db_path().parent.mkdir(parents=True, exist_ok=True)
 kb.init_db()
 
 BASE_ERROR = AuthError("Unknown provider 'custom:letovo'. Check 'hermes model' for available "
@@ -57,12 +63,14 @@ def measure(label, error, max_attempts=12):
             session_kanban.record_start_failure(frame, error)
             _kbd.detect_crashed_workers(conn)
             cur = kb.get_task(conn, tid)
+            assert cur is not None
             if cur.status != 'ready':
                 print(f'{label}: stopped after {attempt} attempt(s) -> status={cur.status}, '
                       f'consecutive_failures={cur.consecutive_failures}')
                 print(f'   reason: {(cur.last_failure_error or "")[:120]}')
                 return attempt
         cur = kb.get_task(conn, tid)
+        assert cur is not None
         print(f'{label}: still {cur.status} after {max_attempts} attempts '
               f'(consecutive_failures={cur.consecutive_failures}) — this is the loop')
         return max_attempts
