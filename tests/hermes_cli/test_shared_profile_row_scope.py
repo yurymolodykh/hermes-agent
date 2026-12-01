@@ -173,6 +173,14 @@ class TestRowScope:
         scope = registry.row_scope([], SHARED)
         assert isinstance(scope, SharedRowScope) and scope.stamps == ()
 
+    def test_acl_off_walks_the_whole_store_whatever_the_sources(self):
+        # Criterion 4 of the card: single-user mode must not lose a row. ``None`` is the
+        # unscoped call — the legacy query, byte-identical, no source list involved.
+        assert owner_arm("s.user_id", None) == ("", [])
+        assert owner_arm("s.user_id", None, "s.source") == ("", [])
+        # And MACHINE_SOURCES cannot shorten it: the list is never consulted unscoped.
+        assert "kanban" not in owner_arm("s.user_id", None)[0]
+
 
 # ---------------------------------------------------------------------------
 # row_outside: the single-row gate agrees with the listing
