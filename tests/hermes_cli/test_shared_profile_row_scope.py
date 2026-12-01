@@ -100,6 +100,11 @@ class TestRowScope:
     def test_the_host_owner_keeps_the_whole_shared_store(self, as_host_owner):
         assert as_host_owner.row_scope(["uid:1001"], SHARED) is None
 
+    def test_the_host_owner_is_still_narrowed_in_a_personal_profile(self, as_host_owner):
+        # Multi-user must not promote the host owner to a universal reader of personal
+        # stores: their own stamps decide there, exactly as before.
+        assert as_host_owner.row_scope(["uid:1001"], PERSONAL) == ["uid:1001"]
+
     def test_an_empty_scope_in_a_shared_profile_still_yields_the_rule(self, registry):
         scope = registry.row_scope([], SHARED)
         assert isinstance(scope, SharedRowScope) and scope.stamps == ()

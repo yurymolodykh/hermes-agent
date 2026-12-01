@@ -222,10 +222,11 @@ def row_scope(scope: Optional[Sequence[str]], profile: Optional[str]) -> Optiona
     """
     if scope is None:
         return scope
-    if scope_is_host_owner(scope):
-        return None
     if not profile_is_shared(profile):
         return scope
+    if scope_is_host_owner(scope):
+        # The shared runtime is the host owner's: nothing in it is somebody else's secret.
+        return None
     from hermes_state_owner_scope import SharedRowScope
 
     return SharedRowScope(stamps=tuple(str(stamp) for stamp in (scope or ()) if stamp))
@@ -244,6 +245,8 @@ def row_outside(row: Any, scope: Optional[Sequence[str]], profile: Optional[str]
     if shared_access(scope, profile):
         return False
     effective = scope if not profile_is_shared(profile) else row_scope(scope, profile)
+    if effective is None:  # host owner over a shared store — everything is team material
+        return False
     from hermes_acl_scope import row_outside_scope
     return row_outside_scope(row, effective)
 
