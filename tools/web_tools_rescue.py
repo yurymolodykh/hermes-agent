@@ -69,6 +69,10 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
         "result served by the managed fallback. The next call will use the primary again.",
         cause=(original_error or "unknown error")[:300],
+        # "managed_primary" is a routing label, not a backend name: the prose must name the real
+        # primary that broke and the real body that answered instead.
+        primary=getattr(provider, "name", "") or "managed_primary",
+        served_by_label="the managed fallback",
     )
 
 
@@ -116,7 +120,8 @@ def _redact_degraded_text(text: str) -> str:
         return text
 
 
-def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: str = ""):
+def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: str = "",
+                       primary: str = "", served_by_label: str = ""):
     """Mark a fallback-served response as degraded; None when it served nothing.
 
     A fallback that returned rows must not read as an ordinary success: the configured backend
@@ -128,11 +133,21 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: st
     The cause prose is scrubbed once (``_redact_degraded_text``) and the SAME scrubbed text feeds
     both user-facing fields, ``degraded_reason`` and ``notice``. The legacy ``data.backend_error``
     is deliberately left raw, where that text already lived before this marker existed.
+
+    ``served_from`` can be a routing label rather than a backend (``managed_primary`` means "the
+    managed Firecrawl fallback answered"); ``primary`` then names the backend that actually failed,
+    so the prose and ``primary_backend`` never present a label as if it were a backend.
     """
     if not resp.get("success") or not _search_rows(resp):
         return None
     field = "rescued_from" if served_from != "managed_primary" else "fallback_from"
-    resp.setdefault("data", {}).update({field: served_from, "status": "degraded", "backend_error": explanation})
+    primary_name = primary or served_from
+    data = resp.setdefault("data", {})
+    data.update({field: served_from, "status": "degraded", "backend_error": explanation})
+    if primary:
+        # Provenance for the top-level marker: which backend failed and with what error, kept
+        # separate from the routing label so a reader cannot mistake one for the other.
+        data.update({"primary_backend": primary_name, "primary_error": (cause or "")[:300]})
     # Top-level markers too: an agent that reads the response as text (and a program that only
     # checks ``success``) must be able to see that the results came from a fallback, not from the
     # configured backend. ``notice`` states it in one sentence; both fields quote the scrubbed cause.
@@ -140,13 +155,16 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: st
     resp["degraded"] = True
     resp["status"] = "degraded"
     resp["degraded_reason"] = safe_reason
-    rows_source = (resp.get("data") or {}).get("served_by") or served_from
+    resp["primary_backend"] = primary_name
+    rows_source = served_by_label or (
+        f"'{data.get('served_by') or served_from}'"
+    )
     # The notice quotes the provider's own error, so it is built from the RAW cause and the whole
     # line passes the redactor — one scrubbed field cannot vouch for an unscrubbed neighbour.
     notice = (
-        f"PARTIAL RESULT: the configured backend '{served_from}' failed this call"
+        f"PARTIAL RESULT: the configured backend '{primary_name}' failed this call"
         + (f" ({cause})" if cause else "")
-        + f" — these rows came from '{rows_source}', not from the configured backend."
+        + f" — these rows came from {rows_source}, not from the configured backend."
         " Treat coverage as reduced."
     )
     resp["notice"] = _redact_degraded_text(notice)

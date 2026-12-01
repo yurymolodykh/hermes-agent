@@ -61,6 +61,13 @@ class _GatewayFirecrawlBoomProvider(_KeyedBoomProvider):
     display_name = "Firecrawl"
 
 
+class _ManagedFirecrawl(_GatewayFirecrawlBoomProvider):
+    """Managed Firecrawl that ANSWERS — the body the managed fallback is served from."""
+
+    def search(self, query, limit=5):
+        return _ring_ok("firecrawl")
+
+
 @pytest.fixture(autouse=True)
 def _keyed_keenable_env(monkeypatch):
     """Simulate a keyed Keenable setup with rescue enabled."""
@@ -250,6 +257,74 @@ class TestSearchRescue:
             out = self._dispatch(monkeypatch, _KeyedBoomProvider())
         assert out["success"] is False
         ring.assert_not_called()
+
+
+class TestManagedFallback:
+    """Managed Firecrawl stepping in for a failed managed Perplexity.
+
+    This is the second fallback lane (``_managed_search_fallback``): no direct Perplexity key, the
+    managed gateway is ready, and the per-call managed Firecrawl answers instead. It has to behave
+    exactly like the keyless rescue: rows ⇒ degraded PARTIAL RESULT naming the REAL primary, no
+    rows ⇒ an honest failure, never ``success: true`` with an empty list.
+    """
+
+    def _dispatch(self, monkeypatch, primary, firecrawl):
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider",
+            lambda name: firecrawl if name == "firecrawl" else primary,
+        )
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "perplexity"})
+        monkeypatch.setattr(web_tools, "_managed_web_search", lambda: True)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: True)
+        # No direct Perplexity key ⇒ the managed fallback is allowed to step in.
+        monkeypatch.setattr("agent.web_search_provider.get_provider_env", lambda name: "")
+        return json.loads(web_tools.web_search_tool("q", limit=2))
+
+    def test_managed_fallback_reports_degradation_at_top_level(self, monkeypatch):
+        class _BoomPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+            display_name = "Perplexity"
+
+        with patch.object(keyless_mcp, "search_with_failover") as ring:
+            out = self._dispatch(monkeypatch, _BoomPerplexity(), _ManagedFirecrawl())
+
+        # The fallback still serves rows, so ``success`` stays true …
+        assert out["success"] is True
+        assert out["data"]["web"]
+        # … but the answer is a degraded PARTIAL RESULT, flagged outside ``data`` too.
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert "PARTIAL RESULT" in out["notice"]
+        # The prose names the REAL backend that broke, not the routing label ``managed_primary``.
+        assert out["primary_backend"] == "perplexity"
+        assert "perplexity" in out["notice"].lower()
+        assert "managed_primary" not in out["notice"]
+        assert "managed fallback" in out["notice"]
+        assert "HTTP 500" in out["degraded_reason"]
+        # Provenance: the routing label stays in the legacy in-data field only.
+        assert out["data"]["fallback_from"] == "managed_primary"
+        assert out["data"]["primary_backend"] == "perplexity"
+        ring.assert_not_called()  # the managed lane answered; the ring was never consulted
+
+    def test_empty_managed_fallback_is_failure_not_empty_success(self, monkeypatch):
+        """The managed lane answering with 0 rows is an outage, not 'the query has no answers'."""
+        class _BoomPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+
+        class _EmptyFirecrawl(_ManagedFirecrawl):
+            def search(self, query, limit=5):
+                return {"success": True, "data": {"web": [], "served_by": "firecrawl"}}
+
+        with patch.object(
+            keyless_mcp, "search_with_failover", return_value={"success": False, "error": "ring down"}
+        ):
+            out = self._dispatch(monkeypatch, _BoomPerplexity(), _EmptyFirecrawl())
+
+        assert out["success"] is False
+        assert "HTTP 500 upstream exploded" in out["error"]  # the original cause survives
+        # The degradation marker must never be attached to an empty answer.
+        assert "degraded" not in out
 
 
 class TestExtractRescue:
