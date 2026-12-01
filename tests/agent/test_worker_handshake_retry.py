@@ -75,21 +75,45 @@ class _Owner:
         action = self.next_action()
         try:
             conn.settimeout(30)
-            conn.recv(16384)
-            if action == 'stall':
-                # Accept TCP, read the upgrade, answer nothing: a stalled owner loop. Held until
-                # the client gives up (well past the shrunk per-dial timeout) or the test ends.
-                self.closed.wait(3)
-            elif action == 'drop':
-                return
-            elif action == 'refuse':
+            if action == 'drop':
+                return  # accept then close: EOF mid-handshake (the stalled-owner symptom)
+            if action == 'refuse':
+                conn.recv(16384)  # read the upgrade first: closing with unread data RSTs the answer away
                 conn.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n')
-            elif action == 'bad':
+                conn.shutdown(socket.SHUT_WR)  # half-close: the answer reaches the client before EOF
+                self._hold_until_peer_closes(conn)
+                return
+            if action == 'bad':
+                conn.recv(16384)
                 conn.sendall(b'NOT-HTTP-AT-ALL\r\n\r\n')
-            else:  # 'real': hand the connection to the genuine websockets server
-                upstream = socket.create_connection(('127.0.0.1', self.ws_port))
-                for src, dst in ((conn, upstream), (upstream, conn)):
-                    threading.Thread(target=self._pump, args=(src, dst), daemon=True).start()
+                conn.shutdown(socket.SHUT_WR)
+                self._hold_until_peer_closes(conn)
+                return
+            if action == 'stall':
+                # Read the upgrade, answer nothing: a stalled owner loop. Held until the client
+                # gives up (past the shrunk per-dial timeout) or the test ends.
+                conn.recv(16384)
+                self.closed.wait(3)
+                return
+            # 'real': forward the WHOLE byte stream, upgrade request included, to the genuine server.
+            upstream = socket.create_connection(('127.0.0.1', self.ws_port))
+            for src, dst in ((conn, upstream), (upstream, conn)):
+                threading.Thread(target=self._pump, args=(src, dst), daemon=True).start()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _hold_until_peer_closes(conn):
+        """After a half-close, keep the socket open until the client reads and closes it.
+
+        Closing outright makes the kernel RST a connection with unread inbound data, discarding
+        the answer the client is about to read — the test would then see a timeout instead of the
+        protocol refusal it means to exercise.
+        """
+        try:
+            conn.settimeout(5)
+            while conn.recv(4096):
+                pass
         except OSError:
             pass
 
