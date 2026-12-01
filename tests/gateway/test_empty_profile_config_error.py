@@ -28,7 +28,6 @@ def empty_home(tmp_path, monkeypatch):
                 base_url: https://llm.example.invalid/openai
         """), encoding='utf-8')
     monkeypatch.setenv('HERMES_HOME', str(home))
-    from hermes_constants import get_hermes_home_override  # noqa: F401  (import order matters)
     return home
 
 
