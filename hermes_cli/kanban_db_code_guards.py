@@ -51,8 +51,9 @@ COMMIT_KEYS = ("commit", "commit_sha", "commits")
 #: (a merge, a sibling card) and git resolves them ambiguously across repositories.
 FULL_SHA_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{40}(?![0-9a-fA-F])")
 
-#: Words that turn a neighbouring hash into a claim rather than a quotation.
-CLAIM_MARKER_RE = re.compile(r"(?i)(?:\bcommit|\bcommits|\bкоммит|\bsha\b|\bхед)")
+#: Words that turn a neighbouring hash into a claim rather than a quotation. ``хед`` is
+#: bounded on both sides: «в хедере указан <sha>» is a narrative, not a claim.
+CLAIM_MARKER_RE = re.compile(r"(?i)(?:\bcommit|\bcommits|\bкоммит|\bsha\b|\bхед\b)")
 
 #: How far from the hash a marker still counts as "next to it" inside one paragraph.
 CLAIM_WINDOW = 200
@@ -165,6 +166,19 @@ def _commit_state(repo: Path, commit: str) -> str:
     return "dangling"
 
 
+def _object_exists(repo: Path, sha: str) -> bool:
+    """Does the repository hold *sha* at all — as any object kind?
+
+    Prose claims are judged on presence only (:func:`verify_reported_commits`): a card
+    legitimately names a tree ("merge-коммит X, дерево Y") or a blob ("sha Z — blob
+    содержимого AGENTS.md"), and rule 3 of the contract says an object that exists
+    anywhere is skipped silently, whatever its type. ``cat-file -e`` resolves the sha
+    against whatever object it is; no ``^{commit}`` peeling, which would turn trees and
+    blobs into "missing" and refuse an honest handoff.
+    """
+    return _git(repo, "cat-file", "-e", sha).returncode == 0
+
+
 def _branch_contains(repo: Path, branch: str, commit: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", commit, f"refs/heads/{branch}").returncode == 0
 
@@ -256,9 +270,10 @@ def verify_reported_commits(
     ``git gc`` would delete.
 
     Prose claims are held to a weaker rule on purpose: a hash that exists in any visible
-    repository is accepted even if it is dangling, because the prose is the weaker
-    evidence and a false refusal on a card narrating its history costs more than the
-    leftover-object risk.
+    repository — as **any** object kind (commit, tree, blob, tag) and even if it is
+    dangling — is accepted, because the prose is the weaker evidence, a handoff
+    legitimately names the tree beside its merge commit or a blob as byte evidence, and a
+    false refusal on a card narrating its history costs more than the leftover-object risk.
     """
     claims = reported_commits(metadata)
     row = _task_row(conn, task_id)
@@ -314,13 +329,14 @@ def verify_reported_commits(
     for claim in prose_claims:
         if claim.commit in verdicts:
             continue
-        states = {str(repo): _commit_state(repo, claim.commit) for repo in repos}
-        verdicts[claim.commit] = states
-        if any(state != "missing" for state in states.values()):
-            continue  # present somewhere (dangling included): not a lost claim
+        holders = [str(repo) for repo in repos if _object_exists(repo, claim.commit)]
+        verdicts[claim.commit] = {str(repo): ("present" if str(repo) in holders else "missing")
+                                  for repo in repos}
+        if holders:
+            continue  # exists somewhere — as commit, tree, blob, tag: not a lost claim
         detail = (
             f"объект не найден ни в одном репозитории (найден в тексте сдачи, поле "
-            f"{claim.field}: «{claim.where}»): " + ", ".join(sorted(states))
+            f"{claim.field}: «{claim.where}»): " + ", ".join(sorted(verdicts[claim.commit]))
         )
         raise ReportedCommitError(task_id, claim.commit, detail)
     # Advisory only: a card's auto-generated ``wt/<id>`` branch is deleted once its

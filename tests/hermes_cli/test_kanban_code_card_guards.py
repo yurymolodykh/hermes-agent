@@ -207,6 +207,59 @@ def test_prose_mention_of_a_real_old_commit_does_not_block(conn, tmp_path, monke
     assert done is not None and done.status == "done"
 
 
+def test_prose_tree_beside_the_merge_commit_closes_the_card(conn, tmp_path, monkeypatch):
+    """Rule 3 is about *objects*: a handoff naming the merge commit and its tree is honest.
+
+    Regression for the false refusal the reviewer found: ``git cat-file -e <sha>^{commit}``
+    peels to a commit, so a real tree id read as "missing" and an honest merge report was
+    refused. Existence alone decides.
+    """
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    sha = _commit_on_branch(repo, "wt/merge")
+    tree = _git(repo, "rev-parse", f"{sha}^{{tree}}")
+    assert _git(repo, "cat-file", "-t", tree) == "tree"
+    tid = _running_card(conn, repo, branch="wt/merge")
+
+    assert kb.complete_task(
+        conn, tid, summary="слияние",
+        result=f"Слияние выполнено: merge-коммит {sha}, дерево {tree}. Тесты 73 passed.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_prose_blob_sha_is_not_a_lost_claim(conn, tmp_path, monkeypatch):
+    """A blob id quoted as byte-level evidence exists; it must not be refused."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    blob = _git(repo, "rev-parse", "HEAD:README.md")
+    assert _git(repo, "cat-file", "-t", blob) == "blob"
+    tid = _running_card(conn, repo, branch="wt/blob")
+
+    assert kb.complete_task(
+        conn, tid, summary="сверка",
+        result=f"Файлы совпадают побайтово: sha {blob} (blob содержимого README.md). Тесты зелёные.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_marker_inside_a_word_does_not_make_a_claim(conn, tmp_path, monkeypatch):
+    """«в хедере указан <sha>» narrates a document header — not a commit claim."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    phantom = "4e80b1731155639821fde4bf51c39e7f3b1412f6"
+    tid = _running_card(conn, repo, branch="wt/header")
+
+    assert kb.complete_task(
+        conn, tid, summary="правка шапки",
+        result=f"В хедере указан {phantom}, остальное не менялось.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
 def test_short_sha_in_prose_is_not_a_claim(conn, tmp_path, monkeypatch):
     """Abbreviated ids are informational: only a human resolves those, so no gate."""
     repo = _make_repo(tmp_path)
@@ -245,6 +298,8 @@ def test_prose_parser_takes_only_marked_full_hashes():
     assert guards.reported_prose_commits(f"правка от {phantom}") == []
     # Marker in a *different* paragraph does not reach the hash.
     assert guards.reported_prose_commits(f"коммит влит.\n\nсм. {phantom}") == []
+    # «в хедере» is not the marker «хед»: the word is bounded on both sides.
+    assert guards.reported_prose_commits(f"в хедере указан {phantom}") == []
     # Abbreviations are never read.
     assert guards.reported_prose_commits("коммит 4b0cf32") == []
     assert guards.reported_prose_commits("коммит 4e80b1731155") == []
