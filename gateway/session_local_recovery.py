@@ -553,9 +553,12 @@ def _store_holding_row(db_path, target):
     ``_UNKNOWN`` when some sibling could not be read at all.
 
     The two negative answers are not interchangeable: "no store has this row" retires the receipt,
-    so it must never be the answer when the evidence is incomplete. A store that fails to open, or
-    whose ``sessions`` table is missing, leaves us unable to say where the row is — the caller then
-    keeps the receipt (the row may well be alive there) instead of deleting the only pointer to it.
+    so it must never be the answer when the evidence is incomplete. A store that fails to open
+    leaves us unable to say where the row is — the caller then keeps the receipt (the row may well
+    be alive there) instead of deleting the only pointer to it.
+
+    A store whose ``sessions`` table is absent is a different case: it cannot hold a row at all, so
+    its answer is a PROVEN "no" and it must not make the whole scan inconclusive (#t_66159792 D4).
     """
     import sqlite3
     from contextlib import closing
