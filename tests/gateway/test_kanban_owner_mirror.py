@@ -277,29 +277,93 @@ def test_a_completion_without_artifacts_is_not_mirrored(tmp_path, monkeypatch, j
 
 # --- identity -------------------------------------------------------------------------
 
+def _root_install(tmp_path, monkeypatch, *, root_users, profile_users=None):
+    """A two-table install: the root sign-in table and (optionally) the profile's own."""
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    (root / "dashboard-users.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in root_users), encoding="utf-8")
+    (root / "dashboard-users.jsonl").chmod(0o600)
+    (root / "config.yaml").write_text(
+        "dashboard:\n  basic_auth:\n    users_file: dashboard-users.jsonl\n", encoding="utf-8")
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **kw: root)
+
+    own = None
+    if profile_users is not None:
+        profile = tmp_path / "profile"
+        profile.mkdir()
+        own = profile / "users.jsonl"
+        own.write_text("".join(json.dumps(row) + "\n" for row in profile_users), encoding="utf-8")
+        own.chmod(0o600)
+    monkeypatch.setattr(mirror, "owner_users_file_candidates", lambda: [
+        p for p in (root / "dashboard-users.jsonl", own) if p is not None])
+    return root, own
+
 
 def test_owner_address_comes_from_the_users_file_role_not_a_literal(tmp_path, monkeypatch):
-    users = tmp_path / "dashboard-users.jsonl"
-    users.write_text(json.dumps({"login": "boss", "role": "owner", "telegram_id": "424242",
-                                 "password_hash": "scrypt$x"}) + "\n"
-                     + json.dumps({"login": "clerk", "role": "user", "telegram_id": "999",
-                                   "password_hash": "scrypt$y"}) + "\n", encoding="utf-8")
-    users.chmod(0o600)
-    monkeypatch.setattr("hermes_cli.config.load_config",
-                        lambda: {"dashboard": {"basic_auth": {"users_file": str(users)}}})
+    _root_install(tmp_path, monkeypatch, root_users=[
+        {"login": "boss", "role": "owner", "telegram_id": "424242", "password_hash": "scrypt$x"},
+        {"login": "clerk", "role": "user", "telegram_id": "999", "password_hash": "scrypt$y"},
+    ])
 
     assert mirror.owner_telegram_chat_id() == "424242"
 
 
 def test_the_owner_address_is_empty_when_no_owner_binding_exists(tmp_path, monkeypatch):
-    users = tmp_path / "dashboard-users.jsonl"
-    users.write_text(json.dumps({"login": "clerk", "role": "user", "telegram_id": "999",
-                                 "password_hash": "scrypt$y"}) + "\n", encoding="utf-8")
-    users.chmod(0o600)
-    monkeypatch.setattr("hermes_cli.config.load_config",
-                        lambda: {"dashboard": {"basic_auth": {"users_file": str(users)}}})
+    _root_install(tmp_path, monkeypatch, root_users=[
+        {"login": "clerk", "role": "user", "telegram_id": "999", "password_hash": "scrypt$y"},
+    ])
 
     assert mirror.owner_telegram_chat_id() == ""
+
+
+def test_a_profile_scope_still_finds_the_owner_in_the_root_sign_in_table(tmp_path, monkeypatch):
+    """The bug: the notifier tick runs bound to a profile whose own users_file has no owner row.
+
+    ``01-orchestrator`` names ``users_file: users.jsonl`` — four ordinary people, no
+    ``role: owner`` — so a profile-scoped lookup answered "no owner" for every card and every
+    mirror was journalled as ``skipped:no-owner-telegram-address``. The owner's binding lives in
+    the root install's table, which the lookup must consult first.
+    """
+    _root_install(
+        tmp_path, monkeypatch,
+        root_users=[{"login": "boss", "role": "owner", "telegram_id": "424242",
+                     "password_hash": "scrypt$x"}],
+        profile_users=[{"login": "clerk", "role": "user", "telegram_id": "999",
+                        "password_hash": "scrypt$y"}],
+    )
+
+    assert mirror.owner_telegram_chat_id() == "424242"
+
+
+def test_the_root_table_is_consulted_first_but_the_profile_table_is_a_fallback(tmp_path, monkeypatch):
+    root, own = _root_install(
+        tmp_path, monkeypatch,
+        root_users=[{"login": "clerk", "role": "user", "telegram_id": "999",
+                     "password_hash": "scrypt$y"}],
+        profile_users=[{"login": "boss", "role": "owner", "telegram_id": "424242",
+                        "password_hash": "scrypt$x"}],
+    )
+
+    assert own is not None and own.parent == tmp_path / "profile"
+    assert mirror.owner_telegram_chat_id() == "424242"
+
+
+def test_the_candidate_resolver_reads_the_root_config_before_the_profile_table(tmp_path, monkeypatch):
+    """The real resolver (not the stub): root install's ``users_file`` first, profile's second."""
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    (root / "config.yaml").write_text(
+        "dashboard:\n  basic_auth:\n    users_file: dashboard-users.jsonl\n", encoding="utf-8")
+    root_table = root / "dashboard-users.jsonl"
+    root_table.write_text("", encoding="utf-8")
+    profile_table = tmp_path / "profile-users.jsonl"
+    profile_table.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **kw: root)
+    monkeypatch.setattr(mirror, "_profile_users_file_path", lambda: profile_table)
+
+    assert mirror.owner_users_file_candidates() == [root_table, profile_table]
 
 
 def test_adapter_capability_detection_follows_the_transport_not_the_name():

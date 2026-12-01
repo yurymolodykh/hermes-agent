@@ -1,0 +1,8 @@
+/home/hermes/.hermes
+   {"chat": "125805788", "tables": ["/home/hermes/.hermes/dashboard-users.jsonl"]}
+/home/hermes/.hermes/profiles/01-orchestrator
+   {"chat": "125805788", "tables": ["/home/hermes/.hermes/dashboard-users.jsonl", "/home/hermes/.hermes/profiles/01-orchestrator/users.jsonl"]}
+/home/hermes/.hermes/profiles/02-hermes-platform
+   {"chat": "125805788", "tables": ["/home/hermes/.hermes/dashboard-users.jsonl"]}
+/home/hermes/.hermes/profiles/01-maria-safronova
+   {"chat": "125805788", "tables": ["/home/hermes/.hermes/dashboard-users.jsonl"]}
