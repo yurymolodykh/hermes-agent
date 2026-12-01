@@ -5,7 +5,7 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_kanban import owner_delivery_policy_default
+from hermes_cli.config_defaults_kanban import code_card_guards_default, owner_delivery_policy_default
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -1900,6 +1900,10 @@ DEFAULT_CONFIG = {
         # Deliver Kanban subscriptions from this gateway; false stops the idle board probe.
         "notify_in_gateway": True,
         "owner_delivery_policy": owner_delivery_policy_default(),
+        # Machine guards against silent work loss on code cards: a handoff must name a
+        # commit a real repository holds, and a development profile's card never lands
+        # in the disposable scratch directory (whose cleanup deletes the work).
+        "code_card_guards": code_card_guards_default(),
         # Run the dispatcher inside the gateway process (~300µs per idle tick). False only if you
         # run it as a separate unit or don't want the gateway spawning workers.
         "dispatch_in_gateway": True,

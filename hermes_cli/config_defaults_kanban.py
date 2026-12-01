@@ -8,6 +8,23 @@ OWNER_DELIVERY_ARTIFACT_EXTENSIONS = [
 ]
 
 
+def code_card_guards_default() -> dict:
+    """``kanban.code_card_guards``: the two machine guards against silent work loss.
+
+    ``profiles`` names the development profiles whose cards edit code — such a card
+    created without an explicit workspace kind gets a worktree (branch ``wt/<id>``)
+    instead of the disposable scratch directory, or is refused.
+    ``repos`` lists extra repositories a reported commit may legitimately live in; the
+    board ``default_workdir``, the card's own workspace and the ops checkout are always
+    checked, so a card whose commit sits in ops completes normally.
+    """
+    return {
+        "enabled": True,
+        "profiles": ["02-hermes-platform", "03-software-engineer", "15-sre-qa"],
+        "repos": [],
+    }
+
+
 def owner_delivery_policy_default() -> dict:
     """``kanban.owner_delivery_policy``: decisions and final deliverables only.
 
