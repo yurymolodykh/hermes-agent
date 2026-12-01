@@ -73,6 +73,17 @@ def _isolated_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    # /api/tools/toolsets discovers bundled toolset manifests relative to the CWD: run in the
+    # temp tree, or a CWD under ``~/.hermes`` trips the suite's real-home I/O guard (a test bug,
+    # not a 500 the route would give a real caller).
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    # /api/tools/toolsets probes the pm package store for a Chromium build, which resolves
+    # manifests up the tree from the checkout (outside the isolated home). Pin it to "not
+    # installed": the route's answer under test is its profile scope, not its browser row.
+    import pm
+    monkeypatch.setattr(pm, "installed_package", lambda *a, **k: None)
     hb.reset_cache()
     yield home
     hb.reset_cache()
@@ -149,18 +160,31 @@ def _app():
     return app
 
 
+class _IdentityOnly:
+    """ASGI shim that stamps the dashboard login the way the auth gate would.
+
+    The real app is built at import time and cannot take new middleware once started, so the
+    verified identity is injected at the ASGI scope instead — the same place a middleware writes
+    it (``Request.state`` reads ``scope["state"]``), with no change to the app under test.
+    """
+
+    def __init__(self, app, login):
+        self.app = app
+        self.login = login
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and self.login is not None:
+            state = scope.setdefault("state", {})
+            state["session"] = _Session(self.login)
+            state.setdefault("native_http_principal", None)
+        await self.app(scope, receive, send)
+
+
 def _client(*, as_login=None):
     """The REAL application — the gate is in the app, so nothing is mounted by hand here."""
     from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN
 
-    app = _app()
-    if as_login is not None:
-        @app.middleware("http")
-        async def _stamp(request, call_next):
-            request.state.session = _Session(as_login)
-            return await call_next(request)
-
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(_IdentityOnly(_app(), as_login), raise_server_exceptions=False)
     client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
     return client
 
