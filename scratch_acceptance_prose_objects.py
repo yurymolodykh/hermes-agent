@@ -12,12 +12,16 @@ Both must close the card. Each scenario runs on its own fresh copy of
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
+os.environ.pop("HERMES_DELEGATED_CHILD_CONTEXT", None)
+os.environ.pop("HERMES_KANBAN_DB", None)
+os.environ.pop("HERMES_KANBAN_BOARD", None)
 LIVE_DB = Path("/home/hermes/.hermes/kanban.db")
 sys.path.insert(0, "/home/hermes/.hermes/hermes-agent/.worktrees/t_prose_guard")
 
@@ -30,7 +34,7 @@ TID = "t_e7b45598"
 ops = guards._ops_root()
 print("ops checkout:", ops)
 tree = guards._git(ops, "rev-parse", f"{OPS_SHA}^{{tree}}").stdout.strip()
-blob = guards._git(ops, "rev-parse", f"{OPS_SHA}:AGENTS.md").stdout.strip()
+blob = guards._git(ops, "rev-parse", f"{OPS_SHA}:ACCEPTANCE-cron-journal.md").stdout.strip()
 for label, sha in (("commit", OPS_SHA), ("tree", tree), ("blob", blob)):
     print(f"git cat-file -t {label} {sha}:", guards._git(ops, "cat-file", "-t", sha).stdout.strip()
           or "(missing)")
