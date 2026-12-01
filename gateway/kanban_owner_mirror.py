@@ -40,6 +40,47 @@ MIRROR_FAILED = "owner-mirror:failed"
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
+def owner_users_file_candidates() -> list[Path]:
+    """Candidate sign-in tables, root install first, then the active home's own.
+
+    The notifier tick runs bound to a profile scope (``get_hermes_home()`` is the profile the
+    card belongs to), and a profile that names its own ``users_file`` — ``01-orchestrator``
+    points at ``users.jsonl``, a four-row file with no ``role: owner`` at all — would answer
+    "no owner" for every card. The owner's binding lives in the *root* install's table
+    (``~/.hermes/dashboard-users.jsonl``, the one everybody signs in against), so the root
+    config is consulted first and the profile's own resolution stays as a fallback for installs
+    whose owner record lives in the profile file.
+    """
+    candidates: list[Path] = []
+    try:
+        from hermes_constants import get_default_hermes_root
+        from hermes_cli.config_effective import load_user_config_effective
+
+        root = Path(get_default_hermes_root())
+        section = ((load_user_config_effective(root / "config.yaml") or {})
+                   .get("dashboard") or {}).get("basic_auth") or {}
+        raw = str(section.get("users_file") or "").strip()
+        if raw:
+            path = Path(raw).expanduser()
+            candidates.append(path if path.is_absolute() else root / path)
+    except Exception:  # health: allow BLE001 -- a missing root table falls through to the profile one
+        logger.debug("owner mirror: cannot read the root install's users_file", exc_info=True)
+    try:
+        from hermes_cli.user_admin import users_file_path
+
+        own = users_file_path()
+        if own is not None:
+            candidates.append(Path(own))
+    except Exception:  # health: allow BLE001 -- no profile table is a normal single-table install
+        logger.debug("owner mirror: cannot resolve the active home's users_file", exc_info=True)
+
+    unique: list[Path] = []
+    for path in candidates:
+        if path not in unique:
+            unique.append(path)
+    return unique
+
+
 def owner_telegram_chat_id() -> str:
     """The host owner's Telegram chat id, from the dashboard users file (``""`` when unknown).
 
@@ -48,27 +89,24 @@ def owner_telegram_chat_id() -> str:
     that cannot be read, or an owner with no Telegram binding, returns ``""`` — the caller
     journals that as a skip instead of inventing an address.
     """
-    try:
-        from hermes_cli import dashboard_users as du
-        from hermes_cli.user_admin import users_file_path
+    from hermes_cli import dashboard_users as du
 
-        # ``users_file_path`` is the canonical resolver: a RELATIVE configured value belongs to
-        # the root install (the sign-in table everybody logs into), not to the profile home the
-        # notifier may happen to run under -- so a profile-scoped tick still finds the owner.
-        result = du.load_users_file(users_file_path())
-        if not result.ok:
-            logger.debug("owner mirror: users file refused (%d problem(s))", len(result.problems))
-            return ""
-        for record in result.users:
-            if (record.role or "").strip().lower() != "owner":
+    for path in owner_users_file_candidates():
+        try:
+            result = du.load_users_file(path)
+            if result is None or not result.ok:
+                logger.debug("owner mirror: users file %s refused", path)
                 continue
-            if getattr(record, "disabled", False):
-                continue
-            chat_id = str(getattr(record, "telegram_id", "") or "").strip()
-            if chat_id:
-                return chat_id
-    except Exception:  # health: allow BLE001 -- identity read is optional; "" is a journalled skip
-        logger.debug("owner mirror: cannot resolve the owner's telegram id", exc_info=True)
+            for record in result.users:
+                if (getattr(record, "role", "") or "").strip().lower() != "owner":
+                    continue
+                if getattr(record, "disabled", False):
+                    continue
+                chat_id = str(getattr(record, "telegram_id", "") or "").strip()
+                if chat_id:
+                    return chat_id
+        except Exception:  # health: allow BLE001 -- an unreadable table falls through to the next one
+            logger.debug("owner mirror: cannot read %s", path, exc_info=True)
     return ""
 
 
