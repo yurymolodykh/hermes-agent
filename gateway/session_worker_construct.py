@@ -208,6 +208,46 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
 
 
+def _config_emptied_error(exc):
+    """Name an emptied profile ``config.yaml`` instead of leaking a provider error.
+
+    When ``config.yaml`` is wiped to ``{}`` (a full-document config write, 01.12.2026) the
+    session has no ``model`` and no ``providers`` entry, so every rung of the resolver is empty
+    and the bottom one reports ``Unknown provider 'custom:letovo'`` — nine Kanban runs were lost
+    to that sentence. The condition is data, not a provider fault, so it gets its own wording:
+    the file, the fact it is empty, and the backup to restore from.
+    """
+    from hermes_cli.auth import AuthError
+    from hermes_constants import get_hermes_home
+
+    path = Path(get_hermes_home()) / 'config.yaml'
+    try:
+        from utils import fast_safe_load
+        with path.open(encoding='utf-8') as handle:
+            doc = fast_safe_load(handle)
+    except FileNotFoundError:
+        return exc
+    except Exception:
+        return exc
+    if isinstance(doc, dict) and (doc.get('model') or doc.get('providers') or doc.get('custom_providers')):
+        return exc
+    from hermes_cli.config_backups import list_config_backups
+    backups = list_config_backups(path)
+    restore = f' (newest copy: {backups[0]})' if backups else ''
+    return AuthError(
+        f"config профиля пуст: {path} содержит {doc!r} — ни model, ни providers. "
+        f"Восстанови из бэкапа: `cp {backups[0] if backups else path.with_suffix('.yaml.<timestamp>')} {path}`"
+        f"{restore}, либо задай провайдера: `hermes model`.",
+        provider=getattr(exc, 'provider', '') or '',
+        code='empty_profile_config',
+        # An empty file cannot heal itself between two spawns: this is the `relogin_required`
+        # class of wall (an operator must fix the state), so the dispatcher books the terminal
+        # provider exit and parks the card after ONE attempt instead of nine.
+        relogin_required=True,
+        retryable=False,
+    )
+
+
 def worker_route(policy, construct):
     """Child side: the ``api_key`` / ``base_url`` / ``api_mode`` overrides for the worker's agent, resolved
     as the in-process turn resolves its route (``route_runtime`` with the launch key, if one was bound),
@@ -223,7 +263,11 @@ def worker_route(policy, construct):
     frozen, model = policy.effective()
     if 'fallback_model' in construct:
         frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None}
-    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
+    from hermes_cli.auth import AuthError
+    try:
+        runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
+    except AuthError as exc:
+        raise _config_emptied_error(exc) from exc
     if fallback_entry is not None:
         return {}
     api_mode = runtime.get('api_mode')
