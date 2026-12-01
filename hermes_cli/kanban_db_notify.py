@@ -44,9 +44,21 @@ def _sub_key(task_id: str, platform: str, chat_id: str, thread_id: Optional[str]
 # default that created them.
 _IS_DM_SQL = "(COALESCE(chat_type, 'dm') = 'dm' AND COALESCE(thread_id, '') = '')"
 
+# The person identity of a DM row. ``user_id_alt`` (Signal UUID, Feishu
+# union_id, ...) is the stable key some platforms persist INSTEAD of a numeric
+# ``user_id``; grouping on ``user_id`` alone would silently let such a row pair
+# with a ``user_id``-bearing row of the same person and deliver twice. Both
+# columns are nullable, so the expression can be NULL — such a row cannot be
+# attributed to a person and is left alone rather than collapsed with strangers.
+_PERSON_KEY_SQL = "COALESCE(NULLIF(user_id, ''), NULLIF(user_id_alt, ''))"
+
 
 def _is_dm(chat_type: Optional[str]) -> bool:
     return (chat_type or "dm") == "dm"
+
+
+def _person_key(row: Mapping[str, Any]) -> Optional[str]:
+    return (row.get("user_id") or "").strip() or (row.get("user_id_alt") or "").strip() or None
 
 
 def _encode_notify_delivery_metadata(metadata: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -163,15 +175,27 @@ def add_notify_sub(
         # row: a re-subscribe passes ``None`` to mean "leave the recorded column
         # alone", and treating that as a DM would delete a legitimate group sub.
         effective = conn.execute(
-            "SELECT chat_type, user_id FROM kanban_notify_subs " + _SUB_KEY_WHERE, key,
+            "SELECT chat_type, user_id, user_id_alt FROM kanban_notify_subs " + _SUB_KEY_WHERE, key,
         ).fetchone()
         effective_chat_type = effective["chat_type"] if effective else (chat_type or "dm")
-        effective_user = (effective["user_id"] if effective else None) or user_id
-        if effective_user and _is_dm(effective_chat_type):
+        identities = []
+        for candidate in (
+            (effective["user_id"] if effective else None) or user_id,
+            (effective["user_id_alt"] if effective else None) or user_id_alt,
+        ):
+            token = (candidate or "").strip()
+            if token and token not in identities:
+                identities.append(token)
+        if identities and _is_dm(effective_chat_type):
+            # Match on EITHER identity column: a legacy row may carry only the alt id
+            # (Signal UUID / Feishu union_id) while the new one carries the numeric id,
+            # and both are the same person.
+            identity_where = " OR ".join("(user_id = ?) OR (user_id_alt = ?)" for _ in identities)
             group_where = (
-                "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+                "task_id = ? AND LOWER(platform) = LOWER(?) AND " + _IS_DM_SQL
+                + " AND (" + identity_where + ")"
             )
-            group_params = (task_id, platform, effective_user)
+            group_params = (task_id, platform, *[tok for tok in identities for _ in range(2)])
             row = conn.execute(
                 "SELECT MAX(last_event_id), MAX(last_ping_event_id) FROM kanban_notify_subs "
                 "WHERE " + group_where,
@@ -382,17 +406,17 @@ def list_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> list[dict]:
     would collapse: one entry per (task, platform, person) with its surviving row
     and the redundant ones, so an operator can inspect and back up before deleting."""
     groups = conn.execute(
-        "SELECT task_id, platform, user_id, COUNT(*) n FROM kanban_notify_subs "
-        "WHERE user_id IS NOT NULL AND user_id != '' AND " + _IS_DM_SQL +
-        " GROUP BY task_id, LOWER(platform), user_id HAVING n > 1 "
-        "ORDER BY task_id, platform, user_id"
+        "SELECT task_id, platform, " + _PERSON_KEY_SQL + " person, COUNT(*) n FROM kanban_notify_subs "
+        "WHERE " + _PERSON_KEY_SQL + " IS NOT NULL AND " + _IS_DM_SQL +
+        " GROUP BY task_id, LOWER(platform), person HAVING n > 1 "
+        "ORDER BY task_id, platform, person"
     ).fetchall()
     out: list[dict] = []
     for group in groups:
         group_where = (
-            "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+            "task_id = ? AND LOWER(platform) = LOWER(?) AND " + _PERSON_KEY_SQL + " = ? AND " + _IS_DM_SQL
         )
-        params = (group["task_id"], group["platform"], group["user_id"])
+        params = (group["task_id"], group["platform"], group["person"])
         rows = [
             dict(row) for row in conn.execute(
                 "SELECT * FROM kanban_notify_subs WHERE " + group_where +
@@ -404,7 +428,7 @@ def list_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> list[dict]:
             row["delivery_metadata"] = _decode_notify_delivery_metadata(row.get("delivery_metadata"))
         out.append({
             "task_id": group["task_id"], "platform": group["platform"],
-            "user_id": group["user_id"], "keep": rows[0], "redundant": rows[1:],
+            "person": group["person"], "keep": rows[0], "redundant": rows[1:],
         })
     return out
 
@@ -418,25 +442,27 @@ def collapse_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> dict[str, int
     row is the most recently created one (the session the person is actually
     talking in); ``last_event_id``/``last_ping_event_id`` are widened to the group
     maximum first so no event is replayed and none is skipped. Group/channel/thread
-    rows are never touched: several there are legitimate audiences.
+    rows are never touched: several there are legitimate audiences. A row with
+    neither ``user_id`` nor ``user_id_alt`` cannot be attributed to a person and is
+    never grouped, so two anonymous rows for different chats survive.
 
     Returns ``{"groups": n, "deleted": n}``; idempotent — a second call deletes 0.
     """
     groups = conn.execute(
-        "SELECT task_id, platform, user_id, COUNT(*) n FROM kanban_notify_subs "
-        "WHERE user_id IS NOT NULL AND user_id != '' AND " + _IS_DM_SQL +
-        " GROUP BY task_id, LOWER(platform), user_id HAVING n > 1"
+        "SELECT task_id, platform, " + _PERSON_KEY_SQL + " person, COUNT(*) n FROM kanban_notify_subs "
+        "WHERE " + _PERSON_KEY_SQL + " IS NOT NULL AND " + _IS_DM_SQL +
+        " GROUP BY task_id, LOWER(platform), person HAVING n > 1"
     ).fetchall()
     deleted = 0
     if not groups:
         return {"groups": 0, "deleted": 0}
     with _kb.write_txn(conn):
         for group in groups:
-            task_id, platform, user_id = group["task_id"], group["platform"], group["user_id"]
+            task_id, platform, person = group["task_id"], group["platform"], group["person"]
             group_where = (
-                "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+                "task_id = ? AND LOWER(platform) = LOWER(?) AND " + _PERSON_KEY_SQL + " = ? AND " + _IS_DM_SQL
             )
-            group_params = (task_id, platform, user_id)
+            group_params = (task_id, platform, person)
             marks = conn.execute(
                 "SELECT MAX(last_event_id), MAX(last_ping_event_id) FROM kanban_notify_subs "
                 "WHERE " + group_where,

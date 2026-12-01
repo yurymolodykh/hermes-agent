@@ -1431,7 +1431,7 @@ def _cmd_notify_dedupe(args: argparse.Namespace) -> int:
             if _json_out(args, payload):
                 return 0
             for g in dups:
-                print(f"  {g['task_id']:10s}  {g['platform']}  user={g['user_id']}  "
+                print(f"  {g['task_id']:10s}  {g['platform']}  person={g['person']}  "
                       f"keep={g['keep']['chat_id']}  drop={len(g['redundant'])}")
             print(f"\nWould delete {payload['would_delete']} row(s) across {len(dups)} card(s).")
             return 0

@@ -46,6 +46,16 @@ def _is_dm(chat_type: Any) -> bool:
     return (chat_type or "dm") == "dm"
 
 
+def _person_key_of(sub: dict) -> Optional[str]:
+    """Person identity of a DM subscription: the numeric id, else the alt id.
+
+    Mirrors ``kanban_db_notify._PERSON_KEY_SQL``: a Signal/Feishu row may carry
+    only ``user_id_alt``, so keying the in-tick dedupe on ``user_id`` alone would
+    still deliver twice for that person.
+    """
+    return (sub.get("user_id") or "").strip() or (sub.get("user_id_alt") or "").strip() or None
+
+
 def _pin_first():
     """Machine-flow board resolution: env pins outrank the enumerated slug.
 
@@ -534,20 +544,22 @@ class _Collector:
         best: dict[tuple, int] = {}
         for index, delivery in enumerate(self.deliveries):
             sub = delivery.get("sub") or {}
-            if not sub.get("user_id") or not _is_dm(sub.get("chat_type")):
+            person = _person_key_of(sub)
+            if not person or not _is_dm(sub.get("chat_type")):
                 continue
-            key = (sub.get("task_id"), (sub.get("platform") or "").lower(), sub["user_id"])
+            key = (sub.get("task_id"), (sub.get("platform") or "").lower(), person)
             current = best.get(key)
             if current is None or (sub.get("created_at") or 0) > (self.deliveries[current]["sub"].get("created_at") or 0):
                 best[key] = index
-        if len(best) == sum(1 for d in self.deliveries if (d.get("sub") or {}).get("user_id")):
+        if len(best) == sum(1 for d in self.deliveries if _person_key_of(d.get("sub") or {})
+                            and _is_dm((d.get("sub") or {}).get("chat_type"))):
             return  # nothing duplicated
         keep = set(best.values())
         dropped = 0
         kept: list[dict] = []
         for index, delivery in enumerate(self.deliveries):
             sub = delivery.get("sub") or {}
-            dedupable = bool(sub.get("user_id")) and _is_dm(sub.get("chat_type"))
+            dedupable = bool(_person_key_of(sub)) and _is_dm(sub.get("chat_type"))
             if dedupable and index not in keep:
                 dropped += 1
                 continue

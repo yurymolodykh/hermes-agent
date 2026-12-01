@@ -1183,15 +1183,17 @@ def test_gc_purges_blocked_task_that_never_done(kanban_home):
 # --- one DM subscription per person (duplicate-delivery regression) ---------
 
 def _raw_dm_sub(conn, task_id, user_id, chat_id, *, platform="local", created_at=1000,
-                last_event_id=0, last_ping_event_id=0, chat_type="dm", notifier_profile=None):
+                last_event_id=0, last_ping_event_id=0, chat_type="dm", notifier_profile=None,
+                user_id_alt=None):
     """Insert a subscription row directly, bypassing add_notify_sub's collapsing,
     to reproduce a board written by an older build that accumulated duplicates."""
     with kb.write_txn(conn):
         conn.execute(
             "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, user_id, "
-            "chat_type, notifier_profile, delivery_mode, created_at, last_event_id, last_ping_event_id) "
-            "VALUES (?, ?, ?, '', ?, ?, ?, 'notify+wake', ?, ?, ?)",
-            (task_id, platform, chat_id, user_id, chat_type, notifier_profile,
+            "user_id_alt, chat_type, notifier_profile, delivery_mode, created_at, last_event_id, "
+            "last_ping_event_id) "
+            "VALUES (?, ?, ?, '', ?, ?, ?, ?, 'notify+wake', ?, ?, ?)",
+            (task_id, platform, chat_id, user_id, user_id_alt, chat_type, notifier_profile,
              created_at, last_event_id, last_ping_event_id),
         )
 
@@ -1222,6 +1224,36 @@ def test_add_notify_sub_keeps_one_dm_row_per_person(kanban_home):
         kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-other",
                            user_id="uid:2002", chat_type="dm")
         assert len(kbn.list_notify_subs(conn, tid)) == 4
+    finally:
+        conn.close()
+
+
+def test_add_notify_sub_collapses_alt_identity_row(kanban_home):
+    """A person identified only by ``user_id_alt`` (Signal UUID / Feishu union_id)
+    is still the same person: a re-subscribe that carries the numeric id must
+    collapse the legacy alt-only row instead of leaving two deliveries."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="alt identity", assignee="worker1")
+        _raw_dm_sub(conn, tid, None, "local-old", user_id_alt="uuid-sig-1", created_at=1000,
+                    last_event_id=7)
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-new",
+                           user_id_alt="uuid-sig-1", user_id="uid:1001",
+                           chat_type="dm", delivery_mode="notify+wake")
+        subs = kbn.list_notify_subs(conn, tid)
+        assert [s["chat_id"] for s in subs] == ["local-new"], "alt-only row must collapse"
+        assert int(subs[0]["last_event_id"]) == 7, "watermark from the alt row must survive"
+
+        # And a later alt-only subscribe collapses the numeric-id row back.
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-sig",
+                           user_id_alt="uuid-sig-1", chat_type="dm")
+        assert [s["chat_id"] for s in kbn.list_notify_subs(conn, tid)] == ["local-sig"]
+
+        # A row with NO identity at all is never collapsed with anything.
+        _raw_dm_sub(conn, tid, None, "local-anon-a", created_at=1)
+        _raw_dm_sub(conn, tid, None, "local-anon-b", created_at=2)
+        assert kbn.list_duplicate_dm_notify_subs(conn) == []
+        assert {"local-anon-a", "local-anon-b"} <= {s["chat_id"] for s in kbn.list_notify_subs(conn, tid)}
     finally:
         conn.close()
 
