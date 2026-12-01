@@ -72,6 +72,41 @@ def _caller_summary(limit=8):
     return ' <- '.join(frames)
 
 
+def _handshake_is_transient(exc):
+    """Is this dial failure "no usable connection / handshake never completed" (retryable)?
+
+    Two kinds of failure exist at dial time and they must not be confused:
+
+    * **Transient** — the owner's loop is stalled or the socket died before the upgrade
+      finished: a ``TimeoutError`` waiting for the 101, a refused/reset TCP dial (``OSError``),
+      a close seen during the handshake (``ConnectionClosed``). websockets reports a peer that
+      accepts TCP then drops mid-handshake as ``InvalidMessage`` whose ``__cause__`` chain is an
+      ``EOFError``/``ConnectionError`` — the exact symptom a stalled or restarting owner shows,
+      so the cause chain is walked rather than the outer class alone.
+    * **Protocol refusal** — the owner answered, and its answer was wrong: an HTTP status
+      (``InvalidStatus``), a bad upgrade header (``InvalidHeader``), a non-HTTP/garbled reply
+      (``InvalidMessage`` with a parse ``ValueError``), a ticket/protocol mismatch. Retrying that
+      five times just multiplies the same refusal, so it surfaces from the first attempt.
+    """
+    from websockets.exceptions import InvalidHandshake, InvalidMessage
+
+    if isinstance(exc, (TimeoutError, OSError)) and not isinstance(exc, InvalidHandshake):
+        return True
+    from websockets.exceptions import ConnectionClosed
+    if isinstance(exc, ConnectionClosed):
+        return True
+    if isinstance(exc, InvalidMessage):
+        # "did not receive a valid HTTP response": a socket-level cause means nothing answered
+        # (retry); a parse-level cause means the bytes were not an upgrade (refuse).
+        cause = exc.__cause__
+        while cause is not None:
+            if isinstance(cause, (EOFError, ConnectionError, TimeoutError)):
+                return True
+            cause = cause.__cause__
+        return False
+    return False
+
+
 def _entry_operation(entry):
     """The journal entry's RPC operation name, or '?' for a malformed entry (diagnostics only)."""
     return entry.get('operation', '?') if isinstance(entry, dict) else '?'
@@ -258,12 +293,6 @@ class WorkerRPC:
         descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
         if descriptor.get('pid') == os.getpid():
             raise WorkerPersistenceError('synchronous_self_rpc')
-        # Retry ONLY "no connection / handshake never completed": a timeout waiting for the
-        # owner's 101, a refused/reset TCP dial, the owner closing mid-handshake. A protocol
-        # refusal (an HTTP status or an invalid upgrade answer, i.e. websockets' InvalidHandshake
-        # family) is not transient — it propagates from the first attempt, so a mis-versioned or
-        # refusing owner is reported at once instead of five times.
-        retryable = (TimeoutError, OSError, ConnectionClosed)
         delays = self._HANDSHAKE_DELAYS_S
         attempts = len(delays) + 1
         self._handshake_deadline = time.monotonic() + self.handshake_budget_s()
@@ -275,7 +304,9 @@ class WorkerRPC:
                     logger.warning('owner handshake succeeded on attempt %d/%d after %.2fs', attempt,
                                    attempts, time.monotonic() - started)
                 return self.link
-            except retryable as exc:
+            except Exception as exc:  # health: allow BLE001 -- classified below; non-transient re-raises
+                if not _handshake_is_transient(exc):
+                    raise
                 elapsed = time.monotonic() - started
                 if attempt == attempts or not self._retry_in_handshake(attempt, attempts, exc, elapsed, delays):
                     raise OwnerHandshakeUnavailable(
