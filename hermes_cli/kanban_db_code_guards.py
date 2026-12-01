@@ -316,7 +316,7 @@ def verify_reported_commits(
             continue
         states = {str(repo): _commit_state(repo, claim.commit) for repo in repos}
         verdicts[claim.commit] = states
-        if "missing" not in states.values():
+        if any(state != "missing" for state in states.values()):
             continue  # present somewhere (dangling included): not a lost claim
         detail = (
             f"объект не найден ни в одном репозитории (найден в тексте сдачи, поле "
