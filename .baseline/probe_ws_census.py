@@ -54,6 +54,20 @@ def main() -> int:
     print(f"HTTP: {len(http_routes)} API routes, {len(with_profile)} declare profile, "
           f"{len(with_profile) if dep_count else 0} covered by the app-level dependency")
 
+    # The residual class the card is about: a handler that reads ``?profile=`` ITSELF instead of
+    # declaring it as a FastAPI parameter — the dependency cannot see it, so it is ungated.
+    import re as _re
+
+    reads_itself = []
+    for route in http_routes:
+        try:
+            src = inspect.getsource(route.endpoint)
+        except (OSError, TypeError):
+            continue
+        if _re.search(r"""query_params\.get\(\s*["']profile["']""", src) and not declares_profile(route):
+            reads_itself.append(route.path)
+    print(f"HTTP handlers reading ?profile= WITHOUT declaring it (ungated): {reads_itself or 'none'}")
+
     # ----------------------------------------------------------------- WS
     def reaches(func, seen=None) -> bool:
         """Whether *func* calls ``refuse_ws_profile`` itself or via a one-hop module helper."""
@@ -83,10 +97,24 @@ def main() -> int:
             return True
         import re
 
+        # Resolve called names against the handler's own module exports first, then against every
+        # loaded module: ``console_ws`` calls ``_ws_gate`` imported from ``web_server_chat``, and
+        # the question is whether the executed object chain reaches the gate.
         module = sys.modules.get(getattr(func, "__module__", ""), None)
+        candidates = {}
+        if module is not None:
+            candidates.update(vars(module))
         for name in re.findall(r"\b(_?[a-zA-Z_][a-zA-Z0-9_]*)\s*\(", src):
-            target = getattr(module, name, None) if module is not None else None
-            if callable(target) and getattr(target, "__module__", None) == getattr(func, "__module__", None):
+            target = candidates.get(name)
+            if target is None:
+                for mod in list(sys.modules.values()):
+                    exported = getattr(mod, "__dict__", None)
+                    if isinstance(exported, dict) and name in exported \
+                            and getattr(exported[name], "__module__", None) is not None \
+                            and exported[name].__module__.startswith(("hermes_cli", "plugins")):
+                        target = exported[name]
+                        break
+            if callable(target):
                 if helper_reaches(target, seen):
                     return True
         return False
