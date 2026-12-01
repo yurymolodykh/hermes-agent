@@ -112,7 +112,8 @@ def test_completion_accepts_commit_that_lives_in_another_repo(conn, tmp_path, mo
 
     assert kb.complete_task(conn, tid, summary="ops change shipped",
                             metadata={"commit": sha, "branch": "wt/t_e7b45598"}) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_completion_leaves_cards_without_commit_alone(conn, tmp_path):
@@ -121,7 +122,8 @@ def test_completion_leaves_cards_without_commit_alone(conn, tmp_path):
     tid = _running_card(conn, repo)
     assert kb.complete_task(conn, tid, summary="report only",
                             metadata={"tests_run": 12}) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_abbreviated_sha_is_resolved_by_git(conn, tmp_path, monkeypatch):
@@ -201,7 +203,8 @@ def test_prose_mention_of_a_real_old_commit_does_not_block(conn, tmp_path, monke
             "разбор прозы расширен, тесты зелёные."
         ),
     ) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_short_sha_in_prose_is_not_a_claim(conn, tmp_path, monkeypatch):
@@ -214,7 +217,8 @@ def test_short_sha_in_prose_is_not_a_claim(conn, tmp_path, monkeypatch):
         conn, tid, summary="коммит fe162873 влит, дальше 4b0cf32",
         result="коммит 4e80b1731155 в ветке wt/short-prose, хед 4b0cf32",
     ) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_prose_gate_is_inert_for_non_code_profiles(conn, tmp_path, monkeypatch):
@@ -227,7 +231,8 @@ def test_prose_gate_is_inert_for_non_code_profiles(conn, tmp_path, monkeypatch):
         conn, tid, summary="справка собрана",
         result="в исходном документе упомянут коммит 4e80b1731155639821fde4bf51c39e7f3b1412f6",
     ) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_prose_parser_takes_only_marked_full_hashes():
