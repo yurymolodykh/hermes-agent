@@ -21,11 +21,12 @@ from typing import Any, Sequence
 #: Matches no row. The fail-closed sentinel for "a scope was asked for and nobody is in it".
 NOTHING = "1 = 0"
 
-#: Sources whose rows are MACHINE work, not a person's conversation (kanban card runs, cron
-#: ticks, one-shot CLI/script runs, tool sessions, the API server). Taken from what is really
-#: written into ``state.db`` (see ``hermes_state_sessions.INTERNAL_LISTING_SOURCES`` plus the
-#: sources observed in the shared profile stores), not invented.
-MACHINE_SOURCES = ("kanban", "cron", "oneshot", "tool", "api_server")
+#: Sources whose rows are MACHINE work, not a person's conversation — enumerated from what is
+#: actually written into ``state.db`` (counted across every profile store on 2026-12-01:
+#: ``kanban`` 1153, ``oneshot`` 145, ``cron`` 86, ``api_server`` 5), not invented. A source that
+#: does not occur in the stores is not listed: admitting an unused label would be a guess, and
+#: the machine seam is the one place where "we forgot a source" leaks somebody's rows.
+MACHINE_SOURCES = ("kanban", "cron", "oneshot", "api_server")
 
 
 @dataclass(frozen=True)

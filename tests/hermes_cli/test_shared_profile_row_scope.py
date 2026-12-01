@@ -56,7 +56,7 @@ class TestSharedRowScopeArm:
         sql, params = owner_arm("s.user_id", scope, "s.source")
         assert sql == (
             "(COALESCE(s.user_id, '') IN (?, ?) "
-            "OR COALESCE(s.source, '') IN (?, ?, ?, ?, ?))"
+            "OR COALESCE(s.source, '') IN (?, ?, ?, ?))"
         )
         assert params == [ALICE, "tg:111", *MACHINE_SOURCES]
 
@@ -67,9 +67,12 @@ class TestSharedRowScopeArm:
         assert params == list(MACHINE_SOURCES)
 
     def test_machine_sources_come_from_what_is_actually_stored(self):
-        # Enumerated from the live stores (kanban/cron/oneshot dominate the shared profiles);
-        # see the card report for the counted evidence.
-        assert set(MACHINE_SOURCES) == {"kanban", "cron", "oneshot", "tool", "api_server"}
+        # Enumerated from the live stores on 2026-12-01 (kanban 1153 / oneshot 145 / cron 86 /
+        # api_server 5 rows); `local`, `telegram`, `gui`, `tui`, `desktop` are HUMAN sources and
+        # must never be whitelisted. See the card report for the counted evidence.
+        assert set(MACHINE_SOURCES) == {"kanban", "cron", "oneshot", "api_server"}
+        for human in ("local", "telegram", "gui", "tui", "desktop", "probe"):
+            assert human not in MACHINE_SOURCES
 
     def test_a_plain_scope_is_still_the_exact_in_list(self):
         sql, params = owner_arm("s.user_id", [ALICE, BOB])
