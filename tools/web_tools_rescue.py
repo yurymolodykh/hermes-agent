@@ -7,8 +7,98 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 """
 
 import logging
+import re
 
 logger = logging.getLogger("tools.web_tools")
+
+# --- Pre-parse secret patterns -------------------------------------------------
+# ``redact_sensitive_text(force=True)`` is the single prose redactor, but by design it leaves
+# URL query strings and bare tokens alone (OAuth callbacks, magic links and pre-signed URLs must
+# survive ordinary tool flows). Degradation prose is not such a flow: it quotes the provider's own
+# error, which echoes request URLs and auth headers, so the values are cut BEFORE the shared
+# redactor runs. Patterns are deliberately name/value shaped — no broad "any long word" rule —
+# so ordinary causes (request ids, HTTP codes, hostnames) stay readable.
+_SENSITIVE_QUERY_NAMES = (
+    "x-api-key", "api[-_]?key", "apikey", "key", "password", "passwd", "pass",
+    "token", "secret", "auth", "credential", "bearer",
+    "authorization", "proxy[-_]?authorization",
+)
+# ``?name=value`` / ``&name=value`` / ``;name=value`` inside a URL, optional quotes and scheme.
+_QUERY_SECRET_RE = re.compile(
+    r"(?P<lead>[?&;](?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")=)"
+    r"(?P<quote>['\"]?)"
+    r"(?P<value>[^&\s'\"]+)"
+    r"(?P=quote)",
+    re.IGNORECASE,
+)
+# ``?Basic SECRET123`` / ``&Basic …`` — the scheme word written where a parameter name belongs.
+_QUERY_BASIC_RE = re.compile(
+    r"(?P<lead>[?&;](?:basic|bearer)\s+)(?P<value>[^&\s'\"]+)",
+    re.IGNORECASE,
+)
+# ``Authorization: …`` / ``Proxy-Authorization: …`` headers. The header name and the scheme word
+# (``Basic``, ``Bearer``) are kept — they name the auth kind and carry no secret — but the payload
+# must not sit in the header-value position, or the shared redactor masks the scheme too and the
+# cause stops being readable. Hence: ``Authorization (Basic) [REDACTED]``. A match needs either a
+# ``:``/``=`` separator or a scheme word, so plain prose ("authorization failed") is untouched.
+_AUTH_SCHEMES = r"(?:basic|bearer|token|digest|apikey)"
+_AUTH_HEADER_VALUE_RE = re.compile(
+    r"(?P<lead>(?:proxy-)?authorization\s*)"
+    r"(?:(?P<sep>[:=])\s*(?P<scheme1>" + _AUTH_SCHEMES + r")?\s*"
+    r"|(?P<scheme2>" + _AUTH_SCHEMES + r")\s+)"
+    r"(?P<value>[^\s'\",;]+)",
+    re.IGNORECASE,
+)
+
+
+def _mask_auth_header(m) -> str:
+    """``Authorization: Bearer TOKEN`` → ``Authorization (Bearer) [REDACTED]``."""
+    scheme = (m.group("scheme1") or m.group("scheme2") or "").strip()
+    name = re.sub(r"[=:\s]+$", "", m.group("lead")) or "Authorization"
+    return f"{name}{f' ({scheme})' if scheme else ''} {_REDACTED}"
+# ``name=value`` anywhere in prose (``invalid token, api_key=SECRET123``): the query form above
+# needs a ``?&;`` lead, this one catches the same name families in free text. The name must be a
+# whole word, so ``keenable=...`` and ``monkey=...`` stay untouched.
+_NAMED_ASSIGN_RE = re.compile(
+    r"(?P<lead>(?<![\w\-])(?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")\s*=\s*)"
+    r"(?P<quote>['\"]?)"
+    r"(?P<value>[^&\s'\",;]*[^&\s'\",;])"
+    r"(?P=quote)",
+    re.IGNORECASE,
+)
+# ``key SECRET123`` / ``token: abc…`` — a sensitive word followed by a bare value with no ``=``
+# (the ``=`` forms are above). The candidate is filtered by ``_looks_like_credential`` so prose
+# like "token expired at noon" keeps its words.
+_KEYWORD_VALUE_RE = re.compile(
+    r"(?P<lead>(?<![\w\-])(?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")(?:\s*:\s*|\s+))"
+    r"(?P<value>[^\s'\",;()\[\]<>]{6,})",
+    re.IGNORECASE,
+)
+# A bare credential: a long, mixed-class token with no URL-path punctuation around it.
+_BARE_TOKEN_RE = re.compile(
+    r"(?<![\w./%:=-])(?P<value>(?=[A-Za-z0-9_\-]*[A-Za-z])"
+    r"(?=[A-Za-z0-9_\-]*[0-9])[A-Za-z0-9_\-]{16,})(?![\w./%:=])"
+)
+_REDACTED = "[REDACTED]"
+_WORD_ONLY_RE = re.compile(r"^[A-Za-z]+$")
+
+
+def _looks_like_credential(value: str) -> bool:
+    """A token, not an English word or a hostname: mixed classes or an obvious key shape.
+
+    Keeps the keyword form from eating ordinary prose ("token expired at noon"): a plain
+    alphabetic word, or a dotted hostname, is not a credential even when the length fits.
+    """
+    if not value:
+        return False
+    if "://" in value or value.startswith(("http", "www.")):
+        return False
+    if _WORD_ONLY_RE.match(value):
+        return False
+    if "." in value and "/" not in value:  # api.example.com — a host, not a secret
+        return False
+    return True
+
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
 _RING_KEY_VARS = {
@@ -68,6 +158,11 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         resp, "managed_primary",
         f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
         "result served by the managed fallback. The next call will use the primary again.",
+        cause=(original_error or "unknown error")[:300],
+        # "managed_primary" is a routing label, not a backend name: the prose must name the real
+        # primary that broke and the real body that answered instead.
+        primary=getattr(provider, "name", "") or "managed_primary",
+        served_by_label="the managed fallback",
     )
 
 
@@ -96,7 +191,63 @@ def _search_rows(resp: dict) -> list:
     return web if isinstance(web, list) else []
 
 
-def _annotate_degraded(resp: dict, served_from: str, explanation: str):
+def _scrub_known_shapes(text: str) -> str:
+    """Cut the secret shapes the shared redactor is documented to leave alone.
+
+    Runs BEFORE ``redact_sensitive_text``: query-parameter values whose name is sensitive
+    (``?x-api-key=``, ``?key=``, ``?password=``), a scheme word written as a parameter
+    (``?Basic SECRET``), ``Authorization``/``Proxy-Authorization`` header payloads, and a bare
+    long mixed-class token that is not part of a URL path. Only the VALUE is replaced, so the
+    cause still reads as a cause.
+    """
+    scrubbed = _QUERY_SECRET_RE.sub(lambda m: m.group("lead") + _REDACTED, text)
+    scrubbed = _QUERY_BASIC_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    scrubbed = _AUTH_HEADER_VALUE_RE.sub(_mask_auth_header, scrubbed)
+    # Last among the name/value forms: it would otherwise rewrite a query value the earlier,
+    # value-aware pattern has already fully consumed, leaving the tail visible.
+    scrubbed = _NAMED_ASSIGN_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    # A sensitive word followed by a bare value (``key SECRET123``, ``token: abc…``).
+    def _keyword(m):
+        value = m.group("value")
+        if not _looks_like_credential(value):
+            return m.group(0)
+        return m.group("lead") + _REDACTED
+
+    scrubbed = _KEYWORD_VALUE_RE.sub(_keyword, scrubbed)
+    scrubbed = _BARE_TOKEN_RE.sub(_REDACTED, scrubbed)
+    return scrubbed
+
+
+def _redact_degraded_text(text: str) -> str:
+    """Scrub credentials from degradation prose; a redactor failure never hides the marker.
+
+    Degradation prose carries the provider's own error string, which can echo a request URL or an
+    auth header. Two layers, both inside the same guard:
+
+    1. ``_scrub_known_shapes`` — explicit pre-parse for the shapes the shared redactor leaves
+       alone by design (URL query values, ``?Basic``, ``Authorization`` payloads, bare tokens).
+       ``redact_sensitive_text(force=True)`` alone is not enough here: the probe in
+       ``tests/tools/test_web_keyless_rescue.py`` shows ``?key=SECRET123`` surviving it.
+    2. ``redact_sensitive_text(force=True)`` — the single shared secret-pattern list, run on the
+       already-scrubbed text so vendor-prefixed keys and other shapes it does catch are covered.
+
+    When either layer raises, the ORIGINAL text is returned: the caller still gets the
+    degradation marker plus a readable cause, and one broken redaction layer cannot swallow the
+    failure signal.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        text = _scrub_known_shapes(text)
+        from agent.redact import redact_sensitive_text
+        return redact_sensitive_text(text, force=True)
+    except Exception as exc:  # a redaction layer failure must never hide the degradation marker
+        logger.debug("degraded-prose redaction unavailable: %s", exc)
+        return text
+
+
+def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: str = "",
+                       primary: str = "", served_by_label: str = ""):
     """Mark a fallback-served response as degraded; None when it served nothing.
 
     A fallback that returned rows must not read as an ordinary success: the configured backend
@@ -104,21 +255,45 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     ``data`` next to the provenance (``rescued_from``/``fallback_from``). A fallback that
     answered with zero rows means the search never worked, and None sends the caller down the
     failure path instead of a silent empty success.
+
+    The cause prose is scrubbed once (``_redact_degraded_text``) and the SAME scrubbed text feeds
+    both user-facing fields, ``degraded_reason`` and ``notice``. The legacy ``data.backend_error``
+    is deliberately left raw, where that text already lived before this marker existed.
+
+    ``served_from`` can be a routing label rather than a backend (``managed_primary`` means "the
+    managed Firecrawl fallback answered"); ``primary`` then names the backend that actually failed,
+    so the prose and ``primary_backend`` never present a label as if it were a backend.
     """
     if not resp.get("success") or not _search_rows(resp):
         return None
     field = "rescued_from" if served_from != "managed_primary" else "fallback_from"
-    resp.setdefault("data", {}).update({field: served_from, "status": "degraded", "backend_error": explanation})
+    primary_name = primary or served_from
+    data = resp.setdefault("data", {})
+    data.update({field: served_from, "status": "degraded", "backend_error": explanation})
+    if primary:
+        # Provenance for the top-level marker: which backend failed and with what error, kept
+        # separate from the routing label so a reader cannot mistake one for the other.
+        data.update({"primary_backend": primary_name, "primary_error": (cause or "")[:300]})
     # Top-level markers too: an agent that reads the response as text (and a program that only
     # checks ``success``) must be able to see that the results came from a fallback, not from the
-    # configured backend. ``notice`` states it in one sentence.
+    # configured backend. ``notice`` states it in one sentence; both fields quote the scrubbed cause.
+    safe_reason = _redact_degraded_text(explanation)
     resp["degraded"] = True
     resp["status"] = "degraded"
-    rows_source = (resp.get("data") or {}).get("served_by") or served_from
-    resp["notice"] = (
-        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call; these rows came "
-        f"from '{rows_source}', not from the configured backend. Treat coverage as reduced."
+    resp["degraded_reason"] = safe_reason
+    resp["primary_backend"] = primary_name
+    rows_source = served_by_label or (
+        f"'{data.get('served_by') or served_from}'"
     )
+    # The notice quotes the provider's own error, so it is built from the RAW cause and the whole
+    # line passes the redactor — one scrubbed field cannot vouch for an unscrubbed neighbour.
+    notice = (
+        f"PARTIAL RESULT: the configured backend '{primary_name}' failed this call"
+        + (f" ({cause})" if cause else "")
+        + f" — these rows came from {rows_source}, not from the configured backend."
+        " Treat coverage as reduced."
+    )
+    resp["notice"] = _redact_degraded_text(notice)
     return resp
 
 
@@ -136,6 +311,7 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
         f"Configured backend '{provider_name}' failed this call "
         f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
         f"The next call will use '{provider_name}' again.",
+        cause=(original_error or "unknown error")[:300],
     )
     if annotated is not None:
         return annotated
