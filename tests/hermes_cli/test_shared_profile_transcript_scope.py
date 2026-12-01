@@ -180,9 +180,7 @@ class TestStripForeignPreviews:
 
 def _surfaces():
     """The modules whose read paths must call the transcript rule, with the names to look for."""
-    import hermes_cli.web_routers.sessions as sessions
-    import hermes_cli.web_routers.files as files
-    import hermes_cli.web_routers.profiles as profiles
+    from hermes_cli.web_routers import files, profiles, sessions
 
     return sessions, files, profiles
 
@@ -201,7 +199,7 @@ class TestSurfacesUseTheTranscriptRule:
         assert sessions.require_transcript is _fake_require_transcript
 
     def test_files_and_sessions_import_the_seam(self, acl):
-        sessions, files, profiles = _surfaces()
+        sessions, _files, profiles = _surfaces()
         assert sessions.require_transcript is acl.require_transcript
         assert sessions.transcript_outside is acl.transcript_outside
         assert sessions.transcript_scope is acl.transcript_scope
@@ -212,6 +210,7 @@ class TestSurfacesUseTheTranscriptRule:
         # the refusal has to come from the transcript rule, not the card rule.
         from fastapi import HTTPException
         _, files, _profiles = _surfaces()
+        assert files._fs_owned_session is not None
 
         row_scope_ok, transcript_refused = acl.row_outside(KANBAN_ROW, [ALICE], SHARED), None
         with pytest.raises(HTTPException):
@@ -321,6 +320,7 @@ def live_shared_store(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client():
+    from hermes_cli.web_routers.profiles import sessions_router as profiles_sessions_router
     from hermes_cli.web_routers.sessions import list_router, manage_router, search_router
 
     app = FastAPI()
@@ -333,6 +333,7 @@ def client():
     app.include_router(list_router)
     app.include_router(search_router)
     app.include_router(manage_router)
+    app.include_router(profiles_sessions_router)
     return TestClient(app)
 
 
@@ -386,3 +387,14 @@ class TestHttpSurfaces:
         response = client.get("/api/sessions/sess-alice/messages", params={"profile": SHARED})
         assert response.status_code == 200
         assert ALICE_TEXT in response.text
+
+    def test_the_sidebar_slice_hides_the_preview_of_a_foreign_run(self, live_shared_store, client):
+        body = client.get("/api/profiles/sessions/sidebar",
+                          params={"recents_profile": SHARED}).json()
+        rows = {r["id"]: r for key in ("recents", "cron", "messaging")
+                for r in (body.get(key) or {}).get("sessions") or []}
+        # The card is team material and stays in the slice ...
+        assert "sess-kanban" in rows
+        # ... but the first prompt of the run is body: it must not ride along.
+        assert not rows["sess-kanban"].get("preview")
+        assert rows["sess-alice"].get("preview") == ALICE_TEXT

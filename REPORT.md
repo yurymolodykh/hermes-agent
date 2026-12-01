@@ -1,7 +1,29 @@
 # t_fdc3b66c — карточка видна, тело прогона — нет
 
-**Ветка `wt/t_fdc3b66c`.** Коммит правки кода — `65ee635380d8`, замер и отчёт — `da857e732745`;
-за этой шапкой идут только правки самого `REPORT.md`. `git status --porcelain` — пусто.
+**Ветка `wt/t_fdc3b66c`**, база `368d6632476`.
+
+| коммит | что |
+|---|---|
+| `65ee635380d8` | правка кода (4 боевых файла + новый тест) |
+| `da857e732745` | замер `.probe/measure.py` + этот `REPORT.md` |
+| `d89579c79c07`, `12dab929b8ff` | шапка отчёта, список красных тестов мутации |
+
+`git status --porcelain` — пусто.
+
+## Доводка второго прогона: найден и закрыт реальный пробой
+
+Сайдбар (`_sidebar_payload._window`, `profiles.py`) вызывал `strip_foreign_previews(win, owner_scope)`
+**без присваивания результата**. Функция возвращает копии строк и не мутирует вход (это правильно —
+кэш слайсов общий), поэтому вызов был no-op: код компилировался, тесты критерия первого прогона
+зеленели, а живой `/api/profiles/sessions/sidebar` продолжал отдавать `preview` чужого машинного прогона.
+
+Пойман новым сквозным тестом `TestHttpSurfaces::test_the_sidebar_slice_hides_the_preview_of_a_foreign_run`
+(настоящий `sessions_router`, реальный shared `state.db`): на прежнем коде **краснеет** с
+`assert not 'секрет прогона: токен бота 123456:AAH-секрет'` — тело прогона уходило в браузер.
+Исправление — одна строка: `return list(strip_foreign_previews(win, owner_scope))`.
+
+Тот же класс ошибки был уже исправлен в `get_profiles_sessions` и `projects/tree` первым прогоном;
+сайдбар остался. Теперь все четыре вызова проверяются сквозным тестом, а не только именами импортов.
 
 ## Замер по 13 общим хранилищам (read-only, `mode=ro`)
 
@@ -52,9 +74,9 @@
 | `GET .../messages/timeline` и `.../around` | `sessions.py` | `transcript_outside` в `_timeline_session_id` |
 | `GET .../export` | `sessions.py` | `require_transcript` |
 | файловые маршруты сессии | `files.py` | `require_transcript` в `_fs_owned_session` |
-| `/api/profiles/sessions` | `profiles.py` | `strip_foreign_previews` |
-| сайдбар `_window` | `profiles.py` | `strip_foreign_previews` |
-| `projects/tree` (`previewSessions`, `repos→groups→sessions`) | `profiles.py` | `strip_foreign_previews` |
+| `/api/profiles/sessions` | `profiles.py` | `strip_foreign_previews` (присваивается) |
+| сайдбар `/api/profiles/sessions/sidebar` | `profiles.py` | `strip_foreign_previews` (присваивается) |
+| `projects/tree` (`previewSessions`, `repos→groups→sessions`) | `profiles.py` | `strip_foreign_previews` (присваивается) |
 | `GET /api/sessions/{id}` (карточка) | — | не тронуто: карточка остаётся |
 
 Отказ везде — `404` с тем же телом `Session not found`, что и у несуществующего id: справочником
@@ -62,19 +84,18 @@
 
 ## Тесты
 
-`tests/hermes_cli/test_shared_profile_transcript_scope.py` (новый, 388 строк): юнит-уровень на шов +
+`tests/hermes_cli/test_shared_profile_transcript_scope.py` (новый, 401 строка): юнит-уровень на шов +
 `TestHttpSurfaces` через настоящие роутеры, `TestClient`, реальный shared `state.db`, зарегистрированный
 shared-профиль, строки `sessions`/`messages` вставлены прямым INSERT (писатель `append_messages_batch`
 тянет цепочку импорта лаунчера).
 
-- три файла критерия: **61 passed**, 1 warning, 8,95 s.
-- смежный набор 12 файлов (`session_*`, `profile_*`, `foreign_sessions*`, `web_server_files`,
-  `web_server_session_search`, `session_export`, `profiles_sidebar_scope`,
-  `session_search_context_batch`): **29 падений, идентичный набор на чистом дереве `/home/hermes/.hermes/hermes-agent`** — падения
+- три файла критерия: **62 passed**, 1 warning, ~13 с.
+- смежный набор (`profiles_sidebar_scope`, `profiles_sidebar_failed_load`, `profile_route_owner_scope`):
+  **15 падений, тот же набор и то же число на дереве `/home/hermes/.hermes/hermes-agent`** — падения
   средовые (`hermes_bootstrap._settle_interrupted_update` упирается в `home_io_guard` на пути
-  `.git/worktrees/.../hermes-update-pull`), не регрессия этой правки.
+  `.git/worktrees/.../hermes-update-pull`), внутри сида теста, до кода правки. Не регрессия.
 
-Мутация: `transcript_scope` сведён к `return row_scope(scope, profile)` → **14 failed / 17 passed**,
+Мутация: `transcript_scope` сведён к `return row_scope(scope, profile)` → **15 failed / 47 passed**,
 красные: `TestTranscriptScope::test_a_colleague_gets_own_stamps_only`,
 `::test_an_empty_scope_reads_no_transcript_at_all`,
 `TestTranscriptOutside::test_a_machine_run_whose_card_is_visible_has_no_readable_body`,
@@ -86,7 +107,19 @@ shared-профиль, строки `sessions`/`messages` вставлены п�
 `TestHttpSurfaces::test_the_listing_shows_the_card_of_a_foreign_machine_run`,
 `::test_the_messages_page_refuses_with_the_not_found_body`,
 `::test_the_timeline_refuses`, `::test_the_around_window_refuses`, `::test_the_export_refuses`,
-`::test_full_text_search_never_returns_the_body`. Возврат гейта → снова **61 passed**.
+`::test_full_text_search_never_returns_the_body`,
+`::test_the_sidebar_slice_hides_the_preview_of_a_foreign_run`. Возврат гейта → снова **62 passed**.
+
+Отдельная мутация правки сайдбара (`return win` без присваивания) краснит ровно
+`test_the_sidebar_slice_hides_the_preview_of_a_foreign_run` — доказано ДО правки:
+
+```
+AssertionError: assert not 'секрет прогона: токен бота 123456:AAH-секрет'
+```
+
+то есть живой `/api/profiles/sessions/sidebar` отдавал тело чужого прогона, хотя тесты критерия
+первого прогона были зелёными.
+
 
 ## Остаток
 
