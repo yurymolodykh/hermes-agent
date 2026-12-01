@@ -36,6 +36,19 @@ def _sub_key(task_id: str, platform: str, chat_id: str, thread_id: Optional[str]
     return (task_id, platform, chat_id, thread_id or "")
 
 
+# A DM row is one person's private conversation: a second DM chat for the same
+# (task, platform, person) is the same audience, so only one may exist. Groups,
+# channels and threads are keyed by chat — there the chat is the audience and
+# several subs are legitimate. Rows with no chat_type predate the column; they
+# are treated as DMs, matching ``add_notify_sub``'s own ``chat_type or "dm"``
+# default that created them.
+_IS_DM_SQL = "(COALESCE(chat_type, 'dm') = 'dm' AND COALESCE(thread_id, '') = '')"
+
+
+def _is_dm(chat_type: Optional[str]) -> bool:
+    return (chat_type or "dm") == "dm"
+
+
 def _encode_notify_delivery_metadata(metadata: Optional[Mapping[str, Any]]) -> Optional[str]:
     """Serialize platform send metadata stored on notification subscriptions."""
     if not isinstance(metadata, Mapping):
@@ -138,6 +151,42 @@ def add_notify_sub(
             conn.execute(
                 f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
                 (value, *key),
+            )
+        # One DM subscription per person. A second DM key for the same person
+        # (a new TUI chat, a new Telegram DM) is the SAME conversation: leaving
+        # both rows makes every event deliver twice — two sends, two wakes — which
+        # is exactly the "one crash arrives 2–4 times" report. The newest chat
+        # wins and the older row is retired; group/thread subs stay per-chat
+        # because there the chat IS the audience. The delivered-event watermark is
+        # widened across the whole group first, so collapsing rows can never
+        # replay or skip an event. The effective chat_type is READ BACK from the
+        # row: a re-subscribe passes ``None`` to mean "leave the recorded column
+        # alone", and treating that as a DM would delete a legitimate group sub.
+        effective = conn.execute(
+            "SELECT chat_type, user_id FROM kanban_notify_subs " + _SUB_KEY_WHERE, key,
+        ).fetchone()
+        effective_chat_type = effective["chat_type"] if effective else (chat_type or "dm")
+        effective_user = (effective["user_id"] if effective else None) or user_id
+        if effective_user and _is_dm(effective_chat_type):
+            group_where = (
+                "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+            )
+            group_params = (task_id, platform, effective_user)
+            row = conn.execute(
+                "SELECT MAX(last_event_id), MAX(last_ping_event_id) FROM kanban_notify_subs "
+                "WHERE " + group_where,
+                group_params,
+            ).fetchone()
+            watermark, ping_watermark = (row[0] or 0), (row[1] or 0)
+            conn.execute(
+                "DELETE FROM kanban_notify_subs WHERE " + group_where
+                + " AND NOT (chat_id = ? AND thread_id = ?)",
+                (*group_params, chat_id, thread_id or ""),
+            )
+            conn.execute(
+                "UPDATE kanban_notify_subs SET last_event_id = MAX(last_event_id, ?), "
+                "last_ping_event_id = MAX(last_ping_event_id, ?) " + _SUB_KEY_WHERE,
+                (watermark, ping_watermark, *key),
             )
 
 
@@ -326,6 +375,91 @@ def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int 
             (cutoff,),
         )
     return int(cur.rowcount or 0)
+
+
+def list_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> list[dict]:
+    """Read-only view of the duplicate DM groups ``collapse_duplicate_dm_notify_subs``
+    would collapse: one entry per (task, platform, person) with its surviving row
+    and the redundant ones, so an operator can inspect and back up before deleting."""
+    groups = conn.execute(
+        "SELECT task_id, platform, user_id, COUNT(*) n FROM kanban_notify_subs "
+        "WHERE user_id IS NOT NULL AND user_id != '' AND " + _IS_DM_SQL +
+        " GROUP BY task_id, LOWER(platform), user_id HAVING n > 1 "
+        "ORDER BY task_id, platform, user_id"
+    ).fetchall()
+    out: list[dict] = []
+    for group in groups:
+        group_where = (
+            "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+        )
+        params = (group["task_id"], group["platform"], group["user_id"])
+        rows = [
+            dict(row) for row in conn.execute(
+                "SELECT * FROM kanban_notify_subs WHERE " + group_where +
+                " ORDER BY created_at DESC, rowid DESC",
+                params,
+            ).fetchall()
+        ]
+        for row in rows:
+            row["delivery_metadata"] = _decode_notify_delivery_metadata(row.get("delivery_metadata"))
+        out.append({
+            "task_id": group["task_id"], "platform": group["platform"],
+            "user_id": group["user_id"], "keep": rows[0], "redundant": rows[1:],
+        })
+    return out
+
+
+def collapse_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> dict[str, int]:
+    """Collapse historical duplicate DM subscriptions: one row per (task, platform, person).
+
+    Boards that predate the one-DM-per-person rule carry several DM rows for the
+    same person on the same card — one per chat session they created. Every row
+    delivers its own copy, so one crash reaches the owner 2–4 times. The surviving
+    row is the most recently created one (the session the person is actually
+    talking in); ``last_event_id``/``last_ping_event_id`` are widened to the group
+    maximum first so no event is replayed and none is skipped. Group/channel/thread
+    rows are never touched: several there are legitimate audiences.
+
+    Returns ``{"groups": n, "deleted": n}``; idempotent — a second call deletes 0.
+    """
+    groups = conn.execute(
+        "SELECT task_id, platform, user_id, COUNT(*) n FROM kanban_notify_subs "
+        "WHERE user_id IS NOT NULL AND user_id != '' AND " + _IS_DM_SQL +
+        " GROUP BY task_id, LOWER(platform), user_id HAVING n > 1"
+    ).fetchall()
+    deleted = 0
+    if not groups:
+        return {"groups": 0, "deleted": 0}
+    with _kb.write_txn(conn):
+        for group in groups:
+            task_id, platform, user_id = group["task_id"], group["platform"], group["user_id"]
+            group_where = (
+                "task_id = ? AND LOWER(platform) = LOWER(?) AND user_id = ? AND " + _IS_DM_SQL
+            )
+            group_params = (task_id, platform, user_id)
+            marks = conn.execute(
+                "SELECT MAX(last_event_id), MAX(last_ping_event_id) FROM kanban_notify_subs "
+                "WHERE " + group_where,
+                group_params,
+            ).fetchone()
+            keep = conn.execute(
+                "SELECT chat_id, thread_id FROM kanban_notify_subs WHERE " + group_where +
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                group_params,
+            ).fetchone()
+            deleted += conn.execute(
+                "DELETE FROM kanban_notify_subs WHERE " + group_where
+                + " AND NOT (chat_id = ? AND thread_id = ?)",
+                (*group_params, keep["chat_id"], keep["thread_id"]),
+            ).rowcount
+            conn.execute(
+                "UPDATE kanban_notify_subs SET last_event_id = MAX(last_event_id, ?), "
+                "last_ping_event_id = MAX(last_ping_event_id, ?) "
+                "WHERE task_id = ? AND LOWER(platform) = LOWER(?) AND chat_id = ? AND thread_id = ?",
+                (marks[0] or 0, marks[1] or 0, task_id, platform,
+                 keep["chat_id"], keep["thread_id"]),
+            )
+    return {"groups": len(groups), "deleted": deleted}
 
 
 def _notify_cursor(

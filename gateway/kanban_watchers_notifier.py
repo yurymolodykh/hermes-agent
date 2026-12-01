@@ -41,6 +41,11 @@ def _kbn():
     return kanban_db_notify
 
 
+def _is_dm(chat_type: Any) -> bool:
+    """True for a private conversation (a person's own chat), False for group/channel/thread."""
+    return (chat_type or "dm") == "dm"
+
+
 def _pin_first():
     """Machine-flow board resolution: env pins outrank the enumerated slug.
 
@@ -513,7 +518,46 @@ class _Collector:
                     continue
                 seen_db_paths.add(resolved_db_path)
                 self.collect_board(slug)
+        self._dedupe_dm_deliveries()
         return self.deliveries
+
+    def _dedupe_dm_deliveries(self) -> None:
+        """Deliver at most one message per (task, platform, person) in a tick.
+
+        The DB layer keeps a single DM row per person, but a board written by an
+        older build (or a concurrent subscribe from two sessions) can still carry
+        several. Each row claims its own unseen events and advances its own
+        cursor, so dropping the extra deliveries here neither replays nor loses
+        an event — the surviving row keeps delivering subsequent events. Group and
+        thread subs are left alone: there the chat is the audience.
+        """
+        best: dict[tuple, int] = {}
+        for index, delivery in enumerate(self.deliveries):
+            sub = delivery.get("sub") or {}
+            if not sub.get("user_id") or not _is_dm(sub.get("chat_type")):
+                continue
+            key = (sub.get("task_id"), (sub.get("platform") or "").lower(), sub["user_id"])
+            current = best.get(key)
+            if current is None:
+                best[key] = index
+            elif (sub.get("created_at") or 0) > (self.deliveries[current]["sub"].get("created_at") or 0):
+                best[key] = index
+        if len(best) == sum(1 for d in self.deliveries if (d.get("sub") or {}).get("user_id")):
+            return  # nothing duplicated
+        keep = set(best.values())
+        dropped = 0
+        kept: list[dict] = []
+        for index, delivery in enumerate(self.deliveries):
+            sub = delivery.get("sub") or {}
+            dedupable = bool(sub.get("user_id")) and _is_dm(sub.get("chat_type"))
+            if dedupable and index not in keep:
+                dropped += 1
+                continue
+            kept.append(delivery)
+        if dropped:
+            logger.info("kanban notifier: suppressed %d duplicate DM delivery row(s) in this tick "
+                        "(one message per person per task)", dropped)
+        self.deliveries = kept
 
     def _board_has_subs(self, slug: str) -> bool:
         """Cheap read-only probe before the writable connect() (schema init, WAL

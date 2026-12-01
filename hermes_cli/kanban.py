@@ -218,7 +218,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
     "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
-    "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
+    "heartbeat", "notify-subscribe", "notify-unsubscribe", "notify-dedupe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
     "gc",
 })
@@ -1417,6 +1417,32 @@ def _cmd_notify_unsubscribe(args: argparse.Namespace) -> int:
     return _ok_or_err(ok, "(no such subscription)", f"Unsubscribed from {args.task_id}")
 
 
+def _cmd_notify_dedupe(args: argparse.Namespace) -> int:
+    """Collapse historical duplicate DM subscriptions (one per task/person)."""
+    with kbc.connect_closing() as conn:
+        dups = kbn.list_duplicate_dm_notify_subs(conn)
+        if not dups:
+            if _json_out(args, {"groups": 0, "deleted": 0, "kept": []}):
+                return 0
+            print("No duplicate DM subscriptions — nothing to do.")
+            return 0
+        if getattr(args, "dry_run", False):
+            payload = {"groups": len(dups), "deleted": 0, "dry_run": True,
+                       "would_delete": sum(len(g["redundant"]) for g in dups), "groups_detail": dups}
+            if _json_out(args, payload):
+                return 0
+            for g in dups:
+                print(f"  {g['task_id']:10s}  {g['platform']}  user={g['user_id']}  "
+                      f"keep={g['keep']['chat_id']}  drop={len(g['redundant'])}")
+            print(f"\nWould delete {payload['would_delete']} row(s) across {len(dups)} card(s).")
+            return 0
+        outcome = kbn.collapse_duplicate_dm_notify_subs(conn)
+    if _json_out(args, outcome):
+        return 0
+    print(f"Collapsed {outcome['groups']} duplicate DM group(s); deleted {outcome['deleted']} row(s).")
+    return 0
+
+
 def _cmd_log(args: argparse.Namespace) -> int:
     content = kb.read_worker_log(args.task_id, tail_bytes=args.tail)
     if content is None:
@@ -1547,6 +1573,7 @@ _HANDLERS = {
     "log": _cmd_log, "runs": _cmd_runs, "heartbeat": _cmd_heartbeat,
     "assignees": _cmd_assignees, "notify-subscribe": _cmd_notify_subscribe,
     "notify-list": _cmd_notify_list, "notify-unsubscribe": _cmd_notify_unsubscribe,
+    "notify-dedupe": _cmd_notify_dedupe,
     "context": _cmd_context, "specify": _cmd_specify, "decompose": _cmd_decompose,
     "gc": _cmd_gc,
 }
