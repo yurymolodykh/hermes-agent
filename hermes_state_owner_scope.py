@@ -46,7 +46,7 @@ NOTHING = "1 = 0"
 #: keeping it machine is what lets it stay hidden from colleagues. Treating it human would mean
 #: an empty-stamp row that no identity can ever claim — permanently invisible and permanently
 #: ambiguous. Anything a *person* runs by hand is minted as ``oneshot``/``local``, never ``probe``.
-MACHINE_SOURCES = ("kanban", "cron", "probe")
+MACHINE_SOURCES = ("kanban", "cron")
 
 #: Sources that LOOK machine-ish by name and must never be admitted here — pinned by a test so a
 #: later "we forgot a source" edit cannot quietly re-open somebody's transcript.
