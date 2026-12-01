@@ -7,8 +7,46 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 """
 
 import logging
+import re
 
 logger = logging.getLogger("tools.web_tools")
+
+# --- Pre-parse secret patterns -------------------------------------------------
+# ``redact_sensitive_text(force=True)`` is the single prose redactor, but by design it leaves
+# URL query strings and bare tokens alone (OAuth callbacks, magic links and pre-signed URLs must
+# survive ordinary tool flows). Degradation prose is not such a flow: it quotes the provider's own
+# error, which echoes request URLs and auth headers, so the values are cut BEFORE the shared
+# redactor runs. Patterns are deliberately name/value shaped — no broad "any long word" rule —
+# so ordinary causes (request ids, HTTP codes, hostnames) stay readable.
+_SENSITIVE_QUERY_NAMES = (
+    "x-api-key", "api[-_]?key", "apikey", "key", "password", "passwd", "pass",
+    "token", "secret", "auth", "credential", "bearer",
+)
+# ``?name=value`` / ``&name=value`` / ``;name=value`` inside a URL, optional quotes and scheme.
+_QUERY_SECRET_RE = re.compile(
+    r"(?P<lead>[?&;](?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")=)"
+    r"(?P<quote>['\"]?)"
+    r"(?P<value>[^&\s'\"]+)"
+    r"(?P=quote)",
+    re.IGNORECASE,
+)
+# ``?Basic SECRET123`` / ``&Basic …`` — the scheme word written where a parameter name belongs.
+_QUERY_BASIC_RE = re.compile(
+    r"(?P<lead>[?&;](?:basic|bearer)\s+)(?P<value>[^&\s'\"]+)",
+    re.IGNORECASE,
+)
+# ``Authorization: …`` / ``Proxy-Authorization: …`` headers, with or without a scheme word.
+_AUTH_HEADER_VALUE_RE = re.compile(
+    r"(?P<lead>(?:proxy-)?authorization\s*[:=]\s*)"
+    r"(?P<value>(?:(?:basic|bearer|token|digest|apikey)\s+)?[^\s'\",;]+)",
+    re.IGNORECASE,
+)
+# A bare credential: a long, mixed-class token with no URL-path punctuation around it.
+_BARE_TOKEN_RE = re.compile(
+    r"(?<![\w./%:=-])(?P<value>(?=[A-Za-z0-9_\-]*[A-Za-z])"
+    r"(?=[A-Za-z0-9_\-]*[0-9])[A-Za-z0-9_\-]{16,})(?![\w./%:=])"
+)
+_REDACTED = "[REDACTED]"
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
 _RING_KEY_VARS = {
@@ -97,18 +135,43 @@ def _search_rows(resp: dict) -> list:
     return web if isinstance(web, list) else []
 
 
+def _scrub_known_shapes(text: str) -> str:
+    """Cut the secret shapes the shared redactor is documented to leave alone.
+
+    Runs BEFORE ``redact_sensitive_text``: query-parameter values whose name is sensitive
+    (``?x-api-key=``, ``?key=``, ``?password=``), a scheme word written as a parameter
+    (``?Basic SECRET``), ``Authorization``/``Proxy-Authorization`` header payloads, and a bare
+    long mixed-class token that is not part of a URL path. Only the VALUE is replaced, so the
+    cause still reads as a cause.
+    """
+    scrubbed = _QUERY_SECRET_RE.sub(lambda m: m.group("lead") + _REDACTED, text)
+    scrubbed = _QUERY_BASIC_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    scrubbed = _AUTH_HEADER_VALUE_RE.sub(lambda m: m.group("lead") + _REDACTED, scrubbed)
+    scrubbed = _BARE_TOKEN_RE.sub(_REDACTED, scrubbed)
+    return scrubbed
+
+
 def _redact_degraded_text(text: str) -> str:
     """Scrub credentials from degradation prose; a redactor failure never hides the marker.
 
     Degradation prose carries the provider's own error string, which can echo a request URL or an
-    auth header. It is scrubbed with the single secret-pattern list every other prose surface uses
-    (``redact_sensitive_text(force=True)``) instead of a second private pattern set. When the
-    redactor itself raises, the ORIGINAL text is returned: the caller still gets the degradation
-    marker plus a readable cause, and one broken redaction layer cannot swallow the failure signal.
+    auth header. Two layers, both inside the same guard:
+
+    1. ``_scrub_known_shapes`` — explicit pre-parse for the shapes the shared redactor leaves
+       alone by design (URL query values, ``?Basic``, ``Authorization`` payloads, bare tokens).
+       ``redact_sensitive_text(force=True)`` alone is not enough here: the probe in
+       ``tests/tools/test_web_keyless_rescue.py`` shows ``?key=SECRET123`` surviving it.
+    2. ``redact_sensitive_text(force=True)`` — the single shared secret-pattern list, run on the
+       already-scrubbed text so vendor-prefixed keys and other shapes it does catch are covered.
+
+    When either layer raises, the ORIGINAL text is returned: the caller still gets the
+    degradation marker plus a readable cause, and one broken redaction layer cannot swallow the
+    failure signal.
     """
     if not isinstance(text, str) or not text:
         return text
     try:
+        text = _scrub_known_shapes(text)
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text(text, force=True)
     except Exception as exc:  # a redaction layer failure must never hide the degradation marker
