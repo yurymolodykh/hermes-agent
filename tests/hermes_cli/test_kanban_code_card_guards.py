@@ -177,7 +177,8 @@ def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch
         '{"default_workdir": %r}' % str(repo), encoding="utf-8")
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
 
-    tid = kb.create_task(conn, title="fix the parser", assignee="02-hermes-platform")
+    tid = kb.create_task(conn, title="fix the parser", assignee="02-hermes-platform",
+                         board="default")
     row = conn.execute(
         "SELECT workspace_kind FROM tasks WHERE id = ?", (tid,)).fetchone()
     assert row["workspace_kind"] == "worktree", (
@@ -187,7 +188,8 @@ def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch
     from hermes_cli.kanban_db_workspace import _resolve_worktree_workspace
 
     task = kb.get_task(conn, tid)
-    path, branch = _resolve_worktree_workspace(task)
+    assert task is not None
+    path, branch = _resolve_worktree_workspace(task, board="default")
     assert branch == f"wt/{tid}"
     assert Path(path) == repo.resolve() / ".worktrees" / tid
 
