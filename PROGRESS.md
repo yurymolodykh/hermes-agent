@@ -2,33 +2,38 @@
 ## Авто-след прогона (пишется процессом воркера, без участия модели)
 
 - прогон: `2213` (pid 2098025), шаг: `106`, начат: 2026-12-02 01:15:56
-- последний завершённый шаг: 2026-12-02 01:15:56 — `(ещё не было вызовов инструментов)`
-- продолжение с: `шаг 106 прогона 2202`
-- дерево: дерево чистое (незакоммиченных изменений нет)
-- обновлено: 2026-12-02 01:15:56 (каждые 600 с или 5 шагов)
+- последний завершённый шаг: 2026-12-02 01:25:56 — `write_file`
+- продолжение с: `шаг 106 прогона 2213`
+- дерево: 1 изменённых/новых путей (незакоммичено)
+- обновлено: 2026-12-02 01:25:56 (каждые 600 с или 5 шагов)
 <!-- hermes:auto-progress:end -->
 
 ## t_5457afb8 — предохранитель читает текст сдачи (эта карточка)
 
-Полный отчёт: `REPORT-t_5457afb8.md`.
+Полный отчёт: `REPORT-t_5457afb8.md` (раздел «Круг 2» — текущий).
 
-### Состояние: выполнено (код + приёмка), ждёт ревью
+### Состояние: круг 2 готов, ждёт повторного ревью
+Круг 1 принят по критериям 1–6, вердикт вернул один дефект ложного отказа — исправлен.
+
 - `hermes_cli/kanban_db_code_guards.py`: `reported_prose_commits()` + разбор текста сдачи
-  в `verify_reported_commits(result=, summary=)`, только для код-профилей; хеш из текста,
-  существующий где угодно (включая dangling), пропускается.
-- `hermes_cli/kanban_db.py`: `_gate_reported_commit` и вызов в `complete_task` (2969)
-  пробрасывают `result`/`summary`.
-- `tests/hermes_cli/test_kanban_code_card_guards.py`: 10 → **15 passed**.
-- Критерий 4 (`scratch_acceptance_prose_board_copy.py`, копия живой доски):
-  `t_f73bae50` → ReportedCommitError, running, событие; `t_e7b45598` → done.
-  `CRIT4a: True, CRIT4b: True`.
-- Критерий 6 (мутация `reported_prose_commits -> []`): 2 failed
-  (`test_prose_claim_of_missing_commit_is_refused`,
-  `test_prose_parser_takes_only_marked_full_hashes`) и `CRIT4a: False` на доске.
-- Ложные отказы (`scratch_sweep_prose_false_refusals.py`): 585 карточек код-профилей,
-  9 с хешем в тексте, **0** отказов.
-- Соседние 9 наборов: 117 passed, 3 failed — те же 3 красные в дереве t_fdc3b66c на
-  1e66cd24ad04 (home_io_guard при импорте gateway.run), не регресс.
+  в `verify_reported_commits(result=, summary=)`, только для код-профилей.
+  **Круг 2:** `_object_exists()` = `git cat-file -e <sha>` без `^{commit}` — tree/blob/tag
+  считаются существующими (ложный отказ на «merge-коммит X, дерево Y» устранён);
+  строгий «достижимый коммит» остался у `metadata`; маркер `хед` → `\bхед\b`.
+- `hermes_cli/kanban_db.py`: `_gate_reported_commit` и вызов в `complete_task` пробрасывают
+  `result`/`summary` (круг 1).
+- `tests/hermes_cli/test_kanban_code_card_guards.py`: 10 → **18 passed**
+  (+tree/merge, +blob, +«в хедере», +3 круга 1: фантом, контекст, короткий, не-код, парсер).
+- Критерий 4 (`scratch_acceptance_prose_board_copy.py`): `CRIT4a: True` (t_f73bae50 →
+  ReportedCommitError, running, событие), `CRIT4b: True` (t_e7b45598 → done).
+  Добавочно `scratch_acceptance_prose_objects.py`: `CRIT4c: True` (merge-коммит+дерево),
+  `CRIT4d: True` (blob).
+- Мутации: «проза выключена» 2 failed / 16 passed (`test_prose_claim_of_missing_commit_is_refused`,
+  `test_prose_parser_takes_only_marked_full_hashes`) + доска `CRIT4a: False`;
+  «только коммит» 2 failed / 16 passed (`test_prose_tree_beside_the_merge_commit_closes_the_card`,
+  `test_prose_blob_sha_is_not_a_lost_claim`), тест фантома зелёный.
+- Ложные отказы: 586 карточек код-профилей, 9 с заявкой в тексте, **0** отказов.
+- Соседние наборы (empty_completion/live_claim/pr_acceptance/review_lifecycle): 38 passed.
 
 ### Осталось вне объёма
 - Вливание в живое дерево — волной оркестратора (карточкой запрещено).
@@ -39,6 +44,7 @@ cd /home/hermes/.hermes/hermes-agent/.worktrees/t_prose_guard
 env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python -m pytest \
   tests/hermes_cli/test_kanban_code_card_guards.py -q
 env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python scratch_acceptance_prose_board_copy.py
+env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python scratch_acceptance_prose_objects.py
 env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python scratch_sweep_prose_false_refusals.py
 ```
 

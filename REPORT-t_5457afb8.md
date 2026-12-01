@@ -35,7 +35,7 @@
 
 ## Тесты
 
-`tests/hermes_cli/test_kanban_code_card_guards.py`: 10 → **15 passed**.
+`tests/hermes_cli/test_kanban_code_card_guards.py`: 10 → **15 passed** (круг 1), круг 2 — **18 passed**.
 
 | Тест | Что доказывает |
 |---|---|
@@ -101,6 +101,66 @@ git cat-file -t ops a8617332f6a8cb02cc45fb195b02db802bd1aa42: commit
 CRIT4a live prose phantom refused: True
 CRIT4b live legit ops commit closes : True
 ```
+
+## Круг 2 (после вердикта ревьюера 09): дерево/blob больше не ложный отказ
+
+### Дефект
+
+Ревьюер нашёл и оркестратор воспроизвёл: цикл прозовых заявок решал через
+`_commit_state()` (`git cat-file -e <sha>^{commit}`). Для существующего объекта-`tree`
+или `blob` это «missing» → `ReportedCommitError` на честной сдаче («merge-коммит X,
+дерево Y»; «sha Z (blob содержимого …)»). Нарушено требование карточки №3: существующий
+в любом видимом репозитории хеш пропускается молча, **тип значения не имеет**.
+
+### Исправление
+
+- `_object_exists(repo, sha)` — `git cat-file -e <sha>` **без** `^{commit}`: проверяется
+  наличие объекта любого типа.
+- Цикл прозовых заявок использует `_object_exists`; отказ остаётся только когда объекта
+  нет вовсе (фантом). Строгий «достижимый коммит» сохранён для заявки из `metadata`, где
+  доказательство сильнее (dangling-коммит в `metadata` по-прежнему отказ).
+- Маркер `хед` теперь с обеих сторон границы слова: «в хедере указан `<sha>`» —
+  повествование, не заявка (добавлен тест).
+- Докстринг `verify_reported_commits` приведён к фактическому правилу.
+
+### Тесты: 15 → 18 passed
+
+| Новый тест | Что доказывает |
+|---|---|
+| `test_prose_tree_beside_the_merge_commit_closes_the_card` | `result` «merge-коммит <sha>, дерево <tree>» → карточка закрывается (объекты реальные) |
+| `test_prose_blob_sha_is_not_a_lost_claim` | `result` «sha <blob> (blob содержимого …)» → карточка закрывается |
+| `test_marker_inside_a_word_does_not_make_a_claim` | «В хедере указан <фантом>» → закрытие проходит (маркер не срабатывает) |
+
+### Мутация круга 2
+
+`_object_exists` подменён на «только коммит» (`_commit_state != "missing"`):
+**2 failed / 16 passed** — ровно
+`test_prose_tree_beside_the_merge_commit_closes_the_card` и
+`test_prose_blob_sha_is_not_a_lost_claim`; тест фантома остаётся зелёным (проверка
+сужена, а не выключена). Мутация «разбор текста выключен» (`reported_prose_commits → []`)
+по-прежнему: **2 failed / 16 passed** —
+`test_prose_claim_of_missing_commit_is_refused`,
+`test_prose_parser_takes_only_marked_full_hashes`; живая доска `CRIT4a: False`.
+
+### Критерий 4 на копии живой доски — добавочные сценарии
+
+Кроме A (фантом → отказ) и B (законный ops-коммит → закрытие) проверены два честных
+случая из вердикта, каждый на своей свежей копии доски:
+
+```
+git cat-file -t commit a8617332f6a8cb02cc45fb195b02db802bd1aa42: commit
+git cat-file -t tree   99837f3fc96a8f6314d50cc1c9477bdc125541f5: tree
+git cat-file -t blob   a2a8cd2e342b3bacf69db9b047b58a1aaa73d239: blob
+
+== tree beside merge commit:  ('ACCEPTED', True, 'done')
+== blob as byte evidence:     ('ACCEPTED', True, 'done')
+CRIT4c tree-beside-merge closes: True
+CRIT4d blob-sha closes          : True
+```
+
+A и B перепрогнаны на исправленном коде: `CRIT4a: True`, `CRIT4b: True`
+(`scratch_acceptance_prose_board_copy.py`). Замер ложных отказов: 586 карточек
+код-профилей, 9 с заявкой в тексте, **0** отказов.
 
 ## Проверка на ложные отказы (не было в критериях, но иначе риск не измерен)
 
