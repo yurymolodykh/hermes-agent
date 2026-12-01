@@ -33,7 +33,11 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional, Sequence
+
+if TYPE_CHECKING:  # the scope object lives in the store layer; import only for typing
+    from hermes_state_owner_scope import SharedRowScope
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +58,63 @@ def _cfg(*keys: str, default: Any = None) -> Any:
         return default
 
 
+def _user_layer_flag(section: str, key: str, config_path=None) -> Optional[bool]:
+    """One config file's USER layer flag, or ``None`` when that file is silent about it.
+
+    The user layer (not the merged config) is what distinguishes "off" from "unset": the
+    shipped ``DEFAULT_CONFIG`` already carries the ``acl`` section, so a merged read answers
+    ``False`` for every home that simply never mentioned it.
+    """
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_cli.config_effective import load_user_config_effective
+
+        path = config_path if config_path is not None else get_config_path()
+        layer = load_user_config_effective(path)
+        block = layer.get(section) if isinstance(layer, dict) else None
+        if not isinstance(block, dict) or key not in block:
+            return None
+        return bool(block.get(key))
+    except Exception:  # an unreadable layer is "silent", never "on"
+        logger.debug("acl scope: user layer unreadable for %s.%s", section, key, exc_info=True)
+        return None
+
+
+def _deployment_flag(key: str, default: bool = False) -> bool:
+    """An ACL flag that a profile home INHERITS from the root ``config.yaml``.
+
+    ``acl.enabled`` / ``acl.multi_user`` are deployment decisions, not per-profile tastes. A
+    profile home whose own ``config.yaml`` says nothing about them must answer what the root
+    says — otherwise every per-profile process (a profile-scoped socket, an ``owner_scope``d
+    worker, the sidebar fan-out that opens each profile's store) reports "off" and the
+    owner-scoped listing silently degrades to "every row", which is the leak the ACL exists to
+    prevent. An explicit value in the profile's own file still wins: that is a deliberate act.
+    """
+    own = _user_layer_flag(ACL_SECTION, key)
+    if own is not None:
+        return own
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_constants import get_default_hermes_root
+
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if root_config != Path(get_config_path()):
+            inherited = _user_layer_flag(ACL_SECTION, key, root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:  # no root resolvable: fall through to the merged read
+        logger.debug("acl scope: root config unresolvable for %s", key, exc_info=True)
+    return bool(_cfg(ACL_SECTION, key, default=default))
+
+
 def acl_enabled() -> bool:
-    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour."""
-    return bool(_cfg(ACL_SECTION, "enabled", default=False))
+    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour.
+
+    Inherited from the ROOT ``config.yaml`` exactly like ``acl.multi_user``
+    (:func:`hermes_acl_identity.multi_user_enabled`): a profile home that does not set it must
+    not switch owner scoping off for the store it serves.
+    """
+    return _deployment_flag("enabled", default=False)
 
 
 def identity_trust() -> str:
@@ -349,20 +407,38 @@ class _NeverRaised(Exception):
     """Placeholder so the ``except`` clause stays valid when the registry module is absent."""
 
 
-def row_outside_scope(session: Any, scope: Sequence[str]) -> bool:
+def row_outside_scope(session: Any, scope: Sequence[str] | "SharedRowScope") -> bool:
     """Whether a stored session row falls OUTSIDE an owner scope (``True`` = must not be served).
 
     Exact match against the row's ``user_id`` stamp — the same comparison the SQL listing makes
     (``COALESCE(s.user_id, '') IN (...)``), so the open/delete path and the listing cannot disagree.
     A row carrying NO owner stamp is outside every scope: an owner-scoped surface refuses to
     disclose a transcript nobody's identity claims.
+
+    *scope* may be a :class:`hermes_state_owner_scope.SharedRowScope` (a registry-shared profile):
+    then a row is inside when its stamp is the caller's OR its ``source`` is a machine one — the
+    same OR arm the SQL listing builds, so the detail route and the list cannot disagree either.
     """
+    from hermes_state_owner_scope import SharedRowScope
+
+    if isinstance(scope, SharedRowScope):
+        try:
+            source = str((session or {}).get("source") or "")
+        except Exception:  # a non-mapping row is outside any scope
+            return True
+        if source and source in set(scope.machine_sources):
+            return False
+        stamps = set(scope.stamps)
+        if not stamps:
+            return True
+    else:
+        stamps = set(scope)
     stored = ""
     try:
         stored = str((session or {}).get("user_id") or "")
     except Exception:  # a non-mapping row is outside any scope
         return True
-    return not (stored and stored in set(scope))
+    return not (stored and stored in stamps)
 
 
 def is_shared_chat(chat_type: Optional[str]) -> bool:
