@@ -17,6 +17,7 @@ Pinned here, one test per acceptance criterion:
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -280,3 +281,119 @@ class TestEndToEndPersonalProfile:
             assert row_outside_scope(legacy_row, other) is True
         finally:
             db.close()
+
+
+# --------------------------------------------------------------------------- READ path: the TURN
+#
+# C3 (fix C). The write is canonical (``tg:<id>``), but the TURN ACTOR stays the transport's BARE id
+# (``plugins/platforms/telegram/adapter.py`` → ``gateway/session.py`` → ``gateway/run.py`` →
+# ``HERMES_SESSION_ACTOR_ID``), because approval callbacks, per-subject memory and child-process env
+# all compare that var with the platform's own bare id. ``owner_stamps('543447681')`` names nobody
+# in the registry — it records ``tg:543447681`` — so the turn could not read the row it just wrote:
+# ``session_search`` returned 0 of 1 own sessions. (Regression introduced by ``fa7271973cf``; on
+# ``b9f46631fe7^`` the row itself was bare, so both sides matched.) The canonicalisation therefore
+# lives on the READ side, platform-gated (:func:`hermes_acl_scope.turn_owner_scope`).
+
+
+def _seed_row(db, sid, stamp, title, needle):
+    """One Telegram session owned by *stamp* with a searchable message pair."""
+    db.create_session(sid, source="telegram", user_id=stamp, chat_id=MARIA_TG,
+                      chat_type="dm", session_key=f"k-{sid}")
+    db._conn.execute("UPDATE sessions SET title = ?, started_at = ? WHERE id = ?",
+                     (title, 1_700_000_000, sid))
+    db.append_message(sid, role="user", content=f"question {needle}")
+    db.append_message(sid, role="assistant", content=f"answer {needle}")
+    db._conn.commit()
+
+
+@pytest.fixture
+def _acl_on(monkeypatch):
+    monkeypatch.setattr(hermes_acl_scope, "acl_enabled", lambda: True)
+    return True
+
+
+class TestTheTurnReadsTheRowItWrote:
+    """A Telegram turn bound with the BARE actor finds its own canonical row, keeps its legacy
+    row, and still cannot see a stranger's."""
+
+    def test_a_bare_telegram_actor_scopes_to_its_canonical_row(self, registry, _acl_on):
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        tokens = set_session_vars(platform="telegram", source="telegram", chat_id=MARIA_TG,
+                                  chat_type="dm", user_id="", actor_id=MARIA_TG)
+        try:
+            scope = hermes_acl_scope.caller_owner_scope()
+        finally:
+            clear_session_vars(tokens)
+
+        assert scope is not None and scope
+        # the canonical form the row was WRITTEN with, and the person's own registry stamps
+        assert f"tg:{MARIA_TG}" in scope
+        assert MARIA_PERSON in scope
+        # ...and the bare form, so rows written before the canonicalisation stay readable
+        assert MARIA_TG in scope
+        # nothing of anybody else's
+        assert f"tg:{STRANGER_TG}" not in scope
+        assert STRANGER_PERSON not in scope
+
+    def test_session_search_finds_own_new_row_own_legacy_row_and_hides_a_stranger(
+            self, registry, _acl_on, tmp_path):
+        """C1+C2 through the REAL tool: own ``tg:`` row visible, own legacy bare row visible,
+        stranger's row invisible."""
+        from tools.session_search_tool import session_search
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        db = SessionDB(db_path=tmp_path / "state.db")
+        try:
+            _seed_row(db, "own-new", f"tg:{MARIA_TG}", "MARIA NEW", "maria-needle-new")
+            _seed_row(db, "own-legacy", MARIA_TG, "MARIA LEGACY", "maria-needle-legacy")
+            _seed_row(db, "stranger", f"tg:{STRANGER_TG}", "STRANGER CHAT", "stranger-needle-zzz")
+
+            tokens = set_session_vars(platform="telegram", source="telegram", chat_id=MARIA_TG,
+                                      chat_type="dm", user_id="", actor_id=MARIA_TG)
+            try:
+                out = json.loads(session_search(query="needle", limit=10, db=db))
+                browse = json.loads(session_search(limit=10, db=db))
+            finally:
+                clear_session_vars(tokens)
+
+            text = json.dumps(out, ensure_ascii=False)
+            assert "own-new" in text, f"the row the turn wrote is invisible to it: {text}"
+            assert "own-legacy" in text
+            assert "stranger" not in text
+            assert "stranger-needle-zzz" not in text
+
+            browsed = json.dumps(browse, ensure_ascii=False)
+            assert "own-new" in browsed and "own-legacy" in browsed
+            assert "stranger" not in browsed
+        finally:
+            db.close()
+
+    def test_a_non_telegram_turn_does_not_gain_the_tg_form(self, registry, _acl_on):
+        """The widening is platform-gated: a Discord sender whose numeric id happens to equal a
+        registered Telegram id must NOT inherit that person's history."""
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        tokens = set_session_vars(platform="discord", source="discord", chat_id="c1",
+                                  chat_type="dm", user_id="", actor_id=MARIA_TG)
+        try:
+            scope = hermes_acl_scope.caller_owner_scope()
+        finally:
+            clear_session_vars(tokens)
+
+        assert scope == [MARIA_TG], scope
+        assert f"tg:{MARIA_TG}" not in (scope or [])
+        assert MARIA_PERSON not in (scope or [])
+
+    def test_a_stamped_telegram_actor_is_unchanged(self, registry, _acl_on):
+        """An actor already in canonical form resolves exactly as ``owner_stamps`` did."""
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        tokens = set_session_vars(platform="telegram", source="telegram", chat_id=MARIA_TG,
+                                  chat_type="dm", user_id="", actor_id=f"tg:{MARIA_TG}")
+        try:
+            scope = hermes_acl_scope.caller_owner_scope()
+        finally:
+            clear_session_vars(tokens)
+
+        assert scope == owner_stamps(f"tg:{MARIA_TG}")
