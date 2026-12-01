@@ -237,8 +237,9 @@ def row_outside(row: Any, scope: Optional[Sequence[str]], profile: Optional[str]
 
     *profile* is the store the row came from; when it is registry-shared and the caller is the
     host owner, every row is team material and is in scope. Any other verified person reading a
-    shared store is held to :func:`row_scope`'s rule — own stamps OR machine rows — so the detail
-    route, the export route and the listing all answer from one comparison.
+    shared store is held to :func:`row_scope`'s rule — own stamps OR machine rows whose stamp
+    names no person — so the detail route, the export route and the listing all answer from one
+    comparison.
     """
     if scope is None:
         return False

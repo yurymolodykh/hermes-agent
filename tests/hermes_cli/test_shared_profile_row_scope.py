@@ -62,22 +62,25 @@ class TestSharedRowScopeArm:
         scope = SharedRowScope(stamps=(ALICE, "tg:111"))
         sql, params = owner_arm("s.user_id", scope, "s.source")
         machine_marks = ", ".join("?" for _ in MACHINE_SOURCES)
+        trim = "TRIM(TRIM(TRIM(TRIM(TRIM(TRIM(COALESCE({col}, ''), ' '), '\t'), '\n'), '\r'), '\v'), '\f')"
+        stamp_expr = trim.format(col="s.user_id")
         assert sql.startswith(
-            "(COALESCE(s.user_id, '') IN (?, ?) "
+            f"(COALESCE(s.user_id, '') IN (?, ?) "
             f"OR (COALESCE(s.source, '') IN ({machine_marks}) AND "
         )
         # The machine half is NARROWED by "this stamp names no person": the narrower claim wins.
-        assert "COALESCE(s.user_id, '') IN (" in sql.split(" OR ")[1]
-        assert "LIKE ?" in sql
+        assert f"{stamp_expr} IN (" in sql.split(" OR ")[1]
+        assert "substr(LOWER(" in sql
+        assert "LIKE" not in sql, "prefix matching must not depend on case_sensitive_like"
         assert params[:2] == [ALICE, "tg:111"]
         assert params[2:2 + len(MACHINE_SOURCES)] == list(MACHINE_SOURCES)
-        assert "uid:%" in params and "cron-owner" in params
+        assert "uid:" in params and "cron-owner" in params
 
     def test_an_empty_scope_admits_machine_rows_only(self):
         # Fail closed: no identity is never "everything" — the machine seam is not a person.
         sql, params = owner_arm("s.user_id", SharedRowScope(stamps=()), "s.source")
         assert sql.startswith("(COALESCE(s.source, '') IN (")
-        assert "AND" in sql and "LIKE ?" in sql
+        assert "AND" in sql and "substr(LOWER(" in sql
         assert params[:len(MACHINE_SOURCES)] == list(MACHINE_SOURCES)
 
     def test_machine_sources_come_from_evidence_not_from_names(self):
@@ -292,6 +295,26 @@ class TestHumanStampBeatsMachineSource:
             "machine-empty-stamp",
         }
 
+    def test_the_listing_and_the_gate_give_one_answer_for_padded_stamps(self, registry):
+        """A padded service stamp must be on ONE side of both seams — either both in or both out.
+
+        The defect this pins: SQL compared the raw column, Python stripped it, so ``' uid:1001'``
+        vanished from the listing while the detail route happily opened it. That is not a
+        visibility policy, that is two policies for one row.
+        """
+        padded_service = (" uid:1001", "uid:1001 ", " uid:1001 ", "uid:1001\t", "\tapi", "api ",
+                          " system ", "cron-owner ", "\nservice:cron ")
+        for stamp in padded_service:
+            rows = [("r", stamp, "kanban")]
+            sql, params = owner_arm("s.user_id", SharedRowScope(stamps=(ALICE,)), "s.source")
+            listed = _scope_table(sql, params, rows) == ["r"]
+            gate_open = registry.row_outside({"user_id": stamp, "source": "kanban"}, [ALICE],
+                                             SHARED) is False
+            assert listed == gate_open, (
+                f"{stamp!r}: listing says visible={listed}, gate says openable={gate_open}"
+            )
+            assert listed is True, f"{stamp!r} is the runtime's own stamp and must stay visible"
+
     def test_an_unidentified_caller_also_gets_no_human_stamped_machine_row(self):
         """The fail-closed empty scope keeps the same narrowing (machine + nobody, not machine)."""
         sql, params = owner_arm("s.user_id", SharedRowScope(stamps=()), "s.source")
@@ -309,6 +332,12 @@ class TestHumanStampBeatsMachineSource:
         stamps = sorted({stamp for _sid, stamp, _source in ROWS} | {
             "system", "tool", "system:tick", "svc:gateway", "service:cron", "cron:nightly",
             "uid:0", "person/alice", "tg:543447681", "449439313", "basic:yury", "cron-ownering",
+            # Edge values: the SQL arm used to compare untrimmed text while Python stripped it,
+            # so a service stamp with stray whitespace read as a PERSON in SQL (row hidden from
+            # the listing) and as MACHINE in Python (row openable by id) — the two seams of one
+            # rule gave two answers for one row.
+            " uid:1001", "uid:1001 ", " uid:1001 ", "uid:1001\t", "\tapi", "api ", " system ",
+            "cron-owner ", "\nsystem:tick ", ' "" ', " SYSTEM ", "System:backup",
         })
         sql, params = service_stamp_sql("stamp")
         conn = sqlite3.connect(":memory:")
@@ -319,14 +348,25 @@ class TestHumanStampBeatsMachineSource:
         finally:
             conn.close()
         by_python = {stamp for stamp in stamps if not is_human_stamp(stamp)}
-        assert by_sql == by_python
+        assert by_sql == by_python, (
+            "the SQL predicate and is_human_stamp disagree: "
+            f"sql-only={sorted(by_sql - by_python)} python-only={sorted(by_python - by_sql)}"
+        )
         # And the classification itself, so the expectation is stated rather than derived.
-        assert by_python == {
+        assert {
             "", "api", "system", "tool", "cron-owner", "uid:1001", "uid:0",
             "system:tick", "svc:gateway", "service:cron", "cron:nightly",
-        }
-        for human in (ALICE, BOB, "tg:777", "person/alice", "449439313", "basic:yury", "cron-ownering"):
-            assert is_human_stamp(human) is True, f"{human} must count as a person"
+        } <= by_python
+        # Whitespace never changes the verdict: a padded service stamp is still the service's.
+        for padded in (" uid:1001", "uid:1001 ", " uid:1001 ", "uid:1001\t", "\tapi", "api ",
+                       " system ", "cron-owner ", "\nsystem:tick ", "System:backup"):
+            assert padded in by_python, f"{padded!r} must still read as the runtime's own stamp"
+        # The exact arm is case-SENSITIVE, as Python is: "SYSTEM" is not "system". An
+        # unrecognised stamp therefore stays with its author (fail-closed), in BOTH arms.
+        for human in (ALICE, BOB, "tg:777", "person/alice", "449439313", "basic:yury",
+                      "cron-ownering", '""', " SYSTEM "):
+            assert is_human_stamp(human) is True, f"{human!r} must count as a person"
+            assert human not in by_sql, f"{human!r} leaked into the SQL 'no person' arm"
 
     def test_an_unrecognised_stamp_is_treated_as_a_person(self):
         """Fail-closed: a new principal nobody listed loses team visibility, it does not gain it."""

@@ -64,16 +64,27 @@ SERVICE_STAMPS = frozenset({"", "api", "system", "tool", "cron-owner"})
 #: worker account), plus the explicit ``system:``/``svc:``/``service:``/``cron:`` namespaces.
 SERVICE_STAMP_PREFIXES = ("uid:", "system:", "svc:", "service:", "cron:")
 
+#: Whitespace that is not part of a stamp. Python's ``str.strip()`` knows all of Unicode's
+#: whitespace; SQL's ``TRIM`` knows one character at a time, so the SQL normalisation
+#: (:func:`stamp_trim_sql`) peels exactly this class, one ``TRIM`` per character. Derived from the
+#: same idea, but spelled out because the set must also be usable as SQL literals.
+STAMP_WHITESPACE = (" ", "\t", "\n", "\r", "\v", "\f")
+
 
 def is_human_stamp(stamp: Any) -> bool:
     """Whether *stamp* names a PERSON (``True``) rather than the runtime's own account.
 
     This is the sole authority for "does this row have a human author": the SQL arm builds its
-    narrowing from the SAME two constants, and a test executes both against one table so they can
-    never drift into a wider and a narrower reading of the same rule.
+    narrowing from the SAME two constants, and a test executes both against one table — including
+    edge values such as ``' uid:1001 '`` and ``'\\tapi'`` — so the two cannot drift into a wider
+    and a narrower reading of the same rule.
 
     An unrecognised stamp counts as HUMAN — the fail-closed direction. A new service principal
     that nobody added here therefore loses team visibility instead of gaining it.
+
+    Leading/trailing whitespace is not part of a stamp. This covers every character Python's
+    :meth:`str.strip` removes (SQL's ``TRIM`` only knows spaces), so the SQL predicate uses
+    :data:`STAMP_WHITESPACE` + :func:`stamp_trim_sql` for the same normalisation.
     """
     text = str(stamp or "").strip()
     if not text:
@@ -84,14 +95,37 @@ def is_human_stamp(stamp: Any) -> bool:
     return not lowered.startswith(SERVICE_STAMP_PREFIXES)
 
 
+def stamp_trim_sql(column: str) -> str:
+    """A SQL expression equal to Python's ``str(v or "").strip()`` for the same value.
+
+    ``TRIM`` alone strips spaces only, so a tab- or newline-padded service stamp would read as a
+    person in SQL while the Python gate reads it as the runtime's — one row, two answers.
+    """
+    expr = f"COALESCE({column}, '')"
+    for char in STAMP_WHITESPACE:
+        expr = f"TRIM({expr}, '{char}')"
+    return expr
+
+
 def service_stamp_sql(column: str) -> tuple[str, list[Any]]:
-    """A ``(sql, params)`` predicate: "the stamp in *column* names no person" (:func:`is_human_stamp`)."""
-    col = f"COALESCE({column}, '')"
+    """A ``(sql, params)`` predicate: "the stamp in *column* names no person" (:func:`is_human_stamp`).
+
+    The predicate answers EXACTLY as :func:`is_human_stamp`, and does not depend on engine settings:
+
+    * :func:`stamp_trim_sql` mirrors Python's ``str(stamp or "").strip()``;
+    * the exact arm is case-SENSITIVE (``"SYSTEM"`` is not ``"system"``), as in Python;
+    * the prefix arm uses ``substr(LOWER(...), 1, length(?)) = ?`` rather than ``LIKE``, which is
+      case-insensitive for ASCII only by engine default — ``PRAGMA case_sensitive_like`` would
+      silently split the two arms. ``LOWER``/``substr`` are deterministic.
+    """
+    col = stamp_trim_sql(column)
     exact = sorted(SERVICE_STAMPS)
-    patterns = [f"{prefix}%" for prefix in SERVICE_STAMP_PREFIXES]
     parts = [f"{col} IN ({', '.join('?' for _ in exact)})"]
-    parts += [f"{col} LIKE ?" for _ in patterns]
-    return f"({' OR '.join(parts)})", [*exact, *patterns]
+    params: list[Any] = [*exact]
+    for prefix in SERVICE_STAMP_PREFIXES:
+        parts.append(f"substr(LOWER({col}), 1, ?) = ?")
+        params += [len(prefix), prefix]
+    return f"({' OR '.join(parts)})", params
 
 
 
