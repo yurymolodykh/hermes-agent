@@ -96,6 +96,25 @@ def _search_rows(resp: dict) -> list:
     return web if isinstance(web, list) else []
 
 
+def _redact_degraded_text(text: str) -> str:
+    """Scrub credentials from degradation prose; a redactor failure never hides the marker.
+
+    Degradation prose carries the provider's own error string, which can echo a request URL or an
+    auth header. It is scrubbed with the single secret-pattern list every other prose surface uses
+    (``redact_sensitive_text(force=True)``) instead of a second private pattern set. When the
+    redactor itself raises, the ORIGINAL text is returned: the caller still gets the degradation
+    marker plus a readable cause, and one broken redaction layer cannot swallow the failure signal.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        from agent.redact import redact_sensitive_text
+        return redact_sensitive_text(text, force=True)
+    except Exception as exc:  # a redaction layer failure must never hide the degradation marker
+        logger.debug("degraded-prose redaction unavailable: %s", exc)
+        return text
+
+
 def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     """Mark a fallback-served response as degraded; None when it served nothing.
 
@@ -104,6 +123,10 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     ``data`` next to the provenance (``rescued_from``/``fallback_from``). A fallback that
     answered with zero rows means the search never worked, and None sends the caller down the
     failure path instead of a silent empty success.
+
+    The cause prose is scrubbed once (``_redact_degraded_text``) and the SAME scrubbed text feeds
+    both user-facing fields, ``degraded_reason`` and ``notice``. The legacy ``data.backend_error``
+    is deliberately left raw, where that text already lived before this marker existed.
     """
     if not resp.get("success") or not _search_rows(resp):
         return None
@@ -111,14 +134,19 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     resp.setdefault("data", {}).update({field: served_from, "status": "degraded", "backend_error": explanation})
     # Top-level markers too: an agent that reads the response as text (and a program that only
     # checks ``success``) must be able to see that the results came from a fallback, not from the
-    # configured backend. ``notice`` states it in one sentence.
+    # configured backend. ``notice`` states it in one sentence; both fields quote the scrubbed cause.
+    safe_reason = _redact_degraded_text(explanation)
     resp["degraded"] = True
     resp["status"] = "degraded"
+    resp["degraded_reason"] = safe_reason
     rows_source = (resp.get("data") or {}).get("served_by") or served_from
-    resp["notice"] = (
+    notice = (
         f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call; these rows came "
         f"from '{rows_source}', not from the configured backend. Treat coverage as reduced."
     )
+    # ``notice`` keeps its wording and also passes the redactor: if a backend name or a future
+    # template ever quotes the cause into it, the credential cannot ride along.
+    resp["notice"] = _redact_degraded_text(notice)
     return resp
 
 
