@@ -92,19 +92,30 @@ def _common_repo(path: Path) -> Optional[Path]:
     return common.parent if common.name == ".git" else common
 
 
-def _ops_root() -> Optional[Path]:
-    """The ops working repository, where a legitimate share of code cards lands."""
-    raw = os.environ.get("OPS_ROOT") or "/home/hermes/workspaces/01-orchestrator/ops"
+def _ops_root(live_board: bool) -> Optional[Path]:
+    """The ops working repository, where a legitimate share of code cards lands.
+
+    Only consulted for the live board: a test board in a temp ``HERMES_HOME`` must not
+    resolve against this host's real checkout, or a fixture commit could look verifiable
+    here and be missing in CI.
+    """
+    raw = os.environ.get("OPS_ROOT")
+    if not raw:
+        if not live_board:
+            return None
+        raw = "/home/hermes/workspaces/01-orchestrator/ops"
     path = Path(raw).expanduser()
     return path if path.is_dir() else None
 
 
 def candidate_repos(
-    workspace_path: Optional[str], board_default_workdir: Optional[str], extra: Iterable[str] = (),
+    workspace_path: Optional[str], board_default_workdir: Optional[str],
+    extra: Iterable[str] = (), *, live_board: bool = True,
 ) -> list[Path]:
     """Every repository a reported commit may legitimately live in, deduplicated."""
     found: list[Path] = []
-    for raw in (workspace_path, board_default_workdir, *extra, str(_ops_root() or "")):
+    ops = _ops_root(live_board)
+    for raw in (workspace_path, board_default_workdir, *extra, str(ops or "")):
         if not raw:
             continue
         path = Path(raw).expanduser()
@@ -149,6 +160,7 @@ def reported_commits(metadata: Any) -> list[str]:
 
 def verify_reported_commits(
     conn, task_id: str, metadata: Any, *, board: Optional[str] = None,
+    live_board: Optional[bool] = None,
 ) -> Optional[dict]:
     """Refuse a handoff whose commit no repository holds; returns the verdict.
 
@@ -160,6 +172,10 @@ def verify_reported_commits(
     claims = reported_commits(metadata)
     if not claims:
         return None
+    if live_board is None:
+        from hermes_cli.kanban_db import _conn_db_path, path_is_live_board
+
+        live_board = path_is_live_board(_conn_db_path(conn))
     row = conn.execute(
         "SELECT workspace_path, branch_name, workspace_kind FROM tasks WHERE id = ?",
         (task_id,),
@@ -179,7 +195,7 @@ def verify_reported_commits(
             return None
     except Exception:  # health: allow BLE001 -- config/board metadata are advisory here
         pass
-    repos = candidate_repos(workspace_path, board_default, extra)
+    repos = candidate_repos(workspace_path, board_default, extra, live_board=live_board)
     if not repos:
         return None
     verdicts = {}
@@ -241,7 +257,7 @@ def code_card_workspace_kind(
     except Exception:  # health: allow BLE001 -- unreadable config cannot justify a refusal
         return "scratch"
     if not anchor:
-        anchor = str(_ops_root() or "") or None
+        anchor = str(_ops_root(live_board) or "") or None
     if anchor and _common_repo(Path(anchor).expanduser()) is not None:
         return "worktree"
     raise ValueError(
