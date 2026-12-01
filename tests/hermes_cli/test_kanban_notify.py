@@ -1178,3 +1178,141 @@ def test_gc_purges_blocked_task_that_never_done(kanban_home):
         assert kbn.list_notify_subs(conn, tid) == []
     finally:
         conn.close()
+
+
+# --- one DM subscription per person (duplicate-delivery regression) ---------
+
+def _raw_dm_sub(conn, task_id, user_id, chat_id, *, platform="local", created_at=1000,
+                last_event_id=0, last_ping_event_id=0, chat_type="dm", notifier_profile=None):
+    """Insert a subscription row directly, bypassing add_notify_sub's collapsing,
+    to reproduce a board written by an older build that accumulated duplicates."""
+    with kb.write_txn(conn):
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, user_id, "
+            "chat_type, notifier_profile, delivery_mode, created_at, last_event_id, last_ping_event_id) "
+            "VALUES (?, ?, ?, '', ?, ?, ?, 'notify+wake', ?, ?, ?)",
+            (task_id, platform, chat_id, user_id, chat_type, notifier_profile,
+             created_at, last_event_id, last_ping_event_id),
+        )
+
+
+def test_add_notify_sub_keeps_one_dm_row_per_person(kanban_home):
+    """A second DM chat for the same person on the same task must not create a
+    second row: that row is what delivered the same crash twice. Group subs of
+    the same person stay — there the chat is the audience."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="dm dedupe", assignee="worker1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-old",
+                           user_id="uid:1001", chat_type="dm", delivery_mode="notify+wake")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-new",
+                           user_id="uid:1001", chat_type="dm", delivery_mode="notify+wake")
+        subs = kbn.list_notify_subs(conn, tid)
+        assert [s["chat_id"] for s in subs] == ["local-new"], "the newest DM chat must win"
+
+        # A group sub for the same person is a different audience and survives.
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="group-1",
+                           user_id="uid:1001", chat_type="group")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="group-2",
+                           user_id="uid:1001", chat_type="group")
+        chats = sorted(s["chat_id"] for s in kbn.list_notify_subs(conn, tid))
+        assert chats == ["group-1", "group-2", "local-new"]
+
+        # A different person on the same task is untouched.
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-other",
+                           user_id="uid:2002", chat_type="dm")
+        assert len(kbn.list_notify_subs(conn, tid)) == 4
+    finally:
+        conn.close()
+
+
+def test_add_notify_sub_widens_cursor_when_collapsing_dm(kanban_home):
+    """Collapsing two DM rows must not replay or skip: the surviving row keeps the
+    group's highest delivered-event watermark."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="cursor widen", assignee="worker1")
+        _raw_dm_sub(conn, tid, "uid:1001", "local-a", created_at=1000, last_event_id=10,
+                    last_ping_event_id=10)
+        _raw_dm_sub(conn, tid, "uid:1001", "local-b", created_at=2000, last_event_id=15,
+                    last_ping_event_id=12)
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-b",
+                           user_id="uid:1001", chat_type="dm")
+        subs = kbn.list_notify_subs(conn, tid)
+        assert len(subs) == 1
+        assert int(subs[0]["last_event_id"]) == 15
+        assert int(subs[0]["last_ping_event_id"]) == 12
+    finally:
+        conn.close()
+
+
+def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(kanban_home):
+    """The one-shot cleanup: historical duplicates are collapsed, every person
+    keeps a subscription, group rows are untouched, and a second run is a no-op."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="history dup", assignee="worker1")
+        # Three sessions of one person, plus one session of another person.
+        for i, chat in enumerate(("local-s1", "local-s2", "local-s3")):
+            _raw_dm_sub(conn, tid, "uid:1001", chat, created_at=1000 + i,
+                        last_event_id=100 + i)
+        _raw_dm_sub(conn, tid, "uid:2002", "local-x", created_at=1000)
+        # A legitimate multi-chat group audience for the same person.
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="g1",
+                           user_id="uid:1001", chat_type="group")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="g2",
+                           user_id="uid:1001", chat_type="group")
+
+        before = kbn.list_notify_subs(conn, tid)
+        dup_groups = kbn.list_duplicate_dm_notify_subs(conn)
+        assert len(dup_groups) == 1
+        assert dup_groups[0]["keep"]["chat_id"] == "local-s3"
+        assert len(dup_groups[0]["redundant"]) == 2
+
+        outcome = kbn.collapse_duplicate_dm_notify_subs(conn)
+        assert outcome == {"groups": 1, "deleted": 2}
+
+        after = kbn.list_notify_subs(conn, tid)
+        # Nobody lost a subscription.
+        assert {(s["user_id"], s["platform"]) for s in before} == {
+            (s["user_id"], s["platform"]) for s in after}
+        assert sorted((s["platform"], s["chat_id"]) for s in after) == [
+            ("local", "local-s3"), ("local", "local-x"),
+            ("telegram", "g1"), ("telegram", "g2"),
+        ]
+        kept = [s for s in after if s["chat_id"] == "local-s3"][0]
+        assert int(kept["last_event_id"]) == 102, "the widest watermark must survive"
+
+        # Idempotent: nothing left to collapse.
+        assert kbn.collapse_duplicate_dm_notify_subs(conn) == {"groups": 0, "deleted": 0}
+    finally:
+        conn.close()
+
+
+def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate_rows(kanban_home):
+    """The delivery seam: two DM rows of one person on one task, both carrying an
+    unseen event, must yield ONE delivery in a tick. Mutation: remove
+    ``_Collector._dedupe_dm_deliveries`` (or its call in ``collect``) and this
+    test reddens with two deliveries."""
+    from gateway.kanban_watchers_notifier import _Collector
+
+    def _delivery(chat_id, created_at):
+        return {"sub": {"task_id": "t1", "platform": "local", "chat_id": chat_id,
+                        "thread_id": "", "user_id": "uid:1001", "chat_type": "dm",
+                        "created_at": created_at}, "events": [], "board": "default"}
+
+    collector = object.__new__(_Collector)
+    collector.deliveries = [
+        _delivery("local-old", 1000),
+        _delivery("local-new", 2000),
+        {"sub": {"task_id": "t1", "platform": "telegram", "chat_id": "g1", "thread_id": "",
+                 "user_id": "uid:1001", "chat_type": "group", "created_at": 1500},
+         "events": [], "board": "default"},
+        {"sub": {"task_id": "t1", "platform": "local", "chat_id": "local-other",
+                 "thread_id": "", "user_id": "uid:2002", "chat_type": "dm",
+                 "created_at": 1200}, "events": [], "board": "default"},
+    ]
+    collector._dedupe_dm_deliveries()
+
+    kept = [(d["sub"]["platform"], d["sub"]["chat_id"]) for d in collector.deliveries]
+    assert sorted(kept) == [("local", "local-new"), ("local", "local-other"), ("telegram", "g1")]
