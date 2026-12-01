@@ -99,6 +99,27 @@ def test_nothing_is_logged_when_the_root_is_silent(tmp_path, monkeypatch, caplog
     assert warned == []
 
 
+def test_a_side_effect_shell_is_not_named_even_with_session_rows(tmp_path, monkeypatch, root, caplog):
+    """``profiles/<service dir>`` shells carry ``SOUL.md``/``state.db`` (a home bootstrap puts them
+    there), so ``named_profile_has_identity`` says "profile". They have no ``config.yaml``, no ACL
+    block to inherit and no server of their own — naming them would inflate the warning's count."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    shell = root / "profiles" / "logs"
+    shell.mkdir(parents=True)
+    (shell / "SOUL.md").write_text("x", encoding="utf-8")
+    with sqlite3.connect(shell / "state.db") as conn:
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO sessions (id) VALUES ('s0')")
+    real = _profile(root, "01-real", acl=None, sessions=1)
+    warned = _run(tmp_path, monkeypatch, caplog, multiplex=True,
+                  serve=[("logs", shell), ("01-real", real)])
+    assert len(warned) == 1
+    assert "01-real" in warned[0]
+    assert "logs" not in warned[0]
+    assert "no stored sessions" not in warned[0]
+
+
 def test_a_missing_state_db_does_not_raise_or_name_the_profile(tmp_path, monkeypatch, root, caplog):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(root))
