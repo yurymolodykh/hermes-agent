@@ -57,7 +57,7 @@ def test_empty_profile_config_names_the_file_and_the_backup(empty_home):
 
     message = str(caught.value)
     assert str(empty_home / 'config.yaml') in message, 'the operator needs the exact path'
-    assert 'backups/config/config.yaml.good.' in message, 'a backup to restore from must be named'
+    assert 'backups/config/config.yaml.good.20260101-000000' in message, 'a usable backup must be named'
     assert 'Unknown provider' not in message, 'the provider layer is not what failed'
     assert caught.value.code == 'empty_profile_config'
     # An emptied file cannot heal between two spawns: park the card after one attempt.
@@ -74,6 +74,23 @@ def test_empty_profile_config_books_the_terminal_provider_exit(empty_home):
     assert flags == {'credentials_rate_limited': False, 'credentials_terminal': True}
     from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
     assert turn_exit_code(None, kanban_worker=True, **flags) == KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+
+
+def test_the_empty_good_copy_is_not_offered_as_the_restore_source(empty_home):
+    """``config.yaml.good.<ts>`` is rewritten on every successful load — including the empty one.
+
+    The newest copy is then the emptied file itself. Recommending it would send the operator
+    straight back into the wall, so the hint must point at a copy that still declares a route.
+    """
+    newest = empty_home / 'backups' / 'config' / 'config.yaml.good.20260102-000000'
+    newest.write_text('{}\n', encoding='utf-8')
+
+    from hermes_cli.auth import AuthError
+    from gateway.session_worker_construct import _config_emptied_error
+
+    message = str(_config_emptied_error(AuthError('nope')))
+    assert '20260102-000000' not in message, 'the empty copy is not a restore source'
+    assert 'config.yaml.good.20260101-000000' in message, 'the older usable copy is'
 
 
 def test_intact_config_error_is_not_rewritten(tmp_path, monkeypatch):

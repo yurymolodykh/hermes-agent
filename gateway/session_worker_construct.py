@@ -208,6 +208,26 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
 
 
+def _restorable_backup(path):
+    """Newest backup of *path* that still declares a route, or None.
+
+    Not simply the newest: ``config.yaml.good.<ts>`` is written on every *successful* load, so once
+    the file has been emptied the newest ``good`` copy is the empty file itself (observed in the
+    acceptance probe). Recommending that copy would send the operator straight back to the wall.
+    """
+    from hermes_cli.config_backups import list_config_backups
+    from utils import fast_safe_load
+    for candidate in list_config_backups(path):
+        try:
+            with candidate.open(encoding='utf-8') as handle:
+                doc = fast_safe_load(handle)
+        except Exception:
+            continue
+        if isinstance(doc, dict) and (doc.get('model') or doc.get('providers') or doc.get('custom_providers')):
+            return candidate
+    return None
+
+
 def _config_emptied_error(exc):
     """Name an emptied profile ``config.yaml`` instead of leaking a provider error.
 
@@ -231,13 +251,11 @@ def _config_emptied_error(exc):
         return exc
     if isinstance(doc, dict) and (doc.get('model') or doc.get('providers') or doc.get('custom_providers')):
         return exc
-    from hermes_cli.config_backups import list_config_backups
-    backups = list_config_backups(path)
-    restore = f' (newest copy: {backups[0]})' if backups else ''
+    backup = _restorable_backup(path)
+    restore = (f' Восстанови: `cp {backup} {path}`.' if backup
+               else f' Готового бэкапа с провайдером нет — задай провайдера: `hermes model`.')
     return AuthError(
-        f"config профиля пуст: {path} содержит {doc!r} — ни model, ни providers. "
-        f"Восстанови из бэкапа: `cp {backups[0] if backups else path.with_suffix('.yaml.<timestamp>')} {path}`"
-        f"{restore}, либо задай провайдера: `hermes model`.",
+        f"config профиля пуст: {path} содержит {doc!r} — ни model, ни providers.{restore}",
         provider=getattr(exc, 'provider', '') or '',
         code='empty_profile_config',
         # An empty file cannot heal itself between two spawns: this is the `relogin_required`
