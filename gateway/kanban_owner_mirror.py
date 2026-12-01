@@ -40,6 +40,18 @@ MIRROR_FAILED = "owner-mirror:failed"
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
+def _profile_users_file_path() -> Optional[Path]:
+    """The active home's own sign-in table (a profile that names one), or ``None``."""
+    try:
+        from hermes_cli.user_admin import users_file_path
+
+        resolved = users_file_path()
+        return Path(resolved) if resolved is not None else None
+    except Exception:  # health: allow BLE001 -- no profile table is a normal single-table install
+        logger.debug("owner mirror: cannot resolve the active home's users_file", exc_info=True)
+        return None
+
+
 def owner_users_file_candidates() -> list[Path]:
     """Candidate sign-in tables, root install first, then the active home's own.
 
@@ -65,14 +77,9 @@ def owner_users_file_candidates() -> list[Path]:
             candidates.append(path if path.is_absolute() else root / path)
     except Exception:  # health: allow BLE001 -- a missing root table falls through to the profile one
         logger.debug("owner mirror: cannot read the root install's users_file", exc_info=True)
-    try:
-        from hermes_cli.user_admin import users_file_path
-
-        own = users_file_path()
-        if own is not None:
-            candidates.append(Path(own))
-    except Exception:  # health: allow BLE001 -- no profile table is a normal single-table install
-        logger.debug("owner mirror: cannot resolve the active home's users_file", exc_info=True)
+    own = _profile_users_file_path()
+    if own is not None:
+        candidates.append(own)
 
     unique: list[Path] = []
     for path in candidates:
