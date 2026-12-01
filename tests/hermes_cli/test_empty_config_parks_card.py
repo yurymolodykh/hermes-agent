@@ -80,14 +80,14 @@ def test_empty_profile_config_parks_the_card_after_one_attempt(kanban_home, monk
              'claim_lock': claim_lock})}}
         # The worker dies in agent construction: this is the booking the crash sweep reads.
         session_kanban.record_start_failure(frame, error)
-        assert session_kanban.worker_exit_code(kb.kanban_db_path(),
-                                               frame['policy'] and json.loads(
-                                                   frame['policy']['kanban_json'])) \
-            == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        booked = session_kanban.worker_exit_code(
+            kb.kanban_db_path(), json.loads(frame['policy']['kanban_json']))
+        assert booked == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
 
         crashed = _kbd.detect_crashed_workers(conn)
         assert tid in crashed, 'the dead managed worker is swept'
         parked = kb.get_task(conn, tid)
+        assert parked is not None
         assert parked.status == 'blocked', (
             'an emptied config cannot heal between spawns: park, do not requeue')
         assert parked.consecutive_failures == 1, (
@@ -97,7 +97,9 @@ def test_empty_profile_config_parks_the_card_after_one_attempt(kanban_home, monk
 
         # Sticky: a plain ``recompute_ready`` must not resume it into the same wall.
         kb.recompute_ready(conn)
-        assert kb.get_task(conn, tid).status == 'blocked'
+        still = kb.get_task(conn, tid)
+        assert still is not None
+        assert still.status == 'blocked'
 
         runs = conn.execute('SELECT COUNT(*) FROM task_runs WHERE task_id=?', (tid,)).fetchone()[0]
         assert runs == 1, f'exactly one attempt was spent, got {runs}'
