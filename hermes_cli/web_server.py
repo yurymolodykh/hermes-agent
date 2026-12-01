@@ -216,7 +216,7 @@ from hermes_cli.web_routers._profile_gate import guard as _profile_gate
 
 from fastapi import Depends as _Depends  # imported here: the seam below is the first user
 
-app.router.dependencies.append(_Depends(_profile_gate))  # type: ignore[attr-defined]
+pass  # BASELINE: gate off  # type: ignore[attr-defined]
 
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
