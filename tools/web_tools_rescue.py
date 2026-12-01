@@ -21,6 +21,7 @@ logger = logging.getLogger("tools.web_tools")
 _SENSITIVE_QUERY_NAMES = (
     "x-api-key", "api[-_]?key", "apikey", "key", "password", "passwd", "pass",
     "token", "secret", "auth", "credential", "bearer",
+    "authorization", "proxy[-_]?authorization",
 )
 # ``?name=value`` / ``&name=value`` / ``;name=value`` inside a URL, optional quotes and scheme.
 _QUERY_SECRET_RE = re.compile(
@@ -70,7 +71,7 @@ _NAMED_ASSIGN_RE = re.compile(
 # like "token expired at noon" keeps its words.
 _KEYWORD_VALUE_RE = re.compile(
     r"(?P<lead>(?<![\w\-])(?:" + "|".join(_SENSITIVE_QUERY_NAMES) + r")(?:\s*:\s*|\s+))"
-    r"(?P<value>[^\s'\",;]{6,})",
+    r"(?P<value>[^\s'\",;()\[\]<>]{6,})",
     re.IGNORECASE,
 )
 # A bare credential: a long, mixed-class token with no URL-path punctuation around it.

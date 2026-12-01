@@ -447,15 +447,26 @@ class TestDegradedReasonRedaction:
         assert "SECRET123" not in out["notice"]
 
     @pytest.mark.parametrize(
-        "error",
+        "error, scheme",
         [
-            "GET https://h/x?Basic SECRET123 failed",
-            "Authorization: Basic U0VDUkVUMTIzOnAK rejected",
-            "Authorization: Basic SECRET123 rejected",
-            "Proxy-Authorization: Bearer SECRET123 rejected",
+            ("GET https://h/x?Basic SECRET123 failed", "Basic"),
+            ("Authorization: Basic U0VDUkVUMTIzOnAK rejected", "Basic"),
+            ("Authorization: Basic SECRET123 rejected", "Basic"),
+            ("Proxy-Authorization: Bearer SECRET123 rejected", "Bearer"),
+            # The shared redactor alone misses these two shapes entirely (its header rule needs
+            # ``:`` and it masks the scheme along with the payload), so they prove the pre-parse
+            # layer is what does the work here.
+            ("Authorization Basic SECRET123 rejected", "Basic"),
+            ("Proxy-Authorization=SECRET123 rejected", ""),
+            ("Authorization=SECRET123 rejected", ""),
         ],
     )
-    def test_auth_scheme_payloads_are_redacted(self, monkeypatch, error):
+    def test_auth_scheme_payloads_are_redacted(self, monkeypatch, error, scheme):
+        """The auth SCHEME stays readable: it names the mechanism and carries no secret.
+
+        Without the pre-parse pass the shared redactor either masks the whole header value
+        (``Authorization: ***``, hiding Basic vs Bearer) or misses the header outright.
+        """
         class _SchemeProvider(_KeyedBoomProvider):
             def search(self, query, limit=5):
                 return {"success": False, "error": error}
@@ -466,6 +477,8 @@ class TestDegradedReasonRedaction:
         for field in ("degraded_reason", "notice"):
             assert "SECRET123" not in out[field]
             assert "U0VDUkVUMTIzOnAK" not in out[field]
+            if scheme:
+                assert scheme in out[field], f"the auth scheme must stay readable in {field}"
 
     @pytest.mark.parametrize(
         "error",
