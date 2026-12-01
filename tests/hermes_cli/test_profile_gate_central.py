@@ -361,3 +361,35 @@ class TestSingleUserModeUnchanged:
         resp = _client(as_login="alice").put(
             "/api/config", params={"profile": BOB_ROOT}, json={"config": {"model": "legacy"}})
         assert resp.status_code == 200, resp.text
+
+
+class TestAnonymousHealthcheck:
+    """Card item 5: ``/api/status`` without a login must keep the healthcheck alive and leak nothing."""
+
+    def test_anonymous_status_stays_up_and_carries_no_foreign_data(self, multi_user, profile_homes, _isolated_home):
+        from hermes_cli.web_server import _SESSION_HEADER_NAME
+
+        anon = TestClient(_IdentityOnly(_app(), None), raise_server_exceptions=False)
+        anon.headers.pop(_SESSION_HEADER_NAME, None)
+        resp = anon.get("/api/status")
+        assert resp.status_code == 200, f"the healthcheck must not need rights: {resp.text[:200]}"
+        body = resp.text
+        for secret in ("bob-private-value", "alice-private", str(_isolated_home / "profiles")):
+            assert secret not in body, f"anonymous /api/status leaked {secret!r}"
+
+    def test_anonymous_status_refuses_a_named_profile(self, multi_user, profile_homes):
+        from hermes_cli.web_server import _SESSION_HEADER_NAME
+
+        anon = TestClient(_IdentityOnly(_app(), None), raise_server_exceptions=False)
+        anon.headers.pop(_SESSION_HEADER_NAME, None)
+        resp = anon.get("/api/status", params={"profile": BOB_ROOT})
+        assert resp.status_code == 404, resp.text[:200]
+        assert "bob-private-value" not in resp.text
+
+    def test_anonymous_logs_needs_a_login(self, multi_user, profile_homes):
+        from hermes_cli.web_server import _SESSION_HEADER_NAME
+
+        anon = TestClient(_IdentityOnly(_app(), None), raise_server_exceptions=False)
+        anon.headers.pop(_SESSION_HEADER_NAME, None)
+        resp = anon.get("/api/logs")
+        assert resp.status_code == 401, resp.text[:200]
