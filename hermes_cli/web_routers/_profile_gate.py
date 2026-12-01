@@ -10,10 +10,9 @@ declaring ``profile`` across 27 modules — a per-route patch is a losing game: 
 starts unprotected, and one forgotten call re-opens the hole.
 
 So the check is installed where a router cannot miss it: as an application-level ``Depends``
-(``web_server.app = FastAPI(dependencies=[Depends(guard)])``), which FastAPI attaches to every
-``APIRoute`` — including routers included later and routes added through ``add_api_route`` — and
-which it also runs for WebSocket routes. A route that declares ``profile`` is therefore gated by
-the fact of being mounted, not by its author's memory.
+(``web_server.app.router.dependencies.append(Depends(guard))``), which FastAPI attaches to every
+``APIRoute`` — including routers included later and routes added through ``add_api_route`` — so a
+route that declares ``profile`` is gated by the fact of being mounted, not by its author's memory.
 
 What it does, per request:
 
