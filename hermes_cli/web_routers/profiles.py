@@ -38,7 +38,7 @@ from hermes_cli.web_server_config import (
 )
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, config_scoped_to_thread
-from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope
+from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope, strip_foreign_previews
 from hermes_cli.web_routers.handler_offload import off_loop
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name, _write_profile_mcp_servers,
@@ -571,6 +571,9 @@ def get_profiles_sessions(
         window = _pinned_window(merged, offset, limit)
     if not full:
         _strip_session_list_rows(window)
+    # The card (id, title, counters) stays in the page; the PREVIEW is the conversation's first
+    # prompt, i.e. transcript, so a run whose body the caller may not read carries none.
+    window = strip_foreign_previews(window, owner_scope)
     return {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
             "limit": limit, "offset": offset, "errors": errors,
             "storage": _corrupt_profile_stores(targets)}
@@ -709,7 +712,10 @@ def _sidebar_payload(
         rows[key].sort(key=_recency, reverse=True)
         win = _pinned_window(rows[key], 0, cap[key])
         _strip_session_list_rows(win)
-        return win
+        # Card only: a run whose transcript the caller may not read carries no preview text.
+        # ``strip_foreign_previews`` returns COPIES, so the result must be assigned — a bare call
+        # would leave the sidebar shipping the very prompt text this rule removes.
+        return list(strip_foreign_previews(win, owner_scope))
 
     storage = _corrupt_profile_stores(scanned)
     retryable = _retryable_profile_errors(errors, scanned)
@@ -879,6 +885,14 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000,
 
     # active_id is None: ownership is per profile, so no project is "the active one" here.
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)
+    # A tree row is a card (it may appear under a project); its ``preview`` is the run's first
+    # prompt — transcript. Blank it wherever the caller may not read that run's body.
+    for project in projects:
+        project["previewSessions"] = list(
+            strip_foreign_previews(project.get("previewSessions") or [], owner_scope))
+        for repo in project.get("repos") or []:
+            for lane in repo.get("groups") or []:
+                lane["sessions"] = list(strip_foreign_previews(lane.get("sessions") or [], owner_scope))
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
 

@@ -1115,8 +1115,15 @@ class SessionAuthority:
                     if current is None or current['status'] != 'queued':
                         return False, first
                 if 'local_automation_v1' in first['payload']:
-                    from gateway.session_automation import check_local_automation
+                    from gateway.session_automation import check_local_automation, closed_card_wake_reason, note_closed_card_wake
                     check_local_automation(self, ref, first)
+                    # Queued while the card was open, claimed after it closed: the board is re-read
+                    # here, at execution time, and the head is settled through the FIFO's own
+                    # refusal path instead of turning into a wake nobody can act on.
+                    suppressed = closed_card_wake_reason(first['payload'].get('text') or '')
+                    if suppressed is not None:
+                        note_closed_card_wake(*suppressed, live.source, 'claim')
+                        raise RuntimeStoreError('card_closed')
                 else:
                     from gateway.session_operator import check_local_input
                     check_local_input(self, ref, first)
@@ -1241,6 +1248,16 @@ class SessionAuthority:
                         from gateway.session_unattended_unknown import settle_unattended_unknown
                         if await settle_unattended_unknown(self, ref):
                             continue
+                    if exc.reason == 'card_closed':
+                        # The head's card left the board while the wake waited its turn: refuse this
+                        # one head through the cancel path and let the drain move on. Pausing the
+                        # route here would strand every later admission behind a dead card.
+                        head = next((row['admission_id'] for row in list_session_admissions(
+                            self.db, session_id=ref.session_id) if row['status'] == 'queued'), None)
+                        if head is not None:
+                            refused = await self._refuse_head(ref, head, exc.reason)
+                            if refused:
+                                continue
                     if exc.reason == 'admission_conflict':
                         # A verdict on the head alone (its route or binding moved under it) that every drain
                         # repeats: pausing behind it strands the FIFO for good. Refused only once the same

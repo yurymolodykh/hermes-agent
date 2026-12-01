@@ -1282,14 +1282,36 @@ async def _fs_owned_session(
     """The session *session_id* names, looked up in *profile*'s own sessions, or None when the
     request names none. A blank id, or one that profile does not own, is 404. A route that takes a
     ``session_id`` calls this before it picks a backend, so an SSH profile refuses the same
-    sessions a host or Docker one does."""
+    sessions a host or Docker one does.
+
+    A session's sandbox holds the FILES a run produced — that is its body, not its card. So this
+    seam answers to ``require_transcript``, not to the wider card rule: in a shared profile a
+    listed machine run's card still opens, but naming its id here (to read or write inside its
+    workspace) answers the same 404 a missing id does.
+    """
     if session_id is None:
         return None
+    from hermes_cli.web_routers._session_acl import require_transcript, session_profile, session_scope
     from hermes_cli.web_routers.sessions import get_session_detail
 
     if not session_id.strip():
         raise HTTPException(status_code=404, detail="Session not found")
-    return await get_session_detail(session_id, request, profile)
+    if request is None:
+        # A caller with no request context (the download resolver's own fallback) has no person to
+        # check against: it only needs the row to exist.
+        from hermes_cli.web_routers.sessions import _resolve_session_id, _with_db
+
+        def _row(db):
+            sid = _resolve_session_id(db, session_id)
+            return db.get_session(sid) if sid else None
+
+        session = await asyncio.to_thread(_with_db, profile, _row, read_only=True)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return session
+    session = await get_session_detail(session_id, request, profile)
+    require_transcript(session, session_scope(request), session_profile(request, profile))
+    return session
 
 
 def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:

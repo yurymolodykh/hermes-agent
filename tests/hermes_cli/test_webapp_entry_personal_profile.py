@@ -42,10 +42,49 @@ def test_anonymous_keeps_working_profile(installed):
     assert resp.headers["location"] == "/?profile=01-orchestrator"
 
 
-def test_explicit_profile_is_left_alone(installed):
+def test_explicit_profile_is_left_alone(installed, monkeypatch):
+    monkeypatch.setattr(wd, "_profile_visible_to_request", lambda request, name: True)
     resp = wd.webapp_entry_redirect("", FakeRequest(query={"profile": "01-ksenia-kozlovskaya"},
                                                     login="maria.safronova"), _state())
     assert resp is None
+
+
+def test_unreadable_profile_in_address_is_replaced_by_own(installed, monkeypatch):
+    """A saved ``?profile=01-orchestrator`` must not open empty for someone who cannot read it."""
+    monkeypatch.setattr(wd, "_profile_visible_to_request", lambda request, name: False)
+    resp = wd.webapp_entry_redirect("", FakeRequest(query={"profile": "01-orchestrator"},
+                                                    login="maria.safronova"), _state())
+    assert resp is not None
+    assert resp.headers["location"] == "/?profile=01-maria-safronova"
+
+
+def test_unreadable_profile_without_personal_profile_is_left_alone(installed, monkeypatch):
+    monkeypatch.setattr(wd, "_profile_visible_to_request", lambda request, name: False)
+    resp = wd.webapp_entry_redirect("", FakeRequest(query={"profile": "01-orchestrator"},
+                                                    login="visitor"), _state())
+    assert resp is None
+
+
+def test_visible_probe_uses_acl_and_lets_operator_through(installed, monkeypatch):
+    monkeypatch.setattr(wd, "_signed_in_personal_profile", lambda request: "01-maria-safronova")
+    calls = {}
+
+    def fake_require(request, name):
+        calls["name"] = name
+        raise wd.HTTPException(status_code=404, detail="gone")
+
+    monkeypatch.setattr("hermes_acl_profiles.require_visible", fake_require)
+    assert wd._profile_visible_to_request(FakeRequest(login="maria.safronova"), "01-orchestrator") is False
+    assert calls["name"] == "01-orchestrator"
+    assert wd._profile_visible_to_request(FakeRequest(), "01-orchestrator") is True
+
+
+def test_visibility_probe_failure_keeps_address(installed, monkeypatch):
+    def boom(request, name):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("hermes_acl_profiles.require_visible", boom)
+    assert wd._profile_visible_to_request(FakeRequest(login="maria.safronova"), "01-orchestrator") is True
 
 
 def test_deep_link_and_other_surfaces_are_left_alone(installed):
