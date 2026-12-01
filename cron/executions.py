@@ -7,6 +7,7 @@ to match the claim-time fingerprint is not proof of death. Terminal states are i
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, TypeVar
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -60,6 +61,7 @@ _STATUS_LITERALS = (
 FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled", "deferred"})
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
+T = TypeVar("T")
 
 
 # --- executions ledger --------------------------------------------------------------------------
@@ -171,6 +173,28 @@ def _transaction() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+def _retry_on_lock(fn: Callable[..., T]) -> Callable[..., T]:
+    """Replay a ledger call while SQLite reports ``database is locked``.
+
+    The whole function body is the retry unit: a refused statement rolls its transaction back (and
+    ``transaction`` always closes the connection), so the only durable effect of a failed attempt is
+    none, and the state emission / prune work all sit AFTER the ``with _transaction()`` block — a
+    refused attempt never reaches them. Waiting longer inside one statement is not an option: the
+    nightly maintenance hold lasts 21-72 s per profile, so ``busy_timeout`` alone always loses.
+    """
+    from hermes_cli.sqlite_util import retry_on_lock
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> T:
+        return retry_on_lock(
+            lambda: fn(*args, **kwargs),
+            db_label="cron/executions.db",
+            logger=logger,
+        )
+
+    return wrapper
+
+
 def _fetch(conn: sqlite3.Connection, execution_id: str) -> Optional[dict[str, Any]]:
     row = conn.execute("SELECT * FROM executions WHERE id=?", (execution_id,)).fetchone()
     return dict(row) if row is not None else None
@@ -250,6 +274,7 @@ def _stale_age_seconds(claimed_at: str, progress_at: Optional[str]) -> float:
     return _claim_age_seconds(progress_at or claimed_at)
 
 
+@_retry_on_lock
 def touch_execution_progress(execution_id: str) -> bool:
     """Stamp ``progress_at`` on a running attempt this process owns. Returns False when the row
     is no longer ours or no longer running (the caller treats that as informational only)."""
@@ -374,6 +399,7 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
 
 
 
+@_retry_on_lock
 def create_execution(
     job_id: str, *, source: str, scheduled_instant: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -397,6 +423,7 @@ def create_execution(
     return record  # type: ignore[return-value]
 
 
+@_retry_on_lock
 def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
     """Bind the store-claimed snapshot before a provider hands it to a worker."""
     from cron.occurrences import scheduled_instant
@@ -411,6 +438,7 @@ def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
             raise RuntimeError("Cron occurrence could not be bound before dispatch")
 
 
+@_retry_on_lock
 def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]]:
     """Fence restart recovery while an external worker is adopting a claim."""
     with _transaction() as conn:
@@ -428,6 +456,7 @@ def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]
     return record
 
 
+@_retry_on_lock
 def adopt_claimed_execution(execution_id: str) -> Optional[dict[str, Any]]:
     """Atomically transfer and start an attempt in its worker process.
 
@@ -454,6 +483,7 @@ def adopt_claimed_execution(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+@_retry_on_lock
 def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     """Transition one claimed attempt to running exactly once."""
     now = _hermes_now().isoformat()
@@ -473,6 +503,7 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+@_retry_on_lock
 def finish_execution(
     execution_id: str, *, success: bool, error: Optional[str] = None,
     delivery_outcome: Optional[str] = None, cancelled: bool = False,
@@ -504,6 +535,7 @@ def finish_execution(
     return record
 
 
+@_retry_on_lock
 def record_deferred_execution(
     execution_id: str, *, reason: str, retry_at: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
@@ -533,6 +565,7 @@ def record_deferred_execution(
     return record
 
 
+@_retry_on_lock
 def record_missed_occurrences(
     job_id: str, *, count: int, first_instant: Optional[str], detail: str,
 ) -> Optional[dict[str, Any]]:
@@ -561,6 +594,7 @@ def record_missed_occurrences(
     return record
 
 
+@_retry_on_lock
 def recover_receipted_execution(execution_id, job_id, *, success, error=None, delivery_outcome=None):
     """Settle a verified canonical receipt after owner loss, including its unknown audit row.
 
@@ -607,6 +641,7 @@ def execution_owner_live(execution_id: str, job_id: str) -> bool:
     return row is not None and _row_owner_live(row)
 
 
+@_retry_on_lock
 def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     """Replace a terminal attempt's ``queued`` delivery outcome with the drain's real one.
 
@@ -634,6 +669,7 @@ _OWNER_WEDGED_REASON = (
 )
 
 
+@_retry_on_lock
 def settle_unstarted_execution(execution_id: str, job_id: str, error: str) -> None:
     """Close the receipt of a run that never started: a ``claimed`` row never resolves. Best-effort
     so a ledger write cannot mask the failure the caller logs or re-raises."""
@@ -644,6 +680,7 @@ def settle_unstarted_execution(execution_id: str, job_id: str, error: str) -> No
                      job_id, execution_id, error, record_err)
 
 
+@_retry_on_lock
 def recover_interrupted_executions() -> int:
     """Mark abandoned attempts unknown without scheduling retries: rows whose owner is provably
     dead, plus rows whose live owner holds a claim older than the derived stale bound (the
@@ -720,6 +757,7 @@ def recover_interrupted_executions() -> int:
     return changed
 
 
+@_retry_on_lock
 def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
     """Record one attempt as ``unknown`` with a cause this process actually observed.
 
@@ -775,6 +813,7 @@ def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
     return True
 
 
+@_retry_on_lock
 def give_up_execution(execution_id: str, *, reason: str) -> bool:
     """The firer itself gave up on its in-flight attempt (``CronExecutionUnknown``): record it
     ``unknown`` now, owner-fenced to this process, instead of leaving it ``running`` until a
