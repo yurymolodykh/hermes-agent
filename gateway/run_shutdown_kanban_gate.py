@@ -40,13 +40,39 @@ _FALLBACK_POLL_INTERVAL_S = 5.0
 #: the gate may not spend the whole watchdog leash. Kept small: the leash already carries a drain
 #: plus a 60s grace on top of the drain budget.
 _GATE_TAIL_RESERVE_S = 10.0
-#: Room the drain needs inside the worker's owner-silence budget when the gate warns about it.
-#: The drain itself is reserved separately (``_drain_budget_s``); this covers the restart's own
-#: stop+start before a worker's control socket answers again.
-_GATE_OWNER_RESERVE_S = 60.0
+#: MEASURED path a worker still has to travel after the gate lets go, before it can see the owner
+#: again. Journal of the 30.11.2026 incident (``gateway.log``, measured in ``t_0964b7dc``):
+#: gate ceiling → ``Gateway stopped`` = 21.0s, ``Gateway stopped`` → ``Gateway control socket
+#: listening`` = 21.0s (42.0s gate → control socket), ``Gateway stopped`` → ``Gateway running with
+#: N platform(s)`` = 69.0s (gate → owner answering = 90.0s). The reserve covers the longest of
+#: those (69s) plus ~20s of scheduler slack, because a worker polling a socket that is not listening
+#: yet is still silent and its ``owner_lost`` clock does not stop. The old ``2*poll`` (10s at
+#: poll=5) was smaller than the measured 42s alone, which is why 600/60/5 still produced 611s of
+#: silence and ``owner_lost``.
+_OWNER_WAIT_PATH_RESERVE_S = 90.0
+#: Room the restart needs inside the worker's owner-silence budget when the gate WARNS about a
+#: configured pair. The drain is reserved separately (``_drain_budget_s``); this is the restart's own
+#: stop+start before a worker's control socket answers again — the SAME measured path the clamp
+#: reserves, so the two layers cannot disagree about how long silence really lasts.
+_GATE_OWNER_RESERVE_S = _OWNER_WAIT_PATH_RESERVE_S
 #: Drain reserve floor for the owner-wait clamp: ``agent.restart_drain_timeout`` may be 0 (chat
 #: turns only), but the gate must still leave room for teardown (agents, adapters, DB close).
 _OWNER_WAIT_DRAIN_FLOOR_S = _GATE_TAIL_RESERVE_S
+#: Below this a gate is no gate at all: it would wake once, see ``running`` over the limit and hand
+#: straight over to the drain. Reported loudly instead of silently disabling the wait.
+_OWNER_WAIT_MIN_CEILING_S = 120.0
+
+
+def _owner_wait_reserve_s(poll_interval_s: float) -> float:
+    """Seconds the gate must leave for the drain path after its own ceiling expires.
+
+    ``max(2*poll, 90)``: the poll term covers the gate overshooting its own ceiling by one interval
+    and the worker noticing the owner, the measured-path term covers drain → control socket →
+    ``Gateway running`` (42s / 69s measured, see ``_OWNER_WAIT_PATH_RESERVE_S``). The measured term
+    always wins at the shipped poll=5, so the reserve cannot fall back to a 10s guess.
+    """
+    poll = float(poll_interval_s) if poll_interval_s and poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
+    return max(2.0 * poll, _OWNER_WAIT_PATH_RESERVE_S)
 
 
 def _owner_wait_ceiling_s(runner: Any, poll_interval_s: float) -> tuple[float, float] | None:
@@ -55,10 +81,25 @@ def _owner_wait_ceiling_s(runner: Any, poll_interval_s: float) -> tuple[float, f
     A kanban submitter treats a silent owner as gone after
     :func:`hermes_cli.kanban_worker_client.owner_wait_seconds` and exits ``owner_lost``, which is a
     *kill from the worker's side*, not a gate timeout: the drain never runs and every live run dies
-    in the same second. Equal budgets make the gate spend the worker's last second on waiting, so the
-    gate is clamped to ``owner_wait - drain - 2*poll``: one drain to finish the work the gate let
-    through, plus two poll intervals — one for the gate overshooting its own ceiling, one for the
-    worker noticing the owner again.
+    in the same second. The gate must therefore finish, drain and let the worker answer again all
+    inside that budget:
+
+        ceiling = owner_wait - max(drain, floor) - reserve
+
+    where ``reserve`` is :func:`_owner_wait_reserve_s` — NOT ``2*poll``. The old two-poll reserve
+    (10s at the shipped poll=5) covered the gate's own poll granularity and nothing else, while the
+    MEASURED gate → drain → control-socket path is 42s (gate → ``Gateway stopped`` 21s +
+    ``Gateway stopped`` → ``Gateway control socket listening`` 21s) and gate → ``Gateway running``
+    is 69s (``t_0964b7dc``, journal of 30.11.2026). With 600/60/5 that arithmetic gave 530 + 60 + 21
+    = 611s of silence against a 600s budget: the gate still produced ``owner_lost`` on the very
+    configuration the shipped default describes, and only the live 420s config saved it. The
+    90s measured-path reserve makes 600/60/5 land at 450 + 60 + 42 = 552s (inside 600 with 48s of
+    slack) and 69s → ``Gateway running`` still fits.
+
+    When even the reserve leaves less than :data:`_OWNER_WAIT_MIN_CEILING_S` the gate has no real
+    wait to offer: it returns ``0.0`` (the documented "read the count once") but says so loudly —
+    ``gate disabled: owner_wait leaves no headroom`` with every number — because a silent 0 reads as
+    "the gate is working", while in truth it no longer waits.
 
     The owner budget is read through its own function, never hardcoded: the operator can raise it
     with ``HERMES_KANBAN_OWNER_WAIT_SECONDS`` (10-minute floor), and the clamp follows.
@@ -76,8 +117,21 @@ def _owner_wait_ceiling_s(runner: Any, poll_interval_s: float) -> tuple[float, f
         drain = float(effective_stop_drain_timeout(runner))
     except Exception:  # health: allow BLE001 -- a bare shutdown double keeps the reserve floor
         drain = 0.0
-    poll = float(poll_interval_s) if poll_interval_s and poll_interval_s > 0 else _FALLBACK_POLL_INTERVAL_S
-    return owner_wait - max(drain, _OWNER_WAIT_DRAIN_FLOOR_S) - 2.0 * poll, owner_wait
+    reserve = _owner_wait_reserve_s(poll_interval_s)
+    drain_reserve = max(drain, _OWNER_WAIT_DRAIN_FLOOR_S)
+    ceiling = owner_wait - drain_reserve - reserve
+    if ceiling < _OWNER_WAIT_MIN_CEILING_S:
+        logger.error(
+            "kanban gate disabled: owner_wait leaves no headroom — owner_wait=%.0fs, "
+            "drain_reserve=%.0fs, path_reserve=%.0fs (measured 42s to the control socket, 69s to "
+            "Gateway running) gives ceiling=%.0fs, below the %.0fs minimum; the gate reads the "
+            "running count once and proceeds to the drain without waiting. Raise "
+            "HERMES_KANBAN_OWNER_WAIT_SECONDS (and systemd TimeoutStopSec with it) or lower "
+            "restart_gate_timeout",
+            owner_wait, drain_reserve, reserve, ceiling, _OWNER_WAIT_MIN_CEILING_S,
+        )
+        return 0.0, owner_wait
+    return ceiling, owner_wait
 
 
 def _systemd_stop_envelope_s() -> float | None:
@@ -310,10 +364,11 @@ class GatewayKanbanRunningGateMixin:
         whole budget turns the wait into the kill: on 30.11.2026 20:39:48 a 600s gate against a 600s
         owner wait left five live runs no room to drain and they all died ``owner_lost`` in the same
         second — one of them after only 444s. The gate therefore opens strictly earlier than the
-        worker's patience, with room for a full drain and for the poll granularity (the gate can
-        overshoot its ceiling by up to one interval). Two layers enforce it: ``_owner_wait_ceiling_s``
-        clamps the ceiling, and the check at the end of this method warns when the configured pair
-        would burn the worker's patience anyway.
+        worker's patience, reserving a full drain plus the MEASURED path back to the control socket
+        (42s gate → socket, 69s gate → ``Gateway running``, ``t_0964b7dc``) rather than a two-poll
+        guess. Two layers enforce it: ``_owner_wait_ceiling_s`` clamps the ceiling, and the check at
+        the end of this method warns when the configured pair would burn the worker's patience
+        anyway.
         """
         from gateway.restart import restart_gate_settings
 
@@ -327,13 +382,23 @@ class GatewayKanbanRunningGateMixin:
         if owner_budget is not None and owner_budget[0] < ceiling:
             ceiling, owner_wait = owner_budget
             ceiling = max(0.0, ceiling)
-            logger.warning(
-                "kanban gate: ceiling clamped to %.0fs so the gate cannot outlive the worker's "
-                "owner-wait (%.0fs; configured kanban.restart_gate_timeout=%.0fs); raise "
-                "HERMES_KANBAN_OWNER_WAIT_SECONDS to give the gate a longer wait than the worker "
-                "will allow",
-                ceiling, owner_wait, configured,
-            )
+            if ceiling <= 0.0:
+                # _owner_wait_ceiling_s already logged the numbers for the disabled gate; name the
+                # consequence on the stop path too, so the journal shows why nothing was waited for.
+                logger.warning(
+                    "kanban gate: wait disabled — owner_wait %.0fs leaves no headroom for a gate "
+                    "(configured kanban.restart_gate_timeout=%.0fs); the running count is read once "
+                    "and the stop proceeds to the drain",
+                    owner_wait, configured,
+                )
+            else:
+                logger.warning(
+                    "kanban gate: ceiling clamped to %.0fs so the gate cannot outlive the worker's "
+                    "owner-wait (%.0fs; configured kanban.restart_gate_timeout=%.0fs); raise "
+                    "HERMES_KANBAN_OWNER_WAIT_SECONDS to give the gate a longer wait than the worker "
+                    "will allow (reserve includes the measured 42s/69s path back to the control socket)",
+                    ceiling, owner_wait, configured,
+                )
         leash = None
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
