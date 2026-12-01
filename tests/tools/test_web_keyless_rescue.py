@@ -640,3 +640,35 @@ class TestDegradedReasonRedaction:
     def test_bare_key_is_not_leaked(self, monkeypatch):
         out = self._assert_clean(monkeypatch, "upstream rejected key SECRET123")
         assert "rejected" in out["degraded_reason"]
+
+    # --- Reviewer round 1 (D1/D2): the QUOTED value and the assignment in plain prose ---------
+    # The five named tests above used the bare ``?key=SECRET123`` form. Gateways quote the URL
+    # and the value (``url https://h/x?key="SECRET123"``, cURL messages), and they write the
+    # assignment into prose without a ``?&;`` lead (``invalid token, api_key=SECRET123``). Both
+    # used to leave the token in place while the text still looked redacted.
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            'url https://h/x?key="SECRET123" 401',
+            "url https://h/x?key='SECRET123' 401",
+            'url https://h/x?x-api-key="SECRET123" 401',
+        ],
+    )
+    def test_quoted_query_value_is_not_leaked(self, monkeypatch, error):
+        """D1: a quote around the query value must not push the token outside the mask."""
+        out = self._assert_clean(monkeypatch, error)
+        assert "401" in out["degraded_reason"], "the status code must survive"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "invalid token, api_key=SECRET123 was revoked",
+            "bad credential: client_secret=SECRET123",
+            "upstream said x-api-key=SECRET123 is disabled",
+        ],
+    )
+    def test_assignment_in_prose_is_not_leaked(self, monkeypatch, error):
+        """D2: without a ``?&;`` lead the name must not be eaten and the value left bare."""
+        out = self._assert_clean(monkeypatch, error)
+        assert "SECRET123" not in out["degraded_reason"].replace("[REDACTED]", "")
