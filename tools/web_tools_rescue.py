@@ -140,12 +140,12 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str):
     resp["status"] = "degraded"
     resp["degraded_reason"] = safe_reason
     rows_source = (resp.get("data") or {}).get("served_by") or served_from
+    # The notice quotes the provider's own cause, so it is built from the RAW text and passed through
+    # the same redactor as a whole — one scrubbed field cannot vouch for an unscrubbed neighbour.
     notice = (
-        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call; these rows came "
-        f"from '{rows_source}', not from the configured backend. Treat coverage as reduced."
+        f"PARTIAL RESULT: the configured backend ('{served_from}') failed this call ({explanation}); "
+        f"these rows came from '{rows_source}', not from the configured backend. Treat coverage as reduced."
     )
-    # ``notice`` keeps its wording and also passes the redactor: if a backend name or a future
-    # template ever quotes the cause into it, the credential cannot ride along.
     resp["notice"] = _redact_degraded_text(notice)
     return resp
 

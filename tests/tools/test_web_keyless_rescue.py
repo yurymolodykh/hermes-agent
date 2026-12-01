@@ -328,3 +328,89 @@ class TestExtractRescue:
                 monkeypatch, _KeyedBoomProvider(), ["https://a", "https://b"]
             )
         assert all("HTTP 500" in r.get("error", "") for r in results)
+
+
+class TestDegradedReasonRedaction:
+    """The degradation marker's prose carries the provider's own error, so it is redacted.
+
+    Only the MECHANISM is asserted here: the two user-facing fields (``degraded_reason`` and
+    ``notice``) pass the shared prose redactor, and a redactor exception never removes the marker.
+    Which secret SHAPES the pattern list covers is a separate concern (see the query-string case).
+    """
+
+    def _dispatch(self, monkeypatch, provider):
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider", lambda name: provider
+        )
+        return json.loads(web_tools.web_search_tool("q", limit=2))
+
+    def test_secret_in_backend_error_is_redacted_from_reason_and_notice(self, monkeypatch):
+        class _LeakyProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {
+                    "success": False,
+                    "error": (
+                        'HTTP 401 rejected: header "X-Api-Key: SECRET123" '
+                        "for the configured key"
+                    ),
+                }
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _LeakyProvider())
+
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert out["degraded_reason"], "the degradation reason must survive redaction"
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+
+    def test_auth_header_payload_is_redacted_from_reason_and_notice(self, monkeypatch):
+        class _BearerProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {
+                    "success": False,
+                    "error": "Authorization: Bearer SECRETTOKEN123 was rejected upstream",
+                }
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _BearerProvider())
+
+        assert out["degraded"] is True
+        assert "SECRETTOKEN123" not in out["degraded_reason"]
+        assert "SECRETTOKEN123" not in out["notice"]
+        assert "Bearer" in out["degraded_reason"], "the cause must stay readable"
+
+    def test_redactor_failure_does_not_hide_the_degradation_marker(self, monkeypatch):
+        """A broken redaction layer must cost the scrubbing, never the failure signal."""
+        def _boom(text, **kwargs):
+            raise RuntimeError("redactor exploded")
+
+        monkeypatch.setattr("agent.redact.redact_sensitive_text", _boom)
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert out["degraded_reason"], "the original cause must be kept when redaction fails"
+        assert "PARTIAL RESULT" in out["notice"]
+        assert "not from the configured backend" in out["notice"]
+
+    @pytest.mark.xfail(
+        strict=False,
+        reason=(
+            "Known boundary, tracked separately: redact_sensitive_text leaves bare URL query "
+            "strings alone, so a token inside ?key=… survives. The pre-parse fix is a separate card."
+        ),
+    )
+    def test_query_string_secret_is_redacted(self, monkeypatch):
+        class _UrlLeakProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": "GET https://h/x?key=SECRET123 failed"}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _UrlLeakProvider())
+
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
