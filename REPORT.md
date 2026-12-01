@@ -74,8 +74,19 @@ shared-профиль, строки `sessions`/`messages` вставлены п�
   средовые (`hermes_bootstrap._settle_interrupted_update` упирается в `home_io_guard` на пути
   `.git/worktrees/.../hermes-update-pull`), не регрессия этой правки.
 
-Мутация: `transcript_scope` сведён к `return row_scope(scope, profile)` → целевые тесты краснеют;
-возврат → **61 passed**.
+Мутация: `transcript_scope` сведён к `return row_scope(scope, profile)` → **14 failed / 17 passed**,
+красные: `TestTranscriptScope::test_a_colleague_gets_own_stamps_only`,
+`::test_an_empty_scope_reads_no_transcript_at_all`,
+`TestTranscriptOutside::test_a_machine_run_whose_card_is_visible_has_no_readable_body`,
+`::test_a_cron_run_whose_card_is_visible_has_no_readable_body`,
+`TestRequireTranscript::test_a_visible_card_with_a_foreign_body_answers_the_not_found_404`,
+`TestStripForeignPreviews::test_the_card_stays_and_only_the_preview_goes`,
+`::test_the_row_own_profile_stamp_is_used_when_none_is_passed`,
+`TestSurfacesUseTheTranscriptRule::test_the_files_seam_refuses_a_foreign_body`,
+`TestHttpSurfaces::test_the_listing_shows_the_card_of_a_foreign_machine_run`,
+`::test_the_messages_page_refuses_with_the_not_found_body`,
+`::test_the_timeline_refuses`, `::test_the_around_window_refuses`, `::test_the_export_refuses`,
+`::test_full_text_search_never_returns_the_body`. Возврат гейта → снова **61 passed**.
 
 ## Остаток
 
