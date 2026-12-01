@@ -978,6 +978,7 @@ class GatewayStartupMixin:
         logger.info("Session storage: %s", self.config.sessions_dir)
         self._start_log_systemd_timing_alignment()
         self._start_log_retired_session_reset()
+        self._start_log_acl_inheritance()
         self._log_agent_budget()
         # Warn prominently when redaction is opted out; the redactor snapshots its state at import time,
         # so this line is the source of truth for the process lifetime.
@@ -1027,6 +1028,33 @@ class GatewayStartupMixin:
             if _adv_msg:
                 logger.warning("%s", _adv_msg)
                 logger.warning("Run `hermes doctor` on the gateway host for full remediation steps.")
+
+    def _start_log_acl_inheritance(self) -> None:
+        """Announce per served profile whose ``acl.enabled`` is inherited from the root.
+
+        Inheritance is right (a profile home must not switch owner scoping off for the store it
+        serves) but it is INVISIBLE: a profile that never wrote an ``acl`` block flips
+        ``false -> true`` at the same moment, so after a restart people stop seeing rows they were
+        used to and it reads as "the dashboard broke". Log one WARNING listing exactly those
+        profiles, before the adapters accept inbound. Never raises.
+        """
+        with _log_suppressed(logging.DEBUG, "acl inheritance startup log failed", exc_info=True):
+            import hermes_acl_scope
+            from hermes_cli.profiles import profiles_to_serve
+
+            flipped = [
+                name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
+                if hermes_acl_scope.acl_enabled_is_inherited(home)
+            ]
+            if flipped:
+                logger.warning(
+                    "Access separation (acl.enabled) is ON for %d profile(s) that do not set it "
+                    "themselves — inherited from the root config.yaml: %s. Session listings there "
+                    "now show only the caller's own rows; anyone used to the unscoped list will "
+                    "see fewer conversations from this start on. Set `acl: {enabled: false}` in a "
+                    "profile's own config.yaml to opt one out.",
+                    len(flipped), ", ".join(sorted(flipped)),
+                )
 
     def _start_log_retired_session_reset(self) -> None:
         """Warn per served profile whose config still declares an idle/daily ``session_reset``,

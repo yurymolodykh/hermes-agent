@@ -117,6 +117,38 @@ def acl_enabled() -> bool:
     return _deployment_flag("enabled", default=False)
 
 
+def acl_enabled_is_inherited(hermes_home: Optional[Path] = None) -> bool:
+    """True when ``hermes_home``'s effective ``acl.enabled`` comes from the ROOT, not its own file.
+
+    This is exactly the condition under which inheritance changes behaviour: the profile states
+    nothing (:data:`_user_layer_flag` is ``None``, so the old merged read answered ``false``) and
+    the root answers ``true``. A profile that says ``enabled: false`` or ``true`` itself returns
+    ``False`` — that is a deliberate act, and reporting it as an inherited flip would be a lie.
+
+    Used by the gateway startup log (:func:`gateway.run_startup._start_log_acl_inheritance`) so a
+    ``false → true`` flip is announced once at boot instead of being investigated after a restart.
+    Never raises: an unreadable layer means "not an inherited flip".
+    """
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        own_path = Path(hermes_home) / "config.yaml" if hermes_home is not None else _config_path()
+        if own_path == root_config:
+            return False
+        if _user_layer_flag(ACL_SECTION, "enabled", own_path) is not None:
+            return False
+        return bool(_user_layer_flag(ACL_SECTION, "enabled", root_config))
+    except Exception:  # an unreadable layer is never reported as a behaviour change
+        logger.debug("acl scope: inheritance probe failed for %s", hermes_home, exc_info=True)
+        return False
+
+
+def _config_path() -> Path:
+    from hermes_cli.config import get_config_path
+    return Path(get_config_path())
+
+
 def identity_trust() -> str:
     """How a header identity is trusted; only ``trusted-proxy`` (a verifying proxy in front) admits one."""
     return str(_cfg(ACL_SECTION, "identity_trust", default="untrusted") or "untrusted").strip().lower()
