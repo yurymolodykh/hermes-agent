@@ -1036,27 +1036,43 @@ class GatewayStartupMixin:
         serves) but it is INVISIBLE: a profile that never wrote an ``acl`` block flips
         ``false -> true`` at the same moment, so after a restart people stop seeing rows they were
         used to and it reads as "the dashboard broke". Log one WARNING listing exactly those
-        profiles, before the adapters accept inbound. Never raises.
+        profiles that ALSO hold sessions — a store with nothing in it cannot lose anything, and
+        naming those shells would bury the real list. Never raises.
         """
         with _log_suppressed(logging.DEBUG, "acl inheritance startup log failed", exc_info=True):
             import hermes_acl_scope
             from hermes_cli.profiles import profiles_to_serve
 
-            flipped = [
-                name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
-                if hermes_acl_scope.acl_enabled_is_inherited(home)
-            ]
-            if flipped:
-                logger.warning(
-                    "Access separation (acl.enabled) is ON for %d profile store(s) that do not set "
-                    "it themselves — inherited from the root config.yaml: %s. Session listings "
-                    "there now show the caller's own rows (plus machine rows in registry-shared "
-                    "profiles) instead of every row, so anyone used to the unscoped list sees "
-                    "fewer conversations from this start on. A profile that stores nothing is "
-                    "unaffected in practice. To opt one out deliberately, set "
-                    "`acl: {enabled: false}` in that profile's own config.yaml.",
-                    len(flipped), ", ".join(sorted(flipped)),
-                )
+            flipped = [name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
+                       if hermes_acl_scope.acl_enabled_is_inherited(home)]
+            affected = [name for name in flipped if self._acl_home_holds_sessions(name)]
+            if not affected:
+                return
+            logger.warning(
+                "Access separation (acl.enabled) is ON for %d profile store(s) that do not set it "
+                "themselves — inherited from the root config.yaml: %s%s. Session listings there now "
+                "show the caller's own rows (plus machine rows in registry-shared profiles) instead "
+                "of every row, so anyone used to the unscoped list sees fewer conversations from "
+                "this start on. To opt one out deliberately, set `acl: {enabled: false}` in that "
+                "profile's own config.yaml.",
+                len(affected), ", ".join(sorted(affected)),
+                "" if len(affected) == len(flipped)
+                else " (and %d more with no stored sessions)" % (len(flipped) - len(affected)),
+            )
+
+    def _acl_home_holds_sessions(self, name: str) -> bool:
+        """Whether profile *name*'s store has at least one session row (read-only, never raises)."""
+        with _log_suppressed(logging.DEBUG, "session count for %s failed" % name, exc_info=True):
+            import sqlite3
+            from hermes_cli.profiles import get_profile_dir
+
+            db = Path(get_profile_dir(name)) / "state.db"
+            if not db.is_file():
+                return False
+            with sqlite3.connect("file:%s?mode=ro" % db, uri=True) as conn:
+                return bool(conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone())
+        return False
+
 
     def _start_log_retired_session_reset(self) -> None:
         """Warn per served profile whose config still declares an idle/daily ``session_reset``,
