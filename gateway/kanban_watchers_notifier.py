@@ -538,9 +538,7 @@ class _Collector:
                 continue
             key = (sub.get("task_id"), (sub.get("platform") or "").lower(), sub["user_id"])
             current = best.get(key)
-            if current is None:
-                best[key] = index
-            elif (sub.get("created_at") or 0) > (self.deliveries[current]["sub"].get("created_at") or 0):
+            if current is None or (sub.get("created_at") or 0) > (self.deliveries[current]["sub"].get("created_at") or 0):
                 best[key] = index
         if len(best) == sum(1 for d in self.deliveries if (d.get("sub") or {}).get("user_id")):
             return  # nothing duplicated

@@ -1280,7 +1280,7 @@ def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(
             ("local", "local-s3"), ("local", "local-x"),
             ("telegram", "g1"), ("telegram", "g2"),
         ]
-        kept = [s for s in after if s["chat_id"] == "local-s3"][0]
+        kept = next(s for s in after if s["chat_id"] == "local-s3")
         assert int(kept["last_event_id"]) == 102, "the widest watermark must survive"
 
         # Idempotent: nothing left to collapse.

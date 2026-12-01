@@ -267,8 +267,7 @@ def _integrity_refusal(prefix: str, exc: sqlite3.IntegrityError) -> int:
     time this runs, so the refusal is reported, never repaired.
     """
     message = str(exc).strip() or "constraint refused"
-    if message.startswith("kanban: "):
-        message = message[len("kanban: "):]
+    message = message.removeprefix("kanban: ")
     return _err(f"{prefix}: {message}")
 
 
