@@ -65,6 +65,28 @@ def webapp_default_profile() -> str:
     return name
 
 
+def _signed_in_personal_profile(request: Request) -> str:
+    """``01-<login>`` for the person behind this request, when that profile is installed.
+
+    A shared gateway serves many people from one process, so a single env-configured working
+    profile is right only for the operator's own account. Everyone else must land on their own
+    profile, otherwise the entry redirect sends them to a profile they are not allowed to read
+    and the Webapp opens empty.
+    """
+    session = getattr(getattr(request, "state", None), "session", None)
+    login = str(getattr(session, "user_id", "") or "").strip()
+    if not login:
+        return ""
+    try:
+        from hermes_cli.profiles import profile_exists
+        from hermes_cli.user_admin import personal_profile_name
+
+        name = personal_profile_name(login)
+        return name if name and profile_exists(name) else ""
+    except Exception:  # a profile probe must never break serving the SPA
+        return ""
+
+
 def webapp_entry_redirect(full_path: str, request: Request, state: Any,
                           prefix: str = "") -> Optional[Response]:
     """307 the Webapp entry document to its configured working profile, else None.
@@ -72,12 +94,15 @@ def webapp_entry_redirect(full_path: str, request: Request, state: Any,
     Only the Webapp surface and only the bare entry path: the dashboard has its own launch-profile
     handshake (``--open-profile``), and an address that already names a profile is the operator's
     choice. Deep links are left alone — the SPA keeps the address current once the tab is open.
+
+    The signed-in person's own profile wins over the install-wide working profile: on a gateway that
+    serves several people, the working profile belongs to the operator and is not readable by them.
     """
     if full_path or getattr(state, "ui_surface", None) != "webapp":
         return None
     if "profile" in request.query_params:
         return None
-    preferred = webapp_default_profile()
+    preferred = _signed_in_personal_profile(request) or webapp_default_profile()
     if not preferred:
         return None
     return RedirectResponse(f"{prefix}/?profile={quote(preferred)}",
