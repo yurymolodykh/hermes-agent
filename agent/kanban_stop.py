@@ -88,6 +88,13 @@ def worker_card_closed(task_id: Optional[str] = None, run_id: Optional[str] = No
     (closed by a terminal transition) or names a successor run is not ours to keep
     working.
 
+    An OPEN run — not the ``status`` column — decides ownership while this process
+    still pins the card's ``current_run_id``. A reviewer owns the card through the
+    ``review -> running`` claim, but any mid-flight status write (or a lane that keeps
+    the row in ``review``) must not eject the run that legitimately holds it; equally,
+    a run that the handoff already closed must stop the turn even if ``status`` was
+    not rewritten yet.
+
     Fails CLOSED to False — an unreadable board must never truncate a live turn.
     """
     tid = (task_id or owned_kanban_task() or "").strip()
@@ -101,6 +108,8 @@ def worker_card_closed(task_id: Optional[str] = None, run_id: Optional[str] = No
         except Exception:
             return False
     pinned_run = (run_id if run_id is not None else os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    row: Optional[tuple] = None
+    run_open: Optional[bool] = None
     try:
         import sqlite3
         from pathlib import Path
@@ -108,6 +117,16 @@ def worker_card_closed(task_id: Optional[str] = None, run_id: Optional[str] = No
         try:
             row = conn.execute(
                 "SELECT status, current_run_id FROM tasks WHERE id = ?", (tid,)).fetchone()
+            if row is not None and pinned_run and row[1] is not None and str(row[1]) == pinned_run:
+                try:
+                    pinned_id = int(pinned_run)
+                except (TypeError, ValueError):
+                    pinned_id = None
+                if pinned_id is not None:
+                    run_row = conn.execute(
+                        "SELECT ended_at FROM task_runs WHERE id = ?", (pinned_id,)).fetchone()
+                    if run_row is not None:
+                        run_open = run_row[0] is None
         finally:
             conn.close()
     except Exception:
@@ -117,6 +136,10 @@ def worker_card_closed(task_id: Optional[str] = None, run_id: Optional[str] = No
         return False
     status = str(row[0] or "")
     current_run = row[1]
+    if pinned_run and current_run is not None and str(current_run) == pinned_run and run_open is not None:
+        # This process's run is the one the card pins: it owns the card while the run
+        # row is open, and has handed it off the moment that run row is closed.
+        return not run_open
     if status not in {"running"} or current_run is None:
         # Any non-running status, or a card whose run was closed by the handoff.
         return True

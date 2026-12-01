@@ -278,3 +278,40 @@ def test_worker_card_closed_is_inert_outside_a_worker(monkeypatch):
 
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     assert worker_card_closed() is False
+
+def test_worker_card_closed_is_false_for_a_reviewer_that_owns_the_card(conn, monkeypatch):
+    """The reviewer's card is pinned to its own run: an OPEN run owns it, whatever the
+    ``status`` column says. Otherwise the review lane dies on its first turn."""
+    from agent.kanban_stop import worker_card_closed
+
+    tid = kb.create_task(conn, title="needs review", assignee="coder")
+    kb.claim_task(conn, tid, claimer=kb._claimer_id())
+    kb.request_review(conn, tid, summary="ready for review")
+    kb.claim_review_task(conn, tid, claimer=kb._claimer_id())
+    run_id = kb._current_run_id(conn, tid)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path()))
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+
+    assert worker_card_closed() is False
+
+    # A lane that leaves the row in ``review`` under this same run is still ours.
+    conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (tid,))
+    conn.commit()
+    assert worker_card_closed() is False
+
+
+def test_worker_card_closed_sees_a_closed_run_even_before_the_status_moves(conn, monkeypatch):
+    """Handoff closes the run row; a stale ``running`` status must not keep the turn alive."""
+    from agent.kanban_stop import worker_card_closed
+
+    tid = kb.create_task(conn, title="live", assignee="coder")
+    kb.claim_task(conn, tid, claimer=kb._claimer_id())
+    run_id = kb._current_run_id(conn, tid)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path()))
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+
+    conn.execute("UPDATE task_runs SET ended_at = 1000 WHERE id = ?", (run_id,))
+    conn.commit()
+    assert worker_card_closed() is True
