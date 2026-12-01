@@ -4,10 +4,12 @@ The owner's rule (МПД step 5, restated for this card): the profile is shared;
 correspondence is not. In a shared profile a person sees
 
 * their own rows (their own chat in the common runtime), and
-* machine-authored rows — kanban card runs, cron ticks, one-shot runs (no human author
-  to protect, whoever's OS account happened to run them),
+* machine-authored rows — kanban card runs and cron ticks, which carry no human author to
+  protect, whoever's OS account happened to run them,
 
-and NOT a colleague's human conversation, even though it sits in the same store.
+and NOT a colleague's human conversation, even though it sits in the same store. A one-shot
+run or a dashboard (``api_server``) chat is a HUMAN source: it is visible to its own stamp
+holder only, never to a colleague.
 
 The host owner is never narrowed: the shared runtime is theirs.
 
@@ -20,7 +22,12 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_state_owner_scope import MACHINE_SOURCES, SharedRowScope, owner_arm
+from hermes_state_owner_scope import (
+    HUMAN_SOURCES_NEVER_MACHINE,
+    MACHINE_SOURCES,
+    SharedRowScope,
+    owner_arm,
+)
 
 ALICE = "person/alice"
 BOB = "person/bob"
@@ -54,9 +61,10 @@ class TestSharedRowScopeArm:
     def test_own_stamps_or_machine_sources(self):
         scope = SharedRowScope(stamps=(ALICE, "tg:111"))
         sql, params = owner_arm("s.user_id", scope, "s.source")
+        machine_marks = ", ".join("?" for _ in MACHINE_SOURCES)
         assert sql == (
             "(COALESCE(s.user_id, '') IN (?, ?) "
-            "OR COALESCE(s.source, '') IN (?, ?, ?, ?))"
+            f"OR COALESCE(s.source, '') IN ({machine_marks}))"
         )
         assert params == [ALICE, "tg:111", *MACHINE_SOURCES]
 
@@ -66,11 +74,20 @@ class TestSharedRowScopeArm:
         assert "s.user_id" not in sql
         assert params == list(MACHINE_SOURCES)
 
-    def test_machine_sources_come_from_what_is_actually_stored(self):
-        # Enumerated from the live stores on 2026-12-01 (kanban 1153 / oneshot 145 / cron 86 /
-        # api_server 5 rows); `local`, `telegram`, `gui`, `tui`, `desktop` are HUMAN sources and
-        # must never be whitelisted. See the card report for the counted evidence.
-        assert set(MACHINE_SOURCES) == {"kanban", "cron", "oneshot", "api_server"}
+    def test_machine_sources_come_from_evidence_not_from_names(self):
+        # Counted read-only across every live store on 2026-12-01 (root + all profile stores,
+        # ``sessions``): kanban 1163 rows all stamped ``uid:1001`` (the dispatcher's worker
+        # account), cron 89 rows all stamped ``cron-owner``. Those two are the machine ones.
+        assert set(MACHINE_SOURCES) == {"kanban", "cron"}
+
+    def test_human_sources_are_never_whitelisted(self):
+        # Each of these writes rows with a HUMAN stamp — or, for api_server, a stamp (``api``)
+        # that does not even identify the person. Whichever it is, the source is somebody's
+        # conversation and must obey the ordinary "own stamp" rule, not the machine seam.
+        # ``local`` 168, ``telegram`` 60, ``gui`` 19, ``tui`` 4, ``desktop`` 2 rows live;
+        # ``oneshot`` 147 and ``api_server`` 5 are the two the defect re-opened.
+        for human in HUMAN_SOURCES_NEVER_MACHINE:
+            assert human not in MACHINE_SOURCES, f"{human} must not be a machine source"
         for human in ("local", "telegram", "gui", "tui", "desktop", "probe"):
             assert human not in MACHINE_SOURCES
 
@@ -78,6 +95,50 @@ class TestSharedRowScopeArm:
         sql, params = owner_arm("s.user_id", [ALICE, BOB])
         assert sql == "COALESCE(s.user_id, '') IN (?, ?)"
         assert params == [ALICE, BOB]
+
+
+# ---------------------------------------------------------------------------
+# the two sources the defect re-opened: excluded one by one
+# ---------------------------------------------------------------------------
+
+
+class TestFormerlyWhitelistedHumanSources:
+    """``oneshot`` and ``api_server`` used to be machine sources; a colleague could read them.
+
+    Each test names ONE source, so a mutation that puts it back reddens exactly that test.
+    """
+
+
+    def test_a_foreign_oneshot_row_is_not_visible(self, registry):
+        # A one-shot chat the owner ran by hand: stamped ``uid:1001``, i.e. a person's row.
+        row = {"user_id": "uid:1001", "source": "oneshot"}
+        assert registry.row_outside(row, [ALICE], SHARED) is True
+
+    def test_a_foreign_api_server_row_is_not_visible(self, registry):
+        # The dashboard chat: stamped ``api`` — not an identity at all, so nobody can claim it.
+        row = {"user_id": "api", "source": "api_server"}
+        assert registry.row_outside(row, [ALICE], SHARED) is True
+
+    def test_a_kanban_row_is_still_visible(self, registry):
+        # The machine seam must keep working: a card run has no human author to protect.
+        row = {"user_id": "uid:1001", "source": "kanban"}
+        assert registry.row_outside(row, [ALICE], SHARED) is False
+
+    def test_a_cron_row_is_still_visible(self, registry):
+        row = {"user_id": "cron-owner", "source": "cron"}
+        assert registry.row_outside(row, [ALICE], SHARED) is False
+
+    def test_the_owner_still_sees_own_oneshot(self, registry):
+        # Excluding a source from the MACHINE list does not hide a person's OWN row: the
+        # ordinary "own stamp" arm still admits it.
+        row = {"user_id": ALICE, "source": "oneshot"}
+        assert registry.row_outside(row, [ALICE], SHARED) is False
+
+    def test_the_sql_arm_never_names_a_human_source(self):
+        sql, params = owner_arm("s.user_id", SharedRowScope(stamps=(ALICE,)), "s.source")
+        for human in HUMAN_SOURCES_NEVER_MACHINE:
+            assert human not in params, f"{human} leaked into the machine SQL arm"
+            assert human not in sql
 
 
 # ---------------------------------------------------------------------------
