@@ -1,0 +1,220 @@
+"""Two machine guards against a code card losing its work silently.
+
+The loss they answer (card ``t_f73bae50``): a worker was put in a disposable scratch
+directory, made the change, ran 44 green tests and reported commit ``4e80b1731155``.
+Completion cleaned the directory up — commit, files and report all gone — while the
+handoff was honest about what had existed at the time.
+
+Guard 1 — :func:`kb.complete_task` refuses a handoff whose reported commit no visible
+repository holds, and accepts one whose commit lives in *another* repository (a real
+share of the board's cards live in ops).
+Guard 2 — :func:`kb.create_task` gives a development profile's card a worktree (branch
+``wt/<id>``) instead of the disposable scratch directory.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_code_guards as guards
+from hermes_cli import kanban_db_connect as kbc
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    """Isolated board, treated as live so the guards are active."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as c:
+        yield c
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(cwd),
+         "-c", "user.name=Test User", "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _make_repo(tmp_path: Path, name: str = "repo") -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)],
+                   check=True, capture_output=True, text=True)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "init")
+    return repo
+
+
+def _commit_on_branch(repo: Path, branch: str) -> str:
+    _git(repo, "checkout", "-q", "-B", branch, "HEAD")
+    (repo / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(repo, "add", "work.txt")
+    _git(repo, "commit", "-m", "work")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _running_card(conn, repo: Path, *, assignee: str = "03-software-engineer",
+                  branch: str | None = None) -> str:
+    tid = kb.create_task(
+        conn, title="code card", assignee=assignee,
+        workspace_kind="worktree", workspace_path=str(repo), branch_name=branch,
+    )
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    return tid
+
+
+# --- Guard 1: the reported commit must exist -------------------------------
+
+
+def test_completion_refuses_commit_missing_from_every_repo(conn, tmp_path, monkeypatch):
+    """A fabricated sha is refused with the contract's wording; the card stays open."""
+    repo = _make_repo(tmp_path, "hermes")
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = _running_card(conn, repo, branch="wt/x")
+
+    with pytest.raises(guards.ReportedCommitError) as exc:
+        kb.complete_task(conn, tid,
+                         summary="44 tests green",
+                         metadata={"commit": "4e80b1731155639821fde4bf51c39e7f3b1412f6",
+                                   "branch": "wt/x"})
+
+    assert "заявленный коммит не найден в репозитории" in str(exc.value)
+    row = conn.execute("SELECT status FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["status"] != "done", "card must not close on a phantom commit"
+    kinds = [r["kind"] for r in conn.execute(
+        "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+    assert "completion_blocked_missing_commit" in kinds
+    assert "completed" not in kinds
+
+
+def test_completion_accepts_commit_that_lives_in_another_repo(conn, tmp_path, monkeypatch):
+    """A card whose commit sits in the ops repository closes normally."""
+    hermes_repo = _make_repo(tmp_path, "hermes")
+    ops_repo = _make_repo(tmp_path, "ops")
+    sha = _commit_on_branch(ops_repo, "wt/t_e7b45598")
+    monkeypatch.setenv("OPS_ROOT", str(ops_repo))
+    tid = _running_card(conn, hermes_repo, branch="wt/t_e7b45598")
+
+    assert kb.complete_task(conn, tid, summary="ops change shipped",
+                            metadata={"commit": sha, "branch": "wt/t_e7b45598"}) is True
+    assert kb.get_task(conn, tid).status == "done"
+
+
+def test_completion_leaves_cards_without_commit_alone(conn, tmp_path):
+    """A handoff that claims no commit is untouched — the common case."""
+    repo = _make_repo(tmp_path)
+    tid = _running_card(conn, repo)
+    assert kb.complete_task(conn, tid, summary="report only",
+                            metadata={"tests_run": 12}) is True
+    assert kb.get_task(conn, tid).status == "done"
+
+
+def test_abbreviated_sha_is_resolved_by_git(conn, tmp_path, monkeypatch):
+    """Handoffs often report 12 chars; ``git cat-file`` resolves abbreviations."""
+    repo = _make_repo(tmp_path)
+    sha = _commit_on_branch(repo, "wt/short")
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = _running_card(conn, repo, branch="wt/short")
+    assert kb.complete_task(conn, tid, summary="short sha",
+                            metadata={"commit": sha[:12], "branch": "wt/short"}) is True
+
+
+def test_commit_reachable_only_as_dangling_object_is_refused(conn, tmp_path, monkeypatch):
+    """An object no ref holds is garbage for ``git gc`` — refuse it."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    sha = _git(repo, "commit-tree", tree, "-m", "orphan")  # no ref points at it
+    tid = _running_card(conn, repo, branch="wt/dangling")
+
+    with pytest.raises(guards.ReportedCommitError) as exc:
+        kb.complete_task(conn, tid, summary="dangling",
+                         metadata={"commit": sha, "branch": "wt/dangling"})
+    assert "заявленный коммит не найден в репозитории" in str(exc.value)
+
+
+def test_gate_is_inert_when_no_repository_is_visible(conn, tmp_path, monkeypatch):
+    """No candidate repo at all (throwaway board) — nothing to verify, no refusal."""
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = kb.create_task(conn, title="no repo", assignee="09-review-qa")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    assert kb.complete_task(conn, tid, summary="done",
+                            metadata={"commit": "0" * 40}) is True
+
+
+# --- Guard 2: a code card never lands in scratch ---------------------------
+
+
+def test_code_profile_is_guarded_other_profiles_are_not(conn):
+    """The profile list decides; an unknown/reviewer profile keeps scratch."""
+    guard = {"profiles": ["03-software-engineer"]}
+    assert guards.code_profiles(guard) == ("03-software-engineer",)
+    assert guards.code_profiles({}) == guards.DEFAULT_CODE_PROFILES
+    assert "15-sre-qa" in guards.code_profiles({})
+
+
+def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch):
+    """End-to-end through ``create_task``: workspace_kind comes back as worktree."""
+    repo = _make_repo(tmp_path)
+    from hermes_cli.kanban_db_boards import board_metadata_path
+
+    board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
+    board_metadata_path("default").write_text(
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+
+    tid = kb.create_task(conn, title="fix the parser", assignee="02-hermes-platform",
+                         board="default")
+    row = conn.execute(
+        "SELECT workspace_kind FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["workspace_kind"] == "worktree", (
+        "a code card must be anchored to a worktree, never the disposable scratch dir")
+    # The branch itself is materialized at dispatch (``wt/<id>``); assert the anchor
+    # resolves to that canonical checkout rather than a random temp dir.
+    from hermes_cli.kanban_db_workspace import _resolve_worktree_workspace
+
+    task = kb.get_task(conn, tid)
+    assert task is not None
+    path, branch = _resolve_worktree_workspace(task, board="default")
+    assert branch == f"wt/{tid}"
+    assert Path(path) == repo.resolve() / ".worktrees" / tid
+
+
+def test_create_task_leaves_non_code_profiles_on_scratch(conn, tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    from hermes_cli.kanban_db_boards import board_metadata_path
+
+    board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
+    board_metadata_path("default").write_text(
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+
+    tid = kb.create_task(conn, title="write the brief", assignee="05-documentalist")
+    row = conn.execute("SELECT workspace_kind FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["workspace_kind"] == "scratch"
+
+
+def test_create_task_refuses_code_card_when_no_repo_can_anchor_it(conn, tmp_path, monkeypatch):
+    """No default_workdir and no ops checkout: refuse rather than lose the work."""
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+    monkeypatch.delenv("OPS_ROOT", raising=False)
+    monkeypatch.setattr(guards, "_ops_root", lambda: None)
+
+    with pytest.raises(ValueError) as exc:
+        kb.create_task(conn, title="fix the parser", assignee="03-software-engineer")
+    assert "код-карточке нужна ветка" in str(exc.value)

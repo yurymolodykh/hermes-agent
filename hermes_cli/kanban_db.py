@@ -1425,7 +1425,16 @@ def create_task(
         except Exception:
             pass
     if workspace_kind is None:
-        workspace_kind = "scratch"
+        # A development profile's card edits code: the disposable scratch directory
+        # is deleted on completion, taking the unmerged branch and its commit with it
+        # (t_f73bae50 lost a whole run that way). Such a card gets a worktree — and
+        # therefore ``wt/<id>`` — or an explicit refusal, never a silent scratch dir.
+        from hermes_cli.kanban_db_code_guards import code_card_workspace_kind
+
+        workspace_kind = code_card_workspace_kind(
+            conn, assignee=assignee, board=board,
+            live_board=path_is_live_board(_conn_db_path(conn)),
+        )
     if workspace_kind not in VALID_WORKSPACE_KINDS:
         raise ValueError(
             f"workspace_kind must be one of {sorted(VALID_WORKSPACE_KINDS)}, "
@@ -2957,6 +2966,7 @@ def complete_task(
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
+    _gate_reported_commit(conn, task_id, metadata)
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
@@ -3040,6 +3050,29 @@ def complete_task(
 
 
 _REVIEW_APPROVED_NOTE = "Review approved without additional evidence."
+
+
+def _gate_reported_commit(
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], *, board: Optional[str] = None,
+) -> None:
+    """Refuse a handoff whose claimed commit no visible repository holds.
+
+    Runs BEFORE the write txn, so a refusal leaves the card exactly as it was (the audit
+    event goes in its own tiny txn, like every other completion gate). A card that
+    reports ``commit: 4e80b1731155`` for work that only ever lived in a deleted scratch
+    directory is the exact loss this stops: the report was honest, the work was gone.
+    """
+    from hermes_cli.kanban_db_code_guards import ReportedCommitError, verify_reported_commits
+
+    try:
+        verify_reported_commits(conn, task_id, metadata, board=board)
+    except ReportedCommitError as err:
+        with write_txn(conn):
+            _append_event(
+                conn, task_id, "completion_blocked_missing_commit",
+                {"commit": err.commit, "detail": err.detail},
+            )
+        raise
 
 
 def _gate_created_cards(
