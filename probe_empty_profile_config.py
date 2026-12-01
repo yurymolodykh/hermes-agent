@@ -71,3 +71,21 @@ except AuthError as exc:
 else:
     print('AFTER: no error raised (unexpected)')
     sys.exit(1)
+
+# The same ladder, both spellings, plus the raw bottom rung the incident quoted.
+from hermes_cli.auth import is_runtime_provider_routable, resolve_provider
+from hermes_cli.runtime_provider import resolve_runtime_provider
+
+for name in ('custom:letovo', 'letovo'):
+    print(f'-- {name}: is_runtime_provider_routable = {is_runtime_provider_routable(name)}')
+    try:
+        resolve_provider(name)
+        print('   resolve_provider      -> ok (no raise)')
+    except AuthError as exc:
+        print(f'   resolve_provider      -> AuthError({exc.code}): {exc}')
+    try:
+        rt = resolve_runtime_provider(requested=name)
+        print('   resolve_runtime_provider ->', rt.get('provider'), rt.get('source'),
+              'base_url set:', bool(rt.get('base_url')), 'api_key set:', bool(rt.get('api_key')))
+    except AuthError as exc:
+        print(f'   resolve_runtime_provider -> AuthError({exc.code}): {exc}')
