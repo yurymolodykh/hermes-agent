@@ -286,6 +286,7 @@ class TestSiblingWriteRoutes:
         assert response.status_code == 403, response.text
         assert legacy_file.is_file()
 
+<<<<<<< Updated upstream
     def test_deleting_your_own_root_level_legacy_file_works(
             self, multi_user, registry, fs_client_factory, profile_homes, _isolated_home):
         """D1: a file written before the layout sits at the root — its author can still remove it."""
@@ -349,6 +350,8 @@ class TestSiblingWriteRoutes:
         assert response.status_code == 403, response.text
         assert (foreign / "b.txt").is_file()
 
+=======
+>>>>>>> Stashed changes
     def test_with_scoping_off_delete_and_mkdir_are_unchanged(
             self, legacy, fs_client_factory, _isolated_home):
         exchange = _isolated_home / "shared"
@@ -362,6 +365,7 @@ class TestSiblingWriteRoutes:
             "DELETE", "/api/files", json={"path": str(victim)}).status_code == 200
         assert not victim.exists()
 
+<<<<<<< Updated upstream
     def test_the_spot_editor_root_save_lands_in_the_callers_folder(
             self, multi_user, registry, fs_client_factory, profile_homes, _isolated_home):
         """The editor route is a write too: probe10 must not survive through it."""
@@ -465,6 +469,8 @@ class TestDirectoryClashBeforeRedirect:
         assert response.status_code == 200, response.text
         assert (exchange / "person_alice" / "brief.md").read_text(encoding="utf-8") == "brief"
 
+=======
+>>>>>>> Stashed changes
 
 class TestAuthorshipBackstop:
     def test_a_root_level_file_another_subject_created_is_not_touched(

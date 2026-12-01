@@ -57,7 +57,7 @@ def test_empty_profile_config_names_the_file_and_the_backup(empty_home):
 
     message = str(caught.value)
     assert str(empty_home / 'config.yaml') in message, 'the operator needs the exact path'
-    assert 'config.yaml.good.20260101-000000' in message, 'a backup to restore from must be named'
+    assert 'backups/config/config.yaml.good.' in message, 'a backup to restore from must be named'
     assert 'Unknown provider' not in message, 'the provider layer is not what failed'
     assert caught.value.code == 'empty_profile_config'
     # An emptied file cannot heal between two spawns: park the card after one attempt.
