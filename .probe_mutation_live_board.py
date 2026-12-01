@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, "/home/hermes/.hermes/hermes-agent/.worktrees/t_prose_guard")
 
-from hermes_cli import kanban_db_code_guards as guards  # noqa: E402
+from hermes_cli import kanban_db_code_guards as guards
 
 guards.reported_prose_commits = lambda text, field="result": []  # MUTATION: prose off
 print("mutation: reported_prose_commits -> [] always")

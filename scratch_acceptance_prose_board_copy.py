@@ -36,8 +36,8 @@ os.environ.pop("HERMES_KANBAN_BOARD", None)
 
 sys.path.insert(0, "/home/hermes/.hermes/hermes-agent/.worktrees/t_prose_guard")
 
-from hermes_cli import kanban_db as kb                        # noqa: E402
-from hermes_cli import kanban_db_code_guards as guards      # noqa: E402
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_code_guards as guards
 
 db = HOME / "kanban.db"
 print("live copy:", db, db.stat().st_size, "bytes")
@@ -91,7 +91,7 @@ for tid in ("t_f73bae50", "t_e7b45598"):
                               metadata=meta, force=True)
         status = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0]
         out[tid] = ("ACCEPTED", ok, status)
-    except Exception as exc:  # noqa: BLE001 - the demo prints the refusal verbatim
+    except Exception as exc:
         status = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0]
         out[tid] = ("REFUSED", type(exc).__name__, str(exc), status)
 

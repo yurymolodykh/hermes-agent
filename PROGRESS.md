@@ -1,12 +1,46 @@
 <!-- hermes:auto-progress:begin -->
 ## Авто-след прогона (пишется процессом воркера, без участия модели)
 
-- прогон: `2197` (pid 1801963), шаг: `76`, начат: 2026-12-01 22:38:35
-- последний завершённый шаг: 2026-12-01 23:06:36 — `execute_code`
-- продолжение с: `шаг 71 прогона 2197`
-- дерево: 3 изменённых/новых путей (незакоммичено)
-- обновлено: 2026-12-01 23:06:36 (каждые 600 с или 5 шагов)
+- прогон: `2197` (pid 1801963), шаг: `91`, начат: 2026-12-01 22:38:35
+- последний завершённый шаг: 2026-12-01 23:10:42 — `write_file`
+- продолжение с: `шаг 86 прогона 2197`
+- дерево: 4 изменённых/новых путей (незакоммичено)
+- обновлено: 2026-12-01 23:10:42 (каждые 600 с или 5 шагов)
 <!-- hermes:auto-progress:end -->
+
+## t_5457afb8 — предохранитель читает текст сдачи (эта карточка)
+
+Полный отчёт: `REPORT-t_5457afb8.md`.
+
+### Состояние: выполнено (код + приёмка), ждёт ревью
+- `hermes_cli/kanban_db_code_guards.py`: `reported_prose_commits()` + разбор текста сдачи
+  в `verify_reported_commits(result=, summary=)`, только для код-профилей; хеш из текста,
+  существующий где угодно (включая dangling), пропускается.
+- `hermes_cli/kanban_db.py`: `_gate_reported_commit` и вызов в `complete_task` (2969)
+  пробрасывают `result`/`summary`.
+- `tests/hermes_cli/test_kanban_code_card_guards.py`: 10 → **15 passed**.
+- Критерий 4 (`scratch_acceptance_prose_board_copy.py`, копия живой доски):
+  `t_f73bae50` → ReportedCommitError, running, событие; `t_e7b45598` → done.
+  `CRIT4a: True, CRIT4b: True`.
+- Критерий 6 (мутация `reported_prose_commits -> []`): 2 failed
+  (`test_prose_claim_of_missing_commit_is_refused`,
+  `test_prose_parser_takes_only_marked_full_hashes`) и `CRIT4a: False` на доске.
+- Ложные отказы (`scratch_sweep_prose_false_refusals.py`): 585 карточек код-профилей,
+  9 с хешем в тексте, **0** отказов.
+- Соседние 9 наборов: 117 passed, 3 failed — те же 3 красные в дереве t_fdc3b66c на
+  1e66cd24ad04 (home_io_guard при импорте gateway.run), не регресс.
+
+### Осталось вне объёма
+- Вливание в живое дерево — волной оркестратора (карточкой запрещено).
+- `manual_review`: живая проверка после волны.
+
+```
+cd /home/hermes/.hermes/hermes-agent/.worktrees/t_prose_guard
+env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python -m pytest \
+  tests/hermes_cli/test_kanban_code_card_guards.py -q
+env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python scratch_acceptance_prose_board_copy.py
+env -u INVOCATION_ID /home/hermes/.hermes/hermes-agent/.venv/bin/python scratch_sweep_prose_false_refusals.py
+```
 
 ## Ход работы t_fdc3b66c
 
