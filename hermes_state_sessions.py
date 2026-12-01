@@ -111,12 +111,16 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
-def _owner_scope_clause(user_id: str | Sequence[str] | None) -> tuple[str, list[Any]]:
+def _owner_scope_clause(user_id: str | Sequence[str] | None,
+                        alias: str = "s") -> tuple[str, list[Any]]:
     """WHERE arm restricting ``sessions s`` to the OWNER scope *user_id*, or ``("", [])`` unscoped.
 
     *user_id* is a subject or the several stored owner stamps that subject may hold (a
     Telegram sender label ``tg:111`` and the ``auth:v1:[...]`` subject a login minted are
     the same person — the caller resolves that set with :func:`gateway.owner_identity.same_owner`).
+    It may also be a :class:`hermes_state_owner_scope.SharedRowScope`, the scope of a REGISTRY-SHARED
+    profile where the caller's stamps are OR'd with machine-authored rows (``source`` in
+    ``MACHINE_SOURCES``) and another person's conversation stays out.
     Three cases, and the empty one is deliberate:
 
     * ``None`` — no scope requested (CLI / desktop / TUI of the host owner): no clause, so the
@@ -124,14 +128,21 @@ def _owner_scope_clause(user_id: str | Sequence[str] | None) -> tuple[str, list[
     * non-empty — ``COALESCE(s.user_id, '') IN (...)``: a row owned by the subject matches, a row
       with NO owner stamp (NULL / ``''``: legacy rows, kanban/cron/tool sessions) never does.
     * empty sequence — the caller has an identity it could not establish: ``1 = 0``, no rows.
-      Fail closed, never "no filter means everything"."""
-    if user_id is None:
-        return "", []
-    owners = [user_id] if isinstance(user_id, str) else list(user_id)
-    owners = [str(owner) for owner in owners if isinstance(owner, str) and owner]
-    if not owners:
-        return "1 = 0", []
-    return (f"COALESCE(s.user_id, '') IN ({', '.join('?' for _ in owners)})", owners)
+      Fail closed, never "no filter means everything".
+
+    *alias* is the SQL alias of ``sessions`` in the caller's query.
+    """
+    from hermes_state_owner_scope import SharedRowScope, owner_arm
+
+    if not isinstance(user_id, SharedRowScope):
+        if user_id is None:
+            return "", []
+        owners = [user_id] if isinstance(user_id, str) else list(user_id)
+        owners = [str(owner) for owner in owners if isinstance(owner, str) and owner]
+        if not owners:
+            return "1 = 0", []
+        return (f"COALESCE(s.user_id, '') IN ({', '.join('?' for _ in owners)})", owners)
+    return owner_arm(f"{alias}.user_id", user_id, f"{alias}.source")
 
 
 def _session_filter_where(
@@ -1217,11 +1228,11 @@ class SessionSessionsMixin:
             AND COALESCE(child.source, '') != 'tool'
         """
 
-        owner_tip_sql, owner_tip_params = _owner_scope_clause(user_id)
+        owner_tip_sql, owner_tip_params = _owner_scope_clause(user_id, alias="tip")
         if owner_tip_sql:
-            # Re-anchor the alias for the result rows: the walk returned roots AND tips, and a
-            # root of one owner must not carry a tip (continuation child) of another.
-            owner_tip_sql = " AND " + owner_tip_sql.replace("s.user_id", "tip.user_id")
+            # The walk returned roots AND tips, and a root of one owner must not carry a tip
+            # (continuation child) of another — the arm is built on the result-row alias.
+            owner_tip_sql = " AND " + owner_tip_sql
         query = f"""
             WITH RECURSIVE
             recent_candidates(id) AS (

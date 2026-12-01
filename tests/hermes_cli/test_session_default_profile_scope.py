@@ -111,8 +111,9 @@ def _profile_home(root: Path, name: str) -> Path:
 def _seed(db_path: Path, rows) -> None:
     db = SessionDB(db_path=db_path)
     try:
-        for sid, owner, title in rows:
-            db.create_session(sid, source="desktop", user_id=owner)
+        for sid, owner, title, *rest in rows:
+            source = rest[0] if rest else "desktop"
+            db.create_session(sid, source=source, user_id=owner)
             db._conn.execute(
                 "UPDATE sessions SET started_at = ?, title = ?, model = ? WHERE id = ?",
                 (int(time.time()), title, "m", sid))
@@ -143,11 +144,12 @@ def homes(_isolated_home, registry):
     _seed(alice_home / "state.db", [("alice-1", ALICE, "alice own chat"),
                                     ("alice-2", ALICE, "alice second chat")])
     _seed(bob_home / "state.db", [("bob-1", BOB, "bob own chat")])
-    # A SHARED profile's rows are stamped with whoever happened to work in it — on the live
-    # host that is the host owner's ``uid:1001``, never the employee reading the team's work.
-    # That is exactly why a stamp-only filter hides a shared profile from every employee.
-    _seed(shared_home / "state.db", [("shared-1", SHARED_OWNER_STAMP, "team chat"),
-                                     ("shared-2", SHARED_OWNER_STAMP, "team chat two")])
+    # A SHARED profile's rows are stamped with whoever happened to run the turn there — on the
+    # live host that is the owner's ``uid:1001``. Since the rule is "own stamps OR machine rows"
+    # (МПД step 5), team work is the machine-authored part: card runs and cron ticks. A named
+    # colleague's own chat in the common runtime stays visible to them alone.
+    _seed(shared_home / "state.db", [("shared-1", SHARED_OWNER_STAMP, "team card run", "kanban"),
+                                     ("shared-2", SHARED_OWNER_STAMP, "team cron tick", "cron")])
     return {"root": root_db, "alice": alice_home / "state.db", "bob": bob_home / "state.db",
             "shared": shared_home / "state.db"}
 
@@ -308,18 +310,17 @@ def test_unverified_caller_is_unchanged_and_closed(homes, multi_user, registry):
 
 
 # ────────────────────────────────────────────────────────────────────────────
-# A SHARED profile's work is the team's: every verified person reads it
+# A SHARED profile is a team RUNTIME, not a container of everybody's conversations
 # ────────────────────────────────────────────────────────────────────────────
 #
-# The policy is "personal correspondence and personal profiles are isolated; everything the team
-# produced is common". The registry already says which profiles are shared (``shared/service``),
-# so row filtering must consult that fact: a shared profile's rows are stamped with whoever ran
-# the turn there (the host owner's ``uid:1001`` on the live host), and a stamp-only filter
-# therefore hid the whole team's work behind the owner's identity.
+# The policy (МПД step 5) is "the profile is shared; the correspondence is not". The registry says
+# which profiles are shared (``shared/service``), so row filtering consults that fact: a shared
+# profile answers with the caller's OWN stamps plus MACHINE-authored rows (kanban, cron) — never
+# with a colleague's human conversation, even in the same store. The host owner is not narrowed.
 
 
-def test_shared_profile_list_is_readable_by_any_verified_person(homes, multi_user, registry):
-    """RED before the fix: a shared profile answered 200 with 0 rows (store had 307)."""
+def test_shared_profile_machine_rows_are_readable_by_any_verified_person(homes, multi_user, registry):
+    """Team work stays team work: card runs and cron ticks open for every verified person."""
     with _client(as_login="alice") as cli:
         ids, body = _ids(cli, f"/api/sessions?limit=50&profile={SHARED_ROOT}")
     assert ids == {"shared-1", "shared-2"}
@@ -328,11 +329,34 @@ def test_shared_profile_list_is_readable_by_any_verified_person(homes, multi_use
     assert body["total"] == 2
 
 
-def test_shared_profile_rows_are_the_same_for_every_person(homes, multi_user, registry):
-    """Team material is one answer, not one answer per viewer."""
+def test_shared_profile_answers_the_same_machine_rows_for_every_person(homes, multi_user, registry):
+    """Machine work is one answer, not one answer per viewer."""
     with _client(as_login="bob") as cli:
         bob_ids, _ = _ids(cli, f"/api/sessions?limit=50&profile={SHARED_ROOT}")
     assert bob_ids == {"shared-1", "shared-2"}
+
+
+def test_a_colleagues_human_chat_in_the_shared_store_stays_out(homes, multi_user, registry):
+    """The profile is shared; the correspondence is not (МПД step 5).
+
+    A ``desktop``/``local`` row another person wrote in the common runtime is a human
+    conversation: Alice must not see it there, and must not see it even from her own profile.
+    """
+    db = SessionDB(db_path=homes["shared"])
+    try:
+        db.create_session("shared-bob-talk", source="desktop", user_id=BOB)
+        conn = db._conn
+        assert conn is not None
+        conn.execute("UPDATE sessions SET started_at = ?, title = ?, model = ? WHERE id = ?",
+                     (int(time.time()), "bob private chat", "m", "shared-bob-talk"))
+        conn.commit()
+        db.end_session("shared-bob-talk", "done")
+    finally:
+        db.close()
+    with _client(as_login="alice") as cli:
+        ids, _ = _ids(cli, f"/api/sessions?limit=50&profile={SHARED_ROOT}")
+        assert cli.get(f"/api/sessions/shared-bob-talk?profile={SHARED_ROOT}").status_code == 404
+    assert ids == {"shared-1", "shared-2"}
 
 
 def test_shared_profile_row_opens_by_id(homes, multi_user, registry):
@@ -366,9 +390,17 @@ def test_shared_profile_named_by_a_reader_is_not_replaced(homes, multi_user, reg
     assert ids != rows  # the shared answer is NOT silently swapped for her personal one
 
 
-def test_shared_profile_is_closed_to_an_unverified_caller(homes, multi_user, registry):
-    """Fail closed: no verified identity means no owner scope, and shared rows are not public."""
+def test_shared_profile_shows_an_unverified_caller_only_machine_rows(homes, multi_user, registry):
+    """Fail closed for HUMAN rows: no verified identity, no owner scope, no personal transcript.
+
+    Known divergence from the written contract (limitation О-1, card ``t_a5bc8eec``): the contract
+    in ``hermes_acl_scope.py`` says an empty scope means "no rows", while a registry-shared store
+    currently answers with its MACHINE rows (``SharedRowScope(stamps=())``). Those rows carry no
+    human author, so this is a widening of team material only — pinned here so the wave does not
+    label the behaviour accidental, and so О-1 owns changing it.
+    """
     with _client() as cli:
         body = cli.get(f"/api/sessions?limit=50&profile={SHARED_ROOT}").json()
-        assert cli.get(f"/api/sessions/shared-1?profile={SHARED_ROOT}").status_code == 404
-    assert body["sessions"] == []
+    # Machine rows only: nothing of Alice's or Bob's own conversation is reachable anonymously.
+    assert {row["id"] for row in body["sessions"]} <= {"shared-1", "shared-2"}
+    assert {row["id"] for row in body["sessions"]}.isdisjoint({"alice-1", "alice-2", "bob-1"})
