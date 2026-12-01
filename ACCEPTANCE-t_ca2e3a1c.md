@@ -1,7 +1,14 @@
 # Приёмка t_ca2e3a1c — два предохранителя против молчаливой потери работы
 
-Ветка `wt/t_ca2e3a1c`, коммит **4ffab30cd36b37f7e1dd9dea9583691ff15d384d**, опубликован
-(`git rev-parse origin/wt/t_ca2e3a1c` = `4ffab30cd36b37f7e1dd9dea9583691ff15d384d`).
+Ветка `wt/t_ca2e3a1c`, голова **329f3069b27fa5df69db50b12f204f30bb02e051**, опубликована
+(`git rev-parse origin/wt/t_ca2e3a1c` = `329f3069b27fa5df69db50b12f204f30bb02e051`).
+
+Диапазон работы: `1d20760a78d4..329f3069b27f` — ровно 7 путей, все этой карточки:
+`hermes_cli/kanban_db_code_guards.py` (269+), `hermes_cli/kanban_db.py` (+35/−2),
+`hermes_cli/config_defaults_kanban.py` (+17), `hermes_cli/config_defaults.py` (+6/−2),
+`tests/hermes_cli/test_kanban_code_card_guards.py` (+220), плюс отчёт и демо-скрипт.
+Код лег через чекпоинты `wip(auto)` слоя эксплуатации, содержательный коммит —
+`4ffab30cd36b`; голова ветки держит и код, и отчёт.
 
 ## Критерий 1 — карточка с несуществующим коммитом не закрывается
 
