@@ -1,0 +1,171 @@
+"""The blocking card-size gate, end to end on a temp board.
+
+The advisory (``test_kanban_promotion_sizing.py``) measures a card and says nothing
+else. The gate answers the next question — may this card enter ``ready`` at all — and
+this file pins all four routes a card can take into the lane it might not leave:
+promotion by the dispatcher's tick, promotion by an operator, birth already ``ready``,
+and a body edited after the card was sized. The fifth test pins the lifetime rule that
+takes a card out of the lane after it has spent its budget.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban_card_lifetime as kbl
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_sizing as kbs
+
+BIG = "## Приёмка\n" + "".join(f"- критерий {i}\n" for i in range(9))
+SMALL = "## Приёмка\n- один критерий\n- второй критерий\n"
+OVERRIDE = BIG + "\nРАЗМЕР-ОБОСНОВАНИЕ: одна поставка, резать нечего\n"
+
+
+@pytest.fixture
+def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolated board with the gate live for every card created in the test."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kbs, "GATE_SINCE", 0)
+    kb.init_db()
+    return home
+
+
+def _gate_comments(conn, task_id: str) -> list:
+    return [
+        r for r in conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ?",
+            (task_id, kbs.GATE_COMMENT_TAG + "%"),
+        )
+    ]
+
+
+def test_dispatcher_tick_does_not_promote_an_oversized_card(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="03-software-engineer")
+        child = kb.create_task(
+            conn, title="child", body=BIG, assignee="03-software-engineer",
+            parents=[parent],
+        )
+        assert kb.get_task(conn, child).status == "todo"
+
+        kb.claim_task(conn, parent)
+        assert kb.complete_task(conn, parent, summary="done")
+
+        assert kb.get_task(conn, child).status == "todo", "the gate must hold the card"
+        assert kbs.promotion_refusal(conn, child) is not None
+        assert len(_gate_comments(conn, child)) == 1
+
+
+def test_operator_promote_is_refused_with_the_reason(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="cli card", body=BIG, assignee="03-software-engineer",
+            initial_status="blocked",
+        )
+        ok, err = kb.promote_task(conn, tid, actor="operator")
+
+        assert not ok
+        assert "card size gate" in err and "split" in err
+        assert kb.get_task(conn, tid).status == "blocked"
+
+
+def test_a_card_born_ready_waits_in_todo_instead(kanban_home: Path) -> None:
+    """The CLI default resolves to ``ready`` with no open parents; it must not slip by."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="cli big card", body=BIG, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "todo"
+        assert len(_gate_comments(conn, tid)) == 1
+
+
+def test_a_card_that_fits_is_untouched(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="cli small card", body=SMALL, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "ready"
+        assert _gate_comments(conn, tid) == []
+
+
+def test_override_marker_opens_the_gate(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="deliberate", body=OVERRIDE, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "ready"
+        assert _gate_comments(conn, tid) == []
+
+
+def test_editing_a_body_back_over_the_line_demotes_the_card(kanban_home: Path) -> None:
+    """The fattening-after-creation hole: ``t_d5be3b9a`` was edited six minutes in."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="grows later", body=SMALL, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "ready"
+
+        assert kb.edit_task(conn, tid, body=BIG)
+
+        assert kb.get_task(conn, tid).status == "todo"
+        assert len(_gate_comments(conn, tid)) == 1
+
+
+def test_a_card_that_used_its_lifetime_budget_goes_to_triage(kanban_home: Path) -> None:
+    """Three runs on the same card is a misshapen card, not a stuck worker."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="repeat offender", body=SMALL, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        now = int(time.time())
+        for i in range(kbl.RUNS_LIMIT):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (tid, "03-software-engineer", "failed", "timed_out", now - 100 + i,
+                 now - 50 + i, "Iteration budget exhausted (180/180)"),
+            )
+        conn.commit()
+        assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
+
+        reason = kbl.escalate_if_stuck(conn, tid)
+
+        assert reason, "the lifetime rule must fire on the third run"
+        assert kb.get_task(conn, tid).status == "triage"
+        assert kbl.escalate_if_stuck(conn, tid) is None, "escalation happens once"
+
+
+def test_editing_the_body_restarts_the_lifetime_clock(kanban_home: Path) -> None:
+    """A rebuilt card earns a fresh budget; the edit is the operator's reset."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="rebuilt", body=SMALL, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        now = int(time.time())
+        for i in range(kbl.RUNS_LIMIT):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (tid, "03-software-engineer", "failed", "timed_out", now - 100 + i,
+                 now - 50 + i, "Iteration budget exhausted (180/180)"),
+            )
+        conn.commit()
+
+        kb.edit_task(conn, tid, body=SMALL + "\nПЕРЕСБОРКА: сузили тело\n")
+        conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?", (now, tid))
+        conn.commit()
+
+        assert kbl.escalate_if_stuck(conn, tid) is None

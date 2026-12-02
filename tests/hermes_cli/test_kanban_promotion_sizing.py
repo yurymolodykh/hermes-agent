@@ -45,33 +45,25 @@ def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(
         "agent.kanban_card_sizing.assignee_iteration_budget", lambda assignee: BUDGET,
     )
+    # These tests cover the advisory, which now stands only for the population authored
+    # before the blocking gate went live. The gate itself is tested in
+    # ``test_kanban_size_gate.py``, where both switches stay at their real values.
+    monkeypatch.setattr(kbs, "GATE_SINCE", 2**40)
+    monkeypatch.setattr(kbs, "refusal_for_body", lambda body: None)
     kb.init_db()
     return home
 
 
 def _promotable(conn, body: str) -> str:
-    """A card released to ``ready`` by its parent's completion (the promotion path).
-
-    Backdated to just before ``GATE_SINCE``: these tests exercise the *advisory*, which
-    now stands only for cards authored before the blocking gate existed.
-    """
+    """A card released to ``ready`` by its parent's completion (the promotion path)."""
     parent = kb.create_task(conn, title="parent", assignee="03-software-engineer")
     child = kb.create_task(
         conn, title="child", body=body, assignee="03-software-engineer", parents=[parent],
     )
-    _pre_gate(conn, child)
     assert kb.get_task(conn, child).status == "todo"
     kb.claim_task(conn, parent)
     assert kb.complete_task(conn, parent, summary="done")
     return child
-
-
-def _pre_gate(conn, task_id: str) -> None:
-    """Age a card behind the gate's activation cutoff (advisory-only population)."""
-    conn.execute(
-        "UPDATE tasks SET created_at = ? WHERE id = ?", (kbs.GATE_SINCE - 1, task_id),
-    )
-    conn.commit()
 
 
 def _sizing_comments(conn, task_id: str) -> list:
