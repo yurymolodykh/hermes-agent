@@ -106,9 +106,10 @@ def _html(tmp_path, name="card.html"):
 
 
 def _patch_identity(monkeypatch, chat_id="555000"):
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: chat_id)
+    monkeypatch.setattr(mirror, "owner_telegram_chat_ids", lambda: [chat_id] if chat_id else [])
     monkeypatch.setattr(mirror, "owner_subject", lambda: "")
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: False)
+    # No owner Telegram subscription on the card: the deduplication fact the mirror reads.
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: [])
     # The per-recipient copy step needs a real ACL; the mirror's own logic is what is under test.
     monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
                         staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
@@ -167,7 +168,7 @@ def test_images_ride_the_image_batch_and_names_not_the_chat_id(tmp_path, monkeyp
 
 def test_a_card_with_a_telegram_subscription_is_not_mirrored(tmp_path, monkeypatch, journals):
     _patch_identity(monkeypatch)
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: True)
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: ["555000"])
     telegram = AttachingAdapter()
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),

@@ -269,17 +269,21 @@ class GatewayKanbanWatchersMixin:
                 logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
                 failed += 1
                 problems.append(f"{Path(path).name}: {exc}")
+        if problems:
+            # The transport's own words: ``success=False`` is logged here because it arrives
+            # without an exception, and it is the exact cause the mirror journals.
+            logger.warning("kanban notifier: artifact upload for %s to %s unconfirmed: %s",
+                           task_id or "?", chat_id, "; ".join(problems))
         # The row records what actually happened, not what was attempted: a transport
         # failure downgrades the verdict instead of leaving a "delivered" line for a file
         # that never arrived.
         kanban_delivery.record_delivery(
             task_id=task_id, platform=platform_str, chat_id=chat_id,
             verdict=kanban_delivery.VERDICT_FAILED if failed else verdict,
-            reason=(f"upload-failed:{failed}/{len(candidates)}; " + "; ".join(problems)[:300]
-                    if failed else reason),
+            reason=(f"upload-failed:{failed}/{len(candidates)}" if failed else reason),
             subject=recipient, event_kind=event_kind, artifacts=len(candidates))
         if failed:
-            return f"unconfirmed:{failed}/{len(candidates)}"
+            return f"unconfirmed:{failed}/{len(candidates)};" + "; ".join(problems)[:200]
         return f"delivered:{len(candidates)}"
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
