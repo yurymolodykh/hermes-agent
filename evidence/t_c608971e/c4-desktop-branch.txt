@@ -1,0 +1,8 @@
+kanban notifier: artifact upload for t_1a422b57 to local-f80f324f unconfirmed: report.html: native file send unavailable; side.py: native file send unavailable; side.json: native file send unavailable; side.md: native file send unavailable; side.sh: native file send unavailable; side.log: native file send unavailable; side.slice: native file send unavailable
+task: t_1a422b57
+доставлено в Telegram: ['report.html', 'side.py', 'side.json', 'side.md', 'side.sh', 'side.log', 'side.slice']
+служебных файлов в Telegram: ['side.py', 'side.json', 'side.md', 'side.sh', 'side.log', 'side.slice']
+delivery-journal.log:
+  {"ts": "2026-12-02T04:42:40Z", "task_id": "t_1a422b57", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "owner-mirror:delivered:7_artifact(s)"}
+
+КРИТЕРИЙ 4 (десктопная карточка): НЕ ПРОЙДЕНО — служебные файлы ушли в Telegram
