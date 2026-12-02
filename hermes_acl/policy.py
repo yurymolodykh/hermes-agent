@@ -245,6 +245,42 @@ def _home_toolchain_roots() -> list[tuple[str, str]]:
     return out
 
 
+#: The resolver's own configuration. ``/etc`` is already granted ``rx``, so a plain
+#: ``/etc/resolv.conf`` needs nothing here; a systemd-resolved host points the file at
+#: ``/run/systemd/resolve/stub-resolv.conf`` and that directory is under NO granted root.
+#: Measured 02.12.2026: with port 443 open but ``resolv.conf`` unreadable, every lookup inside
+#: the boundary still died with ``Name or service not known`` — the port was open and the
+#: address never resolved, which is the failure the operator reads as "the network is off".
+_RESOLV_CONF = "/etc/resolv.conf"
+
+
+def _resolver_read_roots() -> list[tuple[str, str]]:
+    """``(path, perms)`` for the REAL ``resolv.conf`` directory, ancestors ``x`` only.
+
+    Read is what the resolver needs to learn the nameserver; the ancestors get traversal
+    because Landlock ``path_beneath`` does not imply it. A file already covered by a granted
+    root (``/etc`` on most hosts) yields nothing — this only widens the policy where the
+    resolver actually lives outside every granted root.
+    """
+    try:
+        real = os.path.realpath(_RESOLV_CONF)
+    except OSError:
+        return []
+    parent = os.path.dirname(real)
+    if not parent or not os.path.isfile(real):
+        return []
+    if any(_inside(parent, root) for root in _SYSTEM_READ):
+        return []
+    out: list[tuple[str, str]] = []
+    for ancestor in _iter_ancestors(parent):
+        if ancestor == parent:
+            continue
+        if not any(_inside(ancestor, root) for root in _SYSTEM_READ):
+            out.append((ancestor, "x"))
+    out.append((parent, "r"))
+    return out
+
+
 def _hermes_secret_roots() -> list[str]:
     """The install's own credential store (``<root>/secrets``), read-only.
 
@@ -357,6 +393,11 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
     for path in _hermes_secret_roots():
         if path not in known:
             fs.append((path, "r"))
+            known.append(path)
+    # The resolver configuration, when the host keeps it outside every granted root.
+    for path, perms in _resolver_read_roots():
+        if path not in known:
+            fs.append((path, perms))
             known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)
