@@ -1321,6 +1321,65 @@ def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(
         conn.close()
 
 
+def test_notifier_tick_merges_events_of_collapsed_dm_deliveries(kanban_home, monkeypatch):
+    """Collapsing duplicate DM deliveries must not strand already-claimed events.
+
+    Each row claims its own events and atomically moves its own cursor, so a row
+    that is dropped after the claim has already consumed its slice: if its events
+    were not carried over, they would never be delivered again (both cursors are
+    past them) — silence instead of a notice. Two rows with DIFFERENT cursors
+    (101..160 vs 151..160) must therefore yield one delivery with 60 distinct
+    events, ascending, and a cursor span wide enough to rewind over all of them.
+
+    Mutation: drop the event merge in ``_dedupe_dm_deliveries`` (keep only the
+    survivor's own ``events``) and this reddens with 10 events instead of 60.
+    """
+    from gateway import kanban_watchers_notifier as kwn
+
+    class _Ev:
+        def __init__(self, ev_id, kind="crashed"):
+            self.id = ev_id
+            self.kind = kind
+
+    def _delivery(chat_id, created_at, ev_ids, old_cursor, cursor):
+        return {"sub": {"task_id": "t1", "platform": "local", "chat_id": chat_id,
+                        "thread_id": "", "user_id": "uid:1001", "chat_type": "dm",
+                        "created_at": created_at},
+                "events": [_Ev(i) for i in ev_ids], "old_cursor": old_cursor,
+                "cursor": cursor, "categories": {i: ("decision", "test") for i in ev_ids},
+                "board": "default"}
+
+    seeded = [
+        _delivery("local-old", 1000, range(101, 161), 100, 160),
+        _delivery("local-new", 2000, range(151, 161), 150, 160),
+    ]
+
+    class _Kb:
+        DEFAULT_BOARD = "default"
+
+        def kanban_db_path(self, slug):
+            from pathlib import Path
+            return Path("/tmp/unused-kanban.db")
+
+    collector = object.__new__(kwn._Collector)
+    collector.kb = _Kb()
+    collector.active_platforms = {"local"}
+    collector.deliveries = list(seeded)
+    monkeypatch.setattr(kwn, "_list_boards", lambda kb: [{"slug": "default"}])
+    collector.collect_board = lambda slug: None
+
+    deliveries = collector.collect()
+
+    assert len(deliveries) == 1, deliveries
+    kept = deliveries[0]
+    assert kept["sub"]["chat_id"] == "local-new", "newest channel survives"
+    ids = [ev.id for ev in kept["events"]]
+    assert ids == list(range(101, 161)), f"all 60 claimed events must survive, got {len(ids)}"
+    assert kept["old_cursor"] == 100
+    assert kept["cursor"] == 160
+    assert set(kept["categories"]) == set(range(101, 161))
+
+
 def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate_rows(
     kanban_home, monkeypatch
 ):

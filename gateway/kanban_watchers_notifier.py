@@ -536,37 +536,70 @@ class _Collector:
 
         The DB layer keeps a single DM row per person, but a board written by an
         older build (or a concurrent subscribe from two sessions) can still carry
-        several. Each row claims its own unseen events and advances its own
-        cursor, so dropping the extra deliveries here neither replays nor loses
-        an event — the surviving row keeps delivering subsequent events. Group and
-        thread subs are left alone: there the chat is the audience.
+        several. Every row claims its own unseen events and atomically advances
+        its own cursor, and the rows' cursors differ (that is how the duplicates
+        were born: they were subscribed at different times and lived different
+        lives). Dropping a delivery without moving its events would therefore
+        strand everything only that row had claimed — both cursors are already
+        past it, so nothing would ever re-deliver it (silence instead of a ping).
+
+        The survivor is the newest row (the person's last active channel); its
+        event list becomes the UNION of every collapsed delivery's events,
+        deduplicated by event id and sorted ascending, and its cursor span is
+        widened to ``min(old_cursor)..max(cursor)`` so a failed delivery rewinds
+        over the whole merged range instead of only the survivor's own slice.
+        Group and thread subs are left alone: there the chat is the audience.
         """
-        best: dict[tuple, int] = {}
+        groups: dict[tuple, list[int]] = {}
         for index, delivery in enumerate(self.deliveries):
             sub = delivery.get("sub") or {}
             person = _person_key_of(sub)
             if not person or not _is_dm(sub.get("chat_type")):
                 continue
             key = (sub.get("task_id"), (sub.get("platform") or "").lower(), person)
-            current = best.get(key)
-            if current is None or (sub.get("created_at") or 0) > (self.deliveries[current]["sub"].get("created_at") or 0):
-                best[key] = index
-        if len(best) == sum(1 for d in self.deliveries if _person_key_of(d.get("sub") or {})
-                            and _is_dm((d.get("sub") or {}).get("chat_type"))):
-            return  # nothing duplicated
-        keep = set(best.values())
-        dropped = 0
+            groups.setdefault(key, []).append(index)
+
+        replacements: dict[int, dict] = {}
+        dropped: set[int] = set()
+        for (task_id, platform, person), indices in groups.items():
+            if len(indices) < 2:
+                continue
+            survivor_index = max(
+                indices, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+            survivor = dict(self.deliveries[survivor_index])
+            by_id: dict[int, Any] = {}
+            for i in indices:
+                for ev in self.deliveries[i].get("events") or []:
+                    by_id[int(getattr(ev, "id", 0) or 0)] = ev
+            categories: dict = {}
+            for i in indices:
+                categories.update(self.deliveries[i].get("categories") or {})
+            events = [by_id[eid] for eid in sorted(by_id)]
+            old_cursor = min(int(self.deliveries[i].get("old_cursor") or 0) for i in indices)
+            cursor = max(int(self.deliveries[i].get("cursor") or 0) for i in indices)
+            survivor.update({"events": events, "old_cursor": old_cursor,
+                             "cursor": cursor, "categories": categories})
+            replacements[survivor_index] = survivor
+            dropped.update(indices)
+            dropped.discard(survivor_index)
+            logger.info(
+                "kanban notifier: suppressed %d duplicate DM delivery row(s) for %s person=%s "
+                "on %s; kept chat_id=%s, merged %d event(s) (cursor %d→%d)",
+                len(indices) - 1, task_id, person, platform,
+                survivor["sub"].get("chat_id"), len(events), old_cursor, cursor,
+            )
+        if not dropped:
+            return
         kept: list[dict] = []
         for index, delivery in enumerate(self.deliveries):
-            sub = delivery.get("sub") or {}
-            dedupable = bool(_person_key_of(sub)) and _is_dm(sub.get("chat_type"))
-            if dedupable and index not in keep:
-                dropped += 1
+            if index in replacements:
+                kept.append(replacements[index])
+            elif index in dropped:
                 continue
-            kept.append(delivery)
-        if dropped:
-            logger.info("kanban notifier: suppressed %d duplicate DM delivery row(s) in this tick "
-                        "(one message per person per task)", dropped)
+            else:
+                kept.append(delivery)
+        logger.info("kanban notifier: suppressed %d duplicate DM delivery row(s) in this tick "
+                    "(one message per person per task)", len(dropped))
         self.deliveries = kept
 
     def _board_has_subs(self, slug: str) -> bool:
