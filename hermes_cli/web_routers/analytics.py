@@ -78,6 +78,8 @@ async def update_config_raw(
         if not isinstance(parsed, dict):
             raise HTTPException(status_code=400, detail="YAML must be a mapping")
         if not parsed:
+            pass  # MUTATION D: empty mapping refusal disabled
+        if False:
             # Full-document replacement with an empty mapping blanks config.yaml: every model,
             # provider and credential reference disappears and the profile cannot boot
             # (``AuthError: Unknown provider ...``). Emptying a config is a delete, and the raw
