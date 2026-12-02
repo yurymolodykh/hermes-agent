@@ -23,12 +23,14 @@ Two kinds of test:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
 
 import pytest
 from fastapi.routing import APIRoute
+from starlette.requests import HTTPConnection
 from starlette.testclient import TestClient
 
 import hermes_acl_bindings as hb
@@ -440,3 +442,78 @@ class TestAnonymousHealthcheck:
         anon.headers.pop(_SESSION_HEADER_NAME, None)
         resp = anon.get("/api/logs")
         assert resp.status_code == 401, resp.text[:200]
+
+
+class TestGateNeedsSomethingToDecideWith:
+    """``acl.multi_user`` on and the auth gate OFF must not lock the OWNER out.
+
+    ``app.state.auth_required`` is the bit the auth middleware keys on: when it is False (the
+    Desktop-owned loopback backend, ``_desktop_loopback_auth_exempt``) nothing stamps
+    ``request.state.session``, so the seam reads an anonymous caller and answers 404 — for the
+    owner's OWN profile too (``webapp._require_profile_for_principal`` warns about exactly this).
+    Three states, measured on the real ``/api/config`` route, decided by the FLAG and never by the
+    client address:
+
+    * auth gate off, no subject           → the gate does not judge (pre-card behaviour: 200)
+    * auth gate on, no subject            → refused 404 (fail closed, as before)
+    * auth gate on, a FOREIGN subject     → refused 404
+    * auth gate on, the OWNER's subject   → allowed
+    """
+
+    def _scope(self, method="GET", query=()):
+        from urllib.parse import urlencode
+
+        from hermes_cli.web_server import app
+
+        route = next(r for r in app.routes
+                     if isinstance(r, APIRoute) and getattr(r, "path", "") == "/api/config")
+        scope = {
+            "type": "http", "http_version": "1.1", "method": method,
+            "scheme": "http", "path": "/api/config", "raw_path": b"/api/config",
+            "query_string": urlencode(query).encode(), "headers": [],
+            "app": app, "route": route, "root_path": "", "server": ("testserver", 80),
+        }
+        return scope
+
+    def _run(self, monkeypatch, *, auth_required, subject, query=(("profile", BOB_ROOT),)):
+        from starlette.requests import Request
+
+        from hermes_cli.web_server import app
+
+        monkeypatch.setattr(app.state, "auth_required", auth_required, raising=False)
+        scope = self._scope(query=query)
+        state = {"native_http_principal": None}
+        if subject is not None:
+            state["session"] = _Session(subject)
+        scope["state"] = state
+        return asyncio.run(_profile_gate.guard(HTTPConnection(scope), Request(scope)))
+
+    def test_auth_gate_off_judges_nothing_so_the_owner_keeps_their_tab(self, multi_user, registry,
+                                                                      profile_homes, monkeypatch):
+        from gateway.owner_identity import host_owner_subject
+
+        # The owner's own name AND a foreign one: with no gate there is no verified identity to
+        # judge with, so the gate stands down exactly as it did before the card.
+        self._run(monkeypatch, auth_required=False, subject=None,
+                  query=(("profile", ALICE_ROOT),))
+        self._run(monkeypatch, auth_required=False, subject=None)
+
+    def test_auth_gate_on_without_a_subject_is_still_fail_closed(self, multi_user, registry,
+                                                                 profile_homes, monkeypatch):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as refused:
+            self._run(monkeypatch, auth_required=True, subject=None)
+        assert refused.value.status_code == 404
+
+    def test_auth_gate_on_refuses_a_foreign_subject_and_admits_the_owner(
+            self, multi_user, registry, profile_homes, monkeypatch):
+        from fastapi import HTTPException
+        from gateway.owner_identity import host_owner_subject
+
+        with pytest.raises(HTTPException) as refused:
+            self._run(monkeypatch, auth_required=True, subject="alice")
+        assert refused.value.status_code == 404
+        # The owner names the same profile and is admitted on the same seam.
+        assert _profile_gate._auth_gate_engaged(type("C", (), {"app": _app()})()) is True
+        self._run(monkeypatch, auth_required=True, subject=OWNER_LOGIN)

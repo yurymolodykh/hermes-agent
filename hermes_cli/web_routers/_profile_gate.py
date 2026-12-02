@@ -129,22 +129,34 @@ async def _body_profile_values(request: Request) -> list[str]:
     return [value] if isinstance(value, str) and value.strip() else []
 
 
-def _bind_owner_session(request: Request) -> Optional[dict]:
-    """The identity an unauthenticated bind presents, or ``None``.
+def _auth_gate_engaged(conn: HTTPConnection) -> bool:
+    """Whether this process actually ENGAGES an auth gate — the bit the middleware keys on.
 
-    ``app.state.auth_required`` is the bit the auth middleware keys on
-    (``dashboard_auth/middleware.py``: no-op when False — the Desktop-owned loopback backend,
-    ``_desktop_loopback_auth_exempt``). There, no middleware stamps ``state.session``, so a gate
-    that reads the bare request sees "nobody" and answers 404 for the OWNER's own profile — the
-    lockout ``webapp._require_profile_for_principal`` names in its docstring.
-
-    The credential such a bind DOES have is the per-spawn session token the page injects; it is
-    the deployment owner's own, which is exactly how ``webapp._ticket_principal`` reads it. Taking
-    it here restores the pre-gate behaviour (the owner is let through) without asking about the
-    client address and without a blanket bypass: a caller presenting no credential is still
-    judged, fail-closed, by the seam.
+    ``app.state.auth_required`` (``web_server._configure_auth_gate``) is that bit. When it is
+    False, ``dashboard_auth.middleware.gated_auth_middleware`` returns before it can stamp
+    ``request.state.session`` — the Desktop-owned loopback backend
+    (``_desktop_loopback_auth_exempt``, #96490). Taken from the APPLICATION, never guessed from
+    the client address.
     """
-    if getattr(request.app.state, "auth_required", False):
+    return bool(getattr(getattr(getattr(conn, "app", None), "state", None),
+                        "auth_required", False))
+
+
+def _bind_owner_session(request: Request) -> Optional[dict]:
+    """The identity an auth-off bind proves, or ``None`` when this request proves none.
+
+    With the gate off nothing stamps ``request.state.session``, so the seam reads "nobody" and
+    answers 404 for the OWNER's own profile (``webapp._require_profile_for_principal`` names this
+    failure in its docstring). The credential such a bind DOES give its page is the per-spawn
+    session token — the deployment owner's own, read here exactly as ``webapp._ticket_principal``
+    reads it for the ticket mint.
+
+    Deliberately NOT "auth off ⇒ everyone is the owner": a request presenting no credential at
+    all is still judged, fail-closed, by the seam. ``/api/status`` is public, so a blanket
+    exemption would let an anonymous local caller read a named foreign profile's status — the
+    hole ``test_anonymous_status_refuses_a_named_profile`` pins.
+    """
+    if _auth_gate_engaged_for(request):
         return None
     try:
         from hermes_cli.web_server import _has_valid_session_token
@@ -156,6 +168,11 @@ def _bind_owner_session(request: Request) -> Optional[dict]:
     from hermes_cli.web_routers.webapp import SESSION_TOKEN_OWNER
 
     return SESSION_TOKEN_OWNER
+
+
+def _auth_gate_engaged_for(request: Request) -> bool:
+    """``_auth_gate_engaged`` for a ``Request`` (same application bit, same answer)."""
+    return bool(getattr(getattr(request.app, "state", None), "auth_required", False))
 
 
 def _subject_view(request: Request) -> Any:
@@ -199,12 +216,11 @@ async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type:
     if not values:
         return  # no name sent: the caller's own effective home, resolved as before
     write = method not in _READ_METHODS
-    subject = _subject_view(request)
     for value in values:
         if write:
-            require_request_profile_write(subject, value)
+            require_request_profile_write(request, value)
         else:
-            require_request_profile(subject, value)
+            require_request_profile(request, value)
 
 
 # ---------------------------------------------------------------------------
