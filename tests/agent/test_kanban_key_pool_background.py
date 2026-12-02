@@ -49,12 +49,13 @@ def write_pool(
     extra: dict | None = None,
     declare_background_id: int | None = None,
     role_override: dict | None = None,
+    omit_ids=(),
 ) -> Path:
     """Write a key file with an arbitrary background/card distribution."""
     keys = [
         {"id": kid, "label": f"background-{kid}", "role": "background",
          "api_key": f"KEY_BG_{kid}"}
-        for kid in background_ids
+        for kid in (background_ids or ())
     ]
     keys += [
         {"id": kid, "label": f"card-{kid}", "role": "card",
@@ -65,6 +66,7 @@ def write_pool(
         for entry in keys:
             if entry["id"] == kid:
                 entry["role"] = role
+    keys = [entry for entry in keys if entry["id"] not in set(omit_ids)]
     payload = {
         "version": 1,
         "enabled": True,
@@ -107,7 +109,12 @@ class TestBackgroundIdListParsing:
     def test_old_file_without_the_list_still_parses_to_key_one(self, pool):
         # Requirement 6: an install that never heard of the list must validate
         # and keep behaving as the single background key #1.
-        write_pool(pool, background_ids=None, declare_background_id=1)
+        write_pool(pool, background_ids=(1,), declare_background_id=1)
+        path = pool / "kanban-keypool.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload.pop("background_key_ids")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        kp.reset_process_cache()
         cfg = kp.load_config()
         assert cfg is not None
         assert tuple(cfg.background_key_ids) == (1,)
@@ -127,7 +134,7 @@ class TestBackgroundIdListParsing:
         assert kp.load_config() is None
 
     def test_background_key_missing_from_keys_is_rejected(self, pool):
-        write_pool(pool, background_ids=(1, 99), card_ids=(2,))
+        write_pool(pool, background_ids=(1, 99), card_ids=(2,), omit_ids=(99,))
         assert kp.load_config() is None
 
     def test_background_key_with_card_role_is_rejected(self, pool):
@@ -138,7 +145,8 @@ class TestBackgroundIdListParsing:
     def test_card_role_key_inside_the_background_list_is_rejected(self, pool):
         # 2 is declared role=card but listed as a background key. Bidirectional
         # consistency: a half-edited file must not drop it from both views.
-        write_pool(pool, background_ids=(1, 2), card_ids=(3,))
+        write_pool(pool, background_ids=(1, 2), card_ids=(3,),
+                   role_override={2: "card"})
         assert kp.load_config() is None
 
     def test_background_role_key_absent_from_the_list_is_rejected(self, pool):
@@ -325,22 +333,32 @@ class TestRebindGate:
             extra={"rebind_idle_seconds": 60, "rebind_skew_ratio": 0.10},
         )
         cfg = kp.load_config()
-        hot = bg.binding_for_session(cfg, "hot", now=1000.0)
-        for step in range(30):
-            bg.binding_for_session(cfg, "hot", now=1001.0 + step)
-        # Average is now 15.5, spread 31: real skew. Idle 61s: cache is cold.
-        moved = bg.binding_for_session(cfg, "hot", now=1000.0 + 30 + 61)
-        assert moved != hot
+        # Three sessions share one key while the other is empty: moving one of
+        # them actually halves the spread, so the move is a real rebalance and
+        # not churn.
+        hot = [f"hot-{i}" for i in range(3)]
+        keys_used = {bg.binding_for_session(cfg, name, now=1000.0) for name in hot}
+        assert len(keys_used) == 1
+        hot_key = keys_used.pop()
+        for name in hot:
+            for step in range(10):
+                bg.binding_for_session(cfg, name, now=1001.0 + step)
+        moved = bg.binding_for_session(cfg, hot[0], now=1000.0 + 10 + 61)
+        assert moved != hot_key
 
     def test_no_move_when_skewed_but_cache_warm(self, pool):
         write_pool(pool, background_ids=(1, 8),
                    extra={"rebind_idle_seconds": 900, "rebind_skew_ratio": 0.10})
         cfg = kp.load_config()
-        hot = bg.binding_for_session(cfg, "hot", now=1000.0)
-        for step in range(30):
-            bg.binding_for_session(cfg, "hot", now=1001.0 + step)
+        hot = [f"hot-{i}" for i in range(3)]
+        for name in hot:
+            bg.binding_for_session(cfg, name, now=1000.0)
+        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
+        for name in hot:
+            for step in range(10):
+                bg.binding_for_session(cfg, name, now=1001.0 + step)
         # One second later: heavily skewed, but the cache is still warm.
-        assert bg.binding_for_session(cfg, "hot", now=1032.0) == hot
+        assert bg.binding_for_session(cfg, hot[0], now=1032.0) == hot_key
 
     def test_hard_valve_moves_a_session_that_never_cools(self, pool):
         write_pool(
@@ -353,23 +371,42 @@ class TestRebindGate:
             },
         )
         cfg = kp.load_config()
-        hot = bg.binding_for_session(cfg, "hot", now=1000.0)
+        hot = [f"hot-{i}" for i in range(3)]
+        for name in hot:
+            bg.binding_for_session(cfg, name, now=1000.0)
+        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
         for step in range(40):
-            # Constant traffic: never idle for 900s.
-            bg.binding_for_session(cfg, "hot", now=1001.0 + step * 100)
-        # 4000s bound, always under 900s idle — the hard valve fires anyway.
-        moved = bg.binding_for_session(cfg, "hot", now=1001.0 + 40 * 100)
-        assert moved != hot
+            # Constant traffic: never idle for 900s. Weight piles up on one key.
+            for name in hot:
+                bg.binding_for_session(cfg, name, now=1001.0 + step * 100)
+        # Bound for > 3600s while never idle: the hard valve fires anyway.
+        moved = bg.binding_for_session(cfg, hot[0], now=1001.0 + 40 * 100)
+        assert moved != hot_key
 
     def test_the_emptier_key_is_the_destination(self, pool):
         write_pool(pool, background_ids=(1, 8),
                    extra={"rebind_idle_seconds": 60, "rebind_hard_seconds": 600})
         cfg = kp.load_config()
-        hot = bg.binding_for_session(cfg, "hot", now=1000.0)
+        hot = [f"hot-{i}" for i in range(3)]
+        for name in hot:
+            bg.binding_for_session(cfg, name, now=1000.0)
+        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
         for step in range(20):
-            bg.binding_for_session(cfg, "hot", now=1001.0 + step)
-        moved = bg.binding_for_session(cfg, "hot", now=1100.0)
-        assert moved == (1 if hot == 8 else 8)
+            for name in hot:
+                bg.binding_for_session(cfg, name, now=1001.0 + step)
+        moved = bg.binding_for_session(cfg, hot[0], now=1100.0)
+        assert moved == (1 if hot_key == 8 else 8)
+
+    def test_a_single_heavy_session_is_not_moved_for_nothing(self, pool):
+        # Moving the only session on the hot key transports its whole weight,
+        # leaving the spread identical — and the cache is gone. Refuse.
+        write_pool(pool, background_ids=(1, 8),
+                   extra={"rebind_idle_seconds": 60, "rebind_hard_seconds": 21600})
+        cfg = kp.load_config()
+        hot = bg.binding_for_session(cfg, "solo", now=1000.0)
+        for step in range(50):
+            bg.binding_for_session(cfg, "solo", now=1001.0 + step)
+        assert bg.binding_for_session(cfg, "solo", now=99999.0) == hot
 
 
 # ── sweep ──────────────────────────────────────────────────────────────────
@@ -379,8 +416,11 @@ class TestBindingSweep:
     def test_sweep_drops_bindings_older_than_a_day(self, pool):
         write_pool(pool, background_ids=(1, 8))
         cfg = kp.load_config()
-        bg.binding_for_session(cfg, "old", now=1000.0)
-        bg.binding_for_session(cfg, "fresh", now=48 * 3600.0)
+        # ``sweep`` runs on the wall clock, so the fixtures are placed against
+        # it rather than against a synthetic epoch.
+        now = time.time()
+        bg.binding_for_session(cfg, "old", now=now - 48 * 3600.0)
+        bg.binding_for_session(cfg, "fresh", now=now)
         dropped = kp.sweep()
         kinds = {(row.get("kind"), row.get("session_id")) for row in dropped}
         assert ("background_binding", "old") in kinds
@@ -405,38 +445,37 @@ class TestBindingSweep:
 class TestApplyCardKeyIdentity:
     def test_runtime_session_id_selects_the_background_key(self, pool):
         write_pool(pool, background_ids=(1, 8))
-        binding = kp.apply_card_key({}, {}, runtime={"session_id": "s-runtime"})
-        assert binding is not None
-        assert binding.role == "background"
+        out = kp.apply_card_key({"base_url": BASE_URL, "session_id": "s-runtime"})
+        audit = out["key_pool"]
+        assert audit["role"] == "background"
         assert read_state_file(pool)["background_bindings"]["s-runtime"]["key_id"] \
-            == binding.key_id
+            == audit["key_id"]
 
     def test_env_session_id_is_the_fallback(self, pool, monkeypatch):
         write_pool(pool, background_ids=(1, 8))
         monkeypatch.setenv(kp.ENV_SESSION_ID, "s-env")
         try:
-            binding = kp.apply_card_key({}, {}, runtime={})
-            assert binding is not None
-            assert binding.role == "background"
+            out = kp.apply_card_key({"base_url": BASE_URL})
+            audit = out["key_pool"]
+            assert audit["role"] == "background"
             stored = read_state_file(pool)["background_bindings"]
-            assert stored["s-env"]["key_id"] == binding.key_id
+            assert stored["s-env"]["key_id"] == audit["key_id"]
         finally:
             pass
 
     def test_runtime_wins_over_env(self, pool, monkeypatch):
         write_pool(pool, background_ids=(1, 8))
         monkeypatch.setenv(kp.ENV_SESSION_ID, "s-env")
-        binding = kp.apply_card_key({}, {}, runtime={"session_id": "s-runtime"})
-        assert binding is not None
+        out = kp.apply_card_key({"base_url": BASE_URL, "session_id": "s-runtime"})
+        assert out["key_pool"]["role"] == "background"
         stored = read_state_file(pool)["background_bindings"]
         assert "s-runtime" in stored
         assert "s-env" not in stored
 
     def test_no_identity_at_all_still_resolves_a_key(self, pool):
         write_pool(pool, background_ids=(1, 8))
-        binding = kp.apply_card_key({}, {}, runtime={})
-        assert binding is not None
-        assert binding.role == "background"
+        out = kp.apply_card_key({"base_url": BASE_URL})
+        assert out["key_pool"]["role"] == "background"
         assert read_state_file(pool).get("background_bindings", {}) == {}
 
 
@@ -463,7 +502,7 @@ class TestStatusView:
     def test_status_marks_stale_sessions(self, pool):
         write_pool(pool, background_ids=(1, 8))
         cfg = kp.load_config()
-        bg.binding_for_session(cfg, "old", now=1000.0)
+        bg.binding_for_session(cfg, "old", now=time.time() - 48 * 3600.0)
         view = kp.pool_status()["background_bindings"]
         assert view["stale_sessions"] == 1
 
