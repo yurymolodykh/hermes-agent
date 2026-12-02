@@ -174,6 +174,16 @@ class TestBackgroundIdListParsing:
         kp.reset_process_cache()
         assert kp.load_config() is None
 
+    def test_card_key_ids_exclude_every_background_key(self, pool):
+        # Acceptance (f): with two keys in the background distribution neither
+        # may ever appear in the card rotation, or a card would land on an
+        # account whose prompt cache belongs to a live chat session.
+        write_pool(pool, background_ids=(1, 8), card_ids=(2, 3, 4))
+        cfg = kp.load_config()
+        assert cfg is not None
+        assert not (set(cfg.card_key_ids) & set(cfg.background_key_ids))
+        assert sorted(cfg.card_key_ids) == [2, 3, 4]
+
 
 class TestRebindThresholdParsing:
     @pytest.mark.parametrize(
@@ -281,9 +291,8 @@ class TestSessionPinning:
     def test_no_session_prefers_the_emptier_key(self, pool):
         write_pool(pool, background_ids=(1, 8))
         cfg = kp.load_config()
-        # Load key #1 three times over two sessions, then ask with no session.
-        for name in ("s1", "s1", "s1"):
-            pass
+        # Pile seven resolutions onto one session's key, then ask with no
+        # session: the pick must go to the other (emptier) key.
         first = bg.binding_for_session(cfg, "s1", now=1000.0)
         for step in range(6):
             bg.binding_for_session(cfg, "s1", now=1001.0 + step)

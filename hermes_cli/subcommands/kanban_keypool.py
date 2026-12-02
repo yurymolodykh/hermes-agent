@@ -198,8 +198,9 @@ def _cmd_status(kp, as_json: bool) -> int:
             )
             print(
                 "  Common causes: invalid JSON, duplicate key id, empty "
-                "api_key, a role outside {background, card}, or a "
-                "background_key_id that is not the one background key."
+                "api_key, a role outside {background, card}, a background "
+                "key whose role is not 'background' or that is missing from "
+                "background_key_ids, or a background_key_id outside that list."
             )
             print(
                 "  The exact reason is the [key-pool] warning on stderr; a "
@@ -512,9 +513,9 @@ def build_keypool_parser(parent_subparsers: argparse._SubParsersAction) -> argpa
         description=(
             "Inspect and control the per-card API-key pool. Each Kanban card "
             "reserves one key for its whole run; background traffic (chat, cron, "
-            "auxiliary) always uses the designated background key and cards can "
-            "never receive it. With no key file configured, behaviour is the "
-            "plain single-key scheme."
+            "auxiliary) is pinned per session to one of the declared background "
+            "keys and cards can never receive one of them. With no key file "
+            "configured, behaviour is the plain single-key scheme."
         ),
     )
     sub = parser.add_subparsers(dest="keypool_action")
