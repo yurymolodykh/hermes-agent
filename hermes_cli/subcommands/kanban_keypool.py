@@ -68,6 +68,59 @@ def cmd_keypool(args: argparse.Namespace) -> int:
 # ── status ─────────────────────────────────────────────────────────────────
 
 
+def _print_background_block(status: dict) -> None:
+    """Print the background distribution: keys, load, skew and the rebind gate.
+
+    Split out of :func:`_cmd_status` on purpose: that function is already a
+    long ladder of "why is the pool not in force" branches, and folding two
+    more conditional groups into it pushes its cyclomatic complexity over the
+    project target.
+    """
+    bg_ids = status.get("background_key_ids") or (
+        [status["background_key_id"]]
+        if status.get("background_key_id") is not None
+        else []
+    )
+    bg_labels = status.get("background_key_labels") or {}
+    bg_names = ", ".join(
+        f"#{kid}" + (f" ({bg_labels[str(kid)]})" if str(kid) in bg_labels else "")
+        for kid in bg_ids
+    ) or "—"
+    print(
+        f"  background keys: {bg_names} ({len(bg_ids)} in the background "
+        f"distribution) | card keys: {status['card_key_ids']} of "
+        f"{status['key_count']} total"
+    )
+    view = status.get("background_bindings") or {}
+    rows = view.get("keys") or []
+    if not rows:
+        return
+    # The pin is what keeps the prompt cache alive: a session's key id must not
+    # change between two of its requests. The weight per key is how an operator
+    # sees whether the two keys really share the load.
+    print(
+        "  background load: "
+        + "  ".join(
+            f"#{row['key_id']} weight {float(row['weight']):.0f} "
+            f"({row['sessions']} session(s))"
+            for row in rows
+        )
+    )
+    thresholds = status.get("background_thresholds") or {}
+    if len(bg_ids) > 1:
+        print(
+            f"  background skew: spread {float(view.get('spread') or 0):.0f} "
+            f"of average {float(view.get('average') or 0):.0f}"
+        )
+    if thresholds:
+        print(
+            "  rebind gate: idle "
+            f"{float(thresholds.get('rebind_idle_seconds') or 0):.0f}s, hard "
+            f"{float(thresholds.get('rebind_hard_seconds') or 0):.0f}s, "
+            f"skew ratio {float(thresholds.get('skew_ratio') or 0):.2f}"
+        )
+
+
 def _cmd_status(kp, as_json: bool) -> int:
     status = kp.pool_status()
     if as_json:
@@ -99,45 +152,7 @@ def _cmd_status(kp, as_json: bool) -> int:
     print(f"  key file:   {status['key_file']}")
     print(f"  state file: {status['state_file']}")
     print(f"  endpoint:   {status['base_url']}  (provider {status['provider']})")
-    bg_ids = status.get("background_key_ids") or (
-        [status["background_key_id"]] if status.get("background_key_id") is not None else []
-    )
-    bg_labels = status.get("background_key_labels") or {}
-    bg_names = ", ".join(
-        f"#{kid}" + (f" ({bg_labels[str(kid)]})" if str(kid) in bg_labels else "")
-        for kid in bg_ids
-    ) or "—"
-    print(
-        f"  background keys: {bg_names} ({len(bg_ids)} in the background distribution) "
-        f"| card keys: {status['card_key_ids']} of {status['key_count']} total"
-    )
-    bindings = status.get("background_bindings") or {}
-    bg_rows = bindings.get("keys") or []
-    if bg_rows:
-        # The pin is what keeps the prompt cache alive: a session's key id must
-        # not change between two of its requests. Showing weight per key is how
-        # an operator sees whether the two keys really share the load.
-        print(
-            "  background load: "
-            + "  ".join(
-                f"#{row['key_id']} weight {float(row['weight']):.0f} "
-                f"({row['sessions']} session(s))"
-                for row in bg_rows
-            )
-        )
-        if len(bg_ids) > 1:
-            print(
-                f"  background skew: spread {float(bindings.get('spread') or 0):.0f} "
-                f"of average {float(bindings.get('average') or 0):.0f}"
-            )
-        thresholds = status.get("background_thresholds") or {}
-        if thresholds:
-            print(
-                "  rebind gate: idle "
-                f"{float(thresholds.get('rebind_idle_seconds') or 0):.0f}s, hard "
-                f"{float(thresholds.get('rebind_hard_seconds') or 0):.0f}s, "
-                f"skew ratio {float(thresholds.get('skew_ratio') or 0):.2f}"
-            )
+    _print_background_block(status)
     excluded = status.get("excluded_card_key_ids") or []
     if excluded:
         # Without this line an owner who marked a key excluded sees it silently
