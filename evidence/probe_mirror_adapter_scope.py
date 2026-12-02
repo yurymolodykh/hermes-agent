@@ -97,16 +97,17 @@ def main() -> int:
     artifact.write_text("<html>СНО</html>", encoding="utf-8")
     journal = tmp / "delivery-journal.log"
 
-    mirror.owner_telegram_chat_id = lambda: "125805788"
+    mirror.owner_telegram_chat_ids = lambda: ["125805788"]
     mirror.owner_subject = lambda: ""
-    mirror.has_telegram_subscription = lambda **kw: False
+    mirror.owner_telegram_subscription_chats = lambda **kw: []
 
     reason = asyncio.run(mirror.mirror_final_artifacts(
         runner=runner, task=Task(), source_adapter=object(),
         source_platform="local", source_chat_id="local-f80f324f",
         event_payload={"artifacts": [str(artifact)]},
         journal=journal, notify_journal=None,
-        source_profile="01-orchestrator",   # kanban_notify_subs.notifier_profile of the card
+        source_profile="01-orchestrator",
+        source_attachment_outcome="unconfirmed:1/1",   # kanban_notify_subs.notifier_profile of the card
     ))
     print(json.dumps({
         "mirror_reason": reason,

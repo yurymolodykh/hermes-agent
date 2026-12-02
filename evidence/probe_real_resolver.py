@@ -83,9 +83,9 @@ def main() -> int:
     journal = tmp / "delivery-journal.log"
     journal.unlink(missing_ok=True)
 
-    mirror.owner_telegram_chat_id = lambda: "125805788"
+    mirror.owner_telegram_chat_ids = lambda: ["125805788"]
     mirror.owner_subject = lambda: ""
-    mirror.has_telegram_subscription = lambda **kw: False
+    mirror.owner_telegram_subscription_chats = lambda **kw: []
 
     reason = asyncio.run(mirror.mirror_final_artifacts(
         runner=runner, task=Task(), source_adapter=object(),
@@ -93,6 +93,7 @@ def main() -> int:
         event_payload={"artifacts": [str(artifact)]},
         journal=journal, notify_journal=None,
         source_profile="01-orchestrator",
+        source_attachment_outcome="unconfirmed:1/1",
     ))
     print(json.dumps({
         "primary_map_telegram (old lookup, expect None)": type(old_style).__name__ if old_style else None,

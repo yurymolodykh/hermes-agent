@@ -276,7 +276,8 @@ class GatewayKanbanWatchersMixin:
                            task_id or "?", chat_id, "; ".join(problems))
         # The row records what actually happened, not what was attempted: a transport
         # failure downgrades the verdict instead of leaving a "delivered" line for a file
-        # that never arrived.
+        # that never arrived. The transport's own cause stays in the log line above and in the
+        # outcome the mirror journals — this row's ``reason`` shape is a pinned contract.
         kanban_delivery.record_delivery(
             task_id=task_id, platform=platform_str, chat_id=chat_id,
             verdict=kanban_delivery.VERDICT_FAILED if failed else verdict,

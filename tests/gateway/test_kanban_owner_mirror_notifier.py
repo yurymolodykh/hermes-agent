@@ -313,12 +313,13 @@ def test_a_local_channel_that_cannot_attach_still_sends_the_file_to_the_owner(ho
         "an unconfirmed local attachment must be mirrored to the owner")
     assert telegram.documents[0]["chat_id"] == "125805788"
     assert "Итоговый артефакт карточки" in telegram.documents[0]["caption"]
-    # The unconfirmed attempt is itself journalled — the cause is visible, not inferred.
+    # Both halves are journalled: the source channel's unconfirmed upload AND the mirror's copy.
     rows = [r for r in _rows(home / "logs" / "notify-delivery.jsonl") if r["task_id"] == task_id]
-    print("ROWS:", json.dumps(rows, ensure_ascii=False, indent=1))
     failed = [r for r in rows if r["verdict"] == "failed"]
     assert failed, "the failed local upload must leave a row"
     assert failed[0]["reason"].startswith("upload-failed:1/1")
+    mirrored = [r for r in rows if r["reason"].startswith("owner-mirror:delivered")]
+    assert mirrored and mirrored[0]["chat_id"] == "125805788", "the owner's copy is its own row"
 
 
 def test_a_local_channel_that_confirms_the_attachment_gets_no_second_copy(home, monkeypatch):
