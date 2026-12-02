@@ -209,6 +209,16 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
 
 app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
 
+# ONE gate for ``?profile=`` (query AND body) on every surface: an app-level dependency is
+# attached by FastAPI to every APIRoute mounted afterwards (and to ``add_api_route``), so a router
+# cannot accept a named profile without going through ``_session_acl`` — see _profile_gate.py.
+from hermes_cli.web_routers._profile_gate import guard as _profile_gate
+
+from fastapi import Depends as _Depends  # imported here: the seam below is the first user
+
+app.router.dependencies.append(_Depends(_profile_gate))  # type: ignore[attr-defined]
+
+
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 
 # Register first (innermost): auth gates run before this, JSON parsing after it.

@@ -585,6 +585,10 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     if not _ws_request_is_allowed(ws):
         await ws.close(code=4403)
         return
+    from hermes_cli.web_routers._profile_gate import refuse_ws_profile
+
+    if not await refuse_ws_profile(ws, ws.query_params.get("profile")):
+        return
     await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
 
     profile = (ws.query_params.get("profile") or "").strip() or None
@@ -676,6 +680,10 @@ async def speak_stream_ws(ws: WebSocket) -> None:
         return
     if not _ws_request_is_allowed(ws):
         await ws.close(code=4403)
+        return
+    from hermes_cli.web_routers._profile_gate import refuse_ws_profile
+
+    if not await refuse_ws_profile(ws, ws.query_params.get("profile")):
         return
     await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
 

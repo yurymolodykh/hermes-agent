@@ -359,6 +359,11 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
         return "no_credential", "none"
     if hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode()):
         track(ws, generation_of(token))
+        # The loopback session token IS the deployment owner's own credential (the dashboard
+        # injects it into its own page). Stamp the same identity ``gateway_ws`` synthesises
+        # downstream so the ACL seam resolves it to the host owner instead of "nobody" —
+        # an unstamped socket would be refused a profile the owner legitimately serves.
+        ws._hermes_auth_identity = {"user_id": "legacy-token-owner", "provider": "session-token"}  # type: ignore[attr-defined]
         return None, "token"
     return "token_mismatch", "token"
 
@@ -477,6 +482,16 @@ async def _ws_gate(ws: WebSocket, kind: str) -> Optional[tuple[str, str, str]]:
         _log.warning("%s refused: %s", kind, client_reason)
         await ws.close(code=4408, reason=_ws_close_reason(client_reason))
         return None
+    # Identity is settled above (it stamps ``_hermes_auth_identity``), so the ``?profile=`` this
+    # socket names can finally be judged — before ``accept()``, with the 404 the HTTP leg gives.
+    # ``/api/host-terminal`` is excluded: its profile is decided by ``_host_terminal_profile_matches``
+    # against the minted TICKET (a 4403 before any shell exists), and that contract is tested.
+    if kind != "host-terminal":
+        from hermes_cli.web_routers._profile_gate import refuse_ws_profile
+
+        if not await refuse_ws_profile(ws, ws.query_params.get("profile")):
+            _log.warning("%s refused: foreign profile %r peer=%s", kind, ws.query_params.get("profile"), peer)
+            return None
     return peer, mode, cred
 
 
