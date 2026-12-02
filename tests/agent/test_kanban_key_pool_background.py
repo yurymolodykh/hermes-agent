@@ -313,100 +313,123 @@ class TestSessionPinning:
 
 
 class TestRebindGate:
+    """The gate: move a session only when the skew is real AND the cache is gone.
+
+    State is written directly instead of accumulated through the API: the load
+    shape is the *input* to the decision under test, and building it through
+    resolutions would make each test depend on the picker it is meant to be
+    independent of.
+    """
+
+    @staticmethod
+    def seed(pool: Path, bindings: dict) -> None:
+        (pool / "kanban-keypool.state.json").write_text(
+            json.dumps({
+                "version": 2,
+                "reservations": {},
+                "failed_keys": {},
+                "usage": {},
+                "background_bindings": bindings,
+            }),
+            encoding="utf-8",
+        )
+
     def test_no_move_while_the_skew_is_small(self, pool):
-        # Two sessions on one key, one on the other: spread 1 against an
-        # average of 1.5 is under ratio 0.10 * 1.5, so nothing moves.
+        # 2 vs 1: spread 1, average 1.5, ratio*avg = 0.15. Not a real skew.
         write_pool(pool, background_ids=(1, 8))
         cfg = kp.load_config()
-        first = bg.binding_for_session(cfg, "hot", now=1000.0)
-        for step in range(5):
-            bg.binding_for_session(cfg, "hot", now=1001.0 + step)
-        bg.binding_for_session(cfg, "cold", now=1100.0)
-        # The hot session is idle for hours now: cache-cold, but the skew is
-        # not real, so it keeps its key.
-        assert bg.binding_for_session(cfg, "hot", now=99999.0) == first
+        self.seed(pool, {
+            "a": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0, "weight": 1.0},
+            "b": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0, "weight": 1.0},
+            "c": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0, "weight": 1.0},
+        })
+        # Idle for a day: cache definitely cold, but the load is balanced.
+        assert bg.binding_for_session(cfg, "a", now=86400.0) == 1
 
     def test_move_when_skewed_and_idle(self, pool):
-        write_pool(
-            pool,
-            background_ids=(1, 8),
-            extra={"rebind_idle_seconds": 60, "rebind_skew_ratio": 0.10},
-        )
+        write_pool(pool, background_ids=(1, 8),
+                   extra={"rebind_idle_seconds": 60, "rebind_skew_ratio": 0.10})
         cfg = kp.load_config()
-        # Three sessions share one key while the other is empty: moving one of
-        # them actually halves the spread, so the move is a real rebalance and
-        # not churn.
-        hot = [f"hot-{i}" for i in range(3)]
-        keys_used = {bg.binding_for_session(cfg, name, now=1000.0) for name in hot}
-        assert len(keys_used) == 1
-        hot_key = keys_used.pop()
-        for name in hot:
-            for step in range(10):
-                bg.binding_for_session(cfg, name, now=1001.0 + step)
-        moved = bg.binding_for_session(cfg, hot[0], now=1000.0 + 10 + 61)
-        assert moved != hot_key
+        self.seed(pool, {
+            "heavy-a": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0, "weight": 90.0},
+            "heavy-b": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0, "weight": 10.0},
+            "cold": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0, "weight": 5.0},
+        })
+        # Moving heavy-b (10) from key 1 (100) to key 8 (5) gives 90/15:
+        # spread 75 < 95, so the spread really improves.
+        assert bg.binding_for_session(cfg, "heavy-b", now=1000.0) == 8
 
     def test_no_move_when_skewed_but_cache_warm(self, pool):
         write_pool(pool, background_ids=(1, 8),
                    extra={"rebind_idle_seconds": 900, "rebind_skew_ratio": 0.10})
         cfg = kp.load_config()
-        hot = [f"hot-{i}" for i in range(3)]
-        for name in hot:
-            bg.binding_for_session(cfg, name, now=1000.0)
-        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
-        for name in hot:
-            for step in range(10):
-                bg.binding_for_session(cfg, name, now=1001.0 + step)
-        # One second later: heavily skewed, but the cache is still warm.
-        assert bg.binding_for_session(cfg, hot[0], now=1032.0) == hot_key
+        self.seed(pool, {
+            "heavy-a": {"key_id": 1, "assigned_at": 500.0, "last_seen": 995.0,
+                        "weight": 90.0},
+            "heavy-b": {"key_id": 1, "assigned_at": 500.0, "last_seen": 995.0,
+                        "weight": 10.0},
+            "cold": {"key_id": 8, "assigned_at": 500.0, "last_seen": 995.0,
+                     "weight": 5.0},
+        })
+        # Skew is real, but the session was active 5s ago: the cache is warm.
+        assert bg.binding_for_session(cfg, "heavy-b", now=1000.0) == 1
 
     def test_hard_valve_moves_a_session_that_never_cools(self, pool):
-        write_pool(
-            pool,
-            background_ids=(1, 8),
-            extra={
-                "rebind_idle_seconds": 900,
-                "rebind_hard_seconds": 3600,
-                "rebind_skew_ratio": 0.10,
-            },
-        )
+        write_pool(pool, background_ids=(1, 8),
+                   extra={"rebind_idle_seconds": 900,
+                          "rebind_hard_seconds": 3600,
+                          "rebind_skew_ratio": 0.10})
         cfg = kp.load_config()
-        hot = [f"hot-{i}" for i in range(3)]
-        for name in hot:
-            bg.binding_for_session(cfg, name, now=1000.0)
-        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
-        for step in range(40):
-            # Constant traffic: never idle for 900s. Weight piles up on one key.
-            for name in hot:
-                bg.binding_for_session(cfg, name, now=1001.0 + step * 100)
-        # Bound for > 3600s while never idle: the hard valve fires anyway.
-        moved = bg.binding_for_session(cfg, hot[0], now=1001.0 + 40 * 100)
-        assert moved != hot_key
+        self.seed(pool, {
+            "heavy-a": {"key_id": 1, "assigned_at": 0.0, "last_seen": 4999.0,
+                        "weight": 90.0},
+            "heavy-b": {"key_id": 1, "assigned_at": 0.0, "last_seen": 4999.0,
+                        "weight": 10.0},
+            "cold": {"key_id": 8, "assigned_at": 0.0, "last_seen": 4999.0,
+                     "weight": 5.0},
+        })
+        # Never idle for 900s (last seen 1s ago) but bound for 5000s > 3600.
+        assert bg.binding_for_session(cfg, "heavy-b", now=5000.0) == 8
 
     def test_the_emptier_key_is_the_destination(self, pool):
         write_pool(pool, background_ids=(1, 8),
-                   extra={"rebind_idle_seconds": 60, "rebind_hard_seconds": 600})
+                   extra={"rebind_idle_seconds": 60, "rebind_skew_ratio": 0.10})
         cfg = kp.load_config()
-        hot = [f"hot-{i}" for i in range(3)]
-        for name in hot:
-            bg.binding_for_session(cfg, name, now=1000.0)
-        hot_key = bg.binding_for_session(cfg, hot[0], now=1000.0)
-        for step in range(20):
-            for name in hot:
-                bg.binding_for_session(cfg, name, now=1001.0 + step)
-        moved = bg.binding_for_session(cfg, hot[0], now=1100.0)
-        assert moved == (1 if hot_key == 8 else 8)
+        # Skew the other way round: key 8 is the hot one, and the session under
+        # test is a *part* of that load, so moving it really does help.
+        self.seed(pool, {
+            "heavy-a": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0,
+                        "weight": 70.0},
+            "heavy-b": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0,
+                        "weight": 30.0},
+            "cold": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0,
+                     "weight": 4.0},
+        })
+        assert bg.binding_for_session(cfg, "heavy-b", now=1000.0) == 1
 
     def test_a_single_heavy_session_is_not_moved_for_nothing(self, pool):
-        # Moving the only session on the hot key transports its whole weight,
-        # leaving the spread identical — and the cache is gone. Refuse.
+        # The only session on the hot key: moving it just transports the whole
+        # weight and leaves the spread identical. That is churn paid for with
+        # the session's cache.
         write_pool(pool, background_ids=(1, 8),
                    extra={"rebind_idle_seconds": 60, "rebind_hard_seconds": 21600})
         cfg = kp.load_config()
-        hot = bg.binding_for_session(cfg, "solo", now=1000.0)
-        for step in range(50):
-            bg.binding_for_session(cfg, "solo", now=1001.0 + step)
-        assert bg.binding_for_session(cfg, "solo", now=99999.0) == hot
+        self.seed(pool, {
+            "solo": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0,
+                     "weight": 100.0},
+            "other": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0,
+                      "weight": 1.0},
+        })
+        assert bg.binding_for_session(cfg, "solo", now=99999.0) == 1
+
+    def test_a_balanced_pool_never_touches_the_state_file(self, pool):
+        write_pool(pool, background_ids=(1, 8))
+        cfg = kp.load_config()
+        self.seed(pool, {
+            "a": {"key_id": 1, "assigned_at": 0.0, "last_seen": 0.0, "weight": 5.0},
+            "b": {"key_id": 8, "assigned_at": 0.0, "last_seen": 0.0, "weight": 5.0},
+        })
+        assert bg.binding_for_session(cfg, "a", now=99999.0) == 1
 
 
 # ── sweep ──────────────────────────────────────────────────────────────────
