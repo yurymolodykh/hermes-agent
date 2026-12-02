@@ -2,4 +2,346 @@
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 
   warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
-.............
+..................................................F..................... [ 37%]
+..............................................FFF....................... [ 74%]
+.......................................FFFFF.....                        [100%]
+=================================== FAILURES ===================================
+_______ test_worker_for_served_profile_gets_its_own_env_and_toolset_pin ________
+
+served = namespace(root=PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_worker_for_served_profile0/.hermes'), alpha=PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_worker_for_served_profile0/.hermes/profiles/alpha'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7a52e04a5550>
+
+    def test_worker_for_served_profile_gets_its_own_env_and_toolset_pin(served, monkeypatch):
+        """The dispatcher (root context) spawns alpha's worker client: no launch-profile settings leak
+        into the child; the toolset pin is resolved by alpha's owner (``kanban.run``), not the dispatcher."""
+        kb.init_db()
+        conn = kbc.connect()
+        try:
+            tid = kb.create_task(conn, title="t", assignee="alpha")
+            task = kb.get_task(conn, tid)
+        finally:
+            conn.close()
+    
+        spawned = {}
+    
+        def fake_popen(argv, **kwargs):
+            spawned["argv"], spawned["env"] = argv, kwargs["env"]
+            return SimpleNamespace(pid=4242)
+    
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(kbd, "_open_worker_log", lambda task, board: open("/dev/null", "w"))
+        monkeypatch.setattr(kbd, "_hermes_argv", lambda: ["hermes"], raising=False)
+>       kbd._default_spawn(task, str(served.alpha), board=None)
+
+tests/gateway/test_kanban_multiplex_served_profile_parity.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+hermes_cli/kanban_db_dispatch.py:3387: in _default_spawn
+    env = pin_hermes_tree_on_pythonpath(env, Path(__file__).resolve().parent.parent)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+cron/scheduler_worker_env.py:79: in pin_hermes_tree_on_pythonpath
+    if _installed_purelib() == Path(root).resolve():
+       ^^^^^^^^^^^^^^^^^^^^
+cron/scheduler_worker_env.py:32: in _installed_purelib
+    return Path(sysconfig.get_paths()["purelib"]).resolve()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py:938: in resolve
+    return self.with_segments(os.path.realpath(self, strict=strict))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen posixpath>:457: in realpath
+    ???
+tests/home_io_guard.py:187: in guarded
+    self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
+tests/home_io_guard.py:138: in check
+    self.refuse(value)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+value = '/home/hermes/hagent'
+
+    @staticmethod
+    def refuse(value):
+>       raise AssertionError(
+            f"TEST BUG: file I/O against the REAL hermes home: {value}\n"
+            "Use the isolated HERMES_HOME or a temporary fixture instead."
+        )
+E       AssertionError: TEST BUG: file I/O against the REAL hermes home: /home/hermes/hagent
+E       Use the isolated HERMES_HOME or a temporary fixture instead.
+
+tests/home_io_guard.py:160: AssertionError
+______________________ test_owner_board_recovery[custom] _______________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_owner_board_recovery_cust0')
+mode = 'custom'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {"mode": "custom", "session_id": "local-aaabc4e9ade13bffa0c75c532a459f0c68e3885536ae0f7a35d57e70238d919f", "run_id": 1, "claim_lock": "t480s:2799628"}
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 135, in main
+E             assert asyncio.run(retry(desc, params))['session_id'] == first['target_session_id']
+E                    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/runners.py", line 205, in run
+E             return runner.run(main)
+E                    ~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/runners.py", line 128, in run
+E             return self._loop.run_until_complete(task)
+E                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 720, in run_until_complete
+E             return future.result()
+E                    ~~~~~~~~~~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 85, in retry
+E             assert 'result' in answer, answer
+E                    ^^^^^^^^^^^^^^^^^^
+E         AssertionError: {'jsonrpc': '2.0', 'id': 'kanban.run', 'error': {'code': 4001, 'message': 'invalid_kanban_claim', 'data': {'reason': 'invalid_kanban_claim'}}}
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...error\': {\'code\': 4001, \'message\': \'invalid_kanban_claim\', \'data\': {\'reason\': \'invalid_kanban_claim\'}}}\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+___________________ test_owner_board_recovery[cross_profile] ___________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_owner_board_recovery_cros0')
+mode = 'cross_profile'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {"mode": "cross_profile"}
+E         kanban dispatch: spawn deferred: load 6.79 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 114, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 6.79 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 6.79 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+______________________ test_owner_board_recovery[restart] ______________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_owner_board_recovery_rest0')
+mode = 'restart'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {"mode": "restart"}
+E         kanban dispatch: spawn deferred: load 6.90 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_recovery_probe.py", line 114, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 6.90 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 6.90 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+___________________ test_real_dispatcher_lifecycle[complete] ___________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_real_dispatcher_lifecycle0')
+mode = 'complete'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {}
+E         kanban dispatch: spawn deferred: load 7.01 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 125, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 7.01 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 7.01 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+___________________ test_real_dispatcher_lifecycle[timeout] ____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_real_dispatcher_lifecycle1')
+mode = 'timeout'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {}
+E         kanban dispatch: spawn deferred: load 7.24 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 125, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 7.24 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 7.24 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+__________________ test_real_dispatcher_lifecycle[rate_limit] __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_real_dispatcher_lifecycle2')
+mode = 'rate_limit'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {}
+E         kanban dispatch: spawn deferred: load 7.38 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 125, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 7.38 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 7.38 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+___________________ test_real_dispatcher_lifecycle[billing] ____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_real_dispatcher_lifecycle3')
+mode = 'billing'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {}
+E         kanban dispatch: spawn deferred: load 7.58 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 125, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 7.58 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 7.58 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+____________________ test_real_dispatcher_lifecycle[crash] _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-4490/test_real_dispatcher_lifecycle4')
+mode = 'crash'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: {}
+E         kanban dispatch: spawn deferred: load 8.17 > ceiling 6.40 (8 cores x 0.80)
+E         Traceback (most recent call last):
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/t_c608971e-branch/tests/gateway/fixtures/kanban_owner_probe.py", line 125, in main
+E             assert [s[0] for s in launched.spawned] == [tid], launched
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         AssertionError: DispatchResult(reclaimed=0, promoted=0, woken_by_timer=[], reconciled_orphans=[], reaped_terminal_workers=[], spawned=[], skipped_unassigned=[], skipped_anonymous=[], auto_assigned_default=[], skipped_nonspawnable=[], skipped_per_profile_capped=[], skipped_keypool_capped=[], skipped_env_unready=[], crashed=[], auto_blocked=[], timed_out=[], stale=[], paused=None, respawn_guarded=[], rate_limited=[], keypool_reaped=[], closed_orphaned_runs=[], skipped_locked=False, memory_pressure=None, budget_hold=None, load_deferred='load 8.17 > ceiling 6.40 (8 cores x 0.80)', auto_split=[], auto_split_failed=[])
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/t_c608971e-branch/tests/gateway/fixt...budget_hold=None, load_deferred=\'load 8.17 > ceiling 6.40 (8 cores x 0.80)\', auto_split=[], auto_split_failed=[])\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+=========================== short test summary info ============================
+FAILED tests/gateway/test_kanban_multiplex_served_profile_parity.py::test_worker_for_served_profile_gets_its_own_env_and_toolset_pin
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[custom]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[cross_profile]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[restart]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[complete]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[timeout]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[rate_limit]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[billing]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[crash]
+9 failed, 184 passed in 268.37s (0:04:28)
