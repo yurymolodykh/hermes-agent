@@ -418,6 +418,35 @@ def automation_display_metadata(metadata):
         raise RuntimeStoreError('invalid_params')
     return {'display_kind': kind, 'display_text': text}
 
+#: Every kind the Kanban notifier can put into a wake (``_WAKE_KINDS`` there). A wake's kinds are
+#: only ever one of these; anything else is a malformed producer claim, not a guess to make.
+_KANBAN_WAKE_KINDS = frozenset({"completed", "gave_up", "crashed", "timed_out", "blocked",
+                                "review_requested", "changes_requested", "block_loop_detected"})
+_KANBAN_CARD_ID_RE = re.compile(r"^t_[0-9A-Za-z]+$")
+
+
+def automation_board_metadata(metadata):
+    """The structured board reference a Kanban wake carries: ``(card id, event kinds)``.
+
+    The gate that drops a wake for a closed card must never read the human-readable text: the
+    notifier renders whole sentences out of the locale (``crashed (worker exited); dispatcher will
+    retry``), and a text-parsing gate matched only the single word ``completed`` — which is how a
+    ``crashed`` wake reached the chat on an archived card (t_38ac8796). So the producer stamps the
+    card and the kinds it summarised, and the gate reads them.
+
+    Both keys or neither; a malformed value is a refusal (``invalid_params``), never a silent
+    fallback to prose.
+    """
+    card_id, kinds = metadata.get('kanban_card_id'), metadata.get('kanban_event_kinds')
+    if card_id is None and kinds is None:
+        return {}
+    if (not isinstance(card_id, str) or not _KANBAN_CARD_ID_RE.match(card_id)
+            or not isinstance(kinds, (list, tuple, set)) or not kinds
+            or any(kind not in _KANBAN_WAKE_KINDS for kind in kinds)):
+        raise RuntimeStoreError('invalid_params')
+    return {'kanban_card_id': card_id, 'kanban_event_kinds': sorted(set(kinds))}
+
+
 # notification_origin / original_trigger_message_id are producer debug context (#52694) and are not
 # persisted; notification_category="diagnostic" rides the snapshot so the replayed wake still mutes,
 # and display_kind/display_text so the persisted row is the card the producer named; heartbeat_tick is
@@ -428,7 +457,8 @@ def automation_display_metadata(metadata):
 # proof at execution from the target the pre-claim check validated, and the turn's resolver reads it.
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
-    'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick'})
+    'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
+    'kanban_card_id', 'kanban_event_kinds'})
 
 
 def admission_display(payload):
@@ -466,7 +496,7 @@ def snapshot_automation(authority, adapter, event, identity):
             or set(event.metadata) - _AUTOMATION_METADATA):
         raise RuntimeStoreError('invalid_params')
     notification = (automation_notification_metadata(event.metadata) | automation_display_metadata(event.metadata)
-                    | _tick_metadata(event.metadata))
+                    | automation_board_metadata(event.metadata) | _tick_metadata(event.metadata))
     entry = _owner(runner, event, authority)
     from gateway.session_detached import detached_route_of
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
@@ -510,6 +540,38 @@ def snapshot_automation(authority, adapter, event, identity):
     return {'text': event.text, 'native_text_v1': envelope}, entry
 
 
+def automation_board_reference(descriptor):
+    """``(card id, kinds)`` a stored automation descriptor carries, or ``(None, None)``.
+
+    Read from the persisted structure (never the text). A wake queued while its card was open can
+    reach execution after the card closed; the descriptor is what the producer actually meant.
+    """
+    card_id = descriptor.get('kanban_card_id')
+    kinds = descriptor.get('kanban_event_kinds')
+    if not isinstance(card_id, str) or not isinstance(kinds, (list, tuple)) or not kinds:
+        return None, None
+    return card_id, tuple(kinds)
+
+
+def closed_card_wake_refusal(descriptor, source, phase):
+    """Raise ``card_closed`` when this automation's card is closed; journal it first.
+
+    The card's *current* status comes from the board, not from the event: a wake accepted while
+    the card was open is measured to have reached the chat 43 minutes after `archived`
+    (t_d0b34c64), and a `crashed` wake reached it at all because the gate guessed the kind from
+    prose (t_38ac8796). Refusal is a ``RuntimeStoreError('card_closed')``, which both the drain's
+    pre-claim check and the head-refusal path already handle like ``admission_conflict``.
+    """
+    card_id, kinds = automation_board_reference(descriptor)
+    if card_id is None:
+        return
+    reason = closed_card_wake_reason(None, card_id=card_id, kinds=kinds)
+    if reason is None:
+        return
+    note_closed_card_wake(*reason, source, phase)
+    raise RuntimeStoreError('card_closed')
+
+
 def check_automation_route(runner, payload, session_id, available_source, adapter):
     from gateway.session_envelope import restore_native
     event = restore_native(payload, runner)
@@ -524,6 +586,7 @@ def check_automation_route(runner, payload, session_id, available_source, adapte
             or runner.session_store._generate_session_key(available_source) != entry.session_key
             or adapter is None or runner._adapter_for_source(event.source) is not adapter):
         raise RuntimeStoreError('admission_conflict')
+    closed_card_wake_refusal(envelope.get('automation') or {}, available_source, 'push')
     return event.source, entry.session_key
 
 
@@ -551,6 +614,7 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     descriptor = {'identity': identity, 'owner': ref.session_id,
                   'route': entry.session_key, 'target': entry.session_id}
     descriptor.update(automation_notification_metadata(event.metadata))
+    descriptor.update(automation_board_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))
     if event.metadata.get('turn_author') is not None:
@@ -818,8 +882,6 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     return entry, release
 
 
-_KANBAN_WAKE_CARD_RE = re.compile(r"\[kanban\]\s+Task\s+(t_[0-9A-Za-z]+)\s+([a-z_]+)\.")
-
 # Producers whose text carries a board card reference the route must not be woken about once the
 # card is closed. Everything else (cron ticks, goal continuations, loop ticks) is left alone.
 _CARD_BOUND_PRODUCERS = frozenset({"kanban-wake"})
@@ -849,43 +911,94 @@ def _board_card_status(task_id):
         finally:
             conn.close()
         return str(row[0] or "") or None if row else None
-    except Exception as exc:  # noqa: BLE001 - any read failure keeps the wake
+    except Exception as exc:  # any read failure keeps the wake
         logger.debug("kanban wake: status of %s unreadable: %s", task_id, exc)
         return None
 
 
-def closed_card_wake_reason(text):
-    """``(task_id, kind, status)`` when this board wake must not reach the route, else None.
+_KANBAN_WAKE_LINE_RE = re.compile(r"^\[kanban\]\s+Task\s+(t_[0-9A-Za-z]+)\s+(.+)$", re.MULTILINE)
 
-    The wake text is the board's own template — ``[kanban] Task <id> <status>.`` — so the card and
-    the event kind are read from it, and the card's *current* status comes from the board: a wake
-    queued while the card was open can reach delivery after it closed (measured: delivered 43 min
-    after `archived`).
+
+def _wake_kind_labels():
+    """``{rendered label: kind}`` for every wake kind in every shipped language.
+
+    The fallback is only ever a courtesy for wakes admitted before the structured reference
+    existed; it must at least agree with what the notifier renders, so the labels come out of
+    ``locales/*.yaml`` through ``agent.i18n`` instead of a hand-copied literal.
     """
-    match = _KANBAN_WAKE_CARD_RE.search(text or "")
+    from agent.i18n import SUPPORTED_LANGUAGES, t
+    labels = {}
+    for lang in SUPPORTED_LANGUAGES:
+        for kind in _KANBAN_WAKE_KINDS:
+            key = f"gateway.kanban.wake.{kind}"
+            label = t(key, lang=lang)
+            if label and label != key:
+                labels[label] = kind
+    return labels
+
+
+def _kinds_from_wake_text(text):
+    """``(task_id, (kinds...))`` read from a rendered wake, ``(task_id, None)`` for prose we do not
+    recognise, ``(None, None)`` when the text is not a board wake at all.
+
+    Unrecognised prose yields ``None`` on purpose: an unknown wording must never be treated as a
+    closed-card reference and swallowed.
+    """
+    match = _KANBAN_WAKE_LINE_RE.search(text or "")
     if match is None:
-        return None
-    task_id, kind = match.group(1), match.group(2).lower()
+        return None, None
+    task_id, rest = match.group(1), match.group(2).strip().removesuffix(".")
+    from agent.i18n import t
+    joiner = t("gateway.kanban.wake.status_joiner")
+    labels = _wake_kind_labels()
+    kinds = []
+    for part in rest.split(joiner):
+        kind = labels.get(part.strip())
+        if kind is None:
+            return task_id, None
+        kinds.append(kind)
+    return task_id, tuple(kinds)
+
+
+def closed_card_wake_reason(text, card_id=None, kinds=None):
+    """``(task_id, (kinds...), status)`` when this board wake must not reach the route, else None.
+
+    The structured reference (``kanban_card_id`` / ``kanban_event_kinds``) is authoritative; the
+    rendered text is only a fallback for wakes admitted before it existed. Either way the card's
+    *current* status comes from the board: a wake queued while the card was open can reach delivery
+    after it closed (measured: delivered 43 min after `archived`).
+    """
+    if card_id is not None or kinds is not None:
+        if (not isinstance(card_id, str) or not _KANBAN_CARD_ID_RE.match(card_id)
+                or not kinds or any(kind not in _KANBAN_WAKE_KINDS for kind in kinds)):
+            return None
+        task_id, event_kinds = card_id, tuple(sorted(set(kinds)))
+    else:
+        task_id, event_kinds = _kinds_from_wake_text(text)
+        if task_id is None or not event_kinds:
+            return None
     status = _board_card_status(task_id)
     if status not in _CLOSED_CARD_STATUSES:
         return None
-    if status == "done" and kind not in _SUPPRESSED_ON_DONE:
+    # On `done` the completion receipt is still the one message a person reads; only a batch with
+    # nothing but machine flow is dropped there.
+    if status == "done" and not all(kind in _SUPPRESSED_ON_DONE for kind in event_kinds):
         return None
-    return task_id, kind, status
+    return task_id, event_kinds, status
 
 
-def note_closed_card_wake(task_id, kind, status, source, phase):
+def note_closed_card_wake(task_id, kinds, status, source, phase):
     """Journal a suppressed wake; the journal never raises, so delivery stays unaffected."""
     try:
         from gateway.owner_delivery_policy import record_suppressed
         record_suppressed(
             task_id=task_id,
-            event_kind=kind,
+            event_kind=",".join(kinds) if isinstance(kinds, (tuple, list, set)) else str(kinds),
             platform=str(getattr(source, "platform", "")),
             chat_id=str(getattr(source, "chat_id", "") or ""),
             reason=f"card_{status}@{phase}",
         )
-    except Exception as exc:  # noqa: BLE001 - a journal problem is not a delivery problem
+    except Exception as exc:  # a journal problem is not a delivery problem
         logger.debug("kanban wake: cannot journal suppressed %s: %s", task_id, exc)
 
 
@@ -907,7 +1020,10 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     if producer in _CARD_BOUND_PRODUCERS:
         # The card may have closed between the board event and this admission: dropping it here
         # keeps the FIFO lean, and the claim-side check below catches the ones already queued.
-        suppressed = closed_card_wake_reason(text)
+        # The structured reference is authoritative; the rendered text is only the legacy fallback.
+        suppressed = closed_card_wake_reason(
+            text, card_id=(metadata or {}).get("kanban_card_id"),
+            kinds=(metadata or {}).get("kanban_event_kinds"))
         if suppressed is not None:
             note_closed_card_wake(*suppressed, source, "admit")
             return True

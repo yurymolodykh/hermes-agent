@@ -1119,8 +1119,15 @@ class SessionAuthority:
                     check_local_automation(self, ref, first)
                     # Queued while the card was open, claimed after it closed: the board is re-read
                     # here, at execution time, and the head is settled through the FIFO's own
-                    # refusal path instead of turning into a wake nobody can act on.
-                    suppressed = closed_card_wake_reason(first['payload'].get('text') or '')
+                    # refusal path instead of turning into a wake nobody can act on. The card and
+                    # the kinds come from the stored descriptor; only a legacy row (admitted before
+                    # the structured reference existed) falls back to its rendered text.
+                    descriptor = first['payload']['local_automation_v1']
+                    card_id, kinds = descriptor.get('kanban_card_id'), descriptor.get('kanban_event_kinds')
+                    if card_id is not None or kinds is not None:
+                        suppressed = closed_card_wake_reason(None, card_id=card_id, kinds=kinds)
+                    else:
+                        suppressed = closed_card_wake_reason(first['payload'].get('text') or '')
                     if suppressed is not None:
                         note_closed_card_wake(*suppressed, live.source, 'claim')
                         raise RuntimeStoreError('card_closed')
