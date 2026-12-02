@@ -13,6 +13,20 @@ report were all gone while the handoff was honest.
    historical handoffs resolve, in both trees; `t_e7b45598`'s `a861733` is an ops commit,
    `t_40d830b1`'s branch is already deleted after a merge though the commit is reachable).
 
+   The claim is read from the structured handoff (``metadata`` keys) **and** from the
+   handoff prose (:func:`reported_prose_commits`). Prose is the rarer channel, not the
+   common one: across the board's history code profiles carry 87 structured claims against
+   11 prose ones. ``t_f73bae50`` is the incident that motivated the gate at all, not an
+   example of prose slipping through: it closed on 01.12 08:26, twelve hours before the
+   first gate existed, and its phantom sha (``4e80b1731155``) was in ``metadata.commit``
+   and the attached report, never in its ``summary``/``result``. Reading prose is a
+   forward-looking safety net — 11 historical prose claims, 0 of them phantom. Prose is
+   read narrowly, because a false refusal is its own failure: only full 40-hex ids, only
+   next to a claim marker (``commit``, ``коммит``, ``sha``, ``хед``) on the same line or
+   inside the same paragraph, only for
+   code profiles (a document card quoting a sha is not claiming one), and a hash any repo
+   simply *holds* is never a refusal.
+
 2. **Code-card branch guard** (:func:`code_card_workspace_kind`). A development profile's
    card created without an explicit workspace kind gets a **worktree** (and therefore a
    branch), never the disposable scratch directory whose cleanup deletes the work — or,
@@ -26,14 +40,31 @@ refusal would break every other card. The live board always has its repository.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 #: Handoff keys that carry a commit id. ``commit`` is what every real handoff uses;
 #: ``commit_sha`` is the alias some cards have emitted.
 COMMIT_KEYS = ("commit", "commit_sha", "commits")
+
+#: A full git object id. Abbreviated ids (``4b0cf32``, ``4e80b1731155``) are deliberately
+#: not read from prose: they are what a handoff quotes when it is *narrating* something
+#: (a merge, a sibling card) and git resolves them ambiguously across repositories.
+FULL_SHA_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+
+#: Words that turn a neighbouring hash into a claim rather than a quotation. ``хед`` is
+#: bounded on both sides: «в хедере указан <sha>» is a narrative, not a claim.
+CLAIM_MARKER_RE = re.compile(r"(?i)(?:\bcommit|\bcommits|\bкоммит|\bsha\b|\bхед\b)")
+
+#: How far from the hash a marker still counts as "next to it" inside one paragraph.
+CLAIM_WINDOW = 200
+
+#: Prose fields a handoff claim may appear in, in reading order.
+PROSE_FIELDS = ("result", "summary")
 
 #: The refusal text the board contract names verbatim.
 COMMIT_MISSING_MESSAGE = "заявленный коммит не найден в репозитории"
@@ -140,6 +171,19 @@ def _commit_state(repo: Path, commit: str) -> str:
     return "dangling"
 
 
+def _object_exists(repo: Path, sha: str) -> bool:
+    """Does the repository hold *sha* at all — as any object kind?
+
+    Prose claims are judged on presence only (:func:`verify_reported_commits`): a card
+    legitimately names a tree ("merge-коммит X, дерево Y") or a blob ("sha Z — blob
+    содержимого AGENTS.md"), and rule 3 of the contract says an object that exists
+    anywhere is skipped silently, whatever its type. ``cat-file -e`` resolves the sha
+    against whatever object it is; no ``^{commit}`` peeling, which would turn trees and
+    blobs into "missing" and refuse an honest handoff.
+    """
+    return _git(repo, "cat-file", "-e", sha).returncode == 0
+
+
 def _branch_contains(repo: Path, branch: str, commit: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", commit, f"refs/heads/{branch}").returncode == 0
 
@@ -158,32 +202,93 @@ def reported_commits(metadata: Any) -> list[str]:
     return list(dict.fromkeys(values))
 
 
+@dataclass(frozen=True)
+class ProseClaim:
+    """A full-length hash that the handoff prose presents as *its* commit."""
+
+    commit: str
+    field: str
+    where: str
+
+
+def _paragraph_bounds(text: str, start: int) -> tuple[int, int]:
+    """The blank-line-delimited paragraph around *start* (``(begin, end)``)."""
+    begin = text.rfind("\n\n", 0, start)
+    begin = 0 if begin < 0 else begin + 2
+    end = text.find("\n\n", start)
+    return begin, (len(text) if end < 0 else end)
+
+
+def _near_marker(text: str, start: int, end: int, lo: int, hi: int) -> bool:
+    """Is a claim marker within :data:`CLAIM_WINDOW` characters of ``text[start:end]``?"""
+    reach_lo, reach_hi = max(lo, start - CLAIM_WINDOW), min(hi, end + CLAIM_WINDOW)
+    return any(m.start() >= reach_lo and m.end() <= reach_hi
+               for m in CLAIM_MARKER_RE.finditer(text, reach_lo, reach_hi))
+
+
+def reported_prose_commits(text: Optional[str], field: str = "result") -> list[ProseClaim]:
+    """Full 40-hex ids the prose names as a commit claim.
+
+    A hash counts only when a claim marker (``commit``/``коммит``/``sha``/``хед``) sits
+    within the same *line*, or within :data:`CLAIM_WINDOW` characters inside the same
+    paragraph. Everything else is a quotation — a card narrating a merge, a sibling's sha
+    in a "контекст" section, an abbreviation like ``4b0cf32`` — and must not be gated,
+    because a refusal on quoted text breaks honest cards.
+    """
+    if not text:
+        return []
+    claims: list[ProseClaim] = []
+    for match in FULL_SHA_RE.finditer(text):
+        start, end = match.span()
+        line_begin = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", start)
+        line_end = len(text) if line_end < 0 else line_end
+        if not _near_marker(text, start, end, line_begin, line_end):
+            para_begin, para_end = _paragraph_bounds(text, start)
+            if not _near_marker(text, start, end, para_begin, para_end):
+                continue
+        excerpt = " ".join(text[line_begin:line_end].split())
+        claims.append(ProseClaim(match.group(0), field, excerpt[:160]))
+    return claims
+
+
+def _task_row(conn, task_id: str):
+    return conn.execute(
+        "SELECT workspace_path, branch_name, workspace_kind, assignee, "
+        "result FROM tasks WHERE id = ?",
+        (task_id,),
+    ).fetchone()
+
+
 def verify_reported_commits(
     conn, task_id: str, metadata: Any, *, board: Optional[str] = None,
     live_board: Optional[bool] = None,
+    result: Optional[str] = None, summary: Optional[str] = None,
 ) -> Optional[dict]:
     """Refuse a handoff whose commit no repository holds; returns the verdict.
 
-    Returns ``None`` when nothing was claimed (the common case) or when no candidate
-    repository exists (nothing to verify against). Raises
-    :class:`ReportedCommitError` when a claimed commit is absent everywhere, or when it
-    exists only as a dangling object that ``git gc`` would delete.
+    Reads claims from the structured handoff *and* from the handoff prose
+    (:func:`reported_prose_commits`, code profiles only). Returns ``None`` when nothing
+    was claimed (the common case) or when no candidate repository exists (nothing to
+    verify against). Raises :class:`ReportedCommitError` when a claimed commit is absent
+    everywhere, or when a ``metadata`` claim exists only as a dangling object that
+    ``git gc`` would delete.
+
+    Prose claims are held to a weaker rule on purpose: a hash that exists in any visible
+    repository — as **any** object kind (commit, tree, blob, tag) and even if it is
+    dangling — is accepted, because the prose is the weaker evidence, a handoff
+    legitimately names the tree beside its merge commit or a blob as byte evidence, and a
+    false refusal on a card narrating its history costs more than the leftover-object risk.
     """
     claims = reported_commits(metadata)
-    if not claims:
-        return None
-    if live_board is None:
-        from hermes_cli.kanban_db import _conn_db_path, path_is_live_board
-
-        live_board = path_is_live_board(_conn_db_path(conn))
-    row = conn.execute(
-        "SELECT workspace_path, branch_name, workspace_kind FROM tasks WHERE id = ?",
-        (task_id,),
-    ).fetchone()
+    row = _task_row(conn, task_id)
     workspace_path = row["workspace_path"] if row else None
-    branch = (row["branch_name"] if row else None) or metadata.get("branch")
+    meta_branch = metadata.get("branch") if isinstance(metadata, dict) else None
+    branch = (row["branch_name"] if row else None) or meta_branch
     board_default = None
     extra: list[str] = []
+    prose_claims: list[ProseClaim] = []
+    profile_guarded = False
     try:
         from hermes_cli.kanban_db_boards import read_board_metadata
         from hermes_cli.config import load_config_readonly
@@ -193,8 +298,23 @@ def verify_reported_commits(
         extra = [str(p) for p in (guard.get("repos") or []) if str(p).strip()]
         if guard.get("enabled") is False:
             return None
+        assignee = (row["assignee"] if row else None) or ""
+        profile_guarded = assignee.strip() in code_profiles(guard)
     except Exception:  # health: allow BLE001 -- config/board metadata are advisory here
         pass
+    if not claims and not profile_guarded:
+        return None
+    if profile_guarded:
+        fields = {"result": result if result is not None else (row["result"] if row else None),
+                  "summary": summary}
+        for name in PROSE_FIELDS:
+            prose_claims.extend(reported_prose_commits(fields.get(name), name))
+    if not claims and not prose_claims:
+        return None
+    if live_board is None:
+        from hermes_cli.kanban_db import _conn_db_path, path_is_live_board
+
+        live_board = path_is_live_board(_conn_db_path(conn))
     repos = candidate_repos(workspace_path, board_default, extra, live_board=live_board)
     if not repos:
         return None
@@ -211,6 +331,19 @@ def verify_reported_commits(
             + ", ".join(sorted(states))
         )
         raise ReportedCommitError(task_id, commit, detail)
+    for claim in prose_claims:
+        if claim.commit in verdicts:
+            continue
+        holders = [str(repo) for repo in repos if _object_exists(repo, claim.commit)]
+        verdicts[claim.commit] = {str(repo): ("present" if str(repo) in holders else "missing")
+                                  for repo in repos}
+        if holders:
+            continue  # exists somewhere — as commit, tree, blob, tag: not a lost claim
+        detail = (
+            f"объект не найден ни в одном репозитории (найден в тексте сдачи, поле "
+            f"{claim.field}: «{claim.where}»): " + ", ".join(sorted(verdicts[claim.commit]))
+        )
+        raise ReportedCommitError(task_id, claim.commit, detail)
     # Advisory only: a card's auto-generated ``wt/<id>`` branch is deleted once its
     # work is merged (probe: t_40d830b1), so a deleted branch is not a lost commit.
     on_branch = True

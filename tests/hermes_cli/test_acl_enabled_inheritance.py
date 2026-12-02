@@ -89,3 +89,49 @@ def test_the_two_switches_agree_in_a_profile_home(root, monkeypatch):
     profile_home = _profile_mode(root, monkeypatch)
     _write(profile_home / "config.yaml", "model:\n  name: x\n")
     assert hermes_acl_scope.acl_enabled() is hermes_acl_identity.multi_user_enabled() is True
+
+
+def test_the_inherited_flip_is_reported_for_a_silent_profile(root, monkeypatch):
+    """The startup log's trigger: a profile that says nothing flips false -> true silently."""
+    _write(root / "config.yaml", "acl:\n  enabled: true\n")
+    profile_home = _profile_mode(root, monkeypatch)
+    _write(profile_home / "config.yaml", "model:\n  name: x\n")
+    assert hermes_acl_scope.acl_enabled_is_inherited(profile_home) is True
+
+
+def test_a_profile_that_says_off_is_not_reported_as_an_inherited_flip(root, monkeypatch):
+    """An explicit ``enabled: false`` is a deliberate act, not a flip to announce."""
+    _write(root / "config.yaml", "acl:\n  enabled: true\n")
+    profile_home = _profile_mode(root, monkeypatch)
+    _write(profile_home / "config.yaml", "acl:\n  enabled: false\n")
+    assert hermes_acl_scope.acl_enabled_is_inherited(profile_home) is False
+
+
+def test_a_profile_that_says_on_itself_is_not_reported_as_an_inherited_flip(root, monkeypatch):
+    _write(root / "config.yaml", "acl:\n  enabled: true\n")
+    profile_home = _profile_mode(root, monkeypatch)
+    _write(profile_home / "config.yaml", "acl:\n  enabled: true\n")
+    assert hermes_acl_scope.acl_enabled_is_inherited(profile_home) is False
+
+
+def test_the_root_home_never_reports_its_own_flag_as_inherited(root):
+    _write(root / "config.yaml", "acl:\n  enabled: true\n")
+    assert hermes_acl_scope.acl_enabled_is_inherited(root) is False
+
+
+def test_an_inherited_flip_is_not_reported_when_the_root_is_silent(root, monkeypatch):
+    """Inheritance with nothing to inherit changes nobody's behaviour, so it is not announced."""
+    _write(root / "config.yaml", "{}\n")
+    profile_home = _profile_mode(root, monkeypatch)
+    _write(profile_home / "config.yaml", "model:\n  name: x\n")
+    assert hermes_acl_scope.acl_enabled_is_inherited(profile_home) is False
+
+
+def test_a_broken_profile_config_is_still_reported_as_an_inherited_flip(root, monkeypatch):
+    """A torn file means the profile is running on defaults, i.e. genuinely silent about ``acl`` —
+    so the flip really happens and must still be announced (it is not a crash, it is the truth)."""
+    _write(root / "config.yaml", "acl:\n  enabled: true\n")
+    profile_home = _profile_mode(root, monkeypatch)
+    (profile_home / "config.yaml").write_text("acl: [unclosed\n", encoding="utf-8")
+    assert hermes_acl_scope.acl_enabled_is_inherited(profile_home) is True
+

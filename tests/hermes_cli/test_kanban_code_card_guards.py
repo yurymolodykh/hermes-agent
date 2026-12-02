@@ -112,7 +112,8 @@ def test_completion_accepts_commit_that_lives_in_another_repo(conn, tmp_path, mo
 
     assert kb.complete_task(conn, tid, summary="ops change shipped",
                             metadata={"commit": sha, "branch": "wt/t_e7b45598"}) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_completion_leaves_cards_without_commit_alone(conn, tmp_path):
@@ -121,7 +122,8 @@ def test_completion_leaves_cards_without_commit_alone(conn, tmp_path):
     tid = _running_card(conn, repo)
     assert kb.complete_task(conn, tid, summary="report only",
                             metadata={"tests_run": 12}) is True
-    assert kb.get_task(conn, tid).status == "done"
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
 
 
 def test_abbreviated_sha_is_resolved_by_git(conn, tmp_path, monkeypatch):
@@ -155,6 +157,152 @@ def test_gate_is_inert_when_no_repository_is_visible(conn, tmp_path, monkeypatch
     assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
     assert kb.complete_task(conn, tid, summary="done",
                             metadata={"commit": "0" * 40}) is True
+
+
+# --- Guard 1b: the claim may be made in prose, not in metadata --------------
+
+
+def test_prose_claim_of_missing_commit_is_refused(conn, tmp_path, monkeypatch):
+    """A phantom sha named only in prose must not close the card."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = _running_card(conn, repo, branch="wt/prose")
+
+    with pytest.raises(guards.ReportedCommitError) as exc:
+        kb.complete_task(
+            conn, tid,
+            summary="44 tests green",
+            result="Готово, коммит 4e80b1731155639821fde4bf51c39e7f3b1412f6 в ветке wt/prose",
+        )
+
+    assert "заявленный коммит не найден в репозитории" in str(exc.value)
+    assert "4e80b1731155639821fde4bf51c39e7f3b1412f6" in str(exc.value)
+    assert "тексте сдачи" in str(exc.value), "the refusal must say where the hash was found"
+    row = conn.execute("SELECT status FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["status"] != "done", "card must not close on a phantom prose commit"
+    kinds = [r["kind"] for r in conn.execute(
+        "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+    assert "completion_blocked_missing_commit" in kinds
+    assert "completed" not in kinds
+
+
+def test_prose_mention_of_a_real_old_commit_does_not_block(conn, tmp_path, monkeypatch):
+    """A quoted existing sha in a "контекст" section closes the card normally."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    old = _git(repo, "rev-parse", "HEAD")  # real, but not this card's work
+    tid = _running_card(conn, repo, branch="wt/ctx")
+
+    assert kb.complete_task(
+        conn, tid,
+        summary="правка гейта",
+        result=(
+            "## Контекст\n"
+            f"правка от {old} добавила гейт; поведение не менялось.\n\n"
+            "## Сделано\n"
+            "разбор прозы расширен, тесты зелёные."
+        ),
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_prose_tree_beside_the_merge_commit_closes_the_card(conn, tmp_path, monkeypatch):
+    """Rule 3 is about *objects*: a handoff naming the merge commit and its tree is honest.
+
+    Regression for the false refusal the reviewer found: ``git cat-file -e <sha>^{commit}``
+    peels to a commit, so a real tree id read as "missing" and an honest merge report was
+    refused. Existence alone decides.
+    """
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    sha = _commit_on_branch(repo, "wt/merge")
+    tree = _git(repo, "rev-parse", f"{sha}^{{tree}}")
+    assert _git(repo, "cat-file", "-t", tree) == "tree"
+    tid = _running_card(conn, repo, branch="wt/merge")
+
+    assert kb.complete_task(
+        conn, tid, summary="слияние",
+        result=f"Слияние выполнено: merge-коммит {sha}, дерево {tree}. Тесты 73 passed.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_prose_blob_sha_is_not_a_lost_claim(conn, tmp_path, monkeypatch):
+    """A blob id quoted as byte-level evidence exists; it must not be refused."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    blob = _git(repo, "rev-parse", "HEAD:README.md")
+    assert _git(repo, "cat-file", "-t", blob) == "blob"
+    tid = _running_card(conn, repo, branch="wt/blob")
+
+    assert kb.complete_task(
+        conn, tid, summary="сверка",
+        result=f"Файлы совпадают побайтово: sha {blob} (blob содержимого README.md). Тесты зелёные.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_marker_inside_a_word_does_not_make_a_claim(conn, tmp_path, monkeypatch):
+    """«в хедере указан <sha>» narrates a document header — not a commit claim."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    phantom = "4e80b1731155639821fde4bf51c39e7f3b1412f6"
+    tid = _running_card(conn, repo, branch="wt/header")
+
+    assert kb.complete_task(
+        conn, tid, summary="правка шапки",
+        result=f"В хедере указан {phantom}, остальное не менялось.",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_short_sha_in_prose_is_not_a_claim(conn, tmp_path, monkeypatch):
+    """Abbreviated ids are informational: only a human resolves those, so no gate."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = _running_card(conn, repo, branch="wt/short-prose")
+
+    assert kb.complete_task(
+        conn, tid, summary="коммит fe162873 влит, дальше 4b0cf32",
+        result="коммит 4e80b1731155 в ветке wt/short-prose, хед 4b0cf32",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_prose_gate_is_inert_for_non_code_profiles(conn, tmp_path, monkeypatch):
+    """A document card quoting a sha is not claiming one — no refusal."""
+    monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
+    tid = kb.create_task(conn, title="write the brief", assignee="05-documentalist",
+                         workspace_kind="dir", workspace_path=str(tmp_path))
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    assert kb.complete_task(
+        conn, tid, summary="справка собрана",
+        result="в исходном документе упомянут коммит 4e80b1731155639821fde4bf51c39e7f3b1412f6",
+    ) is True
+    done = kb.get_task(conn, tid)
+    assert done is not None and done.status == "done"
+
+
+def test_prose_parser_takes_only_marked_full_hashes():
+    """:func:`guards.reported_prose_commits` — the narrowness that prevents false refusals."""
+    phantom = "4e80b1731155639821fde4bf51c39e7f3b1412f6"
+    assert [c.commit for c in guards.reported_prose_commits(f"коммит {phantom}")] == [phantom]
+    assert [c.commit for c in guards.reported_prose_commits(f"sha: {phantom}")] == [phantom]
+    assert [c.commit for c in guards.reported_prose_commits(f"HEAD {phantom} (хед)")] == [phantom]
+    # No marker anywhere in the paragraph: a bare quotation, not a claim.
+    assert guards.reported_prose_commits(f"правка от {phantom}") == []
+    # Marker in a *different* paragraph does not reach the hash.
+    assert guards.reported_prose_commits(f"коммит влит.\n\nсм. {phantom}") == []
+    # «в хедере» is not the marker «хед»: the word is bounded on both sides.
+    assert guards.reported_prose_commits(f"в хедере указан {phantom}") == []
+    # Abbreviations are never read.
+    assert guards.reported_prose_commits("коммит 4b0cf32") == []
+    assert guards.reported_prose_commits("коммит 4e80b1731155") == []
 
 
 # --- Guard 2: a code card never lands in scratch ---------------------------
