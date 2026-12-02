@@ -31,7 +31,8 @@ Design constraints, each of which is a way this can go wrong:
   this module exists to remove.
 
 The transport itself reuses the platform adapter's own ``send_document`` — nothing here
-touches ``LocalSessionAdapter`` or the extension list of the owner delivery policy.
+touches ``LocalSessionAdapter``. The extension whitelist is applied here, on the mirror's own
+path, for the destination reason above; the policy module stays the single source of it.
 """
 
 from __future__ import annotations
