@@ -129,6 +129,56 @@ async def _body_profile_values(request: Request) -> list[str]:
     return [value] if isinstance(value, str) and value.strip() else []
 
 
+def _bind_owner_session(request: Request) -> Optional[dict]:
+    """The identity an unauthenticated bind presents, or ``None``.
+
+    ``app.state.auth_required`` is the bit the auth middleware keys on
+    (``dashboard_auth/middleware.py``: no-op when False — the Desktop-owned loopback backend,
+    ``_desktop_loopback_auth_exempt``). There, no middleware stamps ``state.session``, so a gate
+    that reads the bare request sees "nobody" and answers 404 for the OWNER's own profile — the
+    lockout ``webapp._require_profile_for_principal`` names in its docstring.
+
+    The credential such a bind DOES have is the per-spawn session token the page injects; it is
+    the deployment owner's own, which is exactly how ``webapp._ticket_principal`` reads it. Taking
+    it here restores the pre-gate behaviour (the owner is let through) without asking about the
+    client address and without a blanket bypass: a caller presenting no credential is still
+    judged, fail-closed, by the seam.
+    """
+    if getattr(request.app.state, "auth_required", False):
+        return None
+    try:
+        from hermes_cli.web_server import _has_valid_session_token
+    except Exception:  # pragma: no cover - a build without the dashboard module has no bind token
+        logger.debug("profile gate: session-token seam unavailable", exc_info=True)
+        return None
+    if not _has_valid_session_token(request):
+        return None
+    from hermes_cli.web_routers.webapp import SESSION_TOKEN_OWNER
+
+    return SESSION_TOKEN_OWNER
+
+
+def _subject_view(request: Request) -> Any:
+    """*request*, or a view of it carrying the identity its bind proved but no middleware stamped."""
+    state = getattr(request, "state", None)
+    if (getattr(state, "session", None) is not None
+            or getattr(state, "native_http_principal", None) is not None):
+        return request
+    owner = _bind_owner_session(request)
+    if owner is None:
+        return request
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        state=SimpleNamespace(
+            session=SimpleNamespace(user_id=owner.get("user_id", ""),
+                                    provider=owner.get("provider", ""),
+                                    issuer=owner.get("issuer", "") or ""),
+            native_http_principal=None),
+        headers=getattr(request, "headers", {}),
+    )
+
+
 async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type: ignore[assignment]
     """Refuse a ``profile`` this request may not use — on ANY route that declares one."""
     if conn.scope.get("type") != "http" or request is None:
@@ -149,11 +199,12 @@ async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type:
     if not values:
         return  # no name sent: the caller's own effective home, resolved as before
     write = method not in _READ_METHODS
+    subject = _subject_view(request)
     for value in values:
         if write:
-            require_request_profile_write(request, value)
+            require_request_profile_write(subject, value)
         else:
-            require_request_profile(request, value)
+            require_request_profile(subject, value)
 
 
 # ---------------------------------------------------------------------------
