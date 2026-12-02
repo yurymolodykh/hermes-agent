@@ -132,7 +132,7 @@ async def _body_profile_values(request: Request) -> list[str]:
 async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type: ignore[assignment]
     """Refuse a ``profile`` this request may not use — on ANY route that declares one."""
     if conn.scope.get("type") != "http" or request is None:
-        return  # WebSocket / lifespan: not this surface
+        return  # lifespan, and WebSocket: see refuse_ws_profile
     route = conn.scope.get("route")
     in_query, in_body = declared_profile_params(route)
     if not in_query and not in_body:
@@ -154,3 +154,90 @@ async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type:
             require_request_profile_write(request, value)
         else:
             require_request_profile(request, value)
+
+
+# ---------------------------------------------------------------------------
+# WebSocket handshakes: the same decision, taken BEFORE ``accept()``
+# ---------------------------------------------------------------------------
+#
+# ``guard`` above cannot do this job on its own. A WS dependency runs before the handler and
+# before the upgrade credential is judged, so at that moment the socket carries no verified
+# identity at all — refusing there would deny the owner too. The identity is stamped by
+# ``web_server_chat._ws_auth_reason`` into ``ws._hermes_auth_identity`` (and, for a native
+# grant, into ``ws.state.native_http_principal``), which only happens inside the route's own
+# pre-accept gate.
+#
+# So the WS refusal is the SAME seam (``require_request_profile``, same 404 and same body the
+# HTTP leg answers) called from the one place that has both facts: the shared pre-accept gates
+# ``web_server_chat._ws_gate`` (console / pty / host-terminal) and
+# ``web_routers.chat_ws._close_unless_sidecar_allowed`` (/api/ws, /api/pub, /api/events), plus
+# the two audio streams beside them. One function, called by the seams every socket already
+# passes through — not a second policy, and not a per-route recollection.
+
+_WS_REFUSED = 4404
+"""Close code when a handshake cannot carry an HTTP denial response (no ``websocket.http.response``)."""
+
+
+def _ws_request_view(ws: Any) -> Any:
+    """A ``Request``-shaped stand-in over *ws* for the ACL seam.
+
+    ``request_identity_subject`` reads only ``state.native_http_principal`` and ``state.session``;
+    a socket admitted by ticket has the first stamped by ``_ws_auth_reason`` (native grant) and
+    the second built from ``ws._hermes_auth_identity`` — the server-minted identity, never the
+    query string. Anything else resolves to no subject, which the seam turns into a refusal.
+    """
+    from types import SimpleNamespace
+
+    identity = getattr(ws, "_hermes_auth_identity", None)
+    identity = identity if isinstance(identity, dict) else {}
+    native = getattr(getattr(ws, "state", None), "native_http_principal", None)
+    session = None
+    if identity.get("user_id"):
+        session = SimpleNamespace(
+            user_id=identity.get("user_id", ""),
+            provider=identity.get("provider", ""),
+            issuer=identity.get("issuer", "") or "",
+        )
+    return SimpleNamespace(
+        state=SimpleNamespace(session=session, native_http_principal=native),
+        headers=getattr(ws, "headers", {}),
+    )
+
+
+async def refuse_ws_profile(ws: Any, profile: Optional[str]) -> bool:
+    """Refuse a WS handshake naming a profile this socket may not use, before ``accept()``.
+
+    Returns ``True`` when the socket may proceed (``profile`` absent, allowed, or
+    ``acl.multi_user`` off — the seam's own answers, unchanged). On refusal the handshake is
+    answered with the idenTICAL status code and JSON body the HTTP leg returns — the 404 an
+    unknown name gets, so the socket is not a roster oracle either — and the caller must return
+    immediately without accepting.
+
+    ``?profile=`` is read from the socket here rather than declared as a FastAPI parameter: the
+    handlers parse it themselves, so declaring it would change their contract.
+    """
+    name = str(profile or "").strip()
+    if not name or name.lower() in ("current", "all"):
+        return True  # no name = the socket's own home; narrowed elsewhere, never opened wider
+    from fastapi import HTTPException
+
+    view = _ws_request_view(ws)
+    try:
+        require_request_profile(view, name)
+    except HTTPException as exc:
+        await _deny_ws(ws, exc)
+        return False
+    return True
+
+
+async def _deny_ws(ws: Any, exc: Any) -> None:
+    """Answer the handshake with *exc* exactly as the HTTP leg would, then stop the handler."""
+    from starlette.responses import JSONResponse
+
+    extensions = (ws.scope.get("extensions") or {}) if hasattr(ws, "scope") else {}
+    if "websocket.http.response" in extensions:
+        await ws.send_denial_response(
+            JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        )
+    else:  # RFC 6455 as-is: no HTTP response available, so the policy close code
+        await ws.close(code=_WS_REFUSED, reason=str(exc.detail)[:120])
