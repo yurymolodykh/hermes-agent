@@ -61,20 +61,10 @@ from agent import kanban_key_pool_state as _state
 from agent import kanban_key_pool_usage as _usage
 from agent import kanban_key_pool_config as _cfg_parse
 from agent import kanban_key_pool_background as _background
-from agent.kanban_key_pool_background import (
-    DEFAULT_REBIND_HARD_SECONDS,
-    DEFAULT_REBIND_IDLE_SECONDS,
-    DEFAULT_SKEW_RATIO,
-)
 
 #: Defaults for the background rebind gate, in the shape the config parser
-#: takes them. Declared here (not imported into the parser's signature) so a
-#: caller reading this module sees the live numbers.
-_BACKGROUND_DEFAULTS = {
-    "idle": DEFAULT_REBIND_IDLE_SECONDS,
-    "hard": DEFAULT_REBIND_HARD_SECONDS,
-    "ratio": DEFAULT_SKEW_RATIO,
-}
+#: takes them (the live numbers live in the sibling so there is one source).
+_BACKGROUND_DEFAULTS = _background.THRESHOLD_DEFAULTS
 
 #: Facade seam for the Moscow-day bucket key. Callers and tests read the day
 #: boundary through the facade, so the accounting window lives with the code
@@ -420,7 +410,7 @@ def load_config() -> Optional[KeyPoolConfig]:
     if max_cards_per_key is None:
         return None
 
-    keys = _parse_keys(raw.get("keys"), path)
+    keys = _cfg_parse.parse_keys(raw.get("keys"), path, _VALID_ROLES)
     if keys is None:
         return None
 
@@ -446,60 +436,6 @@ def load_config() -> Optional[KeyPoolConfig]:
         rebind_hard_seconds=thresholds["hard"],
         skew_ratio=thresholds["ratio"],
     )
-
-
-def _parse_keys(
-    raw_keys: Any, path: Path
-) -> Optional[Dict[int, Dict[str, Any]]]:
-    """Normalise the ``keys`` array into ``{id: entry}``, or ``None`` if invalid.
-
-    A key file is the one declaration that must be all-or-nothing: parsing the
-    good half would hand cards a distribution the owner never wrote.
-    """
-    if not isinstance(raw_keys, list):
-        _warn_once(f"key pool {path}: 'keys' must be a list")
-        return None
-    keys: Dict[int, Dict[str, Any]] = {}
-    for index, item in enumerate(raw_keys):
-        if not isinstance(item, dict):
-            _warn_once(f"key pool {path}: keys[{index}] is not an object")
-            return None
-        raw_id = item.get("id")
-        if raw_id is None or isinstance(raw_id, bool):
-            _warn_once(f"key pool {path}: keys[{index}] has no integer id")
-            return None
-        try:
-            kid = int(raw_id)
-        except (TypeError, ValueError):
-            _warn_once(f"key pool {path}: keys[{index}] has no integer id")
-            return None
-        if kid in keys:
-            _warn_once(f"key pool {path}: duplicate key id {kid}")
-            return None
-        role = str(item.get("role") or "").strip().lower()
-        if role not in _VALID_ROLES:
-            _warn_once(
-                f"key pool {path}: keys[{index}] role {role!r} must be "
-                f"one of {sorted(_VALID_ROLES)}"
-            )
-            return None
-        if not str(item.get("api_key") or "").strip():
-            _warn_once(f"key pool {path}: key id {kid} has an empty api_key")
-            return None
-        keys[kid] = {
-            "id": kid,
-            "role": role,
-            "label": str(item.get("label") or f"key-{kid}"),
-            "api_key": str(item["api_key"]).strip(),
-            # ``excluded_from_cards`` is the owner's reservation for a key that
-            # belongs to auxiliary/background work (e.g. the compression key).
-            # Before this flag was read, such a key was handed to cards by the
-            # ordinary free-slot scan, so compression and a card could fight
-            # over one account. It only blocks NEW hand-outs: a card already
-            # holding the key keeps it (see ``reserve_for_card`` reuse branch).
-            "excluded_from_cards": bool(item.get("excluded_from_cards")),
-        }
-    return keys
 
 
 def _warn_once(message: str) -> None:
@@ -1610,23 +1546,6 @@ def background_key(
     )
 
 
-def _session_identity(runtime: Dict[str, Any]) -> Optional[str]:
-    """Best available session id for background pinning: runtime → env → None.
-
-    The runtime dict is authoritative when it names a session; the env var
-    covers a worker spawned as its own process. ``None`` is a legitimate
-    answer (a one-shot cron shell with no session): it still needs a key, it
-    just cannot pin one.
-    """
-    for candidate in (runtime.get("session_id"), os.environ.get(ENV_SESSION_ID)):
-        if candidate is None:
-            continue
-        text = str(candidate).strip()
-        if text:
-            return text
-    return None
-
-
 def _urls_match(a: str, b: str) -> bool:
     na, nb = _normalize_base_url(a), _normalize_base_url(b)
     if not na or not nb:
@@ -1682,7 +1601,9 @@ def apply_card_key(runtime: Dict[str, Any]) -> Dict[str, Any]:
 
     task_id, run_id = _card_identity()
     if not task_id:
-        bg = background_key(_session_identity(runtime))
+        bg = background_key(
+            _background.session_identity(runtime, os.environ.get(ENV_SESSION_ID))
+        )
         if bg is None or not bg.api_key:
             return runtime
         out = dict(runtime)
@@ -2019,7 +1940,9 @@ def pool_status() -> Dict[str, Any]:
             }
             if cfg else {}
         ),
-        "background_bindings": background_bindings_view(cfg, state, now),
+        "background_bindings": _background.bindings_view(
+            list(cfg.background_key_ids) if cfg else [], state, now
+        ),
         "card_key_ids": cfg.card_key_ids if cfg else [],
         # The owner's intentional exclusions, so the status view can say *why*
         # a card-role key is absent from distribution instead of leaving the
@@ -2043,7 +1966,14 @@ def pool_status() -> Dict[str, Any]:
 
 
 def sweep() -> List[Dict[str, Any]]:
-    """Drop stale reservations now; return what was reaped."""
+    """Drop stale reservations now; return what was reaped.
+
+    Background bindings age out on the same pass: a session that has not
+    resolved a key for a day is over, and keeping its row would keep pulling
+    the load metric towards the past (see ``sweep_bindings``). Reaped bindings
+    are returned in the same list with ``kind: "background_binding"`` so an
+    operator running ``keypool sweep`` sees both kinds of cleanup.
+    """
     path = state_path()
     if path is None or not path.exists():
         return []
@@ -2051,6 +1981,10 @@ def sweep() -> List[Dict[str, Any]]:
     with _state_lock(path):
         state = _read_state(path)
         dropped = _sweep_locked(state, now)
-        if dropped:
+        stale_bindings = _background.sweep_bindings(state, now)
+        changed = bool(dropped) or bool(stale_bindings)
+        if changed:
             _write_state(path, state)
+    for row in stale_bindings:
+        dropped.append({"kind": "background_binding", **row})
     return dropped

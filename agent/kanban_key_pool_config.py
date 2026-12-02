@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
+from typing import AbstractSet
 from typing import Any
 from typing import Dict
 from typing import List
@@ -194,6 +195,60 @@ def parse_max_cards_per_key(
         warn_once(f"key pool {path}: max_cards_per_key {file_value} < 1; forcing 1")
         return 1
     return file_value
+
+
+def parse_keys(
+    raw_keys: Any, path: Path, valid_roles: "AbstractSet[str]"
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    """Normalise the ``keys`` array into ``{id: entry}``, or ``None`` if invalid.
+
+    A key file is the one declaration that must be all-or-nothing: parsing the
+    good half would hand cards a distribution the owner never wrote.
+    """
+    if not isinstance(raw_keys, list):
+        warn_once(f"key pool {path}: 'keys' must be a list")
+        return None
+    keys: Dict[int, Dict[str, Any]] = {}
+    for index, item in enumerate(raw_keys):
+        if not isinstance(item, dict):
+            warn_once(f"key pool {path}: keys[{index}] is not an object")
+            return None
+        raw_id = item.get("id")
+        if raw_id is None or isinstance(raw_id, bool):
+            warn_once(f"key pool {path}: keys[{index}] has no integer id")
+            return None
+        try:
+            kid = int(raw_id)
+        except (TypeError, ValueError):
+            warn_once(f"key pool {path}: keys[{index}] has no integer id")
+            return None
+        if kid in keys:
+            warn_once(f"key pool {path}: duplicate key id {kid}")
+            return None
+        role = str(item.get("role") or "").strip().lower()
+        if role not in valid_roles:
+            warn_once(
+                f"key pool {path}: keys[{index}] role {role!r} must be "
+                f"one of {sorted(valid_roles)}"
+            )
+            return None
+        if not str(item.get("api_key") or "").strip():
+            warn_once(f"key pool {path}: key id {kid} has an empty api_key")
+            return None
+        keys[kid] = {
+            "id": kid,
+            "role": role,
+            "label": str(item.get("label") or f"key-{kid}"),
+            "api_key": str(item["api_key"]).strip(),
+            # ``excluded_from_cards`` is the owner's reservation for a key that
+            # belongs to auxiliary/background work (e.g. the compression key).
+            # Before this flag was read, such a key was handed to cards by the
+            # ordinary free-slot scan, so compression and a card could fight
+            # over one account. It only blocks NEW hand-outs: a card already
+            # holding the key keeps it (see ``reserve_for_card`` reuse branch).
+            "excluded_from_cards": bool(item.get("excluded_from_cards")),
+        }
+    return keys
 
 
 def validate_background_roles(

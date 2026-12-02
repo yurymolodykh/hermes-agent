@@ -46,6 +46,14 @@ DEFAULT_REBIND_IDLE_SECONDS = 900.0
 DEFAULT_REBIND_HARD_SECONDS = 21600.0
 DEFAULT_SKEW_RATIO = 0.10
 
+#: The three defaults in the shape the key-file parser takes them, so the
+#: facade has one source of truth for the numbers and no copy to drift.
+THRESHOLD_DEFAULTS = {
+    "idle": DEFAULT_REBIND_IDLE_SECONDS,
+    "hard": DEFAULT_REBIND_HARD_SECONDS,
+    "ratio": DEFAULT_SKEW_RATIO,
+}
+
 
 def _module():
     from agent import kanban_key_pool
@@ -128,6 +136,23 @@ def binding_for_session(
         if wrote:
             kp._write_state(path, state)
     return chosen
+
+
+def session_identity(runtime: Dict[str, Any], env_value: Optional[str]) -> Optional[str]:
+    """Best available session id for background pinning: runtime → env → None.
+
+    The runtime dict is authoritative when it names a session; the env value
+    covers a worker spawned as its own process. ``None`` is a legitimate
+    answer (a one-shot cron shell with no session): it still needs a key, it
+    just cannot pin one.
+    """
+    for candidate in (runtime.get("session_id"), env_value):
+        if candidate is None:
+            continue
+        text = str(candidate).strip()
+        if text:
+            return text
+    return None
 
 
 def _key_weights(bindings: Dict[str, Dict[str, Any]], ids: List[int]) -> Dict[int, float]:
@@ -213,6 +238,65 @@ def _maybe_rebind(
     bindings[session] = entry
     state["background_bindings"] = bindings
     return target
+
+
+def bindings_view(
+    ids: List[int], state: Dict[str, Any], now: float
+) -> Dict[str, Any]:
+    """The status view of the background distribution: per-key weight and pins.
+
+    Written for ``hermes kanban keypool status``: an operator deciding whether
+    the two background keys really are balanced needs the accumulated weight
+    and the session count per key, not just the ids.
+    """
+    bindings = state.get("background_bindings") or {}
+    weights = _key_weights(bindings if isinstance(bindings, dict) else {}, ids)
+    counts = {kid: 0 for kid in ids}
+    stale = 0
+    rows = []
+    if isinstance(bindings, dict):
+        for session_id, entry in bindings.items():
+            if not isinstance(entry, dict):
+                continue
+            kid = _as_int(entry.get("key_id"))
+            if kid in counts:
+                counts[kid] += 1
+            last_seen = entry.get("last_seen")
+            age = None
+            if last_seen is not None:
+                try:
+                    age = now - float(last_seen)
+                except (TypeError, ValueError):
+                    age = None
+            if age is not None and age > BINDING_TTL_SECONDS:
+                stale += 1
+            rows.append(
+                {
+                    "session_id": session_id,
+                    "key_id": kid,
+                    "weight": float(entry.get("weight") or 0.0),
+                    "idle_seconds": round(age, 1) if age is not None else None,
+                }
+            )
+    rows.sort(key=lambda row: (-row["weight"], str(row["session_id"])))
+    spread, average = skew(
+        bindings if isinstance(bindings, dict) else {}, ids
+    ) if ids else (0.0, 0.0)
+    return {
+        "keys": [
+            {
+                "key_id": kid,
+                "weight": weights.get(kid, 0.0),
+                "sessions": counts.get(kid, 0),
+            }
+            for kid in ids
+        ],
+        "sessions": rows,
+        "session_count": len(rows),
+        "stale_sessions": stale,
+        "spread": spread,
+        "average": average,
+    }
 
 
 def sweep_bindings(state: Dict[str, Any], now: float) -> List[Dict[str, Any]]:
