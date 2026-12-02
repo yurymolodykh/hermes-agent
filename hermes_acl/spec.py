@@ -48,6 +48,12 @@ class Spec(NamedTuple):
     net_mode: str  # "deny" | "off"
     net_required: bool
     net: tuple[NetRule, ...]
+    #: Resolve names over TCP. Landlock cannot open UDP DNS without also opening
+    #: ``bind 0`` for every local port, so a confined child whose policy allows some
+    #: destination ports also needs the resolver forced to TCP: otherwise every lookup
+    #: answers ``Name or service not known`` while the port itself is open — measured
+    #: 02.12.2026 on ABI 10 (UDP sendto: EACCES; TCP connect 53: OK).
+    dns_tcp: bool = False
 
     def render(self) -> str:
         lines = [f"version {SPEC_VERSION}"]
@@ -59,6 +65,8 @@ class Spec(NamedTuple):
             lines.append("net deny")
             for rule in self.net:
                 lines.append(f"net allow {rule.kind} {rule.port}")
+        if self.dns_tcp:
+            lines.append("net dns tcp")
         if self.net_required:
             lines.append("net required")
         return "\n".join(lines) + "\n"
@@ -67,7 +75,7 @@ class Spec(NamedTuple):
         return {
             "version": SPEC_VERSION,
             "fs": [{"path": r.path, "perms": r.perms} for r in self.fs],
-            "net": {"mode": self.net_mode, "required": self.net_required,
+            "net": {"mode": self.net_mode, "required": self.net_required, "dns_tcp": self.dns_tcp,
                     "allow": [{"kind": r.kind, "port": r.port} for r in self.net]},
         }
 
@@ -92,7 +100,7 @@ def _clean_path(path: Any) -> str:
 
 
 def build(fs: Iterable[tuple[str, str]], *, net_mode: str = "deny", net_required: bool = False,
-          net: Iterable[tuple[str, int]] = ()) -> Spec:
+          net: Iterable[tuple[str, int]] = (), dns_tcp: bool = False) -> Spec:
     """Validate and assemble a spec; raises :class:`SpecError` on anything inexpressible."""
     if net_mode not in ("deny", "off"):
         raise SpecError(f"net_mode must be 'deny' or 'off', not {net_mode!r}")
@@ -113,7 +121,7 @@ def build(fs: Iterable[tuple[str, str]], *, net_mode: str = "deny", net_required
         if not 0 <= value <= 65535:
             raise SpecError(f"port {value} out of range")
         net_rules.append(NetRule(kind, value))
-    return Spec(tuple(fs_rules), net_mode, bool(net_required), tuple(net_rules))
+    return Spec(tuple(fs_rules), net_mode, bool(net_required), tuple(net_rules), bool(dns_tcp))
 
 
 def parse(text: str) -> Spec:
@@ -122,6 +130,7 @@ def parse(text: str) -> Spec:
     net: list[tuple[str, int]] = []
     mode = "deny"
     required = False
+    dns_tcp = False
     seen_version = False
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -152,6 +161,8 @@ def parse(text: str) -> Spec:
                 mode = "deny"
             elif rest == ["required"]:
                 required = True
+            elif rest == ["dns", "tcp"]:
+                dns_tcp = True
             elif len(rest) >= 3 and rest[0] == "allow":
                 net.append((rest[1], int(rest[2])))
             else:
@@ -160,7 +171,7 @@ def parse(text: str) -> Spec:
             raise SpecError(f"line {lineno}: unknown directive {head!r}")
     if not seen_version:
         raise SpecError("spec has no 'version' line")
-    return build(fs, net_mode=mode, net_required=required, net=net)
+    return build(fs, net_mode=mode, net_required=required, net=net, dns_tcp=dns_tcp)
 
 
 def write(spec: Spec, path: str | Path) -> Path:

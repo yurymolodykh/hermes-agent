@@ -97,7 +97,7 @@ static __u64 perms_to_access(const char *perms, __u64 mask) {
 }
 
 static int read_spec(const char *path, struct fs_rule *fs, int *nfs, struct net_rule *net,
-                     int *nnet, int *net_mode, int *net_required) {
+                     int *nnet, int *net_mode, int *net_required, int *dns_tcp) {
     FILE *f = fopen(path, "r");
     if (!f) { fprintf(stderr, "hermes-acl-shim: spec %s: %s\n", path, strerror(errno)); return -1; }
     char line[16384];
@@ -133,6 +133,7 @@ static int read_spec(const char *path, struct fs_rule *fs, int *nfs, struct net_
             if (!strcmp(d, "off")) { *net_mode = 0; }
             else if (!strcmp(d, "deny")) { *net_mode = 1; }
             else if (!strcmp(d, "required")) { *net_required = 1; }
+            else if (!strcmp(d, "dns tcp")) { *dns_tcp = 1; }
             else if (!strncmp(d, "allow ", 6)) {
                 char kind[16] = {0};
                 long port = -1;
@@ -177,8 +178,8 @@ int main(int argc, char **argv) {
 
     struct fs_rule fs[MAX_RULES];
     struct net_rule net[MAX_RULES];
-    int nfs = 0, nnet = 0, net_mode = 1, net_required = 0;
-    int abi = read_spec(spec_path, fs, &nfs, net, &nnet, &net_mode, &net_required);
+    int nfs = 0, nnet = 0, net_mode = 1, net_required = 0, dns_tcp = 0;
+    int abi = read_spec(spec_path, fs, &nfs, net, &nnet, &net_mode, &net_required, &dns_tcp);
     if (abi < 1) return EXIT_REFUSED;
 
     __u64 net_mask = net_mode ? handled_net(abi) : 0;
@@ -270,6 +271,20 @@ int main(int argc, char **argv) {
             }
             fprintf(rf, "], \"net_rights\": %llu}\n", (unsigned long long)net_mask);
             fclose(rf);
+        }
+    }
+
+    /* UDP DNS is unreachable inside the boundary (Landlock gates sendto too, and opening it
+     * would mean ``bind 0`` for every local port). Force the resolver onto TCP — the same
+     * port-53 grant then carries the lookup. Without this the port is open and every name
+     * still answers "Name or service not known". */
+    if (dns_tcp) {
+        const char *prev = getenv("RES_OPTIONS");
+        if (!prev || !*prev) setenv("RES_OPTIONS", "use-vc", 1);
+        else if (!strstr(prev, "use-vc")) {
+            size_t n = strlen(prev) + 8;
+            char *buf = malloc(n);
+            if (buf) { snprintf(buf, n, "%s use-vc", prev); setenv("RES_OPTIONS", buf, 1); free(buf); }
         }
     }
 

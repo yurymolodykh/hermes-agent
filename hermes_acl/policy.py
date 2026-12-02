@@ -60,23 +60,76 @@ def acl_enabled() -> bool:
         return False
 
 
-def net_allow() -> list[tuple[str, int]]:
-    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log."""
+def _acl_net_rows():
+    """``acl.shim.net_allow`` inherited from the ROOT ``config.yaml``, like ``acl.enabled``.
+
+    The network boundary is ONE deployment decision shared by every profile, but the
+    profile-scoped ``load_config()`` a worker binds does not carry the root's ``acl.shim`` block —
+    reading it from there answered "no ports open" while the root said otherwise, i.e. exactly the
+    silent failure that leaves the operator believing a port is open. Rule mirrors
+    :func:`hermes_acl_scope._deployment_flag`: the profile's OWN file wins only when it states a
+    value; otherwise the ROOT config is authoritative; the merged read is the last resort.
+    """
+    def _from(path):
+        try:
+            from hermes_cli.config_effective import load_user_config_effective
+            node = load_user_config_effective(path)
+        except Exception:
+            return None
+        for key in ("acl", "shim", "net_allow"):
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+        return node
+
+    try:
+        from hermes_cli.config import get_config_path
+        own = _from(get_config_path())
+        if own is not None:
+            return own
+        from hermes_constants import get_default_hermes_root
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if str(root_config) != str(get_config_path()):
+            inherited = _from(root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:
+        logger.debug("acl shim: root config unresolvable for net_allow", exc_info=True)
     try:
         from hermes_cli.config import cfg_get, load_config
-        rows = cfg_get(load_config(), "acl", "shim", "net_allow", default=None)
+        return cfg_get(load_config(), "acl", "shim", "net_allow", default=None)
     except Exception:
-        return []
+        return None
+
+
+def net_allow() -> list[tuple[str, int]]:
+    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log.
+
+    Two spellings are accepted, because both are natural to write and a silent drop is the worst
+    outcome (the operator believes a port is open and the kernel still refuses it):
+
+    * a bare port number — ``net_allow: [8787, 443]`` — always a ``connect`` rule;
+    * an object — ``{kind: connect, port: 8787}`` — for a ``bind`` rule or an explicit kind.
+
+    Values are inherited from the ROOT ``config.yaml`` (see :func:`_acl_net_rows`).
+    """
+    rows = _acl_net_rows()
     out: list[tuple[str, int]] = []
     for row in rows or []:
-        if not isinstance(row, dict):
-            logger.warning("acl shim: net_allow entry %r is not an object; ignored", row)
+        if isinstance(row, bool):  # bool is an int subclass: it is not a port
+            logger.warning("acl shim: net_allow entry %r is not a port; ignored", row)
             continue
-        kind = str(row.get("kind", "connect")).strip().lower()
+        if isinstance(row, int):
+            kind, raw_port = "connect", row
+        elif isinstance(row, dict):
+            kind, raw_port = str(row.get("kind", "connect")).strip().lower(), row.get("port", -1)
+        else:
+            logger.warning("acl shim: net_allow entry %r is not a port or object; ignored", row)
+            continue
         try:
-            port = int(row.get("port", -1))
+            port = int(raw_port)
         except (TypeError, ValueError):
-            logger.warning("acl shim: net_allow port %r is not an integer; ignored", row.get("port"))
+            logger.warning("acl shim: net_allow port %r is not an integer; ignored", raw_port)
             continue
         if kind not in ("connect", "bind") or not 0 <= port <= 65535:
             logger.warning("acl shim: net_allow entry %r is out of range; ignored", row)
@@ -189,6 +242,42 @@ def _home_toolchain_roots() -> list[tuple[str, str]]:
             os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
         if os.path.isfile(candidate) and (candidate, "r") not in out:
             out.append((candidate, "r"))
+    return out
+
+
+#: The resolver's own configuration. ``/etc`` is already granted ``rx``, so a plain
+#: ``/etc/resolv.conf`` needs nothing here; a systemd-resolved host points the file at
+#: ``/run/systemd/resolve/stub-resolv.conf`` and that directory is under NO granted root.
+#: Measured 02.12.2026: with port 443 open but ``resolv.conf`` unreadable, every lookup inside
+#: the boundary still died with ``Name or service not known`` — the port was open and the
+#: address never resolved, which is the failure the operator reads as "the network is off".
+_RESOLV_CONF = "/etc/resolv.conf"
+
+
+def _resolver_read_roots() -> list[tuple[str, str]]:
+    """``(path, perms)`` for the REAL ``resolv.conf`` directory, ancestors ``x`` only.
+
+    Read is what the resolver needs to learn the nameserver; the ancestors get traversal
+    because Landlock ``path_beneath`` does not imply it. A file already covered by a granted
+    root (``/etc`` on most hosts) yields nothing — this only widens the policy where the
+    resolver actually lives outside every granted root.
+    """
+    try:
+        real = os.path.realpath(_RESOLV_CONF)
+    except OSError:
+        return []
+    parent = os.path.dirname(real)
+    if not parent or not os.path.isfile(real):
+        return []
+    if any(_inside(parent, root) for root in _SYSTEM_READ):
+        return []
+    out: list[tuple[str, str]] = []
+    for ancestor in _iter_ancestors(parent):
+        if ancestor == parent:
+            continue
+        if not any(_inside(ancestor, root) for root in _SYSTEM_READ):
+            out.append((ancestor, "x"))
+    out.append((parent, "r"))
     return out
 
 
@@ -305,14 +394,25 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
         if path not in known:
             fs.append((path, "r"))
             known.append(path)
+    # The resolver configuration, when the host keeps it outside every granted root.
+    for path, perms in _resolver_read_roots():
+        if path not in known:
+            fs.append((path, perms))
+            known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)
-    # A profile home is the caller's own files; ``_writable_roots`` drops it by design (it IS the
-    # memory home), so it is appended here instead — the rule that guards against granting a
-    # root CONTAINING other subjects must not lock a person out of their own notes.
+    # The caller's OWN profile home: READ-ONLY. Its scripts (``bin/*.py``), ``phone.json`` and
+    # ``SOUL.md`` are the person's own files, and a terminal refused on its own journal sends the
+    # operator hunting a permissions bug that does not exist. It is ``r`` and never ``rw``: a
+    # confined command writes in its WORKSPACE, never back into the profile that also holds
+    # ``state.db`` and ``memories/``. ``_writable_roots`` drops this path by design (it IS the
+    # memory home), so the grant is made here with its ancestors ``x`` for traversal only.
     own_home = _profile_home()
-    if own_home and own_home not in rw_roots:
-        rw_roots.append(own_home)
+    if own_home and own_home not in rw_roots and own_home not in [p for p, _ in fs]:
+        for ancestor in _iter_ancestors(os.path.dirname(own_home) or "/"):
+            if ancestor not in ("/", *[p for p, _ in fs]):
+                fs.append((ancestor, "x"))
+        fs.append((own_home, "r"))
     for path in rw_roots:
         # ``rw`` on the workspace implies directory TRAVERSAL of its parents, which
         # ``path_beneath`` does NOT grant: without it a child cannot stat its way to the
@@ -332,8 +432,13 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
     for path, perms in fs:
         if path not in seen or "w" in perms and "w" not in seen[path]:
             seen[path] = perms
+    # A policy that opens destination ports is also a policy whose lookups must resolve: UDP DNS
+    # is gated by Landlock (sendto needs a bind grant for the whole local range), so the shim
+    # forces the resolver onto TCP, which the port-53 grant then carries. Setting it only when
+    # ports are open keeps the boundary honest — a net-deny child keeps the default resolver.
+    dns_tcp = any(kind == "connect" for kind, _port in net)
     return spec_mod.build([(p, perm) for p, perm in seen.items()],
-                          net_mode="deny", net_required=net_required, net=net)
+                          net_mode="deny", net_required=net_required, net=net, dns_tcp=dns_tcp)
 
 
 def write_spec(spec: spec_mod.Spec, directory: Optional[str] = None) -> str:

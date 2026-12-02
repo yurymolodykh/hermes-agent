@@ -141,6 +141,27 @@ class TestNetworkPolicy:
         spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
         assert spec.net == (spec_mod.NetRule("connect", 443),)
 
+    def test_opening_a_port_forces_the_resolver_onto_tcp(self, home, tmp_path, monkeypatch):
+        """A policy with open destination ports must also be able to RESOLVE a name.
+
+        Landlock gates ``sendto`` as well as ``connect``, so UDP DNS is refused inside the
+        boundary (measured 02.12.2026, ABI 10: UDP sendto EACCES, TCP connect 53 OK) unless the
+        policy also hands out ``bind 0`` — every local port, far wider than the grant asked for.
+        The spec therefore carries ``dns_tcp`` and the shim sets ``RES_OPTIONS=use-vc``: the same
+        port-53 grant then carries the lookup. Without it the port is open and every name still
+        answers "Name or service not known", which the operator reads as "the network is off".
+        """
+        monkeypatch.setattr(policy, "net_allow", lambda: [("connect", 443)])
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        assert spec.dns_tcp is True, spec
+        assert "net dns tcp" in spec.render()
+
+    def test_a_net_deny_policy_does_not_touch_the_resolver(self, home, tmp_path, monkeypatch):
+        """No ports open means no DNS-over-TCP override: the child keeps the host resolver."""
+        monkeypatch.setattr(policy, "net_allow", list)
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        assert spec.dns_tcp is False, spec
+
     def test_malformed_config_entries_are_dropped_not_trusted(self, monkeypatch):
         monkeypatch.setattr("hermes_cli.config.cfg_get",
                             lambda cfg, *k, default=None: [
@@ -148,6 +169,38 @@ class TestNetworkPolicy:
                                 "junk", {"kind": "connect", "port": 443}], raising=False)
         monkeypatch.setattr("hermes_cli.config.load_config", dict, raising=False)
         assert policy.net_allow() == [("connect", 443)]
+
+    def test_a_bare_port_number_is_a_connect_rule(self, monkeypatch):
+        """``net_allow: [8787, 443]`` is the natural thing to write by hand; honour it.
+
+        A silent drop is the worst outcome: the operator believes the port is open while the
+        kernel still refuses it, and the phone bridge "does not work" for no visible reason.
+        """
+        monkeypatch.setattr(policy, "_acl_net_rows", lambda: [8787, 443], raising=False)
+        assert policy.net_allow() == [("connect", 8787), ("connect", 443)]
+
+    def test_a_bool_is_not_a_port(self, monkeypatch):
+        monkeypatch.setattr(policy, "_acl_net_rows", lambda: [True, 8787], raising=False)
+        assert policy.net_allow() == [("connect", 8787)]
+
+    def test_net_allow_is_inherited_from_the_root_config(self, monkeypatch):
+        """A worker bound to a PROFILE must still see the ROOT ``acl.shim.net_allow``.
+
+        The profile-scoped ``load_config()`` does not carry the root's ``acl.shim`` block; reading
+        it from there answered "no ports open" while the root said otherwise. This pins the
+        inheritance: a profile file that states nothing defers to the root.
+        """
+        monkeypatch.setattr("hermes_cli.config.get_config_path", lambda: "/tmp/prof/config.yaml",
+                            raising=False)
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: "/tmp/root",
+                            raising=False)
+
+        def _layered(path):
+            return {"acl": {"shim": {"net_allow": [8787, 443]}}} if str(path).startswith("/tmp/root") else {}
+
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", _layered,
+                            raising=False)
+        assert policy.net_allow() == [("connect", 8787), ("connect", 443)]
 
 
 class TestTheBoundaryActuallyHolds:
@@ -219,10 +272,17 @@ class TestToolchainIsReachable:
         # either would hand over every other profile's memories and state.
         assert "r" not in perms and "w" not in perms, perms
 
-    def test_the_own_profile_home_is_read_write(self, profile_layout, tmp_path):
+    def test_the_own_profile_home_is_read_only(self, profile_layout, tmp_path):
+        """The caller's OWN profile home is READ-ONLY: scripts, ``phone.json``, ``SOUL.md`` readable.
+
+        It is deliberately not ``rw``: a confined command writes in its WORKSPACE, never back into
+        the profile that also holds ``state.db`` and ``memories/``. Read is what a terminal needs
+        to run the profile's own ``bin/*.py``; write would let a confined command corrupt the
+        journal it was confined away from.
+        """
         _, profile = profile_layout
         grants = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws")))
-        assert grants.get(str(profile)) == "rw", grants
+        assert grants.get(str(profile)) == "r", grants
 
     def test_a_shared_hermes_home_is_not_granted(self, tmp_path, monkeypatch):
         """HERMES_HOME == the install root must not become writable (it holds every profile)."""
@@ -282,3 +342,45 @@ class TestToolchainIsReachable:
         result = subprocess.run([*native.shim_argv(spec_path), "cat", str(allowed)],
                                 capture_output=True, text=True, timeout=60)
         assert "VISIBLE-42" in result.stdout, (result.stdout, result.stderr)
+
+
+class TestTheResolverIsReachable:
+    """A lookup needs the resolver's CONFIG readable, not just an open port.
+
+    Measured 02.12.2026 on this host: ``/etc/resolv.conf`` is a symlink to
+    ``/run/systemd/resolve/stub-resolv.conf`` and ``/run`` is under no granted root. With port
+    443 open for Nominatim and the config unreadable, ``python3 bin/where.py`` still died with
+    ``Name or service not known`` — the operator sees "the network is off" while the port is
+    wide open. The grant must name the REAL directory and give the ancestors traversal only.
+    """
+
+    def test_the_real_resolv_conf_directory_is_granted_read(self, tmp_path, monkeypatch):
+        fake = tmp_path / "run" / "systemd" / "resolve"
+        fake.mkdir(parents=True)
+        (fake / "stub-resolv.conf").write_text("nameserver 127.0.0.53\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(fake / "stub-resolv.conf"))
+        monkeypatch.setattr(policy, "_SYSTEM_READ", ("/usr", "/etc"))
+        grants = dict(policy._resolver_read_roots())
+        assert grants.get(str(fake)) == "r", grants
+        assert grants.get(str(tmp_path / "run" / "systemd")) == "x", grants
+        assert grants.get(str(tmp_path / "run")) == "x", grants
+
+    def test_a_resolv_conf_already_under_a_granted_root_adds_nothing(self, tmp_path, monkeypatch):
+        """``/etc`` is granted on most hosts; the policy must not grow a redundant rule."""
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        (etc / "resolv.conf").write_text("nameserver 8.8.8.8\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(etc / "resolv.conf"))
+        monkeypatch.setattr(policy, "_SYSTEM_READ", (str(etc),))
+        assert policy._resolver_read_roots() == []
+
+    def test_the_resolver_grant_reaches_the_built_spec(self, tmp_path, monkeypatch):
+        fake = tmp_path / "run" / "systemd" / "resolve"
+        fake.mkdir(parents=True)
+        (fake / "stub-resolv.conf").write_text("nameserver 127.0.0.53\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(fake / "stub-resolv.conf"))
+        monkeypatch.setattr(policy, "net_allow", list)
+        monkeypatch.setattr(policy, "_acl_net_rows", list, raising=False)
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        grants = _grants(spec)
+        assert grants.get(str(fake)) == "r", grants
