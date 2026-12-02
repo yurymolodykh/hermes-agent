@@ -464,19 +464,22 @@ def row_outside_scope(session: Any, scope: Sequence[str] | "SharedRowScope") -> 
     disclose a transcript nobody's identity claims.
 
     *scope* may be a :class:`hermes_state_owner_scope.SharedRowScope` (a registry-shared profile):
-    then a row is inside when its stamp is the caller's OR its ``source`` is a machine one — the
-    same OR arm the SQL listing builds, so the detail route and the list cannot disagree either.
+    then a row is inside when its stamp is the caller's OR its ``source`` is a machine one AND its
+    stamp names no person — the same OR arm the SQL listing builds, so the detail route and the
+    list cannot disagree either. The human stamp is the narrower claim and wins: a machine-source
+    row carrying a person's stamp is that person's row, not team material.
     """
-    from hermes_state_owner_scope import SharedRowScope
+    from hermes_state_owner_scope import SharedRowScope, is_human_stamp
 
     if isinstance(scope, SharedRowScope):
         try:
             source = str((session or {}).get("source") or "")
+            stored_stamp = str((session or {}).get("user_id") or "")
         except Exception:  # a non-mapping row is outside any scope
             return True
-        if source and source in set(scope.machine_sources):
-            return False
         stamps = set(scope.stamps)
+        if source and source in set(scope.machine_sources) and not is_human_stamp(stored_stamp):
+            return False
         if not stamps:
             return True
     else:
