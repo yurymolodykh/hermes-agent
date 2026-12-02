@@ -432,8 +432,13 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
     for path, perms in fs:
         if path not in seen or "w" in perms and "w" not in seen[path]:
             seen[path] = perms
+    # A policy that opens destination ports is also a policy whose lookups must resolve: UDP DNS
+    # is gated by Landlock (sendto needs a bind grant for the whole local range), so the shim
+    # forces the resolver onto TCP, which the port-53 grant then carries. Setting it only when
+    # ports are open keeps the boundary honest — a net-deny child keeps the default resolver.
+    dns_tcp = any(kind == "connect" for kind, _port in net)
     return spec_mod.build([(p, perm) for p, perm in seen.items()],
-                          net_mode="deny", net_required=net_required, net=net)
+                          net_mode="deny", net_required=net_required, net=net, dns_tcp=dns_tcp)
 
 
 def write_spec(spec: spec_mod.Spec, directory: Optional[str] = None) -> str:

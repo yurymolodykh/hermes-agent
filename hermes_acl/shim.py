@@ -109,6 +109,7 @@ def load_spec(path: str) -> dict[str, Any]:
             "enable": spec.net_mode != "off",
             "deny_all": not spec.net,
             "required": spec.net_required,
+            "dns_tcp": spec.dns_tcp,
             "allow": [{"kind": r.kind, "port": r.port} for r in spec.net],
         },
     }
@@ -310,6 +311,11 @@ def main(argv: list[str] | None = None) -> int:
                 json.dump(report, fh)
         except OSError:
             pass
+    # Same resolver override as the C shim: UDP DNS cannot leave the boundary, so force TCP.
+    if (spec.get("net") or {}).get("dns_tcp"):
+        prev = os.environ.get("RES_OPTIONS", "")
+        if "use-vc" not in prev:
+            os.environ["RES_OPTIONS"] = f"{prev} use-vc".strip()
     try:
         os.execvpe(command[0], command, os.environ)
     except OSError as exc:
