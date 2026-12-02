@@ -337,12 +337,19 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
             known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)
-    # A profile home is the caller's own files; ``_writable_roots`` drops it by design (it IS the
-    # memory home), so it is appended here instead — the rule that guards against granting a
-    # root CONTAINING other subjects must not lock a person out of their own notes.
+    # The caller's OWN profile home: READ-ONLY. Its scripts (``bin/*.py``), ``phone.json`` and
+    # ``SOUL.md`` are the person's own files, and a terminal refused on its own journal sends the
+    # operator hunting a permissions bug that does not exist. It is ``r`` and never ``rw``: a
+    # confined command writes in its WORKSPACE, never back into the profile that also holds
+    # ``state.db`` and ``memories/``. ``_writable_roots`` drops this path by design (it IS the
+    # memory home), so the grant is made here with its ancestors ``x`` for traversal only.
     own_home = _profile_home()
-    if own_home and own_home not in rw_roots:
-        rw_roots.append(own_home)
+    if own_home and own_home not in [p for p, _ in fs] and own_home not in rw_roots:
+        for ancestor in _iter_ancestors(os.path.dirname(own_home) or "/"):
+            if ancestor not in ("/", *[p for p, _ in fs]):
+                fs.append((ancestor, "x"))
+        fs.append((own_home, "r"))
+
     for path in rw_roots:
         # ``rw`` on the workspace implies directory TRAVERSAL of its parents, which
         # ``path_beneath`` does NOT grant: without it a child cannot stat its way to the
