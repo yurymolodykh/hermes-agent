@@ -1,0 +1,46 @@
+########## reviewer_probe_local_extension_gate
+task: t_7391e7b5
+desktop ping: 1
+telegram documents:
+   report.html | caption: 'Итоговый артефакт карточки t_7391e7b5 — Инфографика СНО'
+   tool.py | caption: 'Итоговый артефакт карточки t_7391e7b5 — Инфографика СНО'
+   data.json | caption: 'Итоговый артефакт карточки t_7391e7b5 — Инфографика СНО'
+   notes.md | caption: 'Итоговый артефакт карточки t_7391e7b5 — Инфографика СНО'
+delivery journal:
+{"ts": "2026-12-02T05:11:03Z", "task_id": "t_7391e7b5", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "owner-mirror:delivered:4_artifact(s)"}
+STDERR: opAdapter' object has no attribute 'send_document'
+kanban notifier: artifact upload (/home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/tmpvdijdemb/.hermes/notes.md) failed: 'DesktopAdapter' object has no attribute 'send_document'
+kanban notifier: artifact upload for t_7391e7b5 to local-f80f324f unconfirmed: report.html: 'DesktopAdapter' object has no attribute 'send_document'; tool.py: 'DesktopAdapter' object has no attribute 'send_document'; data.json: 'DesktopAdapter' object has no attribute 'send_document'; notes.md: 'DesktopAdapter' object has no attribute 'send_document'
+rc=0
+########## reviewer_probe_mirror_extension_bypass
+reason: owner-mirror:delivered:4_artifact(s)
+sent to owner telegram:
+   report.html | caption: 'Итоговый артефакт карточки t_probe_ext_gate — Инфографика СНО'
+   tool.py | caption: 'Итоговый артефакт карточки t_probe_ext_gate — Инфографика СНО'
+   data.json | caption: 'Итоговый артефакт карточки t_probe_ext_gate — Инфографика СНО'
+   notes.md | caption: 'Итоговый артефакт карточки t_probe_ext_gate — Инфографика СНО'
+rc=0
+########## reviewer_probe_image_caption
+reason: owner-mirror:delivered:1_artifact(s)
+images sent as (url, alt/caption): [('file:///home/hermes/.hermes/profiles/09-independent-reviewer/cache/scratch/tmpj4bdipzy/infographic.png', '')]
+rc=0
+########## reviewer_probe_colleague_sub
+owner stamps: ['125805788', 'basic:yury', 'cron-owner', 'person/yury', 'tg:125805788', 'uid:1001']
+owner chats on this card: []
+reason: owner-mirror:delivered:1_artifact(s)
+sent: [('125805788', 'report.html', 'Итоговый артефакт карточки t_7200ab8b — T')]
+rc=0
+########## reviewer_probe_filter_drop
+file exists: True
+filter kept: []
+outcome: no-artifacts | adapter calls: 0
+delivery-journal.log -> (no file)
+notify-delivery.jsonl -> (no file)
+delivery-policy-suppressed.log -> (no file)
+STDERR: Skipping local file path (denied by the delivery policy): /etc/hostname
+Skipping local file path (denied by the delivery policy): /etc/hostname
+rc=0
+########## reviewer_probe_refused_outcome
+outcome='refused:recipient-not-on-card; materials-not-shared'        -> mirror returned None, sent=[]
+outcome='no-artifacts'                                               -> mirror returned None, sent=[]
+rc=0
