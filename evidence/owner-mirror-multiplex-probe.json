@@ -1,0 +1,30 @@
+{
+  "runner.adapters_keys": [],
+  "profile_adapters_keys": {
+    "01-orchestrator": [
+      "Platform.TELEGRAM"
+    ]
+  },
+  "_telegram_adapter(runner)": "FakeTelegram",
+  "_authorization_adapter(TELEGRAM, '01-orchestrator')": "FakeTelegram"
+}
+{
+  "mirror_reason": "owner-mirror:delivered:1_artifact(s)",
+  "documents_sent": [
+    {
+      "chat_id": "125805788",
+      "path": "/home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/mirror-probe-waw62nl8/report.html",
+      "caption": "Итоговый артефакт карточки t_probe0001 — Инфографика СНО"
+    }
+  ],
+  "journal": [
+    {
+      "ts": "2026-12-02T02:06:54Z",
+      "task_id": "t_probe0001",
+      "event_kind": "completed",
+      "platform": "telegram",
+      "chat_id": "125805788",
+      "reason": "owner-mirror:delivered:1_artifact(s)"
+    }
+  ]
+}
