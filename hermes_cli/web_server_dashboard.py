@@ -87,7 +87,7 @@ def _signed_in_personal_profile(request: Request) -> str:
         return ""
 
 
-def bootstrap_profile_names(request: Request, application: Any) -> tuple[str, str]:
+def bootstrap_profile_names(request: Any, application: Any) -> tuple[str, str]:
     """``(initial_profile, serving_profile)`` the SPA must scope with at first paint.
 
     A shared Webapp serves many people from one process: the process's own profile is right
