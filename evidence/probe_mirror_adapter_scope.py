@@ -106,6 +106,7 @@ def main() -> int:
         source_platform="local", source_chat_id="local-f80f324f",
         event_payload={"artifacts": [str(artifact)]},
         journal=journal, notify_journal=None,
+        source_profile="01-orchestrator",   # kanban_notify_subs.notifier_profile of the card
     ))
     print(json.dumps({
         "mirror_reason": reason,
