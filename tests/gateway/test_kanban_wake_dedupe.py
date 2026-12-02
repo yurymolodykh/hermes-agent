@@ -31,12 +31,12 @@ def _wake_rows(authority, runner, ref, marker):
     return [m for m in authority.db.get_messages(target) if marker in str(m.get('content'))]
 
 
-async def _wake(runner, authority, ref, text, dedupe_key):
+async def _wake(runner, authority, ref, text, event_key):
     from gateway.session_automation import admit_route_wake
     live = authority.sessions[ref.session_id]
     adapter = runner._delivery_adapter_for(live.source)
     return await admit_route_wake(runner, adapter, live.source, text, 'kanban-wake',
-                                  {'notification_category': 'diagnostic'}, dedupe_key=dedupe_key)
+                                  {'notification_category': 'diagnostic'}, event_key=event_key)
 
 
 @pytest.mark.asyncio
@@ -53,8 +53,11 @@ async def test_the_same_card_event_wakes_once(tmp_path, monkeypatch):
 
         seen = _record_turns(runner)
         await authority._drain(ref)
+        # A local automation turn persists no transcript row of its own input (the same contract
+        # test_session_end_delegations pins for a /loop tick: `TICK` is absent from get_messages),
+        # so the one-turn proof is the drain's execution list; the retry must add no second row.
         notes = _wake_rows(authority, runner, ref, marker)
-        assert len(notes) == 1, f'one card event must write one transcript row, got {len(notes)}'
+        assert not notes, f'automation input must not be re-written to the transcript, got {len(notes)}'
         assert seen == [marker]
     finally:
         authority.db.close()
