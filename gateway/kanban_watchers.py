@@ -150,13 +150,22 @@ class GatewayKanbanWatchersMixin:
         self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
     async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task,
-                                        relation_task=None, event_kind: str = "") -> None:
+                                        relation_task=None, event_kind: str = "") -> str:
         """Upload artifact files referenced by a completed kanban task.
 
         Sources, in priority order: ``event_payload['artifacts']``,
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
         reference only), and upload errors are logged, never raised.
+
+        Returns the attachment OUTCOME, which is what the mirror seam needs:
+        ``"no-artifacts"`` (nothing to send), ``"refused:<reason>"`` (the handoff was
+        withheld), ``"delivered:<n>"`` (the transport confirmed the upload) or
+        ``"unconfirmed:<failed>/<n>"`` (the transport answered ``success=False`` or
+        raised — the case where a ``local`` channel merely ANNOUNCES the file and the
+        owner must still get it). A ``SendResult(success=False)`` is an unconfirmed
+        upload, not a delivery: ``BasePlatformAdapter``'s media fallback answers exactly
+        that way, and counting it as delivered is the silent loss this method used to have.
 
         Every handoff is journalled (``<HERMES_HOME>/logs/notify-delivery.jsonl``) with the
         recipient and the relation verdict, and a refusal is a JOURNAL ROW — the point of the
@@ -200,7 +209,7 @@ class GatewayKanbanWatchersMixin:
             if expanded and expanded not in candidates and os.path.isfile(expanded):
                 candidates.append(expanded)
         if not candidates:
-            return
+            return "no-artifacts"
 
         from gateway.platforms.base import BasePlatformAdapter
         # The card's recipient is who gets the artefacts; when the card names nobody this is
@@ -208,7 +217,7 @@ class GatewayKanbanWatchersMixin:
         # (a kanban handoff has no turn actor at all; #L2-c must not eat card deliverables).
         candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates, subject=recipient)
         if not candidates:
-            return
+            return "no-artifacts"
 
         # Who is this file going to, and does that recipient have anything to do with the
         # card? The answer is journalled either way: a refusal that leaves no record is
@@ -225,7 +234,7 @@ class GatewayKanbanWatchersMixin:
                 reason=reason, subject=recipient, event_kind=event_kind, artifacts=len(candidates))
             logger.info("kanban notifier: artifact handoff for %s to %s refused (%s)",
                         task_id or "?", chat_id, reason)
-            return
+            return f"refused:{reason}"
 
         from urllib.parse import quote as _quote
 
@@ -233,30 +242,45 @@ class GatewayKanbanWatchersMixin:
         image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
         other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
         failed = 0
+        problems: list[str] = []
         if image_paths:
             try:
                 batch = [(f"file://{_quote(p)}", "") for p in image_paths]
-                await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
+                result = await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
+                if getattr(result, "success", True) is False:
+                    failed += len(image_paths)
+                    problems.append(f"images: {getattr(result, 'error', None) or 'upload failed'}")
             except Exception as exc:
                 logger.warning("kanban notifier: image batch upload failed: %s", exc)
                 failed += len(image_paths)
+                problems.append(f"images: {exc}")
         for path in other_paths:
             try:
                 if Path(path).suffix.lower() in _VIDEO_EXTS:
-                    await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
+                    result = await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
                 else:
-                    await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                    result = await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                # ``success=False`` without an exception is a FAILED upload — the local channel's
+                # media fallback answers exactly this way while still "sending" a text notice.
+                if getattr(result, "success", True) is False:
+                    failed += 1
+                    problems.append(f"{Path(path).name}: {getattr(result, 'error', None) or 'upload failed'}")
             except Exception as exc:
                 logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
                 failed += 1
+                problems.append(f"{Path(path).name}: {exc}")
         # The row records what actually happened, not what was attempted: a transport
         # failure downgrades the verdict instead of leaving a "delivered" line for a file
         # that never arrived.
         kanban_delivery.record_delivery(
             task_id=task_id, platform=platform_str, chat_id=chat_id,
             verdict=kanban_delivery.VERDICT_FAILED if failed else verdict,
-            reason=(f"upload-failed:{failed}/{len(candidates)}" if failed else reason),
+            reason=(f"upload-failed:{failed}/{len(candidates)}; " + "; ".join(problems)[:300]
+                    if failed else reason),
             subject=recipient, event_kind=event_kind, artifacts=len(candidates))
+        if failed:
+            return f"unconfirmed:{failed}/{len(candidates)}"
+        return f"delivered:{len(candidates)}"
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
         """Resolve config, kanban_db and the singleton lock; None when the dispatcher must not run.
