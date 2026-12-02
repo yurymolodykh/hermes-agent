@@ -978,6 +978,7 @@ class GatewayStartupMixin:
         logger.info("Session storage: %s", self.config.sessions_dir)
         self._start_log_systemd_timing_alignment()
         self._start_log_retired_session_reset()
+        self._start_log_acl_inheritance()
         self._log_agent_budget()
         # Warn prominently when redaction is opted out; the redactor snapshots its state at import time,
         # so this line is the source of truth for the process lifetime.
@@ -1027,6 +1028,77 @@ class GatewayStartupMixin:
             if _adv_msg:
                 logger.warning("%s", _adv_msg)
                 logger.warning("Run `hermes doctor` on the gateway host for full remediation steps.")
+
+    def _start_log_acl_inheritance(self) -> None:
+        """Announce per served profile whose ``acl.enabled`` is inherited from the root.
+
+        Inheritance is right (a profile home must not switch owner scoping off for the store it
+        serves) but it is INVISIBLE: a profile that never wrote an ``acl`` block gets scoping it
+        never asked for, so people stop seeing rows they were used to and it reads as "the
+        dashboard broke". The line states the EFFECTIVE MODE, not a delta — inheritance is already
+        live on a running install, so claiming "changed at this start" would be a lie on every
+        restart after the first. Log one WARNING listing exactly those profiles that ALSO hold
+        sessions — a store with nothing in it cannot lose anything, and naming those shells would
+        bury the real list. Never raises.
+        """
+        with _log_suppressed(logging.DEBUG, "acl inheritance startup log failed", exc_info=True):
+            import hermes_acl_scope
+            import hermes_state_owner_scope
+            from hermes_cli.profiles import profiles_to_serve
+
+            flipped = [name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
+                       if self._acl_is_profile_home(home)
+                       and hermes_acl_scope.acl_enabled_is_inherited(home)]
+            affected = [name for name in flipped if self._acl_home_holds_sessions(name)]
+            if not affected:
+                return
+            # Read the machine-source list from the policy module, never restate it here: the list
+            # grows (``probe`` was added after this line was first written) and a hand-copied
+            # enumeration makes the notice name a stale subset of the rows that are actually
+            # visible to everyone.
+            machine = hermes_state_owner_scope.MACHINE_SOURCES
+            logger.warning(
+                "Access separation (acl.enabled) is ON for %d profile store(s) that do not set it "
+                "themselves — inherited from the root config.yaml: %s%s. Session listings there "
+                "show the caller's own rows (plus machine rows in registry-shared profiles) instead "
+                "of every row, so a caller used to the unscoped list sees fewer conversations than "
+                "the store holds — rows without an owner stamp are visible to everyone when their "
+                "source is a machine one (%s); the same rows from any other source (api_server, "
+                "legacy and the like) stay invisible to everyone. "
+                "This is the profile's effective mode, announced on every "
+                "boot so the reason is visible without an investigation. To opt one out "
+                "deliberately, set `acl: {enabled: false}` in that profile's own config.yaml.",
+                len(affected), ", ".join(sorted(affected)),
+                "" if len(affected) == len(flipped)
+                else f" (and {len(flipped) - len(affected)} more with no stored sessions)",
+                ", ".join(machine),
+            )
+
+    def _acl_is_profile_home(self, home) -> bool:
+        """Whether *home* is a real profile home, not a side-effect shell inside ``profiles/``.
+
+        ``profiles_to_serve`` trusts ``named_profile_has_identity``, whose marker set includes a
+        bare ``SOUL.md`` and ``state.db`` — enough for ``cron/``, ``logs/``, ``skills/``,
+        ``sessions/``, ``p``, ``pairing`` and the media cache dirs, which a home bootstrap creates
+        among the profiles. The platform's own discovery marker for a profile directory is its
+        ``config.yaml`` (``hermes_cli.kanban_db`` uses exactly that), so the notice uses it too: a
+        shell without a config has no ACL block to inherit and no server of its own.
+        """
+        return (Path(home) / "config.yaml").is_file()  # config-reader: ok — profile directory discovery marker
+
+    def _acl_home_holds_sessions(self, name: str) -> bool:
+        """Whether profile *name*'s store has at least one session row (read-only, never raises)."""
+        with _log_suppressed(logging.DEBUG, f"session count for {name} failed", exc_info=True):
+            import sqlite3
+            from hermes_cli.profiles import get_profile_dir
+
+            db = Path(get_profile_dir(name)) / "state.db"
+            if not db.is_file():
+                return False
+            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+                return bool(conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone())
+        return False
+
 
     def _start_log_retired_session_reset(self) -> None:
         """Warn per served profile whose config still declares an idle/daily ``session_reset``,
