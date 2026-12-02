@@ -169,3 +169,25 @@ def test_editing_the_body_restarts_the_lifetime_clock(kanban_home: Path) -> None
         conn.commit()
 
         assert kbl.escalate_if_stuck(conn, tid) is None
+
+
+def test_a_wide_review_return_is_noted_once(kanban_home: Path) -> None:
+    """More than four edit items is new volume, not a fix: say so where it is read."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="returned", body=SMALL,
+                             assignee="03-software-engineer")
+
+        assert kbs.count_return_items("- одно\n- два\n1. три\n2) четыре") == 4
+        assert kbs.count_return_items("переделай по-человечески") == 0
+
+        assert kbs.note_wide_return(conn, tid, kbs.RETURN_ITEM_LIMIT + 2, author="09")
+        assert not kbs.note_wide_return(conn, tid, 9, author="09"), "one note per card"
+
+        notes = [
+            r for r in conn.execute(
+                "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ?",
+                (tid, kbs.WIDE_RETURN_COMMENT_TAG + "%"),
+            )
+        ]
+        assert len(notes) == 1
+        assert str(kbs.RETURN_ITEM_LIMIT + 2) in notes[0][0]

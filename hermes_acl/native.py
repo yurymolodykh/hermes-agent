@@ -100,9 +100,13 @@ def shim_argv(spec_path: str | Path) -> list[str]:
         return [str(build_native() or ""), "--spec", str(spec_path), "--"]
     repo_root = str(Path(__file__).resolve().parent.parent)
     env_python = sys.executable
-    if repo_root not in (os.getenv("PYTHONPATH") or ""):
-        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [repo_root, os.getenv("PYTHONPATH")]))
-    return [env_python, "-m", "hermes_acl.shim", "--spec", str(spec_path), "--"]
+    # The interpreter must find ``hermes_acl`` from ANY working directory: measured 01.12.2026,
+    # the fallback shim only worked while the caller's cwd happened to be the repo, and from a
+    # workspace it died with "No module named 'hermes_acl'" — the terminal was unusable. A
+    # PYTHONPATH written into ``os.environ`` does not reach the child when the spawn builds its
+    # own environment, so the path is passed as an explicit ``env`` assignment instead.
+    return ["/usr/bin/env", f"PYTHONPATH={repo_root}", env_python, "-m", "hermes_acl.shim",
+            "--spec", str(spec_path), "--"]
 
 
 def describe() -> dict[str, object]:
