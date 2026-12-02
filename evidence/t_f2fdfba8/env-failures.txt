@@ -1,0 +1,10 @@
+FAILED tests/gateway/test_kanban_multiplex_served_profile_parity.py::test_worker_for_served_profile_gets_its_own_env_and_toolset_pin
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[custom]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[cross_profile]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[restart]
+FAILED tests/gateway/test_kanban_wake_acceptance.py::test_push_receipt_requires_real_admission_without_displacing_user[True]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[complete]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[timeout]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[rate_limit]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[billing]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[crash]

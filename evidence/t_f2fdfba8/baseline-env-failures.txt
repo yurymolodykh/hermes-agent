@@ -1,0 +1,558 @@
+/home/hermes/t86-final2/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F.FFF.F...FFFFF..                                                        [100%]
+=================================== FAILURES ===================================
+_______ test_worker_for_served_profile_gets_its_own_env_and_toolset_pin ________
+
+served = namespace(root=PosixPath('/tmp/pytest-of-hermes/pytest-22/test_worker_for_served_profile0/.hermes'), alpha=PosixPath('/tmp/pytest-of-hermes/pytest-22/test_worker_for_served_profile0/.hermes/profiles/alpha'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x79e81b2a3e10>
+
+    def test_worker_for_served_profile_gets_its_own_env_and_toolset_pin(served, monkeypatch):
+        """The dispatcher (root context) spawns alpha's worker client: no launch-profile settings leak
+        into the child; the toolset pin is resolved by alpha's owner (``kanban.run``), not the dispatcher."""
+        kb.init_db()
+        conn = kbc.connect()
+        try:
+            tid = kb.create_task(conn, title="t", assignee="alpha")
+            task = kb.get_task(conn, tid)
+        finally:
+            conn.close()
+    
+        spawned = {}
+    
+        def fake_popen(argv, **kwargs):
+            spawned["argv"], spawned["env"] = argv, kwargs["env"]
+            return SimpleNamespace(pid=4242)
+    
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(kbd, "_open_worker_log", lambda task, board: open("/dev/null", "w"))
+        monkeypatch.setattr(kbd, "_hermes_argv", lambda: ["hermes"], raising=False)
+>       kbd._default_spawn(task, str(served.alpha), board=None)
+
+tests/gateway/test_kanban_multiplex_served_profile_parity.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+hermes_cli/kanban_db_dispatch.py:3308: in _default_spawn
+    env = build_subprocess_env(
+tools/environments/local.py:420: in build_subprocess_env
+    return _sanitize_subprocess_env(env, dict(extra) if extra else None)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/environments/local.py:347: in _sanitize_subprocess_env
+    return _scrubbed_env([(base_env or {}, False), (extra_env or {}, True)],
+tools/environments/local.py:340: in _scrubbed_env
+    out[path_key] = _prepend_hermes_bin_dir(fix_path(out.get(path_key, "")))
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/environments/local.py:696: in _prepend_hermes_bin_dir
+    bin_dir = _resolve_hermes_bin_dir()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/environments/local.py:671: in _resolve_hermes_bin_dir
+    payload_dir = payload_command_dir(Path(__file__).resolve().parents[2])
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pm/environments.py:266: in payload_command_dir
+    command = _payload_hermes_command(Path(project_root).resolve())
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pm/environments.py:259: in _payload_hermes_command
+    payload = _payload_manifest(root)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+pm/environments.py:226: in _payload_manifest
+    manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py:787: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py:771: in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/home_io_guard.py:187: in guarded
+    self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
+tests/home_io_guard.py:127: in check
+    self.refuse(value)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+value = PosixPath('/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/manifest.json')
+
+    @staticmethod
+    def refuse(value):
+>       raise AssertionError(
+            f"TEST BUG: file I/O against the REAL hermes home: {value}\n"
+            "Use the isolated HERMES_HOME or a temporary fixture instead."
+        )
+E       AssertionError: TEST BUG: file I/O against the REAL hermes home: /home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/manifest.json
+E       Use the isolated HERMES_HOME or a temporary fixture instead.
+
+tests/home_io_guard.py:160: AssertionError
+______________________ test_owner_board_recovery[custom] _______________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_owner_board_recovery_cust0')
+mode = 'custom'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 39, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+___________________ test_owner_board_recovery[cross_profile] ___________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_owner_board_recovery_cros0')
+mode = 'cross_profile'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 39, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+______________________ test_owner_board_recovery[restart] ______________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_owner_board_recovery_rest0')
+mode = 'restart'
+
+    @pytest.mark.platforms('linux')
+    @pytest.mark.skipif(shutil.which('strace') is None, reason='requires strace on PATH')
+    @pytest.mark.parametrize('mode', ['custom', 'cross_profile', 'restart'])
+    def test_owner_board_recovery(tmp_path, mode):
+        repo = Path(__file__).resolve().parents[2]
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(tmp_path / 'state'),
+                   PYTHONPATH=str(repo), KANBAN_RECOVERY_MODE=mode)
+        result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+                                cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=180, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_recovery_probe.py", line 39, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_kanban_recovery.py:25: AssertionError
+___ test_push_receipt_requires_real_admission_without_displacing_user[True] ____
+
+raft = True
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x79e81724ac60>
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raft", [False, True])
+    async def test_push_receipt_requires_real_admission_without_displacing_user(raft, monkeypatch):
+        runner, adapter, source, key = setup_route(raft)
+        if raft:
+            monkeypatch.setattr(adapter, "_spawn_bridge", lambda port: None)
+        release, started = asyncio.Event(), asyncio.Event()
+        received = []
+    
+        async def handler(event):
+            received.append(event.text)
+            started.set()
+            await release.wait()
+            # Real runner FIFO promotion at the fake model boundary.
+            if key not in adapter._pending_messages:
+                pending = runner._promote_queued_event(key, adapter, None)
+                if pending is not None:
+                    adapter._pending_messages[key] = pending
+    
+        adapter.set_message_handler(handler)
+>       await adapter.connect()
+
+tests/gateway/test_kanban_wake_acceptance.py:64: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+plugins/platforms/raft/adapter.py:351: in connect
+    await site.start()
+/home/hermes/t86-final2/.venv/lib/python3.14/site-packages/aiohttp/web_runner.py:138: in start
+    self._server = await loop.create_server(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <_UnixSelectorEventLoop running=False closed=False debug=False>
+protocol_factory = <aiohttp.web_server.Server object at 0x79e81638cad0>
+host = '127.0.0.1', port = 0, family = <AddressFamily.AF_UNSPEC: 0>
+flags = <AddressInfo.AI_PASSIVE: 1>
+sock = <socket.socket [closed] fd=-1, family=2, type=1, proto=6>, backlog = 128
+ssl = None, reuse_address = True, reuse_port = None, keep_alive = None
+ssl_handshake_timeout = None, ssl_shutdown_timeout = None, start_serving = True
+
+    async def create_server(
+            self, protocol_factory, host=None, port=None,
+            *,
+            family=socket.AF_UNSPEC,
+            flags=socket.AI_PASSIVE,
+            sock=None,
+            backlog=100,
+            ssl=None,
+            reuse_address=None,
+            reuse_port=None,
+            keep_alive=None,
+            ssl_handshake_timeout=None,
+            ssl_shutdown_timeout=None,
+            start_serving=True):
+        """Create a TCP server.
+    
+        The host parameter can be a string, in that case the TCP server is
+        bound to host and port.
+    
+        The host parameter can also be a sequence of strings and in that
+        case the TCP server is bound to all hosts of the sequence.  If
+        a host appears multiple times (possibly indirectly e.g. when
+        hostnames resolve to the same IP address), the server is only bound
+        once to that host.
+    
+        Return a Server object which can be used to stop the service.
+    
+        This method is a coroutine.
+        """
+        if isinstance(ssl, bool):
+            raise TypeError('ssl argument must be an SSLContext or None')
+    
+        if ssl_handshake_timeout is not None and ssl is None:
+            raise ValueError(
+                'ssl_handshake_timeout is only meaningful with ssl')
+    
+        if ssl_shutdown_timeout is not None and ssl is None:
+            raise ValueError(
+                'ssl_shutdown_timeout is only meaningful with ssl')
+    
+        if sock is not None:
+            _check_ssl_socket(sock)
+    
+        if host is not None or port is not None:
+            if sock is not None:
+                raise ValueError(
+                    'host/port and sock can not be specified at the same time')
+    
+            if reuse_address is None:
+                reuse_address = os.name == "posix" and sys.platform != "cygwin"
+            sockets = []
+            if host == '':
+                hosts = [None]
+            elif (isinstance(host, str) or
+                  not isinstance(host, collections.abc.Iterable)):
+                hosts = [host]
+            else:
+                hosts = host
+    
+            fs = [self._create_server_getaddrinfo(host, port, family=family,
+                                                  flags=flags)
+                  for host in hosts]
+            infos = await tasks.gather(*fs)
+            infos = set(itertools.chain.from_iterable(infos))
+    
+            completed = False
+            try:
+                for res in infos:
+                    af, socktype, proto, canonname, sa = res
+                    try:
+                        sock = socket.socket(af, socktype, proto)
+                    except socket.error:
+                        # Assume it's a bad family/type/protocol combination.
+                        if self._debug:
+                            logger.warning('create_server() failed to create '
+                                           'socket.socket(%r, %r, %r)',
+                                           af, socktype, proto, exc_info=True)
+                        continue
+                    sockets.append(sock)
+                    if reuse_address:
+                        sock.setsockopt(
+                            socket.SOL_SOCKET, socket.SO_REUSEADDR, True)
+                    # Since Linux 6.12.9, SO_REUSEPORT is not allowed
+                    # on other address families than AF_INET/AF_INET6.
+                    if reuse_port and af in (socket.AF_INET, socket.AF_INET6):
+                        _set_reuseport(sock)
+                    if keep_alive:
+                        sock.setsockopt(
+                            socket.SOL_SOCKET, socket.SO_KEEPALIVE, True)
+                    # Disable IPv4/IPv6 dual stack support (enabled by
+                    # default on Linux) which makes a single socket
+                    # listen on both address families.
+                    if (_HAS_IPv6 and
+                            af == socket.AF_INET6 and
+                            hasattr(socket, 'IPPROTO_IPV6')):
+                        sock.setsockopt(socket.IPPROTO_IPV6,
+                                        socket.IPV6_V6ONLY,
+                                        True)
+                    try:
+                        sock.bind(sa)
+                    except OSError as err:
+                        msg = ('error while attempting '
+                               'to bind on address %r: %s'
+                               % (sa, str(err).lower()))
+                        if err.errno == errno.EADDRNOTAVAIL:
+                            # Assume the family is not enabled (bpo-30945)
+                            sockets.pop()
+                            sock.close()
+                            if self._debug:
+                                logger.warning(msg)
+                            continue
+>                       raise OSError(err.errno, msg) from None
+E                       PermissionError: [Errno 13] error while attempting to bind on address ('127.0.0.1', 0): [errno 13] permission denied
+
+/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py:1645: PermissionError
+___________________ test_real_dispatcher_lifecycle[complete] ___________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_real_dispatcher_lifecycle0')
+mode = 'complete'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 67, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+___________________ test_real_dispatcher_lifecycle[timeout] ____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_real_dispatcher_lifecycle1')
+mode = 'timeout'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 67, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+__________________ test_real_dispatcher_lifecycle[rate_limit] __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_real_dispatcher_lifecycle2')
+mode = 'rate_limit'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 67, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+___________________ test_real_dispatcher_lifecycle[billing] ____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_real_dispatcher_lifecycle3')
+mode = 'billing'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 67, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+____________________ test_real_dispatcher_lifecycle[crash] _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-22/test_real_dispatcher_lifecycle4')
+mode = 'crash'
+
+    @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+    def test_real_dispatcher_lifecycle(tmp_path, mode):
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        from tests.gateway.fixtures.local_recovery_probe import child_env
+        env = child_env()
+        env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), HERMES_HOME=str(tmp_path / 'state'), PYTHONPATH=str(repo), KANBAN_PROBE_MODE=mode)
+        result = subprocess.run([sys.executable, str(Path(__file__).parent / 'fixtures' / 'kanban_owner_probe.py')],
+            env=env, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150, check=False)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 209, in <module>
+E             main()
+E             ~~~~^^
+E           File "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/base-741869/tests/gateway/fixtures/kanban_owner_probe.py", line 67, in main
+E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+E             self.server_bind()
+E             ~~~~~~~~~~~~~~~~^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+E             socketserver.TCPServer.server_bind(self)
+E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+E             self.socket.bind(self.server_address)
+E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+E         PermissionError: [Errno 13] Permission denied
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/profiles/03-software-enginee...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+
+tests/gateway/test_session_kanban.py:68: AssertionError
+=========================== short test summary info ============================
+FAILED tests/gateway/test_kanban_multiplex_served_profile_parity.py::test_worker_for_served_profile_gets_its_own_env_and_toolset_pin
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[custom]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[cross_profile]
+FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[restart]
+FAILED tests/gateway/test_kanban_wake_acceptance.py::test_push_receipt_requires_real_admission_without_displacing_user[True]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[complete]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[timeout]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[rate_limit]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[billing]
+FAILED tests/gateway/test_session_kanban.py::test_real_dispatcher_lifecycle[crash]
+10 failed, 7 passed in 12.37s
