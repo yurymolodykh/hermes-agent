@@ -100,16 +100,17 @@ def _runner(*, desktop=None, telegram=None):
     return r
 
 
-def _card(sub_platform: str, chat_id: str, artifact: Path) -> str:
+def _card(sub_platform: str, chat_id: str, artifact: Path, notifier_profile: str = "") -> str:
     with kbc.connect() as conn:
         task_id = kb.create_task(conn, title="Инфографика СНО", assignee="02-hermes-platform")
-        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id)
+        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id,
+                           notifier_profile=notifier_profile or None)
         kb.complete_task(conn, task_id, summary="готово", metadata={"artifacts": [str(artifact)]})
     return task_id
 
 
-def _tick(runner):
-    rows = _notifier_collect(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
+def _tick(runner, notifier_profile="default"):
+    rows = _notifier_collect(runner, kb, notifier_profile=notifier_profile, gc_due=False, gc_retention_days=30)
 
     for row in rows:
         asyncio.run(_KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={}).deliver())
@@ -215,3 +216,39 @@ def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, mon
 
     assert seen["event_payload"] == {"artifacts": [str(artifact)]}, (
         "the mirror must be handed the policy-shaped set, never the raw event payload")
+    assert seen["source_profile"] is None, (
+        "a subscription without a notifier_profile resolves on the primary map (None), not a guess")
+    assert "source_profile" in seen, (
+        "the mirror resolves the transport on the card's own subscription profile, "
+        "so the notifier must hand it `kanban_notify_subs.notifier_profile`")
+
+
+def test_a_desktop_card_on_a_multiplex_host_reaches_the_owner_telegram(home, monkeypatch, caplog):
+    """The live shape: the gateway runs as the default profile with multiplex serving the bots.
+
+    ``runner.adapters`` (the primary map) is empty because the default profile holds no bot token;
+    the owner's bot lives in ``_profile_adapters["01-orchestrator"]`` and the card's subscription
+    names that profile. The mirror must resolve the transport THERE — this is the regression that
+    left every desktop-born card with ``owner-mirror:skipped:telegram-adapter-unavailable``.
+    """
+    artifact = home / "card.html"
+    artifact.write_text("<html>СНО</html>", encoding="utf-8")
+    task_id = _card("local", "local-f80f324f", artifact, notifier_profile="01-orchestrator")
+
+    desktop, telegram = DesktopAdapter(), TelegramAdapter()
+    runner = _runner(desktop=desktop, telegram=None)  # primary map: no Telegram bot at all
+    runner._profile_adapters = {"01-orchestrator": {Platform.TELEGRAM: telegram}}
+    runner.config = GatewayConfig(multiplex_profiles=True, profile_routes=[])
+
+    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
+    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+
+    with caplog.at_level(logging.INFO, logger="gateway.kanban_owner_mirror"):
+        _tick(runner, notifier_profile="01-orchestrator")
+
+    assert [d["path"] for d in telegram.documents] == [str(artifact)], (
+        "a desktop-born card on a multiplex host must still reach the owner's Telegram")
+    assert telegram.documents[0]["chat_id"] == "125805788"
+    assert "[Telegram]" in caplog.text
+    assert any(r["task_id"] == task_id and r["reason"].startswith("owner-mirror:delivered")
+               for r in _rows(home / "logs" / "delivery-journal.log"))
