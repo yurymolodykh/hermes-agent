@@ -654,6 +654,32 @@ def _authority_for_ticket_home(authority, home: str):
     return authority_for_home(getattr(authority, 'runner', None), home)
 
 
+def _personal_home_for_identity(identity: dict) -> str | None:
+    """The signed-in person's own profile home, or None when it cannot be derived/installed.
+
+    A Webapp tab can carry a ticket minted for a profile the person may not read (a stale tab that
+    still names the operator's working profile). Their own home is the answer the entry redirect
+    already gives them, so binding the socket to it beats closing with 4403 — while a person with no
+    personal profile keeps the refusal, so this never widens access to someone else's ledger.
+    """
+    from gateway.owner_identity import principal_subject
+    from hermes_cli.user_admin import personal_profile_name
+
+    subject = str(principal_subject(identity) or '').strip()
+    login = subject.rsplit('/', 1)[-1].strip()
+    if not login:
+        return None
+    name = personal_profile_name(login)
+    if not name:
+        return None
+    try:
+        from hermes_cli.web_server_cron import _cron_profile_home
+        _canon, home = _cron_profile_home(name)
+    except Exception:
+        return None
+    return str(home) if home else None
+
+
 def _ticket_profile_refused(identity: dict, ticket_home: str) -> bool:
     """Whether a signed-in principal may NOT be bound to the profile its ticket names.
 
@@ -741,14 +767,20 @@ async def gateway_ws(ws: WebSocket) -> None:
         # with itself. The mint route gates the same name (``webapp.issue_socket_ticket``); this is
         # the check that holds for a ticket minted before the policy changed.
         if _ticket_profile_refused(identity, ticket_home):
-            await ws.close(code=4403)
-            return
-        served = _authority_for_ticket_home(authority, ticket_home)
-        if served is None:
-            await ws.close(code=4403)
-            return
-        ws.scope['hermes.session_authority'] = served
-        identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+            own_home = _personal_home_for_identity(identity)
+            served = _authority_for_ticket_home(authority, own_home) if own_home else None
+            if served is None:
+                await ws.close(code=4403)
+                return
+            ws.scope['hermes.session_authority'] = served
+            identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+        else:
+            served = _authority_for_ticket_home(authority, ticket_home)
+            if served is None:
+                await ws.close(code=4403)
+                return
+            ws.scope['hermes.session_authority'] = served
+            identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
     # The socket runs in the served profile's scope, as a native ticket's does (``gateway/run_api.py``):
     # legacy handlers (billing, usage, subscription) read that profile's secrets with no scope of
     # their own, and a multiplexed gateway refuses an unscoped read.

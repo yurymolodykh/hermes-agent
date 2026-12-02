@@ -126,9 +126,27 @@ def _closed_code(client, identity, profile_home):
 # ---------------------------------------------------------------------------
 
 
-def test_a_foreign_profile_ticket_closes_the_socket(serving):
-    """Alice's login + a ticket for ``01-bob`` → 4403, never Bob's sessions."""
-    code = _closed_code(serving.client, {"user_id": "alice", "provider": "basic"}, serving.homes[FOREIGN_HOME])
+def test_a_foreign_profile_ticket_serves_the_persons_own_home(serving):
+    """Alice's login + a ticket for ``01-bob`` → her own ``01-alice``, never Bob's sessions.
+
+    A stale tab can still name the operator's working profile; the socket falls back to the home
+    the entry redirect gives her rather than closing, so the person is not locked out of her own
+    chats by a leftover profile id in the ticket.
+    """
+    with _open(serving.client, {"user_id": "alice", "provider": "basic"},
+               serving.homes[FOREIGN_HOME]) as ws:
+        ws.send_json({"jsonrpc": "2.0", "id": "ask", "method": "runtime.describe", "params": {}})
+        while True:
+            frame = ws.receive_json()
+            if frame.get("id") == "ask":
+                break
+    assert Path(frame["result"]["profile_id"]) == serving.homes[ALICE_HOME]
+
+
+def test_a_foreign_ticket_without_a_personal_profile_still_closes(serving):
+    """A person with no ``01-<login>`` home keeps the refusal: no fallback target, no socket."""
+    code = _closed_code(serving.client, {"user_id": "stranger", "provider": "basic"},
+                        serving.homes[FOREIGN_HOME])
     assert code == 4403
 
 
