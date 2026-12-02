@@ -60,23 +60,76 @@ def acl_enabled() -> bool:
         return False
 
 
-def net_allow() -> list[tuple[str, int]]:
-    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log."""
+def _acl_net_rows():
+    """``acl.shim.net_allow`` inherited from the ROOT ``config.yaml``, like ``acl.enabled``.
+
+    The network boundary is ONE deployment decision shared by every profile, but the
+    profile-scoped ``load_config()`` a worker binds does not carry the root's ``acl.shim`` block —
+    reading it from there answered "no ports open" while the root said otherwise, i.e. exactly the
+    silent failure that leaves the operator believing a port is open. Rule mirrors
+    :func:`hermes_acl_scope._deployment_flag`: the profile's OWN file wins only when it states a
+    value; otherwise the ROOT config is authoritative; the merged read is the last resort.
+    """
+    def _from(path):
+        try:
+            from hermes_cli.config_effective import load_user_config_effective
+            node = load_user_config_effective(path)
+        except Exception:
+            return None
+        for key in ("acl", "shim", "net_allow"):
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+        return node
+
+    try:
+        from hermes_cli.config import get_config_path
+        own = _from(get_config_path())
+        if own is not None:
+            return own
+        from hermes_constants import get_default_hermes_root
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if str(root_config) != str(get_config_path()):
+            inherited = _from(root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:
+        logger.debug("acl shim: root config unresolvable for net_allow", exc_info=True)
     try:
         from hermes_cli.config import cfg_get, load_config
-        rows = cfg_get(load_config(), "acl", "shim", "net_allow", default=None)
+        return cfg_get(load_config(), "acl", "shim", "net_allow", default=None)
     except Exception:
-        return []
+        return None
+
+
+def net_allow() -> list[tuple[str, int]]:
+    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log.
+
+    Two spellings are accepted, because both are natural to write and a silent drop is the worst
+    outcome (the operator believes a port is open and the kernel still refuses it):
+
+    * a bare port number — ``net_allow: [8787, 443]`` — always a ``connect`` rule;
+    * an object — ``{kind: connect, port: 8787}`` — for a ``bind`` rule or an explicit kind.
+
+    Values are inherited from the ROOT ``config.yaml`` (see :func:`_acl_net_rows`).
+    """
+    rows = _acl_net_rows()
     out: list[tuple[str, int]] = []
     for row in rows or []:
-        if not isinstance(row, dict):
-            logger.warning("acl shim: net_allow entry %r is not an object; ignored", row)
+        if isinstance(row, bool):  # bool is an int subclass: it is not a port
+            logger.warning("acl shim: net_allow entry %r is not a port; ignored", row)
             continue
-        kind = str(row.get("kind", "connect")).strip().lower()
+        if isinstance(row, int):
+            kind, raw_port = "connect", row
+        elif isinstance(row, dict):
+            kind, raw_port = str(row.get("kind", "connect")).strip().lower(), row.get("port", -1)
+        else:
+            logger.warning("acl shim: net_allow entry %r is not a port or object; ignored", row)
+            continue
         try:
-            port = int(row.get("port", -1))
+            port = int(raw_port)
         except (TypeError, ValueError):
-            logger.warning("acl shim: net_allow port %r is not an integer; ignored", row.get("port"))
+            logger.warning("acl shim: net_allow port %r is not an integer; ignored", raw_port)
             continue
         if kind not in ("connect", "bind") or not 0 <= port <= 65535:
             logger.warning("acl shim: net_allow entry %r is out of range; ignored", row)
@@ -307,12 +360,18 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
             known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)
-    # A profile home is the caller's own files; ``_writable_roots`` drops it by design (it IS the
-    # memory home), so it is appended here instead — the rule that guards against granting a
-    # root CONTAINING other subjects must not lock a person out of their own notes.
+    # The caller's OWN profile home: READ-ONLY. Its scripts (``bin/*.py``), ``phone.json`` and
+    # ``SOUL.md`` are the person's own files, and a terminal refused on its own journal sends the
+    # operator hunting a permissions bug that does not exist. It is ``r`` and never ``rw``: a
+    # confined command writes in its WORKSPACE, never back into the profile that also holds
+    # ``state.db`` and ``memories/``. ``_writable_roots`` drops this path by design (it IS the
+    # memory home), so the grant is made here with its ancestors ``x`` for traversal only.
     own_home = _profile_home()
-    if own_home and own_home not in rw_roots:
-        rw_roots.append(own_home)
+    if own_home and own_home not in rw_roots and own_home not in [p for p, _ in fs]:
+        for ancestor in _iter_ancestors(os.path.dirname(own_home) or "/"):
+            if ancestor not in ("/", *[p for p, _ in fs]):
+                fs.append((ancestor, "x"))
+        fs.append((own_home, "r"))
     for path in rw_roots:
         # ``rw`` on the workspace implies directory TRAVERSAL of its parents, which
         # ``path_beneath`` does NOT grant: without it a child cannot stat its way to the
