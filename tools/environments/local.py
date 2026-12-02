@@ -1187,6 +1187,9 @@ class LocalEnvironment(BaseEnvironment):
                 # platform, macOS included.
                 from gateway.status import get_process_start_time
                 proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        # The spec file names the boundary this child got; _wait_for_process turns a bare
+        # "Permission denied" into a line pointing at it (hermes_acl.policy.denial_hint).
+        setattr(proc, "_hermes_acl_spec", _acl_spec[0] if _acl_spec else None)
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
         return proc
@@ -1195,13 +1198,30 @@ class LocalEnvironment(BaseEnvironment):
         """Base wait, then hand the command's group back from the owner-death supervisor: once the
         command returned, what it left running in the background (`server &`) is not ours to kill,
         exactly as on a graceful exit. A command that yielded to background took the group with it
-        (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``)."""
+        (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``).
+
+        A command the access boundary refused comes back as a bare "Permission denied"; the child
+        cannot name the boundary it hit, so the parent appends the policy-naming line. The exit
+        code is left exactly as the child produced it."""
         try:
-            return super()._wait_for_process(proc, *args, **kwargs)
+            result = super()._wait_for_process(proc, *args, **kwargs)
         finally:
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None
                 release_process_groups([owned_pgid])
+        hint = self._acl_denial_hint(result, getattr(proc, "_hermes_acl_spec", None))
+        if hint:
+            result["output"] = f"{(result.get('output') or '').rstrip()}\n{hint}\n"
+        return result
+
+    @staticmethod
+    def _acl_denial_hint(result: dict, spec_path) -> str | None:
+        """The ``hermes_acl:`` line for a refused command, or None (see hermes_acl.policy)."""
+        try:
+            from hermes_acl.policy import denial_hint
+        except Exception:  # a broken import must not turn a normal result into an error
+            return None
+        return denial_hint(result.get("output") or "", spec_path)
 
     def _kill_process(self, proc):
         """Kill the entire process group (all children)."""
