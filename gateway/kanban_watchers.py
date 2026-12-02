@@ -238,6 +238,16 @@ class GatewayKanbanWatchersMixin:
 
         from urllib.parse import quote as _quote
 
+        # A channel WITHOUT a native file transport does not fail the upload — its base
+        # ``send_document`` posts a text notice and returns the *notice's* result, i.e.
+        # ``success=True``. Counting that as ``delivered`` is the silent loss this outcome
+        # exists to prevent (live 2026-12-03: desktop card t_bf9a78a6 → ``delivered:1`` in
+        # notify-delivery.jsonl while Telegram never saw the file). Decide the outcome by the
+        # transport's shape, and let the per-file results below only refine a real transport.
+        from gateway.kanban_owner_mirror import adapter_can_attach_files
+
+        can_attach = adapter_can_attach_files(adapter)
+
         # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
         image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
         other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
@@ -280,11 +290,18 @@ class GatewayKanbanWatchersMixin:
         # outcome the mirror journals — this row's ``reason`` shape is a pinned contract.
         kanban_delivery.record_delivery(
             task_id=task_id, platform=platform_str, chat_id=chat_id,
-            verdict=kanban_delivery.VERDICT_FAILED if failed else verdict,
-            reason=(f"upload-failed:{failed}/{len(candidates)}" if failed else reason),
+            verdict=kanban_delivery.VERDICT_FAILED if (failed or not can_attach) else verdict,
+            reason=((f"upload-failed:{failed}/{len(candidates)}" if failed
+                     else f"attachment-unsupported:{len(candidates)}") if (failed or not can_attach) else reason),
             subject=recipient, event_kind=event_kind, artifacts=len(candidates))
         if failed:
             return f"unconfirmed:{failed}/{len(candidates)};" + "; ".join(problems)[:200]
+        if not can_attach:
+            # Every file "succeeded" only because the fallback posted a notice. Nothing was
+            # attached, so report the unattempted upload — the mirror's cue to carry the file.
+            logger.info("kanban notifier: artifact upload for %s to %s unconfirmed: transport "
+                        "cannot attach files (%s)", task_id or "?", chat_id, platform_str or "?")
+            return f"unconfirmed:{len(candidates)}/{len(candidates)}; transport cannot attach files"
         return f"delivered:{len(candidates)}"
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
