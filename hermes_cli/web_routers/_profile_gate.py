@@ -129,17 +129,16 @@ async def _body_profile_values(request: Request) -> list[str]:
     return [value] if isinstance(value, str) and value.strip() else []
 
 
-def _auth_gate_engaged(conn: HTTPConnection) -> bool:
+def _auth_gate_engaged(request: Request) -> bool:
     """Whether this process actually ENGAGES an auth gate — the bit the middleware keys on.
 
     ``app.state.auth_required`` (``web_server._configure_auth_gate``) is that bit. When it is
     False, ``dashboard_auth.middleware.gated_auth_middleware`` returns before it can stamp
     ``request.state.session`` — the Desktop-owned loopback backend
-    (``_desktop_loopback_auth_exempt``, #96490). Taken from the APPLICATION, never guessed from
+    (``_desktop_loopback_auth_exempt``, #96490). Read from the APPLICATION, never guessed from
     the client address.
     """
-    return bool(getattr(getattr(getattr(conn, "app", None), "state", None),
-                        "auth_required", False))
+    return bool(getattr(getattr(request.app, "state", None), "auth_required", False))
 
 
 def _bind_owner_session(request: Request) -> Optional[dict]:
@@ -156,7 +155,7 @@ def _bind_owner_session(request: Request) -> Optional[dict]:
     exemption would let an anonymous local caller read a named foreign profile's status — the
     hole ``test_anonymous_status_refuses_a_named_profile`` pins.
     """
-    if _auth_gate_engaged_for(request):
+    if _auth_gate_engaged(request):
         return None
     try:
         from hermes_cli.web_server import _has_valid_session_token
@@ -168,11 +167,6 @@ def _bind_owner_session(request: Request) -> Optional[dict]:
     from hermes_cli.web_routers.webapp import SESSION_TOKEN_OWNER
 
     return SESSION_TOKEN_OWNER
-
-
-def _auth_gate_engaged_for(request: Request) -> bool:
-    """``_auth_gate_engaged`` for a ``Request`` (same application bit, same answer)."""
-    return bool(getattr(getattr(request.app, "state", None), "auth_required", False))
 
 
 def _subject_view(request: Request) -> Any:
@@ -216,11 +210,12 @@ async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type:
     if not values:
         return  # no name sent: the caller's own effective home, resolved as before
     write = method not in _READ_METHODS
+    subject = _subject_view(request)
     for value in values:
         if write:
-            require_request_profile_write(request, value)
+            require_request_profile_write(subject, value)
         else:
-            require_request_profile(request, value)
+            require_request_profile(subject, value)
 
 
 # ---------------------------------------------------------------------------

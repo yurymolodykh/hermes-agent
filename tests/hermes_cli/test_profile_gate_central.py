@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.routing import APIRoute
@@ -445,61 +446,83 @@ class TestAnonymousHealthcheck:
 
 
 class TestGateNeedsSomethingToDecideWith:
-    """``acl.multi_user`` on and the auth gate OFF must not lock the OWNER out.
+    """On an auth-OFF bind the gate must judge by the owner's own credential, not by "nobody".
 
     ``app.state.auth_required`` is the bit the auth middleware keys on: when it is False (the
     Desktop-owned loopback backend, ``_desktop_loopback_auth_exempt``) nothing stamps
-    ``request.state.session``, so the seam reads an anonymous caller and answers 404 — for the
-    owner's OWN profile too (``webapp._require_profile_for_principal`` warns about exactly this).
-    Three states, measured on the real ``/api/config`` route, decided by the FLAG and never by the
-    client address:
+    ``request.state.session``, so a gate reading the bare request sees an anonymous caller and
+    answers 404 — for the owner's OWN profile too (``webapp._require_profile_for_principal``
+    warns about exactly this). The bind's credential is the per-spawn session token, which is the
+    deployment owner's own; the gate reads it as such, exactly as ``_ticket_principal`` does.
 
-    * auth gate off, no subject           → the gate does not judge (pre-card behaviour: 200)
-    * auth gate on, no subject            → refused 404 (fail closed, as before)
-    * auth gate on, a FOREIGN subject     → refused 404
-    * auth gate on, the OWNER's subject   → allowed
+    Deliberately NOT a blanket stand-down when auth is off. ``/api/status`` is public, so
+    "auth off ⇒ nobody can be judged" would hand a named foreign profile to any local process —
+    ``TestAnonymousHealthcheck::test_anonymous_status_refuses_a_named_profile`` pins that shut.
+    An unauthenticated caller with no credential is still refused; only a provable owner passes.
+
+    Four states, all decided by the application flag and the credential — never by the client
+    address (``is_loopback`` is not consulted):
+
+    * auth off, owner's session token   → the owner's tab keeps working (the D1 regression)
+    * auth off, no credential           → refused 404 (fail closed, unchanged)
+    * auth on,  no subject              → refused 404 (fail closed, unchanged)
+    * auth on,  a FOREIGN subject       → refused 404; the OWNER's subject → allowed
     """
 
-    def _scope(self, method="GET", query=()):
-        from urllib.parse import urlencode
-
-        from hermes_cli.web_server import app
-
-        route = next(r for r in app.routes
-                     if isinstance(r, APIRoute) and getattr(r, "path", "") == "/api/config")
-        scope = {
-            "type": "http", "http_version": "1.1", "method": method,
-            "scheme": "http", "path": "/api/config", "raw_path": b"/api/config",
-            "query_string": urlencode(query).encode(), "headers": [],
-            "app": app, "route": route, "root_path": "", "server": ("testserver", 80),
-        }
-        return scope
-
-    def _run(self, monkeypatch, *, auth_required, subject, query=(("profile", BOB_ROOT),)):
+    def _run(self, monkeypatch, *, auth_required, subject, token=False,
+             query=(("profile", BOB_ROOT),)):
         from starlette.requests import Request
 
+        from hermes_cli import web_server
         from hermes_cli.web_server import app
 
-        monkeypatch.setattr(app.state, "auth_required", auth_required, raising=False)
-        scope = self._scope(query=query)
-        state = {"native_http_principal": None}
+        # Starlette's ``State`` raises on ``delattr`` of an absent key, so a monkeypatch of an
+        # attribute the app never set cannot be undone; write and restore it by hand instead.
+        had = hasattr(app.state, "auth_required")
+        previous = getattr(app.state, "auth_required", None)
+        app.state.auth_required = auth_required
+        route = next(r for r in app.routes
+                     if isinstance(r, APIRoute) and getattr(r, "path", "") == "/api/config")
+        headers = []
+        if token:
+            headers.append((b"x-hermes-session-token", web_server._SESSION_TOKEN.encode()))
+        scope = {
+            "type": "http", "http_version": "1.1", "method": "GET",
+            "scheme": "http", "path": "/api/config", "raw_path": b"/api/config",
+            "query_string": urlencode(query).encode(), "headers": headers,
+            "app": app, "route": route, "root_path": "", "server": ("testserver", 80),
+            "state": {"native_http_principal": None},
+        }
         if subject is not None:
-            state["session"] = _Session(subject)
-        scope["state"] = state
-        return asyncio.run(_profile_gate.guard(HTTPConnection(scope), Request(scope)))
+            scope["state"]["session"] = _Session(subject)
+        try:
+            return asyncio.run(_profile_gate.guard(HTTPConnection(scope), Request(scope)))
+        finally:
+            if had:
+                app.state.auth_required = previous
+            else:
+                app.state._state.pop("auth_required", None)
 
-    def test_auth_gate_off_judges_nothing_so_the_owner_keeps_their_tab(self, multi_user, registry,
-                                                                      profile_homes, monkeypatch):
-        from gateway.owner_identity import host_owner_subject
-
-        # The owner's own name AND a foreign one: with no gate there is no verified identity to
-        # judge with, so the gate stands down exactly as it did before the card.
-        self._run(monkeypatch, auth_required=False, subject=None,
+    def test_auth_gate_off_lets_the_owner_through_on_their_own_credential(
+            self, multi_user, registry, profile_homes, monkeypatch):
+        # The owner's own tab: the loopback bind presents only the page's session token, and the
+        # gate must not 404 it (it did before this fix — the D1 regression).
+        self._run(monkeypatch, auth_required=False, subject=None, token=True,
                   query=(("profile", ALICE_ROOT),))
-        self._run(monkeypatch, auth_required=False, subject=None)
+        self._run(monkeypatch, auth_required=False, subject=None, token=True)
 
-    def test_auth_gate_on_without_a_subject_is_still_fail_closed(self, multi_user, registry,
-                                                                 profile_homes, monkeypatch):
+    def test_auth_gate_off_with_no_credential_is_still_fail_closed(
+            self, multi_user, registry, profile_homes, monkeypatch):
+        from fastapi import HTTPException
+
+        # A local process with no credential must not be handed another person's profile: this is
+        # the same 404 /api/status gives an anonymous caller.
+        with pytest.raises(HTTPException) as refused:
+            self._run(monkeypatch, auth_required=False, subject=None)
+        assert refused.value.status_code == 404
+
+    def test_auth_gate_on_without_a_subject_is_still_fail_closed(
+            self, multi_user, registry, profile_homes, monkeypatch):
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as refused:
@@ -509,11 +532,10 @@ class TestGateNeedsSomethingToDecideWith:
     def test_auth_gate_on_refuses_a_foreign_subject_and_admits_the_owner(
             self, multi_user, registry, profile_homes, monkeypatch):
         from fastapi import HTTPException
-        from gateway.owner_identity import host_owner_subject
 
         with pytest.raises(HTTPException) as refused:
             self._run(monkeypatch, auth_required=True, subject="alice")
         assert refused.value.status_code == 404
-        # The owner names the same profile and is admitted on the same seam.
-        assert _profile_gate._auth_gate_engaged(type("C", (), {"app": _app()})()) is True
-        self._run(monkeypatch, auth_required=True, subject=OWNER_LOGIN)
+        # The same profile, named by the owner: admitted on the same seam.
+        self._run(monkeypatch, auth_required=True, subject=OWNER_LOGIN,
+                  query=(("profile", BOB_ROOT),))
