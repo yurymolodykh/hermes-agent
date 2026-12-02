@@ -262,7 +262,7 @@ def _telegram_adapter(runner: Any, profile: Optional[str] = None) -> Any:
 
     Resolution order, most specific first: the card's own subscription profile, then the notifier's
     launch profile, then the primary map. A profile's bot is that profile's credential boundary, so
-    an absent adapter is never papered over by another profile's bot beyond this list.
+    an absent adapter is never papered over by another profile's bot.
     """
     from gateway.config import Platform
 
@@ -283,28 +283,19 @@ def _telegram_adapter(runner: Any, profile: Optional[str] = None) -> Any:
 
 
 def _adapter_profile_candidates(runner: Any, profile: Optional[str]) -> list[Optional[str]]:
-    """Profiles to ask for the Telegram adapter, most specific first (``None`` = primary map)."""
+    """Profiles to ask for the Telegram adapter, most specific first (``None`` = primary map).
+
+    Deliberately short: the card's subscription profile, then the notifier's launch profile, then
+    the primary map. No sweep over every served profile — ``_adapters_for_profile`` is fail-closed
+    by design (a secondary whose bot did not connect must not deliver out the default bot), so
+    reaching for an unrelated profile's bot would be the same mistake in the other direction.
+    """
     candidates: list[Optional[str]] = []
     for name in (profile, getattr(runner, "_kanban_notifier_profile", None)):
         name = (str(name).strip() if name else "") or None
         if name and name not in candidates:
             candidates.append(name)
     candidates.append(None)  # the launch/primary map, the historical lookup
-    # A profile whose map really holds a Telegram adapter wins over a primary map that does not,
-    # but only when it is one of the served profiles — never an arbitrary third-party bot.
-    profile_adapters = getattr(runner, "_profile_adapters", None)
-    if isinstance(profile_adapters, dict):
-        for name, entry in profile_adapters.items():
-            if not isinstance(entry, dict):
-                continue
-            try:
-                from gateway.config import Platform
-
-                holds_telegram = Platform.TELEGRAM in entry
-            except Exception:  # health: allow BLE001 -- a malformed map is simply not a candidate
-                holds_telegram = False
-            if holds_telegram and name not in candidates:
-                candidates.append(name)
     return candidates
 
 
