@@ -87,6 +87,25 @@ def _signed_in_personal_profile(request: Request) -> str:
         return ""
 
 
+def bootstrap_profile_names(request: Request, application: Any) -> tuple[str, str]:
+    """``(initial_profile, serving_profile)`` the SPA must scope with at first paint.
+
+    A shared Webapp serves many people from one process: the process's own profile is right
+    only for the operator. Everyone else must scope from their own profile from the first
+    paint, or the SPA names the operator's profile, the ACL answers 404 for it and the chat
+    sits on "connecting to the backend" forever.
+    """
+    launcher = str(getattr(application.state, "initial_profile", "") or "")
+    from hermes_cli.web_server_profiles import serving_profile_name as _serving_profile_name
+
+    serving = _serving_profile_name()
+    if getattr(application.state, "ui_surface", None) == "webapp":
+        personal = _signed_in_personal_profile(request)
+        launcher = launcher or personal
+        serving = personal or serving
+    return launcher, serving
+
+
 def _profile_visible_to_request(request: Request, name: str) -> bool:
     """True when the signed-in person behind ``request`` may read profile ``name``.
 
@@ -293,16 +312,15 @@ def mount_spa(application: FastAPI):
         token_js = "" if withheld else f'window.__HERMES_SESSION_TOKEN__="{_server()._SESSION_TOKEN}";'
         # Launcher-preselected profile (``--open-profile``): the SPA's fallback scope when the URL
         # omits ``?profile=`` (#73085). ``</`` escaped so a hostile name cannot close the script tag.
-        initial_profile_js = json.dumps(str(getattr(application.state, "initial_profile", "")
-                                            or _signed_in_personal_profile(request) or "")).replace("</", "<\\/")
+        _initial_name, _serving_name = bootstrap_profile_names(request, application)
+        initial_profile_js = json.dumps(_initial_name).replace("</", "<\\/")
         # This backend's OWN profile name (empty when it cannot be named unambiguously). The SPA
         # falls back to it when neither the URL nor --open-profile names one, so requests carry an
         # explicit scope from the first paint: destructive routes 400 on an unnamed profile as soon
         # as the host serves more than one, and the switcher shows the same profile it writes. The
         # Webapp reads it as the profile its gateway socket and REST answer for when a request names
         # none, so a tab on any other profile names that profile on every request.
-        from hermes_cli.web_server_profiles import serving_profile_name as _serving_profile_name
-        serving_profile_js = json.dumps(_serving_profile_name()).replace("</", "<\\/")
+        serving_profile_js = json.dumps(_serving_name).replace("</", "<\\/")
         bootstrap_script = (
             f"<script>{token_js}"
             f"window.__HERMES_DASHBOARD_EMBEDDED_CHAT__={chat_js};"

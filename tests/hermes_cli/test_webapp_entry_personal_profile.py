@@ -99,3 +99,28 @@ def test_profile_probe_failure_falls_back(monkeypatch):
                         lambda login: (_ for _ in ()).throw(RuntimeError("boom")))
     resp = wd.webapp_entry_redirect("", FakeRequest(login="maria.safronova"), _state())
     assert resp.headers["location"] == "/?profile=01-orchestrator"
+
+
+def _bootstrap_state(surface="webapp", launcher=""):
+    return SimpleNamespace(state=SimpleNamespace(ui_surface=surface, initial_profile=launcher))
+
+
+def test_bootstrap_scopes_the_signed_in_person_to_their_own_profile(installed, monkeypatch):
+    """First paint must name the person's own profile, not the operator's: the SPA's fallback
+    scope otherwise asks the ACL for a profile the person cannot read, gets 404 and the chat
+    never connects."""
+    monkeypatch.setattr("hermes_cli.web_server_profiles.serving_profile_name", lambda: "default")
+    initial, serving = wd.bootstrap_profile_names(FakeRequest(login="maria.safronova"), _bootstrap_state())
+    assert initial == "01-maria-safronova"
+    assert serving == "01-maria-safronova"
+
+
+def test_bootstrap_keeps_the_process_profile_for_anonymous_webapp(installed, monkeypatch):
+    monkeypatch.setattr("hermes_cli.web_server_profiles.serving_profile_name", lambda: "default")
+    assert wd.bootstrap_profile_names(FakeRequest(), _bootstrap_state()) == ("", "default")
+
+
+def test_bootstrap_leaves_other_surfaces_alone(installed, monkeypatch):
+    monkeypatch.setattr("hermes_cli.web_server_profiles.serving_profile_name", lambda: "default")
+    request = FakeRequest(login="maria.safronova")
+    assert wd.bootstrap_profile_names(request, _bootstrap_state("dashboard")) == ("", "default")
