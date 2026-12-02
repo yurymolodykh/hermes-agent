@@ -2966,7 +2966,7 @@ def complete_task(
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
-    _gate_reported_commit(conn, task_id, metadata)
+    _gate_reported_commit(conn, task_id, metadata, result=result, summary=summary)
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
@@ -3054,6 +3054,7 @@ _REVIEW_APPROVED_NOTE = "Review approved without additional evidence."
 
 def _gate_reported_commit(
     conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], *, board: Optional[str] = None,
+    result: Optional[str] = None, summary: Optional[str] = None,
 ) -> None:
     """Refuse a handoff whose claimed commit no visible repository holds.
 
@@ -3061,11 +3062,17 @@ def _gate_reported_commit(
     event goes in its own tiny txn, like every other completion gate). A card that
     reports ``commit: 4e80b1731155`` for work that only ever lived in a deleted scratch
     directory is the exact loss this stops: the report was honest, the work was gone.
+
+    The claim is taken from ``metadata`` **and** the handoff prose: workers sometimes name
+    the sha only in ``summary``/``result``, and a claim that is never checked is a claim a
+    phantom can hide in.
     """
     from hermes_cli.kanban_db_code_guards import ReportedCommitError, verify_reported_commits
 
     try:
-        verify_reported_commits(conn, task_id, metadata, board=board)
+        verify_reported_commits(
+            conn, task_id, metadata, board=board, result=result, summary=summary,
+        )
     except ReportedCommitError as err:
         with write_txn(conn):
             _append_event(
