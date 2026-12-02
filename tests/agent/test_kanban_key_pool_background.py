@@ -317,6 +317,26 @@ class TestSessionPinning:
         cfg2 = kp.load_config()
         assert bg.binding_for_session(cfg2, "session-a", now=2000.0) == first
 
+    def test_equal_weight_ties_rotate_with_the_cursor(self, pool):
+        # Requirement 3: equal weight → round-robin after the persisted cursor.
+        # A cursor of 1 means the ring already handed out #1, so the next fresh
+        # session must start on #8, not pile onto #1 again.
+        write_pool(pool, background_ids=(1, 8))
+        (pool / "kanban-keypool.state.json").write_text(
+            json.dumps({
+                "version": 2, "reservations": {}, "failed_keys": {}, "usage": {},
+                "background_bindings": {},
+                "background_rr_cursor": 1,
+            }),
+            encoding="utf-8",
+        )
+        cfg = kp.load_config()
+        assert bg.binding_for_session(cfg, "fresh", now=1000.0) == 8
+        # And the cursor moved on, so the session after that goes back to #1...
+        # only if the weights are still tied, which one resolution breaks; the
+        # cursor is the tie-breaker of the *first* choice, so assert it moved.
+        assert read_state_file(pool)["background_rr_cursor"] == 8
+
 
 # ── the rebalance gate ─────────────────────────────────────────────────────
 
