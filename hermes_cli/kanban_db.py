@@ -1479,6 +1479,10 @@ def create_task(
             # commit so the dispatcher never sees a half-built graph.
             with write_txn(conn, allow_nested=True):
                 task_status, tenant = initial_task_state(conn, parents, initial_status, triage, tenant)
+                # Size gate: an oversized card does not enter the lane it cannot leave.
+                # It lands in ``todo`` and carries the refusal note instead of a worker.
+                if task_status == "ready" and kanban_db_sizing.refusal_for_body(body):
+                    task_status = "todo"
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
                 if project_obj is not None and workspace_kind == "worktree":
@@ -1559,6 +1563,13 @@ def create_task(
             kanban_db_sizing.note_if_ready(
                 conn, task_id, task_status, author=created_by or "creator",
             )
+            if task_status == "ready" and kanban_db_sizing.refusal_for_body(body):
+                # The gate reached only promotions, and a card born ready never crosses
+                # one — so an oversized card could still enter the lane it can no longer
+                # leave. The refusal note says what to change; the card waits in ``todo``.
+                kanban_db_sizing.note_refusal(
+                    conn, task_id, author="size-gate",
+                )
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 1:

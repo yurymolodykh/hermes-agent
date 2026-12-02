@@ -129,6 +129,31 @@ def note_if_ready(
     return note_promotion(conn, task_id, author=author)
 
 
+def refusal_for_body(body: Optional[str]) -> Optional[str]:
+    """The gate's reason for a body that is not in a card row yet, or None."""
+    try:
+        from agent.kanban_card_sizing import (
+            count_acceptance_items,
+            count_proof_surfaces,
+            estimate_card,
+            has_integration_work,
+            sizing_verdict,
+        )
+
+        text = body or ""
+        verdict = sizing_verdict(estimate_card(text, None), text)
+        if verdict in ("ok", "override"):
+            return None
+        return (
+            f"verdict={verdict}; пунктов приёмки={count_acceptance_items(text)}, "
+            f"поверхностей доказательства={count_proof_surfaces(text)}, "
+            f"интеграционная работа={'да' if has_integration_work(text) else 'нет'}"
+        )
+    except Exception:
+        logger.exception("card size gate failed open for a bare body")
+        return None
+
+
 def _gate_row(conn: sqlite3.Connection, task_id: str):
     return conn.execute(
         "SELECT assignee, body, status, created_at FROM tasks WHERE id = ?", (task_id,),

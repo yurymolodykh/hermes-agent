@@ -26,6 +26,7 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
+from hermes_cli import kanban_card_lifetime as _kblife
 from hermes_cli import kanban_db_capacity as _kbcap
 from hermes_cli import kanban_auto_continue as _kac
 from hermes_cli import kanban_db_day_window as _kbday
@@ -137,6 +138,10 @@ class DispatchResult:
     reconciled_orphans: list[str] = field(default_factory=list)
     """``running`` cards requeued by :func:`reconcile_orphaned_running` (broken
     claim bookkeeping, dead/gone worker)."""
+    sent_to_triage: list[tuple[str, str]] = field(default_factory=list)
+    """Cards refused a spawn because they already used their lifetime budget and were
+    handed to ``triage`` for a rebuild (``hermes_cli.kanban_card_lifetime``). Each entry
+    is ``(task_id, reason)``. Operator-actionable: the card is not stuck, it is misshapen."""
     reaped_terminal_workers: list[str] = field(default_factory=list)
     """Task ids whose closed-run worker evidence :func:`reap_terminal_workers`
     retired this tick. A worker that is still running is never signalled, so
@@ -2475,6 +2480,14 @@ def _dispatch_lane_task(
     skip is recorded on ``result``.
     """
     task_id = row["id"]
+    if not dry_run:
+        # Lifetime gate: the per-run caps bound one attempt; nothing bounded the card.
+        # A card over three runs (or two budget stops, or two review returns) since its
+        # last rebuild is sent to `triage` instead of being spawned again.
+        stuck = _kblife.escalate_if_stuck(conn, task_id)
+        if stuck is not None:
+            result.sent_to_triage.append((task_id, stuck))
+            return False
     if _refuse_anonymous_card(conn, row, result, dry_run=dry_run):
         return False
     # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
