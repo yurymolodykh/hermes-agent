@@ -75,11 +75,19 @@ def scope_terminal_cwd() -> str:
     return terminal_env("TERMINAL_CWD", "")
 
 
+_WARNED_MISSING: set[str] = set()
+
+
 def _existing_dir(raw: str, label: str) -> Path | None:
     p = Path(raw).expanduser()
     if p.is_dir():
         return p
-    logger.warning("%s does not exist: %s", label, raw)
+    # A missing cwd is resolved on every turn, so an unguarded warning here writes a log line
+    # every couple of seconds (13 745 lines accumulated before the cause was fixed). The path
+    # and the reason are worth saying once, not thousands of times.
+    if raw not in _WARNED_MISSING:
+        _WARNED_MISSING.add(raw)
+        logger.warning("%s does not exist: %s — falling back to the session working directory", label, raw)
     return None
 
 
