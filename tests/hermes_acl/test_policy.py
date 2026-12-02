@@ -183,3 +183,62 @@ class TestTheBoundaryActuallyHolds:
         assert "PRIVATE-77" not in refused.stdout, (
             "the confined child read a file outside its workspace — the policy grants too much")
         assert refused.returncode != 0
+
+
+class TestToolchainIsReachable:
+    """The toolchain must run inside the boundary, or every search fails on its own binary.
+
+    Measured on the live installation (01.12.2026): ``search_files`` returned
+    ``exec …/tools/ripgrep-15.2.0-linux-x64/rg: Permission denied`` and a bare ``python3`` died
+    importing its own ``pyvenv.cfg`` under ``installs/``. The grants below are the fix; the
+    assertions are about their SHAPE, because "it ran once" hides a ``/`` grant.
+    """
+
+    @pytest.fixture
+    def profile_layout(self, tmp_path, monkeypatch):
+        root = tmp_path / "hermes"
+        profile = root / "profiles" / "01-alice"
+        (profile / "durable").mkdir(parents=True)
+        for name in ("tools", "installs", "plugins"):
+            (root / name).mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: profile, raising=False)
+        return root, profile
+
+    def test_install_toolchain_roots_are_read_executable(self, profile_layout, tmp_path):
+        root, _ = profile_layout
+        grants = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws")))
+        for name in ("tools", "installs", "plugins"):
+            assert "r" in grants.get(str(root / name), ""), (name, grants)
+            assert "x" in grants.get(str(root / name), ""), (name, grants)
+
+    def test_the_install_root_itself_is_never_granted(self, profile_layout, tmp_path):
+        root, _ = profile_layout
+        perms = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws"))).get(str(root), "")
+        # ``x`` (traversal, needed to reach the profile below it) is fine; read or write is not:
+        # either would hand over every other profile's memories and state.
+        assert "r" not in perms and "w" not in perms, perms
+
+    def test_the_own_profile_home_is_read_write(self, profile_layout, tmp_path):
+        _, profile = profile_layout
+        grants = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws")))
+        assert grants.get(str(profile)) == "rw", grants
+
+    def test_a_shared_hermes_home_is_not_granted(self, tmp_path, monkeypatch):
+        """HERMES_HOME == the install root must not become writable (it holds every profile)."""
+        root = tmp_path / "hermes"
+        (root / "memories").mkdir(parents=True)
+        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: root, raising=False)
+        grants = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws")))
+        assert "w" not in grants.get(str(root), ""), grants
+
+    def test_rc_startup_warning_does_not_name_the_policy(self):
+        """``bash -lic`` warns about an unreadable ``~/.profile`` and then runs the command."""
+        hint = policy.denial_hint("bash: /home/alice/.profile: Permission denied\n2 passed",
+                                  "/tmp/spec.txt")
+        assert hint is None, "a startup-file warning is not the reason a command failed"
+
+    def test_a_real_denial_still_names_the_policy(self):
+        hint = policy.denial_hint("grep: /home/alice/.hermes/profiles/bob/x: Permission denied",
+                                  "/tmp/spec.txt")
+        assert hint and "/home/alice/.hermes/profiles/bob/x" in hint
