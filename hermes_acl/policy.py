@@ -251,13 +251,11 @@ def wrap_argv(argv: list[str], *, workspace: Optional[str] = None,
         raise
 
 
-#: The kernel's own words for "the boundary said no" — the only signal a confined child leaves.
-_DENIAL_RE = re.compile(
-    r"(?:"
-    r"(?:cat|head|tail|ls|grep|cp|mv|stat|python[0-9.]*|bash|sh|readlink|find|du|wc|less|more)"
-    r":\s*(?:cannot open|cannot stat|Permission denied|Отказано в доступе)[^\n]*"
-    r"|Permission denied|Отказано в доступе|PermissionError|EACCES"
-    r")[^\n]*"
+#: What a confined child leaves behind when the kernel refused it: the shell tool's own wording
+#: (English and the Russian locale), a bare ``EACCES``, or Python's ``PermissionError``.
+_DENIAL_MARKERS = (
+    "Permission denied", "Operation not permitted", "Отказано в доступе",
+    "PermissionError", "EACCES",
 )
 #: The offending path inside a denial line: after a quote, or the first absolute token.
 _DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)")
@@ -266,21 +264,21 @@ _DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)
 def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
     """A policy-naming line for a refused command, or ``None`` when *output* has no denial.
 
-    A confined child cannot say ``why``: the kernel hands it ``EACCES`` and the tool prints
-    ``Permission denied``. The operator then has no way to tell a broken path from the access
-    boundary. This turns the raw denial into one line naming the switch and the spec file the
-    boundary was built from — the answer to "what do I look at next". Exit codes stay untouched.
+    A confined child cannot say WHY: the kernel hands it ``EACCES`` and the tool prints
+    ``Permission denied``. The operator then cannot tell a broken path from the access boundary,
+    and the natural reaction is to hunt a permissions bug that does not exist. This turns the raw
+    denial into one line naming the switch and the spec file the boundary was built from — the
+    answer to "what do I look at next". Exit codes are never touched.
     """
     if not spec_path or not output:
         return None
-    match = _DENIAL_RE.search(output)
-    if match is None:
-        return None
-    line = match.group(0)
-    path_match = _DENIED_PATH_RE.search(line)
-    path = path_match.group(1) or path_match.group(2) if path_match else None
-    where = path or "путь"
-    return (f"hermes_acl: {where} вне политики (acl.enabled=true, spec={spec_path})")
+    for line in output.splitlines():
+        if not any(marker in line for marker in _DENIAL_MARKERS):
+            continue
+        found = _DENIED_PATH_RE.search(line)
+        where = (found.group(1) or found.group(2)) if found else "путь"
+        return f"hermes_acl: {where} вне политики (acl.enabled=true, spec={spec_path})"
+    return None
 
 
 def describe() -> dict[str, Any]:
