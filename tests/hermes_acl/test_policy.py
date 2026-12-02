@@ -149,6 +149,38 @@ class TestNetworkPolicy:
         monkeypatch.setattr("hermes_cli.config.load_config", dict, raising=False)
         assert policy.net_allow() == [("connect", 443)]
 
+    def test_a_bare_port_number_is_a_connect_rule(self, monkeypatch):
+        """``net_allow: [8787, 443]`` is the natural thing to write by hand; honour it.
+
+        A silent drop is the worst outcome: the operator believes the port is open while the
+        kernel still refuses it, and the phone bridge "does not work" for no visible reason.
+        """
+        monkeypatch.setattr(policy, "_acl_net_rows", lambda: [8787, 443], raising=False)
+        assert policy.net_allow() == [("connect", 8787), ("connect", 443)]
+
+    def test_a_bool_is_not_a_port(self, monkeypatch):
+        monkeypatch.setattr(policy, "_acl_net_rows", lambda: [True, 8787], raising=False)
+        assert policy.net_allow() == [("connect", 8787)]
+
+    def test_net_allow_is_inherited_from_the_root_config(self, monkeypatch):
+        """A worker bound to a PROFILE must still see the ROOT ``acl.shim.net_allow``.
+
+        The profile-scoped ``load_config()`` does not carry the root's ``acl.shim`` block; reading
+        it from there answered "no ports open" while the root said otherwise. This pins the
+        inheritance: a profile file that states nothing defers to the root.
+        """
+        monkeypatch.setattr("hermes_cli.config.get_config_path", lambda: "/tmp/prof/config.yaml",
+                            raising=False)
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: "/tmp/root",
+                            raising=False)
+
+        def _layered(path):
+            return {"acl": {"shim": {"net_allow": [8787, 443]}}} if str(path).startswith("/tmp/root") else {}
+
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", _layered,
+                            raising=False)
+        assert policy.net_allow() == [("connect", 8787), ("connect", 443)]
+
 
 class TestTheBoundaryActuallyHolds:
     """The one test that measures instead of asserting about grants."""
@@ -219,10 +251,17 @@ class TestToolchainIsReachable:
         # either would hand over every other profile's memories and state.
         assert "r" not in perms and "w" not in perms, perms
 
-    def test_the_own_profile_home_is_read_write(self, profile_layout, tmp_path):
+    def test_the_own_profile_home_is_read_only(self, profile_layout, tmp_path):
+        """The caller's OWN profile home is READ-ONLY: scripts, ``phone.json``, ``SOUL.md`` readable.
+
+        It is deliberately not ``rw``: a confined command writes in its WORKSPACE, never back into
+        the profile that also holds ``state.db`` and ``memories/``. Read is what a terminal needs
+        to run the profile's own ``bin/*.py``; write would let a confined command corrupt the
+        journal it was confined away from.
+        """
         _, profile = profile_layout
         grants = _grants(policy.build_terminal_spec(workspace=str(tmp_path / "ws")))
-        assert grants.get(str(profile)) == "rw", grants
+        assert grants.get(str(profile)) == "r", grants
 
     def test_a_shared_hermes_home_is_not_granted(self, tmp_path, monkeypatch):
         """HERMES_HOME == the install root must not become writable (it holds every profile)."""
