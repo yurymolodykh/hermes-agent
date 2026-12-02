@@ -1056,8 +1056,9 @@ class GatewayStartupMixin:
                 "themselves — inherited from the root config.yaml: %s%s. Session listings there "
                 "show the caller's own rows (plus machine rows in registry-shared profiles) instead "
                 "of every row, so a caller used to the unscoped list sees fewer conversations than "
-                "the store holds — rows without an owner stamp (api_server, legacy, machine) stay "
-                "invisible to everyone. This is the profile's effective mode, announced on every "
+                "the store holds — rows without an owner stamp from sources outside the machine "
+                "list (kanban, cron), i.e. api_server and legacy, stay invisible to everyone. "
+                "This is the profile's effective mode, announced on every "
                 "boot so the reason is visible without an investigation. To opt one out "
                 "deliberately, set `acl: {enabled: false}` in that profile's own config.yaml.",
                 len(affected), ", ".join(sorted(affected)),
