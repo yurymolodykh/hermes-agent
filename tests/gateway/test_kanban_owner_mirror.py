@@ -106,9 +106,10 @@ def _html(tmp_path, name="card.html"):
 
 
 def _patch_identity(monkeypatch, chat_id="555000"):
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: chat_id)
+    monkeypatch.setattr(mirror, "owner_telegram_chat_ids", lambda: [chat_id] if chat_id else [])
     monkeypatch.setattr(mirror, "owner_subject", lambda: "")
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: False)
+    # No owner Telegram subscription on the card: the deduplication fact the mirror reads.
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: [])
     # The per-recipient copy step needs a real ACL; the mirror's own logic is what is under test.
     monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
                         staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
@@ -167,7 +168,7 @@ def test_images_ride_the_image_batch_and_names_not_the_chat_id(tmp_path, monkeyp
 
 def test_a_card_with_a_telegram_subscription_is_not_mirrored(tmp_path, monkeypatch, journals):
     _patch_identity(monkeypatch)
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: True)
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: ["555000"])
     telegram = AttachingAdapter()
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
@@ -369,3 +370,82 @@ def test_the_candidate_resolver_reads_the_root_config_before_the_profile_table(t
 def test_adapter_capability_detection_follows_the_transport_not_the_name():
     assert mirror.adapter_can_attach_files(NoAttachAdapter()) is False
     assert mirror.adapter_can_attach_files(AttachingAdapter()) is True
+
+
+# --- multiplex: the bot lives on a SERVED profile, not on the launch profile ----------
+#
+# Live shape of the host this bug was reported on: the gateway process is launched with the
+# default profile (whose map has no bot), and ``TELEGRAM_BOT_TOKEN`` exists only in
+# ``profiles/01-orchestrator/.env``. ``runner.adapters`` is therefore empty while the connected
+# adapter sits under ``runner._profile_adapters["01-orchestrator"]``. Asking only the primary map
+# answered "telegram-adapter-unavailable" for every mirror attempt and the owner got no copy.
+
+
+class _MultiplexRunner(_Runner):
+    """A multiplexing runner: the default map is empty, the bot is a served profile's."""
+
+    def __init__(self, telegram=None, profile="01-orchestrator"):
+        super().__init__(telegram=None)  # the launch profile has no bot
+        self._profile_adapters = {profile: {Platform.TELEGRAM: telegram}} if telegram else {}
+        self._primary_profile_name = "default"
+
+    def _adapters_for_profile(self, profile):
+        if not profile or profile == self._primary_profile_name:
+            return self.adapters
+        return self._profile_adapters.get(profile, {})
+
+    def _authorization_adapter(self, platform, profile=None):
+        return self._adapters_for_profile(profile).get(platform)
+
+
+def test_mirror_finds_the_bot_on_the_served_profile_under_multiplex(tmp_path, monkeypatch, journals):
+    """The regression: a card born in the desktop session of a multiplexing host."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    artifact = _html(tmp_path)
+
+    reason = _run(runner=_MultiplexRunner(telegram), task=_Task(),
+                  source_adapter=NoAttachAdapter(), source_platform="local",
+                  source_chat_id="local-f80f324f", source_profile="01-orchestrator",
+                  event_payload={"artifacts": [artifact]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)", reason
+    assert [d["path"] for d in telegram.documents] == [artifact]
+    assert telegram.documents[0]["chat_id"] == "555000"
+
+
+def test_multiplex_without_any_connected_bot_still_skips_loudly(tmp_path, monkeypatch, journals):
+    """No bot anywhere is still a named journal row, not a silent loss."""
+    _patch_identity(monkeypatch)
+    runner = _MultiplexRunner(telegram=None)
+
+    reason = _run(runner=runner, task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  source_profile="01-orchestrator",
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:telegram-adapter-unavailable"
+    assert _rows(journals["journal"])[0]["reason"] == reason
+
+
+def test_a_profile_bot_does_not_beat_the_launch_profile_when_that_one_has_it(tmp_path, monkeypatch, journals):
+    """Specificity: the primary map is asked before an unnamed served profile."""
+    _patch_identity(monkeypatch)
+    primary = AttachingAdapter()
+    other = AttachingAdapter()
+
+    class BothRunner(_Runner):
+        def __init__(self):
+            super().__init__(telegram=primary)
+            self._profile_adapters = {"02-hermes-platform": {Platform.TELEGRAM: other}}
+
+        def _authorization_adapter(self, platform, profile=None):
+            if not profile:
+                return self.adapters.get(platform)
+            return self._profile_adapters.get(profile, {}).get(platform)
+
+    _run(runner=BothRunner(), task=_Task(), source_adapter=NoAttachAdapter(),
+         source_platform="local", source_chat_id="local-1",
+         event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert len(primary.documents) == 1 and other.documents == []
