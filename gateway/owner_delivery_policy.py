@@ -63,6 +63,24 @@ class OwnerDeliveryConfig:
         }
 
 
+def owner_delivery_config() -> OwnerDeliveryConfig:
+    """The active profile's ``kanban.owner_delivery_policy``, read at call time.
+
+    Read per call (not at import) so flipping ``enabled`` is a live rollback: the next tick
+    behaves the old way. An unreadable config keeps the shipped defaults — a config problem
+    must never turn into a delivery problem.
+    """
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config()
+        kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+    except Exception:  # health: allow BLE001 -- config read is optional; defaults apply
+        logger.debug("kanban owner policy: cannot read config; using defaults", exc_info=True)
+        kanban_cfg = {}
+    return OwnerDeliveryConfig.from_config(kanban_cfg)
+
+
 def _string_tuple(value: Any, default: Sequence[str], *, normalize_ext: bool = False) -> tuple[str, ...]:
     if isinstance(value, str):
         value = [part for part in value.replace(";", ",").split(",")]

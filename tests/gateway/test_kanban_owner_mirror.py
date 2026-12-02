@@ -92,11 +92,26 @@ class _Task:
 @pytest.fixture()
 def journals(tmp_path):
     return {"journal": tmp_path / "logs" / "notify-delivery.jsonl",
-            "delivery": tmp_path / "logs" / "delivery-journal.log"}
+            "delivery": tmp_path / "logs" / "delivery-journal.log",
+            "suppressed": tmp_path / "logs" / "delivery-policy-suppressed.log"}
 
 
 def _paths(journals):
-    return {"journal": journals["delivery"], "notify_journal": journals["journal"]}
+    return {"journal": journals["delivery"], "notify_journal": journals["journal"],
+            "suppression_journal": journals["suppressed"]}
+
+
+@pytest.fixture(autouse=True)
+def _shipped_policy(monkeypatch):
+    """Pin the mirror's destination policy to the shipped defaults (Telegram, owner whitelist).
+
+    The mirror reads the policy at call time from the active profile's config; a test must not
+    depend on the machine's own ``kanban.owner_delivery_policy`` block.
+    """
+    from gateway.owner_delivery_policy import OwnerDeliveryConfig
+
+    monkeypatch.setattr(mirror, "_owner_delivery_config",
+                        lambda: OwnerDeliveryConfig(), raising=False)
 
 
 def _html(tmp_path, name="card.html"):
@@ -106,9 +121,10 @@ def _html(tmp_path, name="card.html"):
 
 
 def _patch_identity(monkeypatch, chat_id="555000"):
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: chat_id)
+    monkeypatch.setattr(mirror, "owner_telegram_chat_ids", lambda: [chat_id] if chat_id else [])
     monkeypatch.setattr(mirror, "owner_subject", lambda: "")
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: False)
+    # No owner Telegram subscription on the card: the deduplication fact the mirror reads.
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: [])
     # The per-recipient copy step needs a real ACL; the mirror's own logic is what is under test.
     monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
                         staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
@@ -167,7 +183,7 @@ def test_images_ride_the_image_batch_and_names_not_the_chat_id(tmp_path, monkeyp
 
 def test_a_card_with_a_telegram_subscription_is_not_mirrored(tmp_path, monkeypatch, journals):
     _patch_identity(monkeypatch)
-    monkeypatch.setattr(mirror, "has_telegram_subscription", lambda **kw: True)
+    monkeypatch.setattr(mirror, "owner_telegram_subscription_chats", lambda **kw: ["555000"])
     telegram = AttachingAdapter()
 
     reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
@@ -275,6 +291,91 @@ def test_a_completion_without_artifacts_is_not_mirrored(tmp_path, monkeypatch, j
     assert telegram.documents == []
 
 
+# --- the destination gate: service extensions never reach the owner's Telegram ---------
+
+
+def _service_files(tmp_path):
+    report = tmp_path / "report.html"
+    report.write_text("<html></html>", encoding="utf-8")
+    script = tmp_path / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    data = tmp_path / "data.json"
+    data.write_text("{}\n", encoding="utf-8")
+    return [str(report), str(script), str(data)]
+
+
+def test_service_extensions_are_withheld_and_journalled(tmp_path, monkeypatch, journals):
+    """The mirror always sends to Telegram, so the owner's whitelist applies at the destination.
+
+    The bypass this pins: on a ``local`` subscription ``policy_active`` is ``False``, the
+    notifier never narrows the payload, and the mirror used to ship ``.py``/``.json`` files
+    straight to the owner's personal chat.
+    """
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    report, script, data = _service_files(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [report, script, data]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)", reason
+    assert [d["path"] for d in telegram.documents] == [report]
+    suppressed = [r["reason"] for r in _rows(journals["suppressed"])]
+    assert sorted(suppressed) == ["service:extension:.json", "service:extension:.py"]
+    assert all(r["platform"] == "telegram" for r in _rows(journals["suppressed"]))
+
+
+def test_a_card_marked_final_ships_its_offlist_artifact(tmp_path, monkeypatch, journals):
+    """The ``final: true`` escape hatch is honoured at the destination gate too."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    report = tmp_path / "report.md"
+    report.write_text("# отчёт\n", encoding="utf-8")
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [str(report)], "final": True}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)"
+    assert [d["path"] for d in telegram.documents] == [str(report)]
+
+
+def test_only_service_files_is_a_journalled_skip_not_an_empty_delivery(tmp_path, monkeypatch, journals):
+    """When nothing survives the gate the mirror says so — it does not report a delivery."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    script = tmp_path / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [str(script)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:no-deliverable-artifact"
+    assert telegram.documents == []
+    assert [r["reason"] for r in _rows(journals["suppressed"])] == ["service:extension:.py"]
+
+
+def test_policy_rollback_ships_the_payload_as_before(tmp_path, monkeypatch, journals):
+    """``enabled: false`` is the documented rollback: no destination gate, no suppression."""
+    from gateway.owner_delivery_policy import OwnerDeliveryConfig
+
+    _patch_identity(monkeypatch)
+    monkeypatch.setattr(mirror, "_owner_delivery_config",
+                        lambda: OwnerDeliveryConfig(enabled=False), raising=False)
+    telegram = AttachingAdapter()
+    report, script, data = _service_files(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [report, script, data]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:3_artifact(s)"
+    assert len(telegram.documents) == 3
+    assert _rows(journals["suppressed"]) == []
+
+
 # --- identity -------------------------------------------------------------------------
 
 def _root_install(tmp_path, monkeypatch, *, root_users, profile_users=None):
@@ -369,3 +470,82 @@ def test_the_candidate_resolver_reads_the_root_config_before_the_profile_table(t
 def test_adapter_capability_detection_follows_the_transport_not_the_name():
     assert mirror.adapter_can_attach_files(NoAttachAdapter()) is False
     assert mirror.adapter_can_attach_files(AttachingAdapter()) is True
+
+
+# --- multiplex: the bot lives on a SERVED profile, not on the launch profile ----------
+#
+# Live shape of the host this bug was reported on: the gateway process is launched with the
+# default profile (whose map has no bot), and ``TELEGRAM_BOT_TOKEN`` exists only in
+# ``profiles/01-orchestrator/.env``. ``runner.adapters`` is therefore empty while the connected
+# adapter sits under ``runner._profile_adapters["01-orchestrator"]``. Asking only the primary map
+# answered "telegram-adapter-unavailable" for every mirror attempt and the owner got no copy.
+
+
+class _MultiplexRunner(_Runner):
+    """A multiplexing runner: the default map is empty, the bot is a served profile's."""
+
+    def __init__(self, telegram=None, profile="01-orchestrator"):
+        super().__init__(telegram=None)  # the launch profile has no bot
+        self._profile_adapters = {profile: {Platform.TELEGRAM: telegram}} if telegram else {}
+        self._primary_profile_name = "default"
+
+    def _adapters_for_profile(self, profile):
+        if not profile or profile == self._primary_profile_name:
+            return self.adapters
+        return self._profile_adapters.get(profile, {})
+
+    def _authorization_adapter(self, platform, profile=None):
+        return self._adapters_for_profile(profile).get(platform)
+
+
+def test_mirror_finds_the_bot_on_the_served_profile_under_multiplex(tmp_path, monkeypatch, journals):
+    """The regression: a card born in the desktop session of a multiplexing host."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    artifact = _html(tmp_path)
+
+    reason = _run(runner=_MultiplexRunner(telegram), task=_Task(),
+                  source_adapter=NoAttachAdapter(), source_platform="local",
+                  source_chat_id="local-f80f324f", source_profile="01-orchestrator",
+                  event_payload={"artifacts": [artifact]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)", reason
+    assert [d["path"] for d in telegram.documents] == [artifact]
+    assert telegram.documents[0]["chat_id"] == "555000"
+
+
+def test_multiplex_without_any_connected_bot_still_skips_loudly(tmp_path, monkeypatch, journals):
+    """No bot anywhere is still a named journal row, not a silent loss."""
+    _patch_identity(monkeypatch)
+    runner = _MultiplexRunner(telegram=None)
+
+    reason = _run(runner=runner, task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  source_profile="01-orchestrator",
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:telegram-adapter-unavailable"
+    assert _rows(journals["journal"])[0]["reason"] == reason
+
+
+def test_a_profile_bot_does_not_beat_the_launch_profile_when_that_one_has_it(tmp_path, monkeypatch, journals):
+    """Specificity: the primary map is asked before an unnamed served profile."""
+    _patch_identity(monkeypatch)
+    primary = AttachingAdapter()
+    other = AttachingAdapter()
+
+    class BothRunner(_Runner):
+        def __init__(self):
+            super().__init__(telegram=primary)
+            self._profile_adapters = {"02-hermes-platform": {Platform.TELEGRAM: other}}
+
+        def _authorization_adapter(self, platform, profile=None):
+            if not profile:
+                return self.adapters.get(platform)
+            return self._profile_adapters.get(profile, {}).get(platform)
+
+    _run(runner=BothRunner(), task=_Task(), source_adapter=NoAttachAdapter(),
+         source_platform="local", source_chat_id="local-1",
+         event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert len(primary.documents) == 1 and other.documents == []

@@ -100,20 +100,32 @@ def _runner(*, desktop=None, telegram=None):
     return r
 
 
-def _card(sub_platform: str, chat_id: str, artifact: Path) -> str:
+def _card(sub_platform: str, chat_id: str, artifact: Path, notifier_profile: str = "") -> str:
     with kbc.connect() as conn:
         task_id = kb.create_task(conn, title="Инфографика СНО", assignee="02-hermes-platform")
-        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id)
+        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id,
+                           notifier_profile=notifier_profile or None)
         kb.complete_task(conn, task_id, summary="готово", metadata={"artifacts": [str(artifact)]})
     return task_id
 
 
-def _tick(runner):
-    rows = _notifier_collect(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
+def _tick(runner, notifier_profile="default"):
+    rows = _notifier_collect(runner, kb, notifier_profile=notifier_profile, gc_due=False, gc_retention_days=30)
 
     for row in rows:
         asyncio.run(_KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={}).deliver())
     return rows
+
+
+def _patch_owner(monkeypatch, chat_id: str = "125805788"):
+    """Owner identity + the deduplication fact, without touching a real ACL/dashboard file.
+
+    The mirror reads ``owner_telegram_chat_ids`` (identity) and
+    ``owner_telegram_subscription_chats`` (does the OWNER already have a telegram sub on this
+    card?) — both are patched so the test exercises the seam, not the users file.
+    """
+    monkeypatch.setattr(mirror, "owner_telegram_chat_ids", lambda: [chat_id] if chat_id else [])
+    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
 
 
 def _rows(path: Path):
@@ -128,8 +140,7 @@ def test_desktop_card_delivers_the_file_to_the_owner_telegram(home, monkeypatch,
     task_id = _card("local", "local-f80f324f", artifact)
 
     desktop, telegram = DesktopAdapter(), TelegramAdapter()
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
-    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+    _patch_owner(monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="gateway.kanban_owner_mirror"):
         rows = _tick(_runner(desktop=desktop, telegram=telegram))
@@ -155,8 +166,7 @@ def test_a_telegram_card_gets_exactly_one_copy(home, monkeypatch):
     _card("telegram", "125805788", artifact)
 
     desktop, telegram = DesktopAdapter(), TelegramAdapter()
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
-    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+    _patch_owner(monkeypatch)
 
     _tick(_runner(desktop=desktop, telegram=telegram))
 
@@ -171,8 +181,7 @@ def test_a_failed_mirror_lands_in_the_journal_with_its_reason(home, monkeypatch)
     artifact.write_text("<html>x</html>", encoding="utf-8")
     task_id = _card("local", "local-f80f324f", artifact)
 
-    monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
-    monkeypatch.setattr(mirror, "owner_subject", lambda: "")
+    _patch_owner(monkeypatch)
 
     _tick(_runner(desktop=DesktopAdapter(), telegram=TelegramAdapter(fail=True)))
 
@@ -215,3 +224,184 @@ def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, mon
 
     assert seen["event_payload"] == {"artifacts": [str(artifact)]}, (
         "the mirror must be handed the policy-shaped set, never the raw event payload")
+    assert seen["source_profile"] is None, (
+        "a subscription without a notifier_profile resolves on the primary map (None), not a guess")
+    assert "source_profile" in seen, (
+        "the mirror resolves the transport on the card's own subscription profile, "
+        "so the notifier must hand it `kanban_notify_subs.notifier_profile`")
+
+
+def test_a_desktop_card_does_not_ship_service_files_to_the_owner_telegram(home, monkeypatch):
+    """The DEFECT of t_c608971e criterion 4: the mirror bypassed the owner's extension rule.
+
+    A card born in the desktop (``local``) session is not a platform the delivery policy covers,
+    so the notifier never narrowed its payload — ``policy_active`` is ``False`` and
+    ``_policy_artifact_payload`` is skipped. The mirror, which always sends to Telegram, then took
+    the payload as-is and shipped the card's intermediate ``.py``/``.json`` files to the owner's
+    personal chat, past the standing rule "only final artifacts, no JSONs, no intermediate python".
+
+    The gate therefore belongs to the mirror's DESTINATION platform: the same whitelist is applied
+    there, and every withheld file is journalled as ``service:extension:<ext>`` so the narrowing
+    is never silent.
+    """
+    report = home / "report.html"
+    report.write_text("<html>СНО</html>", encoding="utf-8")
+    script = home / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    data = home / "data.json"
+    data.write_text("{}\n", encoding="utf-8")
+    task_id = _card_multi("local", "local-f80f324f", [report, script, data])
+
+    desktop, telegram = AttachingDesktopAdapter(success=False), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [Path(d["path"]).name for d in telegram.documents] == ["report.html"], (
+        "only the deliverable may reach the owner's Telegram; service files must stay on the board")
+    suppressed = [r for r in _rows(home / "logs" / "delivery-policy-suppressed.log")
+                  if r["task_id"] == task_id]
+    reasons = sorted(r["reason"] for r in suppressed)
+    assert reasons == ["service:extension:.json", "service:extension:.py"], (
+        f"each withheld service file must be journalled, got {reasons}")
+    assert all(r["platform"] == "telegram" for r in suppressed)
+    assert not any(r["reason"].startswith("owner-mirror:delivered:3")
+                   for r in _rows(home / "logs" / "delivery-journal.log"))
+
+
+def _card_multi(sub_platform: str, chat_id: str, artifacts: list[Path]) -> str:
+    with kbc.connect() as conn:
+        task_id = kb.create_task(conn, title="Инфографика СНО", assignee="02-hermes-platform")
+        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id,
+                           notifier_profile=None)
+        kb.complete_task(conn, task_id, summary="готово",
+                         metadata={"artifacts": [str(p) for p in artifacts]})
+    return task_id
+
+
+def test_a_desktop_card_marked_final_keeps_its_offlist_report(home, monkeypatch):
+    """The escape hatch survives the new gate: a card that declares ``final: true`` wins."""
+    report = home / "report.md"
+    report.write_text("# отчёт\n", encoding="utf-8")
+
+    with kbc.connect() as conn:
+        task_id = kb.create_task(conn, title="Отчёт", assignee="02-hermes-platform")
+        kbn.add_notify_sub(conn, task_id=task_id, platform="local", chat_id="local-1",
+                           notifier_profile=None)
+        kb.complete_task(conn, task_id, summary="готово",
+                         metadata={"artifacts": [str(report)], "final": True})
+
+    desktop, telegram = AttachingDesktopAdapter(success=False), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [Path(d["path"]).name for d in telegram.documents] == ["report.md"]
+
+
+def test_a_desktop_card_on_a_multiplex_host_reaches_the_owner_telegram(home, monkeypatch, caplog):
+    """The live shape: the gateway runs as the default profile with multiplex serving the bots.
+
+    ``runner.adapters`` (the primary map) is empty because the default profile holds no bot token;
+    the owner's bot lives in ``_profile_adapters["01-orchestrator"]`` and the card's subscription
+    names that profile. The mirror must resolve the transport THERE — this is the regression that
+    left every desktop-born card with ``owner-mirror:skipped:telegram-adapter-unavailable``.
+    """
+    artifact = home / "card.html"
+    artifact.write_text("<html>СНО</html>", encoding="utf-8")
+    task_id = _card("local", "local-f80f324f", artifact, notifier_profile="01-orchestrator")
+
+    desktop, telegram = DesktopAdapter(), TelegramAdapter()
+    runner = _runner(desktop=None, telegram=None)  # primary map: no Telegram bot at all
+    # Live shape: the served secondary owns both its LOCAL adapter (every profile has one) and
+    # its bot. It has a credential platform, so `_adapters_for_profile` hands out ITS map alone —
+    # the local subscription must be served from there, and the mirror must find TELEGRAM there.
+    runner._profile_adapters = {"01-orchestrator": {Platform.LOCAL: desktop, Platform.TELEGRAM: telegram}}
+    runner.config = GatewayConfig(multiplex_profiles=True, profile_routes=[])
+
+    _patch_owner(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="gateway.kanban_owner_mirror"):
+        _tick(runner, notifier_profile="01-orchestrator")
+
+    assert [d["path"] for d in telegram.documents] == [str(artifact)], (
+        "a desktop-born card on a multiplex host must still reach the owner's Telegram")
+    assert telegram.documents[0]["chat_id"] == "125805788"
+    assert "[Telegram]" in caplog.text
+    assert any(r["task_id"] == task_id and r["reason"].startswith("owner-mirror:delivered")
+               for r in _rows(home / "logs" / "delivery-journal.log"))
+
+
+class AttachingDesktopAdapter:
+    """The desktop channel WITH a responding ``send_document`` — the shape under test.
+
+    ``success=False`` is what the real local channel answers: ``BasePlatformAdapter``'s media
+    fallback sends a text notice ("файл: /path") and reports the upload as failed. ``success=True``
+    is the same adapter having actually put the file somewhere the owner could open.
+    """
+
+    def __init__(self, success: bool):
+        self.success = success
+        self.sent = []
+        self.documents = []
+
+    async def send(self, chat_id, text, metadata=None):
+        self.sent.append({"chat_id": chat_id, "text": text})
+
+    def extract_local_files(self, text):
+        return [], text
+
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None,
+                            reply_to=None, metadata=None, **kwargs):
+        from gateway.platforms.base import SendResult
+
+        if not self.success:
+            return SendResult(success=False, error="local channel cannot attach files")
+        self.documents.append({"chat_id": chat_id, "path": file_path})
+        return SendResult(success=True, message_id="1")
+
+
+def test_a_local_channel_that_cannot_attach_still_sends_the_file_to_the_owner(home, monkeypatch):
+    """Criterion 1, the live shape: the desktop answers ``success=False`` and announces the path.
+
+    This is the exact production behaviour the mirror exists for — the adapter does not raise,
+    it returns a failed SendResult while the user sees a text line naming a host path they
+    cannot open on the phone.
+    """
+    artifact = home / "card.html"
+    artifact.write_text("<html>СНО</html>", encoding="utf-8")
+    task_id = _card("local", "local-f80f324f", artifact)
+
+    desktop, telegram = AttachingDesktopAdapter(success=False), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [d["path"] for d in telegram.documents] == [str(artifact)], (
+        "an unconfirmed local attachment must be mirrored to the owner")
+    assert telegram.documents[0]["chat_id"] == "125805788"
+    assert "Итоговый артефакт карточки" in telegram.documents[0]["caption"]
+    # Both halves are journalled: the source channel's unconfirmed upload AND the mirror's copy.
+    rows = [r for r in _rows(home / "logs" / "notify-delivery.jsonl") if r["task_id"] == task_id]
+    failed = [r for r in rows if r["verdict"] == "failed"]
+    assert failed, "the failed local upload must leave a row"
+    assert failed[0]["reason"].startswith("upload-failed:1/1")
+    mirrored = [r for r in rows if r["reason"].startswith("owner-mirror:delivered")]
+    assert mirrored and mirrored[0]["chat_id"] == "125805788", "the owner's copy is its own row"
+
+
+def test_a_local_channel_that_confirms_the_attachment_gets_no_second_copy(home, monkeypatch):
+    """Criterion 2: a source that CONFIRMED the upload is left alone — no duplicate."""
+    artifact = home / "card.html"
+    artifact.write_text("<html>СНО</html>", encoding="utf-8")
+    _card("local", "local-f80f324f", artifact)
+
+    desktop, telegram = AttachingDesktopAdapter(success=True), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [d["path"] for d in desktop.documents] == [str(artifact)], "the source got the file"
+    assert telegram.documents == [], "a confirmed attachment must not be mirrored"
+    assert not any(r["reason"].startswith("owner-mirror:delivered")
+                   for r in _rows(home / "logs" / "delivery-journal.log"))

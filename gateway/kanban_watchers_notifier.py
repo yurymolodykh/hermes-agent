@@ -1173,7 +1173,7 @@ class _KanbanNotification:
                 if event_payload is None:
                     return True
             try:
-                await self.runner._deliver_kanban_artifacts(
+                attachment_outcome = await self.runner._deliver_kanban_artifacts(
                     adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
                     event_payload=event_payload, task=None if self.policy_active else self.task,
                     # The relation check needs the card even when the owner policy dropped it
@@ -1183,6 +1183,7 @@ class _KanbanNotification:
                 )
             except Exception as art_exc:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
+                attachment_outcome = f"error:{art_exc}"[:200]
             # Second seam: a channel without a native file transport (desktop ``local``)
             # announces the deliverable and drops it. The owner's rule is that a card's final
             # artifacts reach Telegram too, so the file is mirrored to the owner's own chat —
@@ -1191,11 +1192,20 @@ class _KanbanNotification:
             # owner delivery policy: whatever set the policy sends is the set the owner gets,
             # so a future narrowing of the deliverable set (service extensions) is inherited
             # here instead of being bypassed.
+            #
+            # The seam is driven by the CONFIRMED attachment outcome, not by the platform name:
+            # ``local`` (and any other adapter inheriting the base media fallback) answers
+            # ``success=False``, so ``unconfirmed``/``error`` is exactly "the source announced
+            # it and did not attach it". A source that attached the file reports ``delivered``
+            # and the mirror stays out of the way (no second copy).
             if ev.kind == "completed" and event_payload is not None:
-                await self._mirror_artifacts_to_owner(ev, event_payload)
+                await self._mirror_artifacts_to_owner(
+                    ev, event_payload, attachment_outcome or "no-artifacts",
+                )
         return True
 
-    async def _mirror_artifacts_to_owner(self, ev: Any, event_payload: Any = None) -> None:
+    async def _mirror_artifacts_to_owner(self, ev: Any, event_payload: Any = None,
+                                        attachment_outcome: str = "") -> None:
         """Mirror a final deliverable to the owner's Telegram when the source channel cannot attach.
 
         Never raises: the source-channel delivery already succeeded, and a mirror failure is a
@@ -1213,6 +1223,8 @@ class _KanbanNotification:
                 event_payload=event_payload if event_payload is not None else getattr(ev, "payload", None),
                 event_kind=str(getattr(ev, "kind", "") or ""),
                 board=self.board_slug,
+                source_profile=self.sub_profile or None,
+                source_attachment_outcome=attachment_outcome,
             )
         except Exception as exc:  # health: allow BLE001 -- mirror must never break the delivery tick
             logger.warning("kanban notifier: owner mirror for %s failed: %s", self.task_id, exc)
