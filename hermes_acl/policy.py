@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -225,12 +226,14 @@ def write_spec(spec: spec_mod.Spec, directory: Optional[str] = None) -> str:
 
 
 def wrap_argv(argv: list[str], *, workspace: Optional[str] = None,
-              extra_rw: Iterable[str] = (), spec_dir: Optional[str] = None) -> list[str]:
+              extra_rw: Iterable[str] = (), spec_dir: Optional[str] = None,
+              spec_out: Optional[list] = None) -> list[str]:
     """Prepend the shim to *argv*, or return it untouched when ``acl.enabled=false``.
 
     Called from the argv builders of the terminal paths. Returning the SAME list object when the
     boundary is off is deliberate: callers compare argv for equality (tests, systemd wrappers),
-    and "no change" has to be literally no change.
+    and "no change" has to be literally no change. ``spec_out`` (optional list) receives the
+    spec path, so a caller can name the policy when the command is refused (:func:`denial_hint`).
     """
     if not acl_enabled():
         return argv
@@ -238,12 +241,46 @@ def wrap_argv(argv: list[str], *, workspace: Optional[str] = None,
         from hermes_acl import native
         spec = build_terminal_spec(workspace=workspace, extra_rw=extra_rw)
         spec_path = write_spec(spec, spec_dir)
+        if spec_out is not None:
+            spec_out.append(spec_path)
         return [*native.shim_argv(spec_path), *argv]
     except Exception:
         # Fail CLOSED only where the operator asked for the boundary; a policy that cannot be
         # built must not silently run the command unconfined.
         logger.exception("acl shim: could not build the policy; refusing to run unconfined")
         raise
+
+
+#: The kernel's own words for "the boundary said no" — the only signal a confined child leaves.
+_DENIAL_RE = re.compile(
+    r"(?:"
+    r"(?:cat|head|tail|ls|grep|cp|mv|stat|python[0-9.]*|bash|sh|readlink|find|du|wc|less|more)"
+    r":\s*(?:cannot open|cannot stat|Permission denied|Отказано в доступе)[^\n]*"
+    r"|Permission denied|Отказано в доступе|PermissionError|EACCES"
+    r")[^\n]*"
+)
+#: The offending path inside a denial line: after a quote, or the first absolute token.
+_DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)")
+
+
+def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
+    """A policy-naming line for a refused command, or ``None`` when *output* has no denial.
+
+    A confined child cannot say ``why``: the kernel hands it ``EACCES`` and the tool prints
+    ``Permission denied``. The operator then has no way to tell a broken path from the access
+    boundary. This turns the raw denial into one line naming the switch and the spec file the
+    boundary was built from — the answer to "what do I look at next". Exit codes stay untouched.
+    """
+    if not spec_path or not output:
+        return None
+    match = _DENIAL_RE.search(output)
+    if match is None:
+        return None
+    line = match.group(0)
+    path_match = _DENIED_PATH_RE.search(line)
+    path = path_match.group(1) or path_match.group(2) if path_match else None
+    where = path or "путь"
+    return (f"hermes_acl: {where} вне политики (acl.enabled=true, spec={spec_path})")
 
 
 def describe() -> dict[str, Any]:

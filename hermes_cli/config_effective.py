@@ -64,9 +64,19 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 
     # A frozen-policy worker is detached from the profile's files: the owner-supplied
     # snapshot IS the user layer (same seam load_config / read_raw_config honour).
+    # It is the layer of THIS PROCESS's home, so a caller that names some OTHER file
+    # (``_user_layer_flag(..., root_config)``) must still read that file: answering the
+    # snapshot for every path turned the root ``config.yaml`` into "the worker's own
+    # config" and made deployment-level inheritance (``acl.enabled``) unreachable
+    # inside every managed worker.
     snapshot = worker_config_snapshot()
     if snapshot is not None:
-        return _effective(snapshot)
+        try:
+            own = _config.get_config_path()
+        except Exception:
+            own = None
+        if config_path is None or (own is not None and Path(config_path) == Path(own)):
+            return _effective(snapshot)
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
