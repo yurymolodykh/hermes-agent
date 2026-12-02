@@ -1,0 +1,333 @@
+"""Choosing and pinning the **background** key: one key per session, balanced by load.
+
+Background traffic — interactive chat, Telegram, cron, oneshot, auxiliary —
+used to be pinned to a single account (key #1) by construction, so the whole
+non-card half of the bill sat on one key (1.97 G tokens in one 24 h window,
+45% of the total). The owner's decision is two background keys with a rule
+that keeps the prompt cache intact:
+
+* **A key belongs to a session.** 88.6% of the volume is ``cache_read``, and
+  that cache lives on the account: switching keys inside a session throws the
+  cached prefix away and re-bills the whole context as ``input``. So the first
+  resolution pins a key to ``session_id`` and every later resolution returns
+  the same one — no rotation inside a session, ever.
+* **The pin is chosen by load.** The pin goes to the key with the least
+  accumulated ``weight`` of the sessions already bound to it; ties break by a
+  persisted round-robin cursor. ``weight`` is a per-resolution counter — a
+  cheap proxy for volume that must not read ``state.db`` on the hot path.
+* **Moving a session is the exception.** Only when the imbalance is real
+  (``max - min > skew_ratio * avg``) *and* the move is cache-cheap: the session
+  has been idle longer than ``rebind_idle_seconds`` (its cache is cold anyway)
+  or it has been bound longer than ``rebind_hard_seconds`` (the backstop for a
+  session that never goes quiet).
+
+Split out of ``agent/kanban_key_pool.py``: that facade is over its line
+ratchet and this is a self-contained topic. The facade keeps the public names
+(``background_key`` / ``apply_card_key``) and re-imports from here.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from typing import Tuple
+
+#: A binding untouched for this long is dropped by ``keypool sweep``: a session
+#: that has not resolved a key in a day is over, and keeping its row forever
+#: would slowly pull the load metric towards the past instead of the present.
+BINDING_TTL_SECONDS = 24 * 3600.0
+
+#: Defaults for the rebind gate (overridable from the key file, validated by
+#: ``KeyPoolConfig``: idle ≥ 60, hard ≥ idle, ratio 0…0.5).
+DEFAULT_REBIND_IDLE_SECONDS = 900.0
+DEFAULT_REBIND_HARD_SECONDS = 21600.0
+DEFAULT_SKEW_RATIO = 0.10
+
+#: The three defaults in the shape the key-file parser takes them, so the
+#: facade has one source of truth for the numbers and no copy to drift.
+THRESHOLD_DEFAULTS = {
+    "idle": DEFAULT_REBIND_IDLE_SECONDS,
+    "hard": DEFAULT_REBIND_HARD_SECONDS,
+    "ratio": DEFAULT_SKEW_RATIO,
+}
+
+
+def _module():
+    from agent import kanban_key_pool
+
+    return kanban_key_pool
+
+
+def _as_int(raw: Any) -> Optional[int]:
+    try:
+        return None if raw is None else int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def binding_for_session(
+    cfg: Any, session_id: Optional[str], now: Optional[float] = None
+) -> int:
+    """Return the key id for ``session_id``, pinning or rebinding as needed.
+
+    Runs one read-modify-write of the state file under the pool's own state
+    lock, so two processes starting in the same second cannot both pin the
+    same under-loaded key and cannot lose each other's bindings.
+
+    ``session_id is None`` (a caller that has no session, e.g. a bare cron
+    shell) gets the least-loaded key and writes **nothing**: there is no
+    session to pin, and inventing one key would make every such call contend
+    for the same binding row.
+    """
+    kp = _module()
+    ids = list(cfg.background_key_ids)
+    if not ids:
+        raise kp.KeyPoolError("key pool declares no background key")
+    if len(ids) == 1:
+        # Behaviour identical to the single-key pool: no state, no time.
+        return ids[0]
+
+    stamp = time.time() if now is None else float(now)
+    path = kp.state_path()
+    if path is None:  # pragma: no cover - state_path always resolves
+        return ids[0]
+
+    session = (session_id or "").strip() or None
+    with kp._state_lock(path):
+        state = kp._read_state(path)
+        bindings: Dict[str, Dict[str, Any]] = state.setdefault("background_bindings", {})
+        weights = _key_weights(bindings, ids)
+
+        chosen: Optional[int] = None
+        if session is not None:
+            entry = bindings.get(session)
+            if isinstance(entry, dict) and int(entry.get("key_id") or 0) in ids:
+                chosen = int(entry["key_id"])
+                # An existing pin is honoured... unless the load got skewed
+                # while this session was cache-cold.
+                chosen = _maybe_rebind(
+                    cfg, state, bindings, weights, session, chosen, stamp
+                )
+
+        wrote = False
+        if chosen is None:
+            chosen = _pick_least_loaded(state, weights, ids)
+            if session is not None:
+                bindings[session] = {
+                    "key_id": chosen,
+                    "assigned_at": stamp,
+                    "last_seen": stamp,
+                    "weight": 0.0,
+                }
+                weights = _key_weights(bindings, ids)
+                wrote = True
+
+        if session is not None:
+            entry = bindings.get(session)
+            if isinstance(entry, dict):
+                entry["key_id"] = chosen
+                entry["last_seen"] = stamp
+                entry["weight"] = float(entry.get("weight") or 0.0) + 1.0
+                wrote = True
+
+        if wrote:
+            kp._write_state(path, state)
+    return chosen
+
+
+def session_identity(runtime: Dict[str, Any], env_value: Optional[str]) -> Optional[str]:
+    """Best available session id for background pinning: runtime → env → None.
+
+    The runtime dict is authoritative when it names a session; the env value
+    covers a worker spawned as its own process. ``None`` is a legitimate
+    answer (a one-shot cron shell with no session): it still needs a key, it
+    just cannot pin one.
+    """
+    for candidate in (runtime.get("session_id"), env_value):
+        if candidate is None:
+            continue
+        text = str(candidate).strip()
+        if text:
+            return text
+    return None
+
+
+def _key_weights(bindings: Dict[str, Dict[str, Any]], ids: List[int]) -> Dict[int, float]:
+    """Total bound weight per background key (absent key → 0.0)."""
+    weights = {kid: 0.0 for kid in ids}
+    for entry in bindings.values():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            kid = _as_int(entry.get("key_id"))
+        except (TypeError, ValueError):
+            continue
+        if kid is None:
+            continue
+        if kid in weights:
+            weights[kid] += float(entry.get("weight") or 0.0)
+    return weights
+
+
+def _pick_least_loaded(
+    state: Dict[str, Any], weights: Dict[int, float], ids: List[int]
+) -> int:
+    """Least total weight; ties go round-robin after the persisted cursor."""
+    lowest = min(weights.values())
+    tied = [kid for kid in ids if weights[kid] == lowest]
+    if len(tied) == 1:
+        return tied[0]
+    try:
+        cursor = _as_int(state.get("background_rr_cursor"))
+    except (TypeError, ValueError):
+        cursor = None
+    after = [kid for kid in tied if cursor is not None and kid > cursor]
+    chosen = after[0] if after else tied[0]
+    state["background_rr_cursor"] = chosen
+    return chosen
+
+
+def skew(bindings: Dict[str, Dict[str, Any]], ids: List[int]) -> Tuple[float, float]:
+    """``(max - min, average)`` of the per-key bound weight."""
+    weights = _key_weights(bindings, ids)
+    values = [weights[kid] for kid in ids]
+    return max(values) - min(values), sum(values) / len(values)
+
+
+def _maybe_rebind(
+    cfg: Any,
+    state: Dict[str, Any],
+    bindings: Dict[str, Dict[str, Any]],
+    weights: Dict[int, float],
+    session: str,
+    current: int,
+    now: float,
+) -> int:
+    """Move ``session`` off ``current`` when the load is skewed and it is cheap.
+
+    Returns the key the session should use now (``current`` when no move is
+    justified). One move per resolution at most: a sweep of every session on
+    the hot path would turn a chat turn into a state-file rewrite of the whole
+    key population.
+    """
+    ids = list(cfg.background_key_ids)
+    spread, _average = skew(bindings, ids)
+    if spread <= float(cfg.skew_ratio) * _average:
+        return current
+    if current != max(ids, key=lambda kid: weights[kid]):
+        return current
+    entry = bindings.get(session) or {}
+    last_seen = entry.get("last_seen")
+    assigned_at = entry.get("assigned_at")
+    idle_for = (now - float(last_seen)) if last_seen is not None else 0.0
+    bound_for = (now - float(assigned_at)) if assigned_at is not None else 0.0
+    if idle_for <= float(cfg.rebind_idle_seconds) and bound_for <= float(
+        cfg.rebind_hard_seconds
+    ):
+        return current
+    target = min(ids, key=lambda kid: weights[kid])
+    if target == current:
+        return current
+    # A move is only worth its price if it actually *reduces* the spread. With
+    # one heavy session and an empty key, hopping moves the whole weight across
+    # and leaves the imbalance identical — that is churn, not balancing, and it
+    # would destroy whatever cache the session had left for nothing.
+    moved = float(entry.get("weight") or 0.0)
+    after = dict(weights)
+    after[current] -= moved
+    after[target] += moved
+    if max(after.values()) - min(after.values()) >= spread:
+        return current
+    # The session's weight travels with it: it measures *this session's* volume,
+    # and the account that served it is exactly what the balance is about.
+    entry["key_id"] = target
+    entry["assigned_at"] = now
+    bindings[session] = entry
+    state["background_bindings"] = bindings
+    return target
+
+
+def bindings_view(
+    ids: List[int], state: Dict[str, Any], now: float
+) -> Dict[str, Any]:
+    """The status view of the background distribution: per-key weight and pins.
+
+    Written for ``hermes kanban keypool status``: an operator deciding whether
+    the two background keys really are balanced needs the accumulated weight
+    and the session count per key, not just the ids.
+    """
+    bindings = state.get("background_bindings") or {}
+    weights = _key_weights(bindings if isinstance(bindings, dict) else {}, ids)
+    counts = {kid: 0 for kid in ids}
+    stale = 0
+    rows = []
+    if isinstance(bindings, dict):
+        for session_id, entry in bindings.items():
+            if not isinstance(entry, dict):
+                continue
+            kid = _as_int(entry.get("key_id"))
+            if kid in counts:
+                counts[kid] += 1
+            last_seen = entry.get("last_seen")
+            age = None
+            if last_seen is not None:
+                try:
+                    age = now - float(last_seen)
+                except (TypeError, ValueError):
+                    age = None
+            if age is not None and age > BINDING_TTL_SECONDS:
+                stale += 1
+            rows.append(
+                {
+                    "session_id": session_id,
+                    "key_id": kid,
+                    "weight": float(entry.get("weight") or 0.0),
+                    "idle_seconds": round(age, 1) if age is not None else None,
+                }
+            )
+    rows.sort(key=lambda row: (-row["weight"], str(row["session_id"])))
+    spread, average = skew(
+        bindings if isinstance(bindings, dict) else {}, ids
+    ) if ids else (0.0, 0.0)
+    return {
+        "keys": [
+            {
+                "key_id": kid,
+                "weight": weights.get(kid, 0.0),
+                "sessions": counts.get(kid, 0),
+            }
+            for kid in ids
+        ],
+        "sessions": rows,
+        "session_count": len(rows),
+        "stale_sessions": stale,
+        "spread": spread,
+        "average": average,
+    }
+
+
+def sweep_bindings(state: Dict[str, Any], now: float) -> List[Dict[str, Any]]:
+    """Drop bindings whose session has not resolved a key for a day."""
+    bindings = state.get("background_bindings")
+    if not isinstance(bindings, dict) or not bindings:
+        return []
+    dropped: List[Dict[str, Any]] = []
+    for session_id in list(bindings.keys()):
+        entry = bindings.get(session_id)
+        if not isinstance(entry, dict):
+            bindings.pop(session_id, None)
+            continue
+        last_seen = entry.get("last_seen")
+        if last_seen is None:
+            continue
+        try:
+            age = now - float(last_seen)
+        except (TypeError, ValueError):
+            continue
+        if age > BINDING_TTL_SECONDS:
+            dropped.append({"session_id": session_id, **entry})
+            bindings.pop(session_id, None)
+    return dropped

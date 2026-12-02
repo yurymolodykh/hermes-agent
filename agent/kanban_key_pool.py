@@ -59,6 +59,12 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from agent import kanban_key_pool_state as _state
 from agent import kanban_key_pool_usage as _usage
+from agent import kanban_key_pool_config as _cfg_parse
+from agent import kanban_key_pool_background as _background
+
+#: Defaults for the background rebind gate, in the shape the config parser
+#: takes them (the live numbers live in the sibling so there is one source).
+_BACKGROUND_DEFAULTS = _background.THRESHOLD_DEFAULTS
 
 #: Facade seam for the Moscow-day bucket key. Callers and tests read the day
 #: boundary through the facade, so the accounting window lives with the code
@@ -124,6 +130,10 @@ ENV_KEYPOOL_STATE = "HERMES_KANBAN_KEYPOOL_STATE"
 #: exclusive scheme back without touching the file. The key file's
 #: ``max_cards_per_key`` is the declared value; this env var wins over it.
 ENV_MAX_CARDS_PER_KEY = "HERMES_KANBAN_KEYPOOL_MAX_CARDS_PER_KEY"
+#: Session identity for background-key pinning. The runtime dict wins when it
+#: carries ``session_id``; this is the fallback for a worker process that only
+#: has the env. Absent is fine — such a caller gets a key but no pin.
+ENV_SESSION_ID = "HERMES_SESSION_ID"
 
 _ROLE_BACKGROUND = "background"
 _ROLE_CARD = "card"
@@ -263,14 +273,38 @@ class KeyPoolConfig:
     #: How many cards one key serves at the same time (the slot limit).
     #: ``1`` reproduces the old exclusive scheme; the default is 2.
     max_cards_per_key: int = _DEFAULT_MAX_CARDS_PER_KEY
+    #: Every key that serves background traffic. The owner's decision is two
+    #: (``background_key_ids: [1, 8]``); ``background_key_id`` alone stays a
+    #: synonym for a one-element list, so an old key file is unchanged.
+    background_key_ids: Tuple[int, ...] = ()
+    #: Cache-cheap rebind gate, validated from the key file (see the module
+    #: ``agent.kanban_key_pool_background``).
+    rebind_idle_seconds: float = 900.0
+    rebind_hard_seconds: float = 21600.0
+    skew_ratio: float = 0.10
+
+    def __post_init__(self) -> None:
+        # ``background_key_id`` is the historical single-key field and stays the
+        # authoritative "the one background key" for an old file. Keep the two
+        # views consistent rather than letting a caller see different answers.
+        if not self.background_key_ids:
+            object.__setattr__(self, "background_key_ids", (self.background_key_id,))
 
     @property
     def card_key_ids(self) -> List[int]:
+        """Card-role keys that may serve cards.
+
+        ALL background keys are excluded by id as well as by role: the two
+        lists must never overlap, and a file where key #8 is ``background``
+        must not leak it to a card even if a stale ``role`` says otherwise.
+        """
+        background = set(self.background_key_ids)
         return sorted(
             kid
             for kid, entry in self.keys.items()
             if entry.get("role") == _ROLE_CARD
             and not entry.get("excluded_from_cards")
+            and kid not in background
         )
 
     @property
@@ -356,69 +390,39 @@ def load_config() -> Optional[KeyPoolConfig]:
         _warn_once(f"key pool {path}: background_key_id is not an integer")
         return None
 
-    max_cards_per_key = _parse_max_cards_per_key(raw.get("max_cards_per_key"), path)
+    background_ids = _cfg_parse.parse_background_ids(raw, background_id, path)
+    if background_ids is None:
+        return None
+
+    thresholds = _cfg_parse.parse_background_thresholds(
+        raw, path, _BACKGROUND_DEFAULTS
+    )
+    if thresholds is None:
+        return None
+
+    max_cards_per_key = _cfg_parse.parse_max_cards_per_key(
+        raw.get("max_cards_per_key"),
+        path,
+        default=_DEFAULT_MAX_CARDS_PER_KEY,
+        env_value=(os.environ.get(ENV_MAX_CARDS_PER_KEY) or "").strip(),
+        env_name=ENV_MAX_CARDS_PER_KEY,
+    )
     if max_cards_per_key is None:
         return None
 
-    keys: Dict[int, Dict[str, Any]] = {}
-    raw_keys = raw.get("keys")
-    if not isinstance(raw_keys, list):
-        _warn_once(f"key pool {path}: 'keys' must be a list")
+    keys = _cfg_parse.parse_keys(raw.get("keys"), path, _VALID_ROLES)
+    if keys is None:
         return None
-    for index, item in enumerate(raw_keys):
-        if not isinstance(item, dict):
-            _warn_once(f"key pool {path}: keys[{index}] is not an object")
-            return None
-        try:
-            kid = int(item.get("id"))
-        except (TypeError, ValueError):
-            _warn_once(f"key pool {path}: keys[{index}] has no integer id")
-            return None
-        if kid in keys:
-            _warn_once(f"key pool {path}: duplicate key id {kid}")
-            return None
-        role = str(item.get("role") or "").strip().lower()
-        if role not in _VALID_ROLES:
-            _warn_once(
-                f"key pool {path}: keys[{index}] role {role!r} must be "
-                f"one of {sorted(_VALID_ROLES)}"
-            )
-            return None
-        if not str(item.get("api_key") or "").strip():
-            _warn_once(f"key pool {path}: key id {kid} has an empty api_key")
-            return None
-        keys[kid] = {
-            "id": kid,
-            "role": role,
-            "label": str(item.get("label") or f"key-{kid}"),
-            "api_key": str(item["api_key"]).strip(),
-            # ``excluded_from_cards`` is the owner's reservation for a key that
-            # belongs to auxiliary/background work (e.g. the compression key).
-            # Before this flag was read, such a key was handed to cards by the
-            # ordinary free-slot scan, so compression and a card could fight
-            # over one account. It only blocks NEW hand-outs: a card already
-            # holding the key keeps it (see ``reserve_for_card`` reuse branch).
-            "excluded_from_cards": bool(item.get("excluded_from_cards")),
-        }
 
     if background_id not in keys:
         _warn_once(
             f"key pool {path}: background_key_id {background_id} is not in keys"
         )
         return None
-    if keys[background_id]["role"] != _ROLE_BACKGROUND:
-        _warn_once(
-            f"key pool {path}: key id {background_id} must have role "
-            f"{_ROLE_BACKGROUND!r} to serve as the background key"
-        )
+    if not _cfg_parse.validate_background_roles(
+        keys, background_ids, path, _ROLE_BACKGROUND
+    ):
         return None
-    for kid, entry in keys.items():
-        if kid != background_id and entry["role"] == _ROLE_BACKGROUND:
-            _warn_once(
-                f"key pool {path}: only one background key is allowed "
-                f"(id {background_id}); id {kid} also declares it"
-            )
-            return None
 
     return KeyPoolConfig(
         base_url=base_url,
@@ -427,71 +431,16 @@ def load_config() -> Optional[KeyPoolConfig]:
         enabled=enabled,
         keys=keys,
         max_cards_per_key=max_cards_per_key,
+        background_key_ids=tuple(sorted(background_ids)),
+        rebind_idle_seconds=thresholds["idle"],
+        rebind_hard_seconds=thresholds["hard"],
+        skew_ratio=thresholds["ratio"],
     )
 
 
-def _parse_max_cards_per_key(raw_value: Any, path: Path) -> Optional[int]:
-    """Resolve the per-key slot limit: env override → file → default.
-
-    Returns ``None`` when a *declared* value is unusable, which makes the caller
-    reject the whole key file (an ambiguous limit is worse than a broken pool:
-    it would put more cards on one account than the owner allowed). An absent
-    field is not an error — it means the default.
-    """
-    default = _DEFAULT_MAX_CARDS_PER_KEY
-    file_value = raw_value
-    if file_value is not None:
-        if isinstance(file_value, bool) or not isinstance(file_value, int):
-            try:
-                file_value = int(str(file_value).strip())
-            except (TypeError, ValueError):
-                _warn_once(
-                    f"key pool {path}: max_cards_per_key {raw_value!r} is not an integer"
-                )
-                return None
-    env_value = (os.environ.get(ENV_MAX_CARDS_PER_KEY) or "").strip()
-    if env_value:
-        try:
-            env_value_int = int(env_value)
-        except ValueError:
-            _warn_once(
-                f"key pool: {ENV_MAX_CARDS_PER_KEY}={env_value!r} is not an integer; "
-                f"using the file value"
-            )
-            env_value_int = None
-        if env_value_int is not None:
-            if env_value_int < 1:
-                _warn_once(
-                    f"key pool: {ENV_MAX_CARDS_PER_KEY}={env_value_int} < 1; "
-                    f"forcing 1"
-                )
-                return 1
-            return env_value_int
-    if file_value is None:
-        return default
-    if file_value < 1:
-        _warn_once(
-            f"key pool {path}: max_cards_per_key {file_value} < 1; forcing 1"
-        )
-        return 1
-    return file_value
-
-
-_warned: set = set()
-
-
 def _warn_once(message: str) -> None:
-    if message in _warned:
-        return
-    _warned.add(message)
-    logger.warning("key-pool: %s", message)
-    # Also to stderr: worker logs are the only surface an operator reads for a
-    # headless card, and a silently ignored pool is exactly the failure mode
-    # that looks like "the feature did nothing".
-    try:
-        print(f"[key-pool] {message}", file=sys.stderr)
-    except Exception:  # pragma: no cover - closed stderr
-        pass
+    """One warning per distinct message, log and stderr (see the sibling)."""
+    _cfg_parse.warn_once(message)
 
 
 # ── cross-process lock ──────────────────────────────────────────────────────
@@ -1567,16 +1516,27 @@ def clear_quarantine(key_id: Optional[int] = None) -> List[Dict[str, Any]]:
 # ── background / card resolution ───────────────────────────────────────────
 
 
-def background_key() -> Optional[KeyBinding]:
-    """Return the background binding (key #1), or ``None`` when not pooled.
+def background_key(
+    session_id: Optional[str] = None, now: Optional[float] = None
+) -> Optional[KeyBinding]:
+    """Return the background binding for this session, or ``None`` when not pooled.
 
     Used for every non-card resolution: interactive chat, cron, auxiliary and
-    background work. Cards never see this id — ``card_key_ids`` excludes it.
+    background work. Two or more background keys are allowed (the owner's
+    decision — 2 background, 6 card); a key is **pinned to the session** for
+    the life of that session because the prompt cache lives on the account and
+    a mid-session hop would re-bill the whole context as ``input``.
+
+    The choice of *which* key a session gets lives in
+    :mod:`agent.kanban_key_pool_background`; this facade keeps the name, the
+    enable gate and the ``KeyBinding`` shape callers already use. With a single
+    declared background key the behaviour is exactly the old one: that key, no
+    state, no time.
     """
     cfg = load_config()
     if cfg is None or not cfg.enabled:
         return None
-    kid = cfg.background_key_id
+    kid = _background.binding_for_session(cfg, session_id, now)
     return KeyBinding(
         key_id=kid,
         label=cfg.label(kid),
@@ -1641,7 +1601,9 @@ def apply_card_key(runtime: Dict[str, Any]) -> Dict[str, Any]:
 
     task_id, run_id = _card_identity()
     if not task_id:
-        bg = background_key()
+        bg = background_key(
+            _background.session_identity(runtime, os.environ.get(ENV_SESSION_ID))
+        )
         if bg is None or not bg.api_key:
             return runtime
         out = dict(runtime)
@@ -1963,6 +1925,24 @@ def pool_status() -> Dict[str, Any]:
         "base_url": cfg.base_url if cfg else None,
         "provider": cfg.provider if cfg else None,
         "background_key_id": cfg.background_key_id if cfg else None,
+        # Every background key, so a two-key pool is visible as such instead of
+        # looking like a one-key pool with an unexplained second account.
+        "background_key_ids": list(cfg.background_key_ids) if cfg else [],
+        "background_key_labels": (
+            {str(kid): cfg.label(kid) for kid in cfg.background_key_ids}
+            if cfg else {}
+        ),
+        "background_thresholds": (
+            {
+                "rebind_idle_seconds": cfg.rebind_idle_seconds,
+                "rebind_hard_seconds": cfg.rebind_hard_seconds,
+                "skew_ratio": cfg.skew_ratio,
+            }
+            if cfg else {}
+        ),
+        "background_bindings": _background.bindings_view(
+            list(cfg.background_key_ids) if cfg else [], state, now
+        ),
         "card_key_ids": cfg.card_key_ids if cfg else [],
         # The owner's intentional exclusions, so the status view can say *why*
         # a card-role key is absent from distribution instead of leaving the
@@ -1986,7 +1966,14 @@ def pool_status() -> Dict[str, Any]:
 
 
 def sweep() -> List[Dict[str, Any]]:
-    """Drop stale reservations now; return what was reaped."""
+    """Drop stale reservations now; return what was reaped.
+
+    Background bindings age out on the same pass: a session that has not
+    resolved a key for a day is over, and keeping its row would keep pulling
+    the load metric towards the past (see ``sweep_bindings``). Reaped bindings
+    are returned in the same list with ``kind: "background_binding"`` so an
+    operator running ``keypool sweep`` sees both kinds of cleanup.
+    """
     path = state_path()
     if path is None or not path.exists():
         return []
@@ -1994,6 +1981,10 @@ def sweep() -> List[Dict[str, Any]]:
     with _state_lock(path):
         state = _read_state(path)
         dropped = _sweep_locked(state, now)
-        if dropped:
+        stale_bindings = _background.sweep_bindings(state, now)
+        changed = bool(dropped) or bool(stale_bindings)
+        if changed:
             _write_state(path, state)
+    for row in stale_bindings:
+        dropped.append({"kind": "background_binding", **row})
     return dropped
