@@ -141,6 +141,27 @@ class TestNetworkPolicy:
         spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
         assert spec.net == (spec_mod.NetRule("connect", 443),)
 
+    def test_opening_a_port_forces_the_resolver_onto_tcp(self, home, tmp_path, monkeypatch):
+        """A policy with open destination ports must also be able to RESOLVE a name.
+
+        Landlock gates ``sendto`` as well as ``connect``, so UDP DNS is refused inside the
+        boundary (measured 02.12.2026, ABI 10: UDP sendto EACCES, TCP connect 53 OK) unless the
+        policy also hands out ``bind 0`` — every local port, far wider than the grant asked for.
+        The spec therefore carries ``dns_tcp`` and the shim sets ``RES_OPTIONS=use-vc``: the same
+        port-53 grant then carries the lookup. Without it the port is open and every name still
+        answers "Name or service not known", which the operator reads as "the network is off".
+        """
+        monkeypatch.setattr(policy, "net_allow", lambda: [("connect", 443)])
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        assert spec.dns_tcp is True, spec
+        assert "net dns tcp" in spec.render()
+
+    def test_a_net_deny_policy_does_not_touch_the_resolver(self, home, tmp_path, monkeypatch):
+        """No ports open means no DNS-over-TCP override: the child keeps the host resolver."""
+        monkeypatch.setattr(policy, "net_allow", list)
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        assert spec.dns_tcp is False, spec
+
     def test_malformed_config_entries_are_dropped_not_trusted(self, monkeypatch):
         monkeypatch.setattr("hermes_cli.config.cfg_get",
                             lambda cfg, *k, default=None: [
@@ -321,3 +342,45 @@ class TestToolchainIsReachable:
         result = subprocess.run([*native.shim_argv(spec_path), "cat", str(allowed)],
                                 capture_output=True, text=True, timeout=60)
         assert "VISIBLE-42" in result.stdout, (result.stdout, result.stderr)
+
+
+class TestTheResolverIsReachable:
+    """A lookup needs the resolver's CONFIG readable, not just an open port.
+
+    Measured 02.12.2026 on this host: ``/etc/resolv.conf`` is a symlink to
+    ``/run/systemd/resolve/stub-resolv.conf`` and ``/run`` is under no granted root. With port
+    443 open for Nominatim and the config unreadable, ``python3 bin/where.py`` still died with
+    ``Name or service not known`` — the operator sees "the network is off" while the port is
+    wide open. The grant must name the REAL directory and give the ancestors traversal only.
+    """
+
+    def test_the_real_resolv_conf_directory_is_granted_read(self, tmp_path, monkeypatch):
+        fake = tmp_path / "run" / "systemd" / "resolve"
+        fake.mkdir(parents=True)
+        (fake / "stub-resolv.conf").write_text("nameserver 127.0.0.53\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(fake / "stub-resolv.conf"))
+        monkeypatch.setattr(policy, "_SYSTEM_READ", ("/usr", "/etc"))
+        grants = dict(policy._resolver_read_roots())
+        assert grants.get(str(fake)) == "r", grants
+        assert grants.get(str(tmp_path / "run" / "systemd")) == "x", grants
+        assert grants.get(str(tmp_path / "run")) == "x", grants
+
+    def test_a_resolv_conf_already_under_a_granted_root_adds_nothing(self, tmp_path, monkeypatch):
+        """``/etc`` is granted on most hosts; the policy must not grow a redundant rule."""
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        (etc / "resolv.conf").write_text("nameserver 8.8.8.8\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(etc / "resolv.conf"))
+        monkeypatch.setattr(policy, "_SYSTEM_READ", (str(etc),))
+        assert policy._resolver_read_roots() == []
+
+    def test_the_resolver_grant_reaches_the_built_spec(self, tmp_path, monkeypatch):
+        fake = tmp_path / "run" / "systemd" / "resolve"
+        fake.mkdir(parents=True)
+        (fake / "stub-resolv.conf").write_text("nameserver 127.0.0.53\n")
+        monkeypatch.setattr(policy, "_RESOLV_CONF", str(fake / "stub-resolv.conf"))
+        monkeypatch.setattr(policy, "net_allow", list)
+        monkeypatch.setattr(policy, "_acl_net_rows", list, raising=False)
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        grants = _grants(spec)
+        assert grants.get(str(fake)) == "r", grants
