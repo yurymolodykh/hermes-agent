@@ -151,3 +151,49 @@ def test_the_snapshot_still_answers_for_its_own_home(homes):
     # the effective layer canonicalises a root-level name into ``default``
     assert "from-snapshot" in json.dumps(model), model
     assert "from-file" not in json.dumps(model), model
+
+
+class TestDenialHint:
+    """A refused command must name the policy instead of leaving a bare EACCES."""
+
+    def test_a_permission_denial_names_the_switch_and_the_spec(self):
+        from hermes_acl.policy import denial_hint
+
+        out = "grep: /home/hermes/.hermes/SYSTEM-MAP.md: Отказано в доступе"
+        hint = denial_hint(out, "/tmp/hermes-acl-spec-abc.txt")
+        assert hint == ("hermes_acl: /home/hermes/.hermes/SYSTEM-MAP.md вне политики "
+                        "(acl.enabled=true, spec=/tmp/hermes-acl-spec-abc.txt)")
+
+    def test_a_python_permission_error_names_the_file(self):
+        from hermes_acl.policy import denial_hint
+
+        out = "PermissionError: [Errno 13] Permission denied: '/home/hermes/.hermes/x/venv/pyvenv.cfg'"
+        hint = denial_hint(out, "/tmp/spec.txt")
+        assert hint is not None and "/home/hermes/.hermes/x/venv/pyvenv.cfg" in hint
+        assert "spec=/tmp/spec.txt" in hint
+
+    @pytest.mark.parametrize("out", ["", "total 3\n-rw-r--r-- 1 h h 4 f", "1 passed"])
+    def test_ordinary_output_gets_no_hint(self, out):
+        from hermes_acl.policy import denial_hint
+
+        assert denial_hint(out, "/tmp/spec.txt") is None
+
+    def test_no_spec_means_no_hint(self):
+        """Without a boundary there is nothing to explain: an ordinary EACCES is left alone."""
+        from hermes_acl.policy import denial_hint
+
+        assert denial_hint("ls: cannot open directory: Permission denied", None) is None
+
+    def test_the_run_bash_result_carries_the_hint_and_keeps_the_exit_code(self, tmp_path):
+        """The real terminal path: the child is confined, the parent explains, the code is unchanged."""
+        from tools.environments.local import LocalEnvironment
+
+        spec = tmp_path / "spec.txt"
+        spec.write_text("", encoding="utf-8")
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+        victim = tmp_path / "memories" / "u" / "x"
+        result = env._acl_denial_hint(
+            {"output": f"cat: {victim}: Permission denied", "returncode": 1}, str(spec))
+        assert result == (f"hermes_acl: {victim} вне политики "
+                          f"(acl.enabled=true, spec={spec})")
+        assert env._acl_denial_hint({"output": "ok", "returncode": 0}, str(spec)) is None
