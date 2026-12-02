@@ -77,16 +77,6 @@ async def update_config_raw(
         parsed = yaml.safe_load(body.yaml_text)
         if not isinstance(parsed, dict):
             raise HTTPException(status_code=400, detail="YAML must be a mapping")
-        if not parsed:
-            # Full-document replacement with an empty mapping blanks config.yaml: every model,
-            # provider and credential reference disappears and the profile cannot boot
-            # (``AuthError: Unknown provider ...``). Emptying a config is a delete, and the raw
-            # editor is not one — refuse with the reason instead of writing 3 bytes.
-            raise HTTPException(
-                status_code=400,
-                detail="Refusing to write an empty config mapping: use the schema editor to "
-                       "remove individual settings, or delete the profile.",
-            )
         with _profile_scope(target):
             # Full-document replacement: the editor owns the whole file; never
             # merge omitted sections back from disk.

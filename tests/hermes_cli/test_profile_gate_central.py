@@ -325,53 +325,6 @@ class TestProfileSurfacesRefuseForeign:
         assert cli.get("/api/config", params={"profile": BOB_ROOT}).status_code == 200
         assert cli.get("/api/env", params={"profile": BOB_ROOT}).status_code == 200
 
-    @pytest.mark.parametrize("blank", ["{}", "{}\n", "{ }\n\n", "---\n{}\n", "# nothing here\n{}"],
-                             ids=["empty", "empty-nl", "spaces", "document", "comment"])
-    def test_an_empty_mapping_never_blanks_a_config(
-            self, multi_user, registry, profile_homes, blank):
-        """``PUT /api/config/raw`` with ``{}`` truncated a live config to 3 bytes.
-
-        The profile then could not boot (``AuthError: Unknown provider 'custom:letovo'``) and its
-        worker failed nine times. Emptying a config is a delete; the raw editor is not one, so the
-        write is refused with a reason and the file keeps its bytes — for the caller's OWN profile
-        too, where the profile gate has nothing to say.
-        """
-        target = profile_homes[ALICE_ROOT] / "config.yaml"
-        before_size, before_sha = target.stat().st_size, _sha(target)
-        resp = _client(as_login="alice").put(
-            "/api/config/raw", params={"profile": ALICE_ROOT}, json={"yaml_text": blank})
-        assert resp.status_code == 400, resp.text
-        assert "empty" in resp.json()["detail"].lower()
-        assert target.stat().st_size == before_size
-        assert _sha(target) == before_sha, "an empty mapping must not reach config.yaml"
-
-    def test_a_non_empty_mapping_still_writes(self, multi_user, registry, profile_homes):
-        """The refusal is narrow: a one-key document is an ordinary edit and must land."""
-        target = profile_homes[ALICE_ROOT] / "config.yaml"
-        resp = _client(as_login="alice").put(
-            "/api/config/raw", params={"profile": ALICE_ROOT},
-            json={"yaml_text": "ui:\n  theme: dark\n"})
-        assert resp.status_code == 200, resp.text
-        assert "theme: dark" in target.read_text(encoding="utf-8")
-
-    def test_the_owner_is_refused_an_empty_mapping_too(self, multi_user, registry, profile_homes):
-        """Not an ACL rule: no caller may blank a config through the raw editor."""
-        target = profile_homes[BOB_ROOT] / "config.yaml"
-        before = _sha(target)
-        resp = _client(as_login=OWNER_LOGIN).put(
-            "/api/config/raw", params={"profile": BOB_ROOT}, json={"yaml_text": "{}"})
-        assert resp.status_code == 400, resp.text
-        assert _sha(target) == before
-
-    def test_an_empty_mapping_is_refused_with_acl_off(self, legacy, profile_homes):
-        """Single-user mode is no exception: this protects the profile, not a person."""
-        target = profile_homes[BOB_ROOT] / "config.yaml"
-        before = _sha(target)
-        resp = _client(as_login="alice").put(
-            "/api/config/raw", params={"profile": BOB_ROOT}, json={"yaml_text": "{}"})
-        assert resp.status_code == 400, resp.text
-        assert _sha(target) == before
-
     def test_a_repeated_query_parameter_cannot_smuggle_a_foreign_name(
             self, multi_user, registry, profile_homes):
         """``?profile=01-alice&profile=01-bob``: every value is checked, not just the first."""
