@@ -79,8 +79,20 @@ def _safe_call(mod, fn_name: str, default):
 
 
 def _count_status_active_sessions() -> int:
-    """Best-effort status garnish. Opens read-only (via the shared stale-schema heal) so
-    /api/status never routinely writes to state.db while another Hermes process uses it."""
+    """Best-effort status garnish: ONE COUNT over ``sessions`` — never a row projection.
+
+    ``/api/status`` is public (``PUBLIC_API_PATHS``) and unscoped, so this call must not be able
+    to hand out a row no matter what grows next to it. It used to list the 50 most recent sessions
+    (``list_sessions_rich``) and filter them in Python; a row-returning read whose result was
+    thrown away is one refactor away from a disclosure, so the count now goes through
+    ``SessionDB.count_active_sessions``, whose only output is an integer (:mod:`hermes_state_active_count`).
+
+    The number is DELIBERATELY store-wide (owner scope not applied): it is a machine-level
+    readiness figure — "is this host busy" — and carries no session identity.
+
+    Opens read-only (via the shared stale-schema heal) so /api/status never routinely writes to
+    state.db while another Hermes process uses it.
+    """
     from hermes_state import _default_db_path
     # The heal helper bootstraps a missing store; this garnish must not — on a fresh install
     # /api/status polls would otherwise create state.db before the user's first session.
@@ -88,10 +100,7 @@ def _count_status_active_sessions() -> int:
         return 0
     db = _open_session_db_for_profile(None, read_only=True)
     try:
-        sessions = db.list_sessions_rich(limit=50, compact_rows=True)
-        now = time.time()
-        return sum(1 for s in sessions if s.get("ended_at") is None
-                   and (now - s.get("last_active", s.get("started_at", 0))) < 300)
+        return db.count_active_sessions()
     finally:
         db.close()
 

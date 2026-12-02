@@ -119,8 +119,10 @@ def _owner_scope_clause(user_id: str | Sequence[str] | None,
     Telegram sender label ``tg:111`` and the ``auth:v1:[...]`` subject a login minted are
     the same person — the caller resolves that set with :func:`gateway.owner_identity.same_owner`).
     It may also be a :class:`hermes_state_owner_scope.SharedRowScope`, the scope of a REGISTRY-SHARED
-    profile where the caller's stamps are OR'd with machine-authored rows (``source`` in
-    ``MACHINE_SOURCES``) and another person's conversation stays out.
+    profile where the caller's stamps are OR'd with machine rows whose stamp names no person
+    (``source`` in ``MACHINE_SOURCES`` AND not
+    :func:`~hermes_state_owner_scope.is_human_stamp`), and another person's conversation stays
+    out: a human stamp is the narrower claim and wins over the machine source.
     Three cases, and the empty one is deliberate:
 
     * ``None`` — no scope requested (CLI / desktop / TUI of the host owner): no clause, so the
