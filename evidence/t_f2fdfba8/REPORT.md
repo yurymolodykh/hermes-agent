@@ -75,13 +75,15 @@ $ PYTHONPATH=. python3 evidence/probe_c4_extension_gate.py   → exit 0
 ### 3. Обязательный набор pytest — 119 passed, 0 failed
 
 ```
-$ PYTHONPATH=. TZ=UTC pytest tests/gateway/test_kanban_owner_mirror.py \
-    tests/gateway/test_kanban_owner_mirror_notifier.py tests/gateway/test_owner_delivery_policy.py \
-    tests/gateway/test_kanban_artifact_recipient.py tests/gateway/test_kanban_changes_requested_notifier.py \
-    tests/gateway/test_kanban_notifier.py -q
-119 passed in 37.15s
+$ HERMES_PYTHON=…/t86-final2/.venv/bin/python3 scripts/run_tests.sh \
+    tests/gateway/test_kanban_owner_mirror.py tests/gateway/test_kanban_owner_mirror_notifier.py \
+    tests/gateway/test_owner_delivery_policy.py tests/gateway/test_kanban_artifact_recipient.py \
+    tests/gateway/test_kanban_changes_requested_notifier.py tests/gateway/test_kanban_notifier.py
+=== Summary: 6 files, 119 tests passed, 0 failed (100% complete) ===
 ```
-Было 113 passed (до правки), стало 119 — шесть новых тестов.
+(`evidence/t_f2fdfba8/kanban-suite-fixed.txt`; прогон выполнен каноническим раннером
+`scripts/run_tests.sh`, как требует `tests/AGENTS.md`). Прямой `pytest -q` на тех же шести файлах
+даёт тот же результат: 119 passed. Было 113 passed (до правки), стало 119 — шесть новых тестов.
 
 ### 4. RED до правки (доказательство, что тест ловит дефект)
 
@@ -94,28 +96,49 @@ E  assert ['report.html', 'tool.py', 'data.json'] == ['report.html']
 ```
 (`evidence/t_f2fdfba8/red-before-fix.txt`)
 
-### 5. Границы прогона: 10 падений — среда, не правка
+### 5. Границы прогона: падения — среда, не правка (сверка поимённо)
 
-`tests/gateway -k kanban` в стволе: **237 passed, 10 failed** (`evidence/t_f2fdfba8/kanban-suite-fixed.txt`).
-Те же 10 падают на нефиксированном коде `741869f93e8` (7 passed / 10 failed,
-`baseline-env-failures.txt`) — регрессии нет. Причины падений вне правки:
+Полный набор `tests/gateway/*kanban*.py` (30 файлов) в этой ветке: **193 passed, 35 failed,
+7 errors** (`evidence/t_f2fdfba8/kanban-suite-rerun.txt`).
 
-- `test_kanban_recovery.py` (3), `test_session_kanban.py::test_real_dispatcher_lifecycle` (5) —
-  `PermissionError: [Errno 13]` при `bind(('127.0.0.1', 0))`: ACL профиля запрещает bind сокета;
-- `test_kanban_wake_acceptance.py` (1), `test_kanban_multiplex_served_profile_parity.py` (1) —
-  `TEST BUG: file I/O against the REAL hermes home` (гард теста против живого `~/.hermes`).
-- 3 файла `test_feishu_*` не собираются (`ValueError: lark_oapi.__spec__ is not set`) — исключены
-  из прогона, к правке отношения не имеют.
+Контроль: тот же набор из девяти падающих файлов прогнан на **чистой базе `741869f93e8`**
+(`git archive` в отдельное дерево, `evidence/t_f2fdfba8/baseline-failfiles.txt`):
+**22 passed, 35 failed, 7 errors** — ровно те же 42 записи.
+
+Поимённая сверка множеств (списки нормализованы снятием сообщения после ` - `):
+
+```
+$ diff base-fails.txt fixed-fails.txt
+FAILURE SETS IDENTICAL          # 42 = 42, ни одного нового имени
+```
+(`evidence/t_f2fdfba8/base-fails.txt`, `fixed-fails.txt`). Ни один падающий тест правку не
+трогает: ни один из девяти файлов не импортирует `kanban_owner_mirror` / `owner_delivery_policy`.
+
+Причины падений вне правки (обе среды, разобраны по телам из `kanban-suite-rerun.txt`):
+
+- 27 падений и все 7 setup-ошибок — `TEST BUG: file I/O against the REAL hermes home`
+  (`tests/home_io_guard.py:160`): гард срабатывает на путь воркtree
+  (`…/.git/worktrees/t_f2fdfba8/hermes-update-pull`) — артефакт запуска из worktree, не кода;
+- 8 падений — `PermissionError: [Errno 13] error while attempting to bind on address
+  ('127.0.0.1', 0)`: ACL профиля запрещает bind сокета (`test_kanban_recovery.py`,
+  `test_session_kanban.py::test_real_dispatcher_lifecycle`).
+
+Других причин нет: 27 + 8 = 35 падений и 7 setup-ошибок, разбор по телам — 35/35 блоков
+попали в две эти категории.
+
+Прежняя запись о «10 падениях» относилась к узкому `-k kanban` без файлов, падающих на
+worktree-пути; здесь набор расширен до всех 30 файлов и сверен с базой поимённо.
 
 ## Ревизия
 
-Правка в ветке `wt/t_f2fdfba8` (worktree `.worktrees/t_f2fdfba8`), коммиты `wip(auto)` подхвачены
-реестр подхватывает каждый шаг ops-autocommit; проверенная ревизия — **`a11e154fb2053c4dd399cc5ee038255049b8c38c`**
-(2026-12-02 18:22 MSK), на ней выполнены оба прогона приёмки ниже. Коммит, внёсший саму правку
+Правка в ветке `wt/t_f2fdfba8` (worktree `.worktrees/t_f2fdfba8`), коммиты `wip(auto)` подхватывает
+ops-autocommit на каждом шаге. Проверенная ревизия — **`e2df57288ad03edf1c0ada8637d30e49243cb8ee`**
+(HEAD на момент сдачи; gateway-код в ней тот же, что в `a11e154f`), коммит, внёсший саму правку
 зеркала, — `f25ebfa8fe5f`; база — `741869f93e8` (через merge `58d51d027c1c`).
-`git show HEAD:gateway/kanban_owner_mirror.py | grep -c _apply_owner_artifact_gate` → 2,
-`git show HEAD:gateway/owner_delivery_policy.py | grep -c 'def owner_delivery_config'` → 1,
-оба новых теста присутствуют в `HEAD`.
+Контроль содержимого HEAD: `git show HEAD:gateway/kanban_owner_mirror.py | grep -c _apply_owner_artifact_gate`
+→ 2; `git show HEAD:gateway/owner_delivery_policy.py | grep -c 'def owner_delivery_config'` → 1;
+`git diff --quiet a11e154f..HEAD -- gateway/` → без вывода (код с момента первого прогона не менялся,
+изменения после — только тесты-формат и evidence).
 
 Файлы правки (относительно `741869f93e8`, только нужные):
 
