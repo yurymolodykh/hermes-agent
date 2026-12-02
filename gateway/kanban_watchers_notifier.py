@@ -22,6 +22,7 @@ from gateway.owner_delivery_policy import (
     OwnerDeliveryConfig,
     artifact_paths,
     classify_kanban_event,
+    deliverable_artifacts,
     filter_artifacts,
     offlist_artifacts,
     record_delivered,
@@ -38,6 +39,21 @@ def _kbc():
 def _kbn():
     from hermes_cli import kanban_db_notify
     return kanban_db_notify
+
+
+def _is_dm(chat_type: Any) -> bool:
+    """True for a private conversation (a person's own chat), False for group/channel/thread."""
+    return (chat_type or "dm") == "dm"
+
+
+def _person_key_of(sub: dict) -> Optional[str]:
+    """Person identity of a DM subscription: the numeric id, else the alt id.
+
+    Mirrors ``kanban_db_notify._PERSON_KEY_SQL``: a Signal/Feishu row may carry
+    only ``user_id_alt``, so keying the in-tick dedupe on ``user_id`` alone would
+    still deliver twice for that person.
+    """
+    return (sub.get("user_id") or "").strip() or (sub.get("user_id_alt") or "").strip() or None
 
 
 def _pin_first():
@@ -390,29 +406,43 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     return primary if profile == primary_profile else None
 
 
-def _policy_artifact_payload(event_payload: Any, extensions) -> Optional[dict]:
+def _policy_artifact_payload(task_id: str, platform: str, chat_id: str, event_payload: Any,
+                             extensions) -> Optional[dict]:
     """The payload handed to the shared delivery path under the owner policy.
 
-    Every artifact the card names rides out: a producer's ``.py`` script, log or JSON archive is a
-    result of the mission, not a lesser file, so the owner's *deliverable* extension list no longer
-    narrows this payload. It still annotates the delivery journal (:func:`_journal_offlist`), so a
-    future tightening has the evidence instead of a silent disappearance.
+    The owner's standing rule is that ``only`` final artifacts reach their Telegram chat —
+    "без каких-то джейсонов, промежуточных скриптов на питоне". The whitelist
+    (``owner_delivery_policy.artifact_extensions``) is therefore the GATE here again: a ``.py``,
+    ``.json``, ``.jsonl``, ``.sh``, ``.slice``, ``.diff`` or ``.log`` produced along the way stays
+    on the board. A file the card marks as final (``final: true`` on the payload,
+    ``final_artifacts: [...]`` or an ``artifacts`` entry ``{"path": ..., "final": true}``) rides
+    out anyway, so a legitimate final ``.md`` report is not lost to its suffix.
 
-    ``None`` is returned only for a payload that carries NO artifact at all — the caller then skips
-    artifact delivery (the text ping already went) without pretending a file was sent.
+    Every suppressed file is journalled with ``service:extension:<ext>`` — a file the owner does
+    not get is never a silent disappearance. ``None`` is returned when nothing survives the gate:
+    the caller still sent the text ping, so the card's closing remains visible.
     """
     raw = (event_payload or {}).get("artifacts") if isinstance(event_payload, dict) else None
-    kept = artifact_paths(raw if isinstance(raw, (list, tuple)) else ())
-    return {"artifacts": kept} if kept else None
+    entries = raw if isinstance(raw, (list, tuple)) else ()
+    delivered, suppressed = deliverable_artifacts(entries, extensions, payload=event_payload)
+    for path in suppressed:
+        record_suppressed(
+            task_id=task_id,
+            event_kind="completed",
+            platform=platform,
+            chat_id=chat_id,
+            reason=f"service:extension:{Path(path).suffix.lower() or '<none>'}",
+        )
+    return {"artifacts": delivered} if delivered else None
 
 
 def _journal_offlist(task_id: str, platform: str, chat_id: str, event_payload: Any,
                      extensions) -> None:
     """Record, per artifact the owner's list would have hidden, that it rode out anyway.
 
-    The DELIVERY journal, not the suppression one — the file IS delivered — so the row names the
-    extension gate as the would-be reason. Without it a later "why did this .py never arrive?" has
-    no trail, and the "how much did we hide" figure stays honest.
+    Kept for callers that deliver past the list on purpose (desktop mirror diagnostics). The
+    Telegram gate does NOT use it: the files it once excused are suppressed there and journalled
+    by :func:`_policy_artifact_payload` as ``service:extension:<ext>``.
     """
     raw = (event_payload or {}).get("artifacts") if isinstance(event_payload, dict) else None
     for path in offlist_artifacts(raw if isinstance(raw, (list, tuple)) else (), extensions):
@@ -498,7 +528,82 @@ class _Collector:
                     continue
                 seen_db_paths.add(resolved_db_path)
                 self.collect_board(slug)
+        self._dedupe_dm_deliveries()
         return self.deliveries
+
+    def _dedupe_dm_deliveries(self) -> None:
+        """Deliver at most one message per (task, platform, person) in a tick.
+
+        The DB layer keeps a single DM row per person, but a board written by an
+        older build (or a concurrent subscribe from two sessions) can still carry
+        several. Every row claims its own unseen events and atomically advances
+        its own cursor, and the rows' cursors differ (that is how the duplicates
+        were born: they were subscribed at different times and lived different
+        lives). Dropping a delivery without moving its events would therefore
+        strand everything only that row had claimed — both cursors are already
+        past it, so nothing would ever re-deliver it (silence instead of a ping).
+
+        The survivor is the newest row (the person's last active channel); its
+        event list becomes the UNION of every collapsed delivery's events,
+        deduplicated by event id and sorted ascending, and its cursor span is
+        widened to ``min(old_cursor)..max(cursor)`` so a failed delivery rewinds
+        over the whole merged range instead of only the survivor's own slice.
+        Group and thread subs are left alone: there the chat is the audience.
+        """
+        groups: dict[tuple, list[int]] = {}
+        for index, delivery in enumerate(self.deliveries):
+            sub = delivery.get("sub") or {}
+            person = _person_key_of(sub)
+            if not person or not _is_dm(sub.get("chat_type")):
+                continue
+            # ``board`` is part of the key: deliveries from two boards live in two
+            # DBs, and a merged cursor would be written to the survivor's board only.
+            key = (delivery.get("board"), sub.get("task_id"),
+                   (sub.get("platform") or "").lower(), person)
+            groups.setdefault(key, []).append(index)
+
+        replacements: dict[int, dict] = {}
+        dropped: set[int] = set()
+        for (board, task_id, platform, person), indices in groups.items():
+            if len(indices) < 2:
+                continue
+            survivor_index = max(
+                indices, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+            survivor = dict(self.deliveries[survivor_index])
+            by_id: dict[int, Any] = {}
+            for i in indices:
+                for ev in self.deliveries[i].get("events") or []:
+                    by_id[int(getattr(ev, "id", 0) or 0)] = ev
+            categories: dict = {}
+            for i in indices:
+                categories.update(self.deliveries[i].get("categories") or {})
+            events = [by_id[eid] for eid in sorted(by_id)]
+            old_cursor = min(int(self.deliveries[i].get("old_cursor") or 0) for i in indices)
+            cursor = max(int(self.deliveries[i].get("cursor") or 0) for i in indices)
+            survivor.update({"events": events, "old_cursor": old_cursor,
+                             "cursor": cursor, "categories": categories})
+            replacements[survivor_index] = survivor
+            dropped.update(indices)
+            dropped.discard(survivor_index)
+            logger.info(
+                "kanban notifier: suppressed %d duplicate DM delivery row(s) for %s person=%s "
+                "on %s; kept chat_id=%s, merged %d event(s) (cursor %d→%d)",
+                len(indices) - 1, task_id, person, platform,
+                survivor["sub"].get("chat_id"), len(events), old_cursor, cursor,
+            )
+        if not dropped:
+            return
+        kept: list[dict] = []
+        for index, delivery in enumerate(self.deliveries):
+            if index in replacements:
+                kept.append(replacements[index])
+            elif index in dropped:
+                continue
+            else:
+                kept.append(delivery)
+        logger.info("kanban notifier: suppressed %d duplicate DM delivery row(s) in this tick "
+                    "(one message per person per task)", len(dropped))
+        self.deliveries = kept
 
     def _board_has_subs(self, slug: str) -> bool:
         """Cheap read-only probe before the writable connect() (schema init, WAL
@@ -1058,12 +1163,13 @@ class _KanbanNotification:
         if ev.kind in ("completed", "review_requested"):
             event_payload = getattr(ev, "payload", None)
             if self.policy_active:
-                # Owner policy: the artifact set is NOT narrowed by extension any more — a card's
-                # ``.py``/log/JSON is a result like a PDF. The extension list is journalled when it
-                # would have hidden a file, so nothing disappears without a trace.
-                _journal_offlist(self.task_id, self.platform_str, sub["chat_id"],
-                                 event_payload, self.owner_policy.artifact_extensions)
-                event_payload = _policy_artifact_payload(event_payload, self.owner_policy.artifact_extensions)
+                # Owner policy: only final deliverables ride out. The artifact set is narrowed to
+                # the owner's whitelist (plus any artifact the card marks final); every suppressed
+                # file is journalled ``service:extension:<ext>`` — nothing disappears silently.
+                event_payload = _policy_artifact_payload(
+                    self.task_id, self.platform_str, sub["chat_id"],
+                    event_payload, self.owner_policy.artifact_extensions,
+                )
                 if event_payload is None:
                     return True
             try:
@@ -1107,6 +1213,7 @@ class _KanbanNotification:
                 event_payload=event_payload if event_payload is not None else getattr(ev, "payload", None),
                 event_kind=str(getattr(ev, "kind", "") or ""),
                 board=self.board_slug,
+                source_profile=self.sub_profile or None,
             )
         except Exception as exc:  # health: allow BLE001 -- mirror must never break the delivery tick
             logger.warning("kanban notifier: owner mirror for %s failed: %s", self.task_id, exc)

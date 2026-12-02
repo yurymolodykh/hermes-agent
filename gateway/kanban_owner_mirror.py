@@ -248,21 +248,64 @@ def _record(*, task_id: str, platform: str, chat_id: str, reason: str, verdict: 
         logger.debug("owner mirror: handoff journal write failed", exc_info=True)
 
 
-def _telegram_adapter(runner: Any) -> Any:
-    """The live Telegram adapter on this gateway, or ``None`` when it is not connected."""
+def _telegram_adapter(runner: Any, profile: Optional[str] = None) -> Any:
+    """The live Telegram transport this gateway can send the owner's copy through, or ``None``.
+
+    Under a multiplexing gateway (``gateway.multiplex_profiles: true``) ``runner.adapters`` is the
+    LAUNCH profile's map and nothing else: a host whose bot credential lives in
+    ``profiles/01-orchestrator/.env`` has an empty ``runner.adapters`` while
+    ``runner._profile_adapters["01-orchestrator"][TELEGRAM]`` is the connected adapter. Asking only
+    ``runner.adapters`` (and ``_authorization_adapter(TELEGRAM, None)``, which resolves to that same
+    primary map) answered "no transport" for every mirror attempt on such a host — a journalled
+    ``telegram-adapter-unavailable`` skip and no owner copy, exactly the loss this module exists to
+    remove.
+
+    Resolution order, most specific first: the card's own subscription profile, then the notifier's
+    launch profile, then the primary map. A profile's bot is that profile's credential boundary, so
+    an absent adapter is never papered over by another profile's bot beyond this list.
+    """
     from gateway.config import Platform
 
-    adapters = getattr(runner, "adapters", None) or {}
-    adapter = adapters.get(Platform.TELEGRAM)
-    if adapter is not None:
-        return adapter
+    # The gateway's own resolver already implements the multiplex rule (own map for a served
+    # profile, primary map for the launch profile); it is the same seam every other cross-profile
+    # send uses, so use it rather than reading the two maps by hand.
     resolver = getattr(runner, "_authorization_adapter", None)
-    if resolver is None:
-        return None
-    try:
-        return resolver(Platform.TELEGRAM, None)
-    except Exception:  # health: allow BLE001 -- a resolver miss means "not connected"
-        return None
+    for candidate in _adapter_profile_candidates(runner, profile):
+        if resolver is not None:
+            try:
+                adapter = resolver(Platform.TELEGRAM, candidate)
+            except Exception:  # health: allow BLE001 -- a resolver miss means "not connected"
+                adapter = None
+            if adapter is not None:
+                return adapter
+    adapters = getattr(runner, "adapters", None) or {}
+    return adapters.get(Platform.TELEGRAM)
+
+
+def _adapter_profile_candidates(runner: Any, profile: Optional[str]) -> list[Optional[str]]:
+    """Profiles to ask for the Telegram adapter, most specific first (``None`` = primary map)."""
+    candidates: list[Optional[str]] = []
+    for name in (profile, getattr(runner, "_kanban_notifier_profile", None)):
+        name = (str(name).strip() if name else "") or None
+        if name and name not in candidates:
+            candidates.append(name)
+    candidates.append(None)  # the launch/primary map, the historical lookup
+    # A profile whose map really holds a Telegram adapter wins over a primary map that does not,
+    # but only when it is one of the served profiles — never an arbitrary third-party bot.
+    profile_adapters = getattr(runner, "_profile_adapters", None)
+    if isinstance(profile_adapters, dict):
+        for name, entry in profile_adapters.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                from gateway.config import Platform
+
+                holds_telegram = Platform.TELEGRAM in entry
+            except Exception:  # health: allow BLE001 -- a malformed map is simply not a candidate
+                holds_telegram = False
+            if holds_telegram and name not in candidates:
+                candidates.append(name)
+    return candidates
 
 
 async def mirror_final_artifacts(
@@ -277,6 +320,7 @@ async def mirror_final_artifacts(
     board: Optional[str] = None,
     journal: Optional[Path] = None,
     notify_journal: Optional[Path] = None,
+    source_profile: Optional[str] = None,
 ) -> Optional[str]:
     """Re-send *task*'s artifacts to the owner's Telegram; returns the journalled reason.
 
@@ -313,7 +357,7 @@ async def mirror_final_artifacts(
     chat_id = owner_telegram_chat_id()
     if not chat_id:
         return _skip(f"{MIRROR_SKIPPED}:no-owner-telegram-address", len(paths))
-    adapter = _telegram_adapter(runner)
+    adapter = _telegram_adapter(runner, source_profile)
     if adapter is None:
         return _skip(f"{MIRROR_SKIPPED}:telegram-adapter-unavailable", len(paths))
 
