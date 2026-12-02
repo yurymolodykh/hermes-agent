@@ -3063,9 +3063,9 @@ def _gate_reported_commit(
     reports ``commit: 4e80b1731155`` for work that only ever lived in a deleted scratch
     directory is the exact loss this stops: the report was honest, the work was gone.
 
-    The claim is taken from ``metadata`` **and** the handoff prose: workers name the sha in
-    ``summary``/``result`` far more often than in ``metadata`` (``t_f73bae50`` did exactly
-    that and closed silently before prose was read).
+    The claim is taken from ``metadata`` **and** the handoff prose: workers sometimes name
+    the sha only in ``summary``/``result``, and a claim that is never checked is a claim a
+    phantom can hide in.
     """
     from hermes_cli.kanban_db_code_guards import ReportedCommitError, verify_reported_commits
 

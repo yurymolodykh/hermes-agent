@@ -163,7 +163,7 @@ def test_gate_is_inert_when_no_repository_is_visible(conn, tmp_path, monkeypatch
 
 
 def test_prose_claim_of_missing_commit_is_refused(conn, tmp_path, monkeypatch):
-    """``t_f73bae50`` closed silently: its phantom sha was in the prose only."""
+    """A phantom sha named only in prose must not close the card."""
     repo = _make_repo(tmp_path)
     monkeypatch.setenv("OPS_ROOT", str(tmp_path / "no-ops"))
     tid = _running_card(conn, repo, branch="wt/prose")

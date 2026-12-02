@@ -14,9 +14,14 @@ report were all gone while the handoff was honest.
    `t_40d830b1`'s branch is already deleted after a merge though the commit is reachable).
 
    The claim is read from the structured handoff (``metadata`` keys) **and** from the
-   handoff prose (:func:`reported_prose_commits`) — almost every worker names the commit
-   in ``summary``/``result`` instead: ``t_f73bae50`` named its phantom sha in prose and the
-   metadata-only gate let it through. Prose is read narrowly, because a false refusal is
+   handoff prose (:func:`reported_prose_commits`). Prose is the rarer channel, not the
+   common one: across the board's history code profiles carry 87 structured claims against
+   11 prose ones. ``t_f73bae50`` is the incident that motivated the gate at all, not an
+   example of prose slipping through: it closed on 01.12 08:26, twelve hours before the
+   first gate existed, and its phantom sha (``4e80b1731155``) was in ``metadata.commit``
+   and the attached report, never in its ``summary``/``result``. Reading prose is a
+   forward-looking safety net — 11 historical prose claims, 0 of them phantom. Prose is
+   read narrowly, because a false refusal is
    its own failure: only full 40-hex ids, only next to a claim marker (``commit``,
    ``коммит``, ``sha``, ``хед``) on the same line or inside the same paragraph, only for
    code profiles (a document card quoting a sha is not claiming one), and a hash any repo
