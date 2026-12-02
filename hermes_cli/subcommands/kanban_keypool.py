@@ -342,12 +342,24 @@ def _cmd_sweep(kp, as_json: bool) -> int:
     if not dropped:
         print("key pool: nothing to reap — every reservation is alive")
         return 0
-    print(f"key pool: reaped {len(dropped)} stale reservation(s)")
-    for entry in dropped:
-        print(
-            f"  key #{entry.get('key_id')} task {entry.get('task_id')} "
-            f"pid {entry.get('pid')} ({entry.get('released_reason')})"
-        )
+    reservations = [row for row in dropped if row.get("kind") != "background_binding"]
+    bindings = [row for row in dropped if row.get("kind") == "background_binding"]
+    if reservations:
+        print(f"key pool: reaped {len(reservations)} stale reservation(s)")
+        for entry in reservations:
+            print(
+                f"  key #{entry.get('key_id')} task {entry.get('task_id')} "
+                f"pid {entry.get('pid')} ({entry.get('released_reason')})"
+            )
+    if bindings:
+        # A reaped binding is a session that stopped resolving a key over a day
+        # ago; it has no task/pid, so the reservation line would print None.
+        print(f"key pool: reaped {len(bindings)} stale background binding(s)")
+        for entry in bindings:
+            print(
+                f"  session {entry.get('session_id')} key #{entry.get('key_id')} "
+                f"(weight {float(entry.get('weight') or 0):.0f})"
+            )
     return 0
 
 
