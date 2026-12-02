@@ -556,12 +556,15 @@ class _Collector:
             person = _person_key_of(sub)
             if not person or not _is_dm(sub.get("chat_type")):
                 continue
-            key = (sub.get("task_id"), (sub.get("platform") or "").lower(), person)
+            # ``board`` is part of the key: deliveries from two boards live in two
+            # DBs, and a merged cursor would be written to the survivor's board only.
+            key = (delivery.get("board"), sub.get("task_id"),
+                   (sub.get("platform") or "").lower(), person)
             groups.setdefault(key, []).append(index)
 
         replacements: dict[int, dict] = {}
         dropped: set[int] = set()
-        for (task_id, platform, person), indices in groups.items():
+        for (board, task_id, platform, person), indices in groups.items():
             if len(indices) < 2:
                 continue
             survivor_index = max(
