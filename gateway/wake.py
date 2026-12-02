@@ -135,13 +135,29 @@ def _runner_draining(adapter: Any) -> bool:
 
 
 async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source: Any = None,
-                       notification_category: str = "result", profile: Optional[str] = None) -> None:
+                       notification_category: str = "result", profile: Optional[str] = None,
+                       metadata: Optional[dict] = None) -> None:
     """Deliver a wake turn to the session behind ``adapter``. ``session_id`` is the RAW session id
     (``X-Hermes-Session-Id`` / state.db key) — required for non-push adapters. ``source`` is the
     ``SessionSource`` for the synthetic event — required for push-capable adapters. ``profile``
     names the served profile that canonically owns a non-push destination; a non-default value is
     delivered in-process under the caller's profile scope (see ``_self_post_chat_completion``).
+    ``metadata`` is the producer's structured reference to what it is waking about (a Kanban wake
+    stamps ``kanban_card_id`` / ``kanban_event_kinds`` there, so the closed-card gate never has to
+    read the rendered text).
     Raises on failure so the caller can rewind/retry."""
+    # The card may have closed while this wake was in flight; every route out of here re-reads the
+    # board first, so a wake for a closed card is journalled and dropped instead of delivered.
+    from gateway.session_automation import closed_card_wake_reason, note_closed_card_wake
+    card_id = (metadata or {}).get("kanban_card_id")
+    kinds = (metadata or {}).get("kanban_event_kinds")
+    if card_id is not None or kinds is not None:
+        suppressed = closed_card_wake_reason(None, card_id=card_id, kinds=kinds)
+    else:
+        suppressed = closed_card_wake_reason(text)
+    if suppressed is not None:
+        note_closed_card_wake(*suppressed, source, "deliver")
+        return
     if adapter_supports_push(adapter):
         if source is None:
             raise ValueError("deliver_wake: push-capable adapter requires a SessionSource")
@@ -151,13 +167,15 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
             from gateway.session_automation import admit_route_wake
             from hermes_state_runtime import RuntimeStoreError
             category = {"notification_category": notification_category} if notification_category != "result" else {}
+            if metadata:
+                category.update(metadata)
             try:
                 if await admit_route_wake(runner, adapter, source, text, "kanban-wake", category):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except RuntimeStoreError as exc:
                 raise WakeNotAccepted(str(exc), reason=exc.reason, field=exc.field, detail=exc.detail) from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
-                                   metadata={"notification_category": notification_category})
+                                   metadata={"notification_category": notification_category, **(metadata or {})})
         await admit_internal_event(adapter, synth_event)
         return
     if not session_id:

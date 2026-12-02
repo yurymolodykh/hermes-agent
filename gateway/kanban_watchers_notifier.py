@@ -933,6 +933,7 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+        self.wake_board_metadata: dict = {}
         # Owner delivery policy: set by the collector for covered platforms only.
         # Absent → ``enabled=False`` → every path below behaves exactly as before.
         self.categories: dict = d.get("categories") or {}
@@ -1049,6 +1050,12 @@ class _KanbanNotification:
             self.session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
         # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
         _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in self.wake_kinds]
+        # The structured reference the closed-card gate reads: the wake's own card and the kinds it
+        # summarises. It travels beside the rendered text so no consumer has to parse the prose.
+        self.wake_board_metadata = {
+            "kanban_card_id": sub["task_id"],
+            "kanban_event_kinds": sorted(self.wake_kinds),
+        }
         _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
         synth = t(
             "gateway.kanban.wake.message",
@@ -1102,7 +1109,8 @@ class _KanbanNotification:
             async with self._owner_scope():
                 await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key,
                                    profile=self._served_wake_profile(),
-                                   notification_category="diagnostic" if self.wake_diagnostic else "result")
+                                   notification_category="diagnostic" if self.wake_diagnostic else "result",
+                                   metadata=self.wake_board_metadata)
             self._log_woke()
             return
         from gateway.session import SessionSource
@@ -1131,7 +1139,8 @@ class _KanbanNotification:
                 raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
         async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
             await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
-                               notification_category="diagnostic" if self.wake_diagnostic else "result")
+                               notification_category="diagnostic" if self.wake_diagnostic else "result",
+                               metadata=self.wake_board_metadata)
         self._log_woke()
 
     async def _send_event(self, ev: Any, msg: str) -> bool:
