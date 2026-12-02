@@ -184,8 +184,9 @@ def shared_access(scope: Optional[Sequence[str]], profile: Optional[str]) -> boo
     That is now reserved for the HOST OWNER (the shared runtime is theirs). Both halves are
     required: the profile must be registry-shared AND the caller must be the host owner. Any
     other verified person reads the shared store through
-    :class:`~hermes_state_owner_scope.SharedRowScope` (own stamps + machine rows), and an empty
-    scope is "identity not established" — never team access.
+    :class:`~hermes_state_owner_scope.SharedRowScope` (own stamps, or machine rows whose stamp
+    names no person — :func:`~hermes_state_owner_scope.is_human_stamp`), and an empty scope is
+    "identity not established" — never team access.
     """
     if not scope or not profile_is_shared(profile):
         return False
@@ -216,9 +217,12 @@ def row_scope(scope: Optional[Sequence[str]], profile: Optional[str]) -> Optiona
 
     A REGISTRY-SHARED profile is a team runtime, not a container of one person's rows — but the
     transcripts in it are still somebody's. So its rows are admitted by
-    :class:`~hermes_state_owner_scope.SharedRowScope`: the caller's own stamps OR a
-    machine-authored row (``source`` in ``MACHINE_SOURCES``). A colleague's conversation in the
-    common runtime stays out. An empty scope yields machine rows only, never everything.
+    :class:`~hermes_state_owner_scope.SharedRowScope`: the caller's own stamps OR a machine row
+    whose stamp names no person (``source`` in ``MACHINE_SOURCES`` AND
+    :func:`~hermes_state_owner_scope.is_human_stamp` is false). A human stamp is narrower than
+    the machine source: a kanban/cron row carrying a concrete ``user_id`` belongs to that person
+    and a colleague's conversation in the common runtime stays out. An empty scope yields
+    machine rows only, never everything.
     """
     if scope is None:
         return scope
@@ -256,8 +260,9 @@ def require_row(row: Any, scope: Optional[Sequence[str]], profile: Optional[str]
     """Return *row* when the caller may see it, else raise the same 404 a missing id gives.
 
     This is the CARD check: in a shared profile a machine-authored row (a kanban card run, a cron
-    tick) is team work, so its row/status/metadata open for any verified person. The transcript of
-    that run is NOT part of the card — see :func:`transcript_scope`.
+    tick) whose stamp names no person is team work, so its row/status/metadata open for any
+    verified person — a human stamp is the narrower claim and keeps the row its owner's. The
+    transcript of that run is NOT part of the card — see :func:`transcript_scope`.
     """
     if row is None or row_outside(row, scope, profile):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -275,10 +280,11 @@ def transcript_scope(scope: Optional[Sequence[str]], profile: Optional[str] = No
     * the HOST OWNER of a shared profile — ``None``: the shared runtime is theirs.
     * a PERSONAL profile — *scope* verbatim (unchanged: already own stamps only).
     * any other verified person in a SHARED profile — their own stamps, with the machine arm
-      DROPPED. The machine rows stay visible as cards (they carry no human author to protect, and
-      the team needs to see that a card ran), but their transcript is somebody's work product at
-      best and often a credential at worst: a ``uid:1001`` kanban file holds tool output, and a
-      cron row the scheduler's. Own stamps only means an empty scope reads no transcript at all.
+      DROPPED. A machine row whose stamp names no person stays visible as a card (it carries no
+      human author to protect, and the team needs to see that a card ran), but its transcript is
+      somebody's work product at best and often a credential at worst: a ``uid:1001`` kanban file
+      holds tool output, and a cron row the scheduler's. Own stamps only means an empty scope
+      reads no transcript at all.
 
     The result is a plain tuple (never a :class:`SharedRowScope`) so no store layer can widen it
     back to the machine arm by accident.
