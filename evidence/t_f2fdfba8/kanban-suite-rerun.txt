@@ -3,191 +3,132 @@
   (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
 ▶ pre-compiling bytecode cache
 ▶ launching test runner
-Discovered 1907 test files (~11318 tests) under ['tests/gateway']; running with -j 8
-[  0.0% |     2/~11318 | ✓0 | ✗0] ✓ tests/gateway/relay/test_auth.py (2 tests, 2.6s)
-[  0.0% |     5/~11318 | ✓0 | ✗0] ✓ tests/gateway/relay/test_channel_context_consume.py (3 tests, 3.7s)
-[  0.4% |    44/~11318 | ✓0 | ✗0] ✓ tests/gateway/test_owner_delivery_policy.py (39 tests, 4.6s)
-[  0.4% |    45/~11318 | ✓0 | ✗0] ✓ tests/gateway/relay/test_cold_opt_out.py (1 tests, 2.3s)
-[  0.6% |    68/~11318 | ✓23 | ✗ 0] ✓ tests/gateway/test_kanban_owner_mirror.py (23✓, 5.7s)
-[  0.6% |    70/~11318 | ✓23 | ✗ 0] ✓ tests/gateway/relay/test_descriptor.py (2 tests, 2.4s)
-[  0.7% |    75/~11318 | ✓23 | ✗ 0] ✓ tests/gateway/relay/test_explicit_disable.py (5 tests, 3.0s)
-[  0.7% |    77/~11318 | ✓23 | ✗ 0] ✓ tests/gateway/relay/test_handoff_relay_aliasing.py (2 tests, 2.9s)
-[  0.8% |    90/~11318 | ✓23 | ✗ 0] ✓ tests/gateway/relay/test_identity_token_resolver.py (13 tests, 2.2s)
-[  0.8% |    95/~11318 | ✓28 | ✗ 0] ✓ tests/gateway/test_kanban_changes_requested_notifier.py (5✓, 8.4s)
-[  0.9% |   102/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/test_kanban_artifact_recipient.py (7✓, 8.4s)
-[  0.9% |   103/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_inbound_media_flags.py (1 tests, 3.2s)
-[  1.0% |   109/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_provision_secret_optional.py (6 tests, 2.2s)
-[  1.0% |   111/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_live_cards_flow_trace.py (2 tests, 3.3s)
-[  1.0% |   116/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_ack_ambiguity.py (5 tests, 3.1s)
-[  1.0% |   117/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_approval_owner_admins.py (1 tests, 2.8s)
-[  1.1% |   125/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_adapter.py (8 tests, 3.7s)
-[  1.2% |   139/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_attachment_filenames.py (14 tests, 3.7s)
-[  1.2% |   141/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_clarify_reply.py (2 tests, 4.8s)
-[  1.5% |   172/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_egress_declines.py (31 tests, 3.9s)
-[  1.5% |   174/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_discord_interaction_labels.py (2 tests, 4.3s)
-[  1.5% |   175/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_follow_up.py (1 tests, 3.9s)
-[  1.6% |   179/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_connector_profile_admission.py (4 tests, 5.1s)
-[  1.7% |   192/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_format_hints.py (13 tests, 4.0s)
-[  1.7% |   194/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_full_command_proof.py (2 tests, 3.6s)
-[  1.8% |   203/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_inbound_dedupe.py (9 tests, 3.1s)
-[  1.8% |   209/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_going_idle.py (6 tests, 3.6s)
-[  2.0% |   221/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_inchannel_continuable.py (12 tests, 3.0s)
-[  2.1% |   238/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_interactive.py (17 tests, 3.2s)
-[  2.1% |   239/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_interrupt.py (1 tests, 3.0s)
-[  2.1% |   241/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_link.py (2 tests, 2.5s)
-[  2.1% |   243/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_missing_module_guard.py (2 tests, 2.0s)
-[  2.3% |   256/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_live_cards.py (13 tests, 3.0s)
-[  2.4% |   267/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_media.py (11 tests, 3.1s)
-[  2.4% |   269/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_media_ack_lost_consumers.py (2 tests, 3.0s)
-[  2.4% |   273/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_multiplatform.py (4 tests, 2.2s)
-[  2.5% |   278/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_multiplatform_semantics.py (5 tests, 3.1s)
-[  2.5% |   279/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_passthrough_authority.py (1 tests, 2.5s)
-[  2.5% |   287/~11318 | ✓35 | ✗ 0] ✓ tests/gateway/relay/test_relay_passthrough.py (8 tests, 3.2s)
-[  2.6% |   296/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/test_kanban_owner_mirror_notifier.py (9✓, 25.0s)
-[  2.7% |   305/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_native_turn_lifecycle.py (9 tests, 3.8s)
-[  2.7% |   307/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_per_platform_caps.py (2 tests, 3.3s)
-[  2.7% |   308/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_native_refusal_ack.py (1 tests, 4.5s)
-[  2.8% |   313/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_policy_send.py (5 tests, 2.2s)
-[  2.8% |   317/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_prompt_ack_stream_isolation.py (4 tests, 3.6s)
-[  2.8% |   318/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_roundtrip.py (1 tests, 3.3s)
-[  2.8% |   319/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_sheds_crypto.py (1 tests, 2.7s)
-[  2.9% |   323/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_registration.py (4 tests, 3.5s)
-[  2.9% |   325/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_seal_cancellation.py (2 tests, 3.2s)
-[  2.9% |   327/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_roundtrip_telegram.py (2 tests, 3.7s)
-[  3.0% |   341/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_slack_dm_streaming.py (14 tests, 3.4s)
-[  3.2% |   366/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_slack_prompt_dm_root.py (25 tests, 3.0s)
-[  3.3% |   368/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_state_bounds.py (2 tests, 3.3s)
-[  3.5% |   400/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_slack_unfurl.py (32 tests, 3.5s)
-[  3.6% |   402/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_status_anchor_followup.py (2 tests, 3.5s)
-[  3.6% |   404/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_stream_semantics_gating.py (2 tests, 3.6s)
-[  3.6% |   406/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_task_card_failures.py (2 tests, 3.7s)
-[  3.6% |   413/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_status_anchor_per_turn.py (7 tests, 4.7s)
-[  3.8% |   431/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_threads.py (18 tests, 3.5s)
-[  3.9% |   441/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_turn_keying.py (10 tests, 3.3s)
-[  4.0% |   456/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_relay_transient_recovery.py (15 tests, 3.4s)
-[  4.1% |   469/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_self_provision.py (13 tests, 3.4s)
-[  4.2% |   471/~11318 | ✓44 | ✗ 0] ✓ tests/gateway/relay/test_wire_user_identity.py (2 tests, 3.2s)
-[  4.3% |   490/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_kanban_notifier.py (19✓, 36.8s)
-[  4.5% |   509/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/relay/test_wire_voice_media.py (19 tests, 3.7s)
-[  4.6% |   519/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/relay/test_ws_transport.py (10 tests, 3.8s)
-[  4.7% |   528/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/relay/test_ws_transport_hardening.py (9 tests, 3.9s)
-[  4.8% |   545/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_acl_identity_subject.py (17 tests, 2.9s)
-[  4.9% |   549/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_access_policy_mixin.py (4 tests, 3.5s)
-[  5.0% |   567/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_acl_bindings_scope.py (18 tests, 3.8s)
-[  5.0% |   568/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_list_viewer_requests.py (1 tests, 2.4s)
-[  5.0% |   569/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_lease_release_off_loop.py (1 tests, 3.8s)
-[  5.0% |   571/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_lease_release_order.py (2 tests, 3.8s)
-[  5.1% |   579/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_acl_inheritance_startup_notice.py (8 tests, 4.4s)
-[  5.1% |   580/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_session_refusal_completion.py (1 tests, 3.1s)
-[  5.2% |   585/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_session_text_merge.py (5 tests, 3.7s)
-[  5.3% |   600/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_abandoned_turn_process_cleanup.py (15 tests, 8.1s)
-[  5.5% |   621/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_active_turn_recovery.py (21 tests, 4.1s)
-[  5.5% |   627/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_guard_cache_race.py (6 tests, 2.4s)
-[  5.6% |   629/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_authz_secret_scope.py (2 tests, 3.1s)
-[  5.6% |   632/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_settings_profile_parity.py (3 tests, 3.0s)
-[  5.6% |   638/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_settings_scoped_precedence.py (6 tests, 3.2s)
-[  5.8% |   660/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_connect_classification.py (22 tests, 4.2s)
-[  5.9% |   664/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adapter_startup_secret_scope.py (4 tests, 2.8s)
-[  5.9% |   666/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adversarial_mutation_lifecycle.py (2 tests, 2.6s)
-[  5.9% |   667/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_admission_queue_cap_notice.py (1 tests, 3.4s)
-[  6.0% |   674/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_admission_result_reply_once.py (7 tests, 3.6s)
-[  6.0% |   675/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_admission_queue_cap.py (1 tests, 4.0s)
-[  6.0% |   679/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_admission_results.py (4 tests, 3.3s)
-[  6.0% |   684/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adversarial_responses_pending.py (5 tests, 2.7s)
-[  6.1% |   688/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adversarial_responses_eviction.py (4 tests, 2.9s)
-[  6.1% |   692/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_adversarial_settlement_review.py (4 tests, 3.6s)
-[  6.4% |   721/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_cache_pressure.py (29 tests, 2.4s)
-[  6.4% |   727/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_cache_memory_lifecycle.py (6 tests, 3.0s)
-[  6.7% |   757/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_cache.py (30 tests, 3.2s)
-[  6.7% |   762/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_cache_release_profile_scope.py (5 tests, 4.0s)
-[  6.8% |   766/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_loop_stopped_hook.py (4 tests, 3.6s)
-[  6.8% |   767/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agents_command_delegations.py (1 tests, 2.8s)
-[  6.8% |   768/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_error_reply_401_hint.py (1 tests, 4.7s)
-[  6.9% |   777/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_allowed_channels_widening.py (9 tests, 3.0s)
-[  6.9% |   778/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_agent_error_reply_local_detail.py (1 tests, 5.0s)
-[  6.9% |   780/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_allowlist_qualified_ids.py (2 tests, 3.1s)
-[  6.9% |   781/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_admission_off_loop.py (1 tests, 3.0s)
-[  6.9% |   782/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_controls.py (1 tests, 2.5s)
-[  6.9% |   783/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_continuity.py (1 tests, 3.1s)
-[  6.9% |   784/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_execution.py (1 tests, 2.1s)
-[  7.0% |   788/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_admission_queued_on_drain.py (4 tests, 3.9s)
-[  7.0% |   789/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_retry.py (1 tests, 2.5s)
-[  7.0% |   790/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_allowlist_warning_platform_gate.py (1 tests, 5.7s)
-[  7.0% |   791/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_daemon.py (1 tests, 3.1s)
-[  7.0% |   792/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_runs.py (1 tests, 2.2s)
-[  7.0% |   793/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_binding_served_profile.py (1 tests, 2.7s)
-[  7.0% |   794/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_crash_recovery.py (1 tests, 2.9s)
-[  7.0% |   796/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_authority_store.py (2 tests, 4.1s)
-[  7.0% |   797/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_chat_run_owner.py (1 tests, 3.2s)
-[  7.1% |   808/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_canonical_projection.py (11 tests, 3.8s)
-[  7.1% |   809/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_compressed_receipt_history.py (1 tests, 3.5s)
-[  7.2% |   812/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_cutover_results.py (3 tests, 2.7s)
-[  7.2% |   818/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_cutover_contract.py (6 tests, 3.7s)
-[  7.3% |   821/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_idempotency_after_delete.py (3 tests, 2.2s)
-[  7.3% |   823/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_delegation_delivery_contract.py (2 tests, 3.8s)
-[  7.3% |   824/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_image_capture_lease.py (1 tests, 2.4s)
-[  7.3% |   825/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_doors_logical_owner.py (1 tests, 3.5s)
-[  7.3% |   826/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_idempotency_namespace.py (1 tests, 3.2s)
-[  7.3% |   827/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_hosted_daemon.py (1 tests, 3.6s)
-[  7.3% |   828/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_hosted_binding.py (1 tests, 3.7s)
-[  7.4% |   832/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_idle_retirement.py (4 tests, 3.6s)
-[  7.4% |   836/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_image_delete_scale.py (4 tests, 3.6s)
-[  7.4% |   837/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_media_profile_scope.py (1 tests, 2.8s)
-[  7.4% |   838/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_image_mislabelled_mime.py (1 tests, 3.8s)
-[  7.4% |   843/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_implicit_session_after_delete.py (5 tests, 3.2s)
-[  7.5% |   844/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_media_admission_bounds.py (1 tests, 3.3s)
-[  7.5% |   847/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_media_retention.py (3 tests, 3.3s)
-[  7.5% |   849/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_model_lock_fallback.py (2 tests, 3.1s)
-[  7.5% |   854/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_notification_outcomes.py (5 tests, 3.5s)
-[  7.6% |   855/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_pending_daemon.py (1 tests, 2.7s)
-[  7.6% |   856/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_observer_gone_session.py (1 tests, 2.8s)
-[  7.6% |   858/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_relay_metadata_handoff.py (2 tests, 2.8s)
-[  7.6% |   860/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_observe_settled.py (2 tests, 3.3s)
-[  7.6% |   861/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_responses_replay_frozen_tool_events.py (1 tests, 2.7s)
-[  7.6% |   865/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_responses_store_off_loop.py (4 tests, 3.2s)
-[  7.7% |   869/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_responses_stream_retry.py (4 tests, 2.8s)
-[  7.7% |   870/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_request_one_target.py (1 tests, 4.0s)
-[  7.7% |   871/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_retired_media.py (1 tests, 3.3s)
-[  7.7% |   874/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_room_policy_settings.py (3 tests, 3.7s)
-[  7.7% |   875/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_runs_native_session_refusal.py (1 tests, 2.2s)
-[  7.7% |   876/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_runs_legacy_declared_key.py (1 tests, 2.5s)
-[  7.8% |   881/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_route_heal_minted.py (5 tests, 4.2s)
-[  7.8% |   882/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_run_steer_before_adopt.py (1 tests, 4.1s)
-[  7.8% |   883/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_run_progress.py (1 tests, 4.4s)
-[  7.8% |   884/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_runs_admission_storage_error.py (1 tests, 4.3s)
-[  7.8% |   885/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_runs_poll_shape.py (1 tests, 3.1s)
-[  8.7% |   989/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server.py (104 tests, 3.8s)
-[  8.8% |   998/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_bind_guard.py (9 tests, 3.7s)
-[  8.9% |  1002/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_bot_chat_title_fallback.py (4 tests, 3.6s)
-[  9.1% |  1028/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_declared_conversation.py (26 tests, 4.2s)
-[  9.2% |  1040/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_compaction_projection.py (12 tests, 4.7s)
-[  9.4% |  1059/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_fs_download.py (19 tests, 4.1s)
-[  9.6% |  1081/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_active_work_drain.py (22 tests, 5.8s)
-[  9.7% |  1101/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_jobs.py (20 tests, 4.7s)
-[  9.8% |  1106/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_media_data_urls.py (5 tests, 4.2s)
-[  9.8% |  1108/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_memory_sessions.py (2 tests, 4.0s)
-[  9.9% |  1115/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_multimodal.py (7 tests, 3.5s)
-[  9.9% |  1117/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_model_options_include_unconfigured.py (2 tests, 5.1s)
-[  9.9% |  1120/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_multiplex_secret_scope.py (3 tests, 4.6s)
-[  9.9% |  1126/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_normalize.py (6 tests, 4.8s)
-[ 10.0% |  1133/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_profile_prefix_misdelivery.py (7 tests, 5.4s)
-[ 10.0% |  1134/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_response_store_profile_scope.py (1 tests, 2.7s)
-[ 10.0% |  1136/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_reasoning_stream.py (2 tests, 3.6s)
-[ 10.1% |  1140/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_reasoning_ladder.py (4 tests, 4.5s)
-[ 10.1% |  1142/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_reasoning_nonstream.py (2 tests, 4.9s)
-[ 10.1% |  1144/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_responses_history_cap.py (2 tests, 4.3s)
-[ 10.1% |  1145/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_runs_import_isolation.py (1 tests, 2.5s)
-[ 10.1% |  1147/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_responses_history_dedupe.py (2 tests, 4.2s)
-[ 10.2% |  1149/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_room_dispatch.py (2 tests, 4.0s)
-[ 10.2% |  1151/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_room_grants.py (2 tests, 4.0s)
-[ 10.6% |  1203/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_runs.py (52 tests, 4.7s)
-[ 10.7% |  1216/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_runs_hosted_room.py (13 tests, 5.0s)
-[ 10.8% |  1217/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_toolset.py (1 tests, 2.9s)
-[ 10.8% |  1219/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_sse_keepalive.py (2 tests, 3.9s)
-[ 10.8% |  1223/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_runs_room_policy_grant.py (4 tests, 4.7s)
-[ 10.8% |  1224/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_transform_llm_output.py (1 tests, 4.2s)
-[ 10.8% |  1226/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_status_stream.py (2 tests, 5.0s)
-[ 10.9% |  1229/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_turn_executor.py (3 tests, 3.7s)
-[ 10.9% |  1231/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_server_turn_boundary.py (2 tests, 4.5s)
-[ 10.9% |  1234/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_session_compression_exhaustion.py (3 tests, 3.1s)
-[ 10.9% |  1235/~11318 | ✓63 | ✗ 0] ✓ tests/gateway/test_api_session_create_after_delete.py (1 tests, 3.2s)
+Discovered 30 test files (~179 tests) under ['tests/gateway/test_kanban_artifact_recipient.py', 'tests/gateway/test_kanban_auto_decompose_live.py', 'tests/gateway/test_kanban_auto_decompose_secret_scope.py', 'tests/gateway/test_kanban_changes_requested_notifier.py', 'tests/gateway/test_kanban_closed_card_wake.py', 'tests/gateway/test_kanban_customer_delivery.py', 'tests/gateway/test_kanban_dispatcher_saturation_telemetry.py', 'tests/gateway/test_kanban_finite_admission.py', 'tests/gateway/test_kanban_multiplex_served_profile_parity.py', 'tests/gateway/test_kanban_notifier_apiserver_wake.py', 'tests/gateway/test_kanban_notifier.py', 'tests/gateway/test_kanban_notifier_served_apiserver_wake.py', 'tests/gateway/test_kanban_notifier_wake_only_ordering.py', 'tests/gateway/test_kanban_notifier_watcher_dispatch_gate.py', 'tests/gateway/test_kanban_notifier_zero_sub_gate.py', 'tests/gateway/test_kanban_owner_mirror_notifier.py', 'tests/gateway/test_kanban_owner_mirror.py', 'tests/gateway/test_kanban_reconcile_orphans.py', 'tests/gateway/test_kanban_recovery.py', 'tests/gateway/test_kanban_result_exit.py', 'tests/gateway/test_kanban_route_anchor_capture.py', 'tests/gateway/test_kanban_routed_transport.py', 'tests/gateway/test_kanban_session_persist_category.py', 'tests/gateway/test_kanban_wake_acceptance.py', 'tests/gateway/test_kanban_wake_permanent_refusal.py', 'tests/gateway/test_kanban_wake_scope.py', 'tests/gateway/test_session_kanban.py', 'tests/gateway/test_session_kanban_run_off_loop.py', 'tests/gateway/test_session_kanban_turn_recovery.py', 'tests/gateway/test_shutdown_kanban_gate.py']; running with -j 8
+[  0.6% |     1/~179 | ✓1 | ✗0] ✓ tests/gateway/test_kanban_auto_decompose_live.py (1✓, 3.1s)
+[  1.7% |     3/~179 | ✓3 | ✗0] ✓ tests/gateway/test_kanban_auto_decompose_secret_scope.py (2✓, 4.2s)
+[ 14.5% |    26/~179 | ✓26 | ✗ 0] ✓ tests/gateway/test_kanban_owner_mirror.py (23✓, 4.7s)
+[ 16.2% |    29/~179 | ✓29 | ✗ 0] ✓ tests/gateway/test_kanban_dispatcher_saturation_telemetry.py (3✓, 2.7s)
+[ 20.1% |    36/~179 | ✓36 | ✗ 0] ✓ tests/gateway/test_kanban_artifact_recipient.py (7✓, 7.7s)
+[ 22.9% |    41/~179 | ✓41 | ✗ 0] ✓ tests/gateway/test_kanban_changes_requested_notifier.py (5✓, 8.4s)
+[ 23.5% |    42/~179 | ✓42 | ✗ 0] ✓ tests/gateway/test_kanban_customer_delivery.py (1✓, 5.6s)
+[ 27.9% |    50/~179 | ✓65 | ✗ 0] ✓ tests/gateway/test_kanban_closed_card_wake.py (23✓, 13.0s)
+[ 29.1% |    52/~179 | ✓67 | ✗ 0] ✓ tests/gateway/test_kanban_notifier_watcher_dispatch_gate.py (2✓, 3.7s)
+[ 30.7% |    55/~179 | ✓70 | ✗ 0] ✓ tests/gateway/test_kanban_notifier_apiserver_wake.py (3✓, 9.5s)
+[ 33.0% |    59/~179 | ✓74 | ✗ 0] ✓ tests/gateway/test_kanban_notifier_wake_only_ordering.py (4✓, 11.0s)
+[ 34.1% |    61/~179 | ✓76 | ✗ 0] ✓ tests/gateway/test_kanban_notifier_served_apiserver_wake.py (2✓, 11.4s)
+[ 39.1% |    70/~179 | ✓85 | ✗ 0] ✓ tests/gateway/test_kanban_owner_mirror_notifier.py (9✓, 20.9s)
+[ 40.2% |    72/~179 | ✓86 | ✗ 1] ✗ tests/gateway/test_kanban_multiplex_served_profile_parity.py (1✓ 1✗, 14.2s)
+
+  ╔╍ Failed: tests/gateway/test_kanban_multiplex_served_profile_parity.py ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+  ║ pm/environments.py:226: in _payload_manifest
+  ║     manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+  ║                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  ║ ../../../../.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py:787: in read_text
+  ║     with self.open(mode='r', encoding=encoding, errors=errors, newline=newline) as f:
+  ║          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  ║ ../../../../.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py:771: in open
+  ║     return io.open(self, mode, buffering, encoding, errors, newline)
+  ║            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  ║ tests/home_io_guard.py:187: in guarded
+  ║     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
+  ║ tests/home_io_guard.py:127: in check
+  ║     self.refuse(value)
+  ║ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+  ║ 
+  ║ value = PosixPath('/home/hermes/.hermes/hermes-agent/.worktrees/manifest.json')
+  ║ 
+  ║     @staticmethod
+  ║     def refuse(value):
+  ║ >       raise AssertionError(
+  ║             f"TEST BUG: file I/O against the REAL hermes home: {value}\n"
+  ║             "Use the isolated HERMES_HOME or a temporary fixture instead."
+  ║         )
+  ║ E       AssertionError: TEST BUG: file I/O against the REAL hermes home: /home/hermes/.hermes/hermes-agent/.worktrees/manifest.json
+  ║ E       Use the isolated HERMES_HOME or a temporary fixture instead.
+  ║ 
+  ║ tests/home_io_guard.py:160: AssertionError
+  ║ =========================== short test summary info ============================
+  ║ FAILED tests/gateway/test_kanban_multiplex_served_profile_parity.py::test_worker_for_served_profile_gets_its_own_env_and_toolset_pin
+  ║ ========================= 1 failed, 1 passed in 5.15s ==========================
+  ║
+  ║  Repro: python -m pytest tests/gateway/test_kanban_multiplex_served_profile_parity.py
+  ╚╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+
+[ 40.8% |    73/~179 | ✓87 | ✗ 1] ✓ tests/gateway/test_kanban_notifier_zero_sub_gate.py (1✓, 5.7s)
+[ 44.7% |    80/~179 | ✓87 | ✗ 2] ✗ tests/gateway/test_kanban_finite_admission.py (1✗ 7e, 18.5s)
+
+  ╔╍ Failed: tests/gateway/test_kanban_finite_admission.py ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+  ║ <frozen genericpath>:39: in isfile
+  ║     ???
+  ║ tests/home_io_guard.py:187: in guarded
+  ║     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
+  ║ tests/home_io_guard.py:127: in check
+  ║     self.refuse(value)
+  ║ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+  ║ 
+  ║ value = PosixPath('/home/hermes/.hermes/hermes-agent/.git/worktrees/t_f2fdfba8/hermes-update-pull')
+  ║ 
+  ║     @staticmethod
+  ║     def refuse(value):
+  ║ >       raise AssertionError(
+  ║             f"TEST BUG: file I/O against the REAL hermes home: {value}\n"
+  ║             "Use the isolated HERMES_HOME or a temporary fixture instead."
+  ║         )
+  ║ E       AssertionError: TEST BUG: file I/O against the REAL hermes home: /home/hermes/.hermes/hermes-agent/.git/worktrees/t_f2fdfba8/hermes-update-pull
+  ║ E       Use the isolated HERMES_HOME or a temporary fixture instead.
+  ║ 
+  ║ tests/home_io_guard.py:160: AssertionError
+  ║ =========================== short test summary info ============================
+  ║ FAILED tests/gateway/test_kanban_finite_admission.py::test_kanban_submission_enters_single_query_approval_context
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_durable_kanban_admission_preserves_headless_policy_in_worker[deny]
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_durable_kanban_admission_preserves_headless_policy_in_worker[approve]
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_retry_of_pre_finite_kanban_admission_returns_original_receipt
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_admission_lookup_matches_only_the_exact_durable_key
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_kanban_card_fenced_unknown_across_owner_epochs_settles_interrupted
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_card_admitted_before_the_marker_keeps_pausing_and_retries_cleanly
+  ║ ERROR tests/gateway/test_kanban_finite_admission.py::test_a_client_cannot_mint_the_kanban_card_marker
+  ║ ========================= 1 failed, 7 errors in 8.18s ==========================
+  ║
+  ║  Repro: python -m pytest tests/gateway/test_kanban_finite_admission.py
+  ╚╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+
+[ 45.8% |    82/~179 | ✓89 | ✗ 2] ✓ tests/gateway/test_kanban_route_anchor_capture.py (2✓, 4.2s)
+[ 50.8% |    91/~179 | ✓ 98 | ✗  2] ✓ tests/gateway/test_kanban_reconcile_orphans.py (9✓, 10.2s)
+[ 51.4% |    92/~179 | ✓ 98 | ✗  5] ✗ tests/gateway/test_kanban_recovery.py (3✗, 9.7s)
+
+  ╔╍ Failed: tests/gateway/test_kanban_recovery.py ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+  ║         result = subprocess.run([sys.executable, str(repo / 'tests/gateway/fixtures/kanban_recovery_probe.py')],
+  ║                                 cwd=repo, env=env, stdin=subprocess.DEVNULL,
+  ║                                 capture_output=True, text=True, timeout=180, check=False)
+  ║ >       assert result.returncode == 0, result.stdout + result.stderr
+  ║ E       AssertionError: Traceback (most recent call last):
+  ║ E           File "/home/hermes/.hermes/hermes-agent/.worktrees/t_f2fdfba8/tests/gateway/fixtures/kanban_recovery_probe.py", line 192, in <module>
+  ║ E             main()
+  ║ E             ~~~~^^
+  ║ E           File "/home/hermes/.hermes/hermes-agent/.worktrees/t_f2fdfba8/tests/gateway/fixtures/kanban_recovery_probe.py", line 39, in main
+  ║ E             peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+  ║ E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 457, in __init__
+  ║ E             self.server_bind()
+  ║ E             ~~~~~~~~~~~~~~~~^^
+  ║ E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/http/server.py", line 148, in server_bind
+  ║ E             socketserver.TCPServer.server_bind(self)
+  ║ E             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  ║ E           File "/home/hermes/.local/share/uv/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/socketserver.py", line 478, in server_bind
+  ║ E             self.socket.bind(self.server_address)
+  ║ E             ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  ║ E         PermissionError: [Errno 13] Permission denied
+  ║ E         
+  ║ E       assert 1 == 0
+  ║ E        +  where 1 = CompletedProcess(args=['/home/hermes/t86-final2/.venv/bin/python3', '/home/hermes/.hermes/hermes-agent/.worktrees/t_f2...bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied\n').returncode
+  ║ 
+  ║ tests/gateway/test_kanban_recovery.py:25: AssertionError
+  ║ =========================== short test summary info ============================
+  ║ FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[custom]
+  ║ FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[cross_profile]
+  ║ FAILED tests/gateway/test_kanban_recovery.py::test_owner_board_recovery[restart]
+  ║ ============================== 3 failed in 3.48s ===============================
+  ║
+  ║  Repro: python -m pytest tests/gateway/test_kanban_recovery.py
+  ╚╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+
+[ 62.0% |   111/~179 | ✓117 | ✗  5] ✓ tests/gateway/test_kanban_notifier.py (19✓, 30.4s)
