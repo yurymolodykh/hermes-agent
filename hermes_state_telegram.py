@@ -75,7 +75,7 @@ _UNLINKED_SELECT_HEAD = f"""
                     LEFT JOIN system_prompts sp
                       ON sp.hash = s.system_prompt_hash
                     WHERE s.source = 'telegram'
-                      AND s.user_id = ?
+                      AND s.user_id IN (?, ?)
 """
 _UNLINKED_SELECT_TAIL = """                    ORDER BY last_active DESC, s.started_at DESC
                     LIMIT ?
@@ -369,14 +369,17 @@ class SessionTelegramTopicsMixin:
         See #76423.
         """
         profile_name = _normalize_telegram_topic_profile_name(profile_name)
+        from hermes_state_keys import session_owner_forms
+        canonical, alternate = (session_owner_forms("telegram", str(user_id)) + [""])[:2]
         with self._read_ctx() as conn:
             try:
                 rows = conn.execute(
                     _UNLINKED_SELECT_HEAD + _UNLINKED_SCOPE_CLAUSES + _UNLINKED_SELECT_TAIL,
-                    (str(user_id), profile_name, int(limit)),
+                    (canonical, alternate, profile_name, int(limit)),
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = conn.execute(
-                    _UNLINKED_SELECT_HEAD + _UNLINKED_SELECT_TAIL, (str(user_id), int(limit)),
+                    _UNLINKED_SELECT_HEAD + _UNLINKED_SELECT_TAIL,
+                    (canonical, alternate, int(limit)),
                 ).fetchall()
         return [self._rich_row(row) for row in rows]

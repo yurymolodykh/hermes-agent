@@ -65,6 +65,49 @@ def webapp_default_profile() -> str:
     return name
 
 
+def _signed_in_personal_profile(request: Request) -> str:
+    """``01-<login>`` for the person behind this request, when that profile is installed.
+
+    A shared gateway serves many people from one process, so a single env-configured working
+    profile is right only for the operator's own account. Everyone else must land on their own
+    profile, otherwise the entry redirect sends them to a profile they are not allowed to read
+    and the Webapp opens empty.
+    """
+    session = getattr(getattr(request, "state", None), "session", None)
+    login = str(getattr(session, "user_id", "") or "").strip()
+    if not login:
+        return ""
+    try:
+        from hermes_cli.profiles import profile_exists
+        from hermes_cli.user_admin import personal_profile_name
+
+        name = personal_profile_name(login)
+        return name if name and profile_exists(name) else ""
+    except Exception:  # a profile probe must never break serving the SPA
+        return ""
+
+
+def _profile_visible_to_request(request: Request, name: str) -> bool:
+    """True when the signed-in person behind ``request`` may read profile ``name``.
+
+    An anonymous request has nothing to judge against, so it counts as visible and the ACL guard
+    downstream owns the refusal. The visibility test is the same authoritative check the profile
+    APIs use, so a redirect here can never send someone to a profile they would then be denied.
+    """
+    session = getattr(getattr(request, "state", None), "session", None)
+    if not str(getattr(session, "user_id", "") or "").strip():
+        return True
+    try:
+        from hermes_acl_profiles import require_visible
+
+        require_visible(request, name)
+        return True
+    except HTTPException as exc:
+        return exc.status_code != status.HTTP_404_NOT_FOUND
+    except Exception:  # a visibility probe must never break serving the SPA
+        return True
+
+
 def webapp_entry_redirect(full_path: str, request: Request, state: Any,
                           prefix: str = "") -> Optional[Response]:
     """307 the Webapp entry document to its configured working profile, else None.
@@ -72,12 +115,22 @@ def webapp_entry_redirect(full_path: str, request: Request, state: Any,
     Only the Webapp surface and only the bare entry path: the dashboard has its own launch-profile
     handshake (``--open-profile``), and an address that already names a profile is the operator's
     choice. Deep links are left alone — the SPA keeps the address current once the tab is open.
+
+    The signed-in person's own profile wins over the install-wide working profile: on a gateway that
+    serves several people, the working profile belongs to the operator and is not readable by them.
+    A saved address naming a profile the person cannot read is replaced by their own profile rather
+    than served, because the SPA would otherwise open empty and report the session as unavailable.
     """
     if full_path or getattr(state, "ui_surface", None) != "webapp":
         return None
-    if "profile" in request.query_params:
+    personal = _signed_in_personal_profile(request)
+    requested = request.query_params.get("profile")
+    if requested:
+        if personal and requested != personal and not _profile_visible_to_request(request, requested):
+            return RedirectResponse(f"{prefix}/?profile={quote(personal)}",
+                                    status_code=status.HTTP_307_TEMPORARY_REDIRECT)
         return None
-    preferred = webapp_default_profile()
+    preferred = personal or webapp_default_profile()
     if not preferred:
         return None
     return RedirectResponse(f"{prefix}/?profile={quote(preferred)}",

@@ -38,7 +38,7 @@ from hermes_cli.web_server_config import (
 )
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, config_scoped_to_thread
-from hermes_cli.web_routers._session_acl import row_scope
+from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope, strip_foreign_previews
 from hermes_cli.web_routers.handler_offload import off_loop
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name, _write_profile_mcp_servers,
@@ -511,6 +511,10 @@ def get_profiles_sessions(
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
 
     if profile and profile != "all":
+        # A client that kept another session's ``?profile=`` is answered from the SAME store the
+        # session list would use for it — the caller's own root — instead of a 404 that leaves
+        # the sidebar empty. A name the caller MAY use (their own, or a shared one) is untouched.
+        profile = foreign_profile_redirect(request, profile)
         acl_profiles.require_visible(request, profile)
         targets = [_cron_profile_home(profile)]
     else:
@@ -567,6 +571,9 @@ def get_profiles_sessions(
         window = _pinned_window(merged, offset, limit)
     if not full:
         _strip_session_list_rows(window)
+    # The card (id, title, counters) stays in the page; the PREVIEW is the conversation's first
+    # prompt, i.e. transcript, so a run whose body the caller may not read carries none.
+    window = strip_foreign_previews(window, owner_scope)
     return {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
             "limit": limit, "offset": offset, "errors": errors,
             "storage": _corrupt_profile_stores(targets)}
@@ -590,6 +597,9 @@ def get_profiles_sessions_sidebar(
     """
     scope = (recents_profile or "all").strip() or "all"
     if scope != "all":
+        # Same seam as the list: a foreign/stale name is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        recents_profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("sidebar")])
     # The cache below keys on its ARGUMENTS, so the caller's visible profile set is one of them:
@@ -702,7 +712,10 @@ def _sidebar_payload(
         rows[key].sort(key=_recency, reverse=True)
         win = _pinned_window(rows[key], 0, cap[key])
         _strip_session_list_rows(win)
-        return win
+        # Card only: a run whose transcript the caller may not read carries no preview text.
+        # ``strip_foreign_previews`` returns COPIES, so the result must be assigned — a bare call
+        # would leave the sidebar shipping the very prompt text this rule removes.
+        return list(strip_foreign_previews(win, owner_scope))
 
     storage = _corrupt_profile_stores(scanned)
     retryable = _retryable_profile_errors(errors, scanned)
@@ -830,6 +843,9 @@ def get_profiles_projects_tree(request: Request, preview_limit: int = 3, session
     """
     scope = (profile or "").strip()
     if scope:
+        # A stale/foreign name from another session is answered from the caller's own root.
+        scope = foreign_profile_redirect(request, scope)
+        profile = scope
         acl_profiles.require_visible(request, scope)
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("projects/tree")])
     return _projects_tree_payload(
@@ -852,18 +868,31 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000,
         allowed = set(visible)
         targets = [(name, home) for name, home in targets if name in allowed]
     for name, home in targets:
-        def _read(db, name=name, home=home):
+        # Same rule as the session list: a personal profile keeps the caller's stamps, a
+        # registry-shared one admits the caller's own rows plus machine work, and the host
+        # owner is never narrowed.
+        profile_scope = row_scope(owner_scope, name)
+
+        def _read(db, name=name, home=home, profile_scope=profile_scope):
             with _hermes_home_scope(home):
                 tree, _active_id = gateway_server._build_project_tree(
                     db, preview_limit=preview_limit, hydrate=False,
                     session_limit=session_limit, include_discovered=False,
-                    user_id=owner_scope)
+                    user_id=profile_scope)
                 _merge_profile_tree(merged, tree["projects"], name, preview_limit)
                 scoped_session_ids.extend(tree["scoped_session_ids"])
         _read_profile_db(name, home, errors, _read)
 
     # active_id is None: ownership is per profile, so no project is "the active one" here.
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)
+    # A tree row is a card (it may appear under a project); its ``preview`` is the run's first
+    # prompt — transcript. Blank it wherever the caller may not read that run's body.
+    for project in projects:
+        project["previewSessions"] = list(
+            strip_foreign_previews(project.get("previewSessions") or [], owner_scope))
+        for repo in project.get("repos") or []:
+            for lane in repo.get("groups") or []:
+                lane["sessions"] = list(strip_foreign_previews(lane.get("sessions") or [], owner_scope))
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
 
@@ -897,6 +926,7 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, request: Reque
         return {"pull_requests": {}, "scanned": []}
     scope = (profile or "all").strip() or "all"
     if scope != "all":
+        scope = foreign_profile_redirect(request, scope)
         acl_profiles.require_visible(request, scope)
 
     found: dict[str, dict[str, Any]] = {}

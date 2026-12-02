@@ -305,6 +305,11 @@ def web_search_tool(query: str, limit: int = 5) -> str:
 
     Returns a JSON string ``{"success": bool, "data": {"web": [{"title", "url", "description", "position"},
     ...]}}`` (metadata only — use web_extract_tool for page content) or ``{"success": false, "error": ...}``.
+
+    A response carrying ``"degraded": true`` (plus ``data.rescued_from``/``data.backend_error``) is a
+    PARTIAL result: the configured backend failed and a free fallback answered instead. ``success``
+    is not proof that the search worked — check ``degraded`` before trusting coverage, and never
+    retry-loop on a degraded answer.
     """
     try:
         limit = min(max(int(limit), 1), 100)

@@ -61,6 +61,13 @@ class _GatewayFirecrawlBoomProvider(_KeyedBoomProvider):
     display_name = "Firecrawl"
 
 
+class _ManagedFirecrawl(_GatewayFirecrawlBoomProvider):
+    """Managed Firecrawl that ANSWERS — the body the managed fallback is served from."""
+
+    def search(self, query, limit=5):
+        return _ring_ok("firecrawl")
+
+
 @pytest.fixture(autouse=True)
 def _keyed_keenable_env(monkeypatch):
     """Simulate a keyed Keenable setup with rescue enabled."""
@@ -75,8 +82,8 @@ def _keyed_keenable_env(monkeypatch):
     yield
 
 
-def _ring_ok(vendor="exa"):
-    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}]}}
+def _ring_ok(vendor="keenable"):
+    return {"success": True, "data": {"web": [{"url": f"https://{vendor}.example"}], "served_by": vendor}}
 
 
 class TestEligibility:
@@ -200,6 +207,47 @@ class TestSearchRescue:
         assert "HTTP 500 upstream exploded" in out["error"]
         assert "keyless rescue also failed" in out["error"]
 
+    def test_rescue_returns_rows_marks_the_answer_partial(self, monkeypatch):
+        """(б) Rescue served rows: success stays true but the caller is told it is a fallback."""
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert out["data"]["status"] == "degraded"
+        assert out["data"]["rescued_from"] == "keenable"
+        assert "PARTIAL RESULT" in out["notice"]
+        assert "keenable" in out["notice"]  # names the backend whose rows these actually are
+        assert "not from the configured backend" in out["notice"]
+
+    def test_rescue_serves_nothing_reports_failure_not_success(self, monkeypatch):
+        """(а) Engines down AND the rescue empty: the caller must see a failure, never ``success``."""
+        empty = {"success": True, "data": {"web": [], "served_by": "keenable"}}
+        with patch.object(keyless_mcp, "search_with_failover", return_value=empty):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+        assert out["success"] is False
+        assert "no results" in out["error"]
+        assert "keenable" in out["error"]
+        assert "HTTP 500 upstream exploded" in out["error"]  # the original cause survives
+        assert out["data"]["status"] == "failed_after_rescue"
+        assert out["data"]["web"] == []
+
+    def test_normal_search_is_not_marked_degraded(self, monkeypatch):
+        """(в) A healthy backend answer carries no degradation marker at all."""
+        ok = {"success": True, "data": {"web": [{"url": "https://ok.example"}]}}
+
+        class _Healthy(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {k: (dict(v) if isinstance(v, dict) else v) for k, v in ok.items()}
+
+        with patch.object(keyless_mcp, "search_with_failover") as ring:
+            out = self._dispatch(monkeypatch, _Healthy())
+        assert out["success"] is True
+        assert "degraded" not in out
+        assert "status" not in out["data"]
+        assert "rescued_from" not in out["data"]
+        ring.assert_not_called()
+
     def test_no_rescue_when_disabled(self, monkeypatch):
         monkeypatch.setattr(
             web_tools, "_load_web_config",
@@ -209,6 +257,74 @@ class TestSearchRescue:
             out = self._dispatch(monkeypatch, _KeyedBoomProvider())
         assert out["success"] is False
         ring.assert_not_called()
+
+
+class TestManagedFallback:
+    """Managed Firecrawl stepping in for a failed managed Perplexity.
+
+    This is the second fallback lane (``_managed_search_fallback``): no direct Perplexity key, the
+    managed gateway is ready, and the per-call managed Firecrawl answers instead. It has to behave
+    exactly like the keyless rescue: rows ⇒ degraded PARTIAL RESULT naming the REAL primary, no
+    rows ⇒ an honest failure, never ``success: true`` with an empty list.
+    """
+
+    def _dispatch(self, monkeypatch, primary, firecrawl):
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider",
+            lambda name: firecrawl if name == "firecrawl" else primary,
+        )
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "perplexity"})
+        monkeypatch.setattr(web_tools, "_managed_web_search", lambda: True)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: True)
+        # No direct Perplexity key ⇒ the managed fallback is allowed to step in.
+        monkeypatch.setattr("agent.web_search_provider.get_provider_env", lambda name: "")
+        return json.loads(web_tools.web_search_tool("q", limit=2))
+
+    def test_managed_fallback_reports_degradation_at_top_level(self, monkeypatch):
+        class _BoomPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+            display_name = "Perplexity"
+
+        with patch.object(keyless_mcp, "search_with_failover") as ring:
+            out = self._dispatch(monkeypatch, _BoomPerplexity(), _ManagedFirecrawl())
+
+        # The fallback still serves rows, so ``success`` stays true …
+        assert out["success"] is True
+        assert out["data"]["web"]
+        # … but the answer is a degraded PARTIAL RESULT, flagged outside ``data`` too.
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert "PARTIAL RESULT" in out["notice"]
+        # The prose names the REAL backend that broke, not the routing label ``managed_primary``.
+        assert out["primary_backend"] == "perplexity"
+        assert "perplexity" in out["notice"].lower()
+        assert "managed_primary" not in out["notice"]
+        assert "managed fallback" in out["notice"]
+        assert "HTTP 500" in out["degraded_reason"]
+        # Provenance: the routing label stays in the legacy in-data field only.
+        assert out["data"]["fallback_from"] == "managed_primary"
+        assert out["data"]["primary_backend"] == "perplexity"
+        ring.assert_not_called()  # the managed lane answered; the ring was never consulted
+
+    def test_empty_managed_fallback_is_failure_not_empty_success(self, monkeypatch):
+        """The managed lane answering with 0 rows is an outage, not 'the query has no answers'."""
+        class _BoomPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+
+        class _EmptyFirecrawl(_ManagedFirecrawl):
+            def search(self, query, limit=5):
+                return {"success": True, "data": {"web": [], "served_by": "firecrawl"}}
+
+        with patch.object(
+            keyless_mcp, "search_with_failover", return_value={"success": False, "error": "ring down"}
+        ):
+            out = self._dispatch(monkeypatch, _BoomPerplexity(), _EmptyFirecrawl())
+
+        assert out["success"] is False
+        assert "HTTP 500 upstream exploded" in out["error"]  # the original cause survives
+        # The degradation marker must never be attached to an empty answer.
+        assert "degraded" not in out
 
 
 class TestExtractRescue:
@@ -287,3 +403,272 @@ class TestExtractRescue:
                 monkeypatch, _KeyedBoomProvider(), ["https://a", "https://b"]
             )
         assert all("HTTP 500" in r.get("error", "") for r in results)
+
+
+class TestDegradedReasonRedaction:
+    """The degradation marker's prose carries the provider's own error, so it is redacted.
+
+    Only the MECHANISM is asserted here: the two user-facing fields (``degraded_reason`` and
+    ``notice``) pass the shared prose redactor, and a redactor exception never removes the marker.
+    Which secret SHAPES the pattern list covers is a separate concern (see the query-string case).
+    """
+
+    def _dispatch(self, monkeypatch, provider):
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider", lambda name: provider
+        )
+        return json.loads(web_tools.web_search_tool("q", limit=2))
+
+    def test_secret_in_backend_error_is_redacted_from_reason_and_notice(self, monkeypatch):
+        class _LeakyProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {
+                    "success": False,
+                    "error": (
+                        'HTTP 401 rejected: header "X-Api-Key: SECRET123" '
+                        "for the configured key"
+                    ),
+                }
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _LeakyProvider())
+
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert out["degraded_reason"], "the degradation reason must survive redaction"
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+
+    def test_auth_header_payload_is_redacted_from_reason_and_notice(self, monkeypatch):
+        class _BearerProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {
+                    "success": False,
+                    "error": "Authorization: Bearer SECRETTOKEN123 was rejected upstream",
+                }
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _BearerProvider())
+
+        assert out["degraded"] is True
+        assert "SECRETTOKEN123" not in out["degraded_reason"]
+        assert "SECRETTOKEN123" not in out["notice"]
+        assert "Bearer" in out["degraded_reason"], "the cause must stay readable"
+
+    def test_redactor_failure_does_not_hide_the_degradation_marker(self, monkeypatch):
+        """A broken redaction layer must cost the scrubbing, never the failure signal."""
+        def _boom(text, **kwargs):
+            raise RuntimeError("redactor exploded")
+
+        monkeypatch.setattr("agent.redact.redact_sensitive_text", _boom)
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _KeyedBoomProvider())
+
+        assert out["degraded"] is True
+        assert out["status"] == "degraded"
+        assert out["degraded_reason"], "the original cause must be kept when redaction fails"
+        assert "PARTIAL RESULT" in out["notice"]
+        assert "not from the configured backend" in out["notice"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "GET https://h/x?x-api-key=SECRET123 failed",
+            "GET https://h/x?api_key=SECRET123 failed",
+            "GET https://h/x?apikey=SECRET123 failed",
+            "GET https://h/x?key=SECRET123 failed",
+            "GET https://h/x?API_KEY=SECRET123 failed",
+            'url https://h/x?key="SECRET123" 401',
+        ],
+    )
+    def test_query_param_secret_is_redacted(self, monkeypatch, error):
+        """Values of sensitive query parameters are cut before the shared redactor runs.
+
+        ``redact_sensitive_text(force=True)`` is documented to leave URL query strings alone
+        (OAuth callbacks, pre-signed URLs), so the pre-parse layer in
+        ``web_tools_rescue._scrub_known_shapes`` has to remove them for degradation prose.
+        """
+        class _UrlLeakProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _UrlLeakProvider())
+
+        assert out["degraded"] is True
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "GET https://h/x?password=SECRET123 failed",
+            "upstream said passwd=SECRET123 is expired",
+            "auth failed: token=SECRET123 expired",
+        ],
+    )
+    def test_password_and_token_param_secrets_are_redacted(self, monkeypatch, error):
+        class _PwProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _PwProvider())
+
+        assert "SECRET123" not in out["degraded_reason"]
+        assert "SECRET123" not in out["notice"]
+
+    @pytest.mark.parametrize(
+        "error, scheme",
+        [
+            ("GET https://h/x?Basic SECRET123 failed", "Basic"),
+            ("Authorization: Basic U0VDUkVUMTIzOnAK rejected", "Basic"),
+            ("Authorization: Basic SECRET123 rejected", "Basic"),
+            ("Proxy-Authorization: Bearer SECRET123 rejected", "Bearer"),
+            # The shared redactor alone misses these two shapes entirely (its header rule needs
+            # ``:`` and it masks the scheme along with the payload), so they prove the pre-parse
+            # layer is what does the work here.
+            ("Authorization Basic SECRET123 rejected", "Basic"),
+            ("Proxy-Authorization=SECRET123 rejected", ""),
+            ("Authorization=SECRET123 rejected", ""),
+        ],
+    )
+    def test_auth_scheme_payloads_are_redacted(self, monkeypatch, error, scheme):
+        """The auth SCHEME stays readable: it names the mechanism and carries no secret.
+
+        Without the pre-parse pass the shared redactor either masks the whole header value
+        (``Authorization: ***``, hiding Basic vs Bearer) or misses the header outright.
+        """
+        class _SchemeProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _SchemeProvider())
+
+        for field in ("degraded_reason", "notice"):
+            assert "SECRET123" not in out[field]
+            assert "U0VDUkVUMTIzOnAK" not in out[field]
+            if scheme:
+                assert scheme in out[field], f"the auth scheme must stay readable in {field}"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # bare key with a keyword lead
+            "upstream rejected key SECRET123",
+            # bare high-entropy token with no keyword at all
+            "upstream rejected aGVsbG8xMjM0NTY3ODkwYWJjZGVmZ2hpams",
+            "invalid credential a3f9c2e1b74d8a06f5e93c1d72b48a6e",
+        ],
+    )
+    def test_bare_key_secrets_are_redacted(self, monkeypatch, error):
+        class _BareProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _BareProvider())
+
+        for field in ("degraded_reason", "notice"):
+            assert "SECRET123" not in out[field]
+            assert "aGVsbG8xMjM0NTY3ODkwYWJjZGVmZ2hpams" not in out[field]
+            assert "a3f9c2e1b74d8a06f5e93c1d72b48a6e" not in out[field]
+            assert out[field], "the cause must stay readable, only the value goes"
+
+    @pytest.mark.parametrize(
+        "cause",
+        [
+            "HTTP 500 from api.example.com, request id 12345678 (upstream)",
+            "HTTP 502 Bad Gateway (Retry-After: 30)",
+            "Connection refused: https://api.search.io/v1/search?q=cats",
+            "TLS handshake failed: certificate verify failed",
+            "token expired at noon",
+            "quota exceeded: keys used 3 of 5",
+        ],
+    )
+    def test_ordinary_causes_survive_the_scrubber(self, monkeypatch, cause):
+        """A redactor that mangles every plausible cause destroys the diagnostics it protects."""
+        class _PlainProvider(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": cause}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _PlainProvider())
+
+        assert cause in out["degraded_reason"]
+
+    # --- One named test per secret kind from the card; grep -c == 1 for each name -----------
+    # The parametrized cases above cover more shapes, but these five are the card's acceptance
+    # list and must stay individually greppable and individually diagnosable.
+
+    def _assert_clean(self, monkeypatch, error, secret="SECRET123"):
+        class _One(_KeyedBoomProvider):
+            def search(self, query, limit=5):
+                return {"success": False, "error": error}
+
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = self._dispatch(monkeypatch, _One())
+
+        assert out["success"] is True
+        assert out["degraded"] is True
+        assert secret not in out["degraded_reason"]
+        assert secret not in out["notice"]
+        assert "PARTIAL RESULT" in out["notice"]
+        assert out["degraded_reason"], "the cause must stay readable"
+        return out
+
+    def test_x_api_key_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?x-api-key=SECRET123 failed")
+        assert "x-api-key" in out["degraded_reason"]
+
+    def test_key_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?key=SECRET123 failed")
+        assert "?key=" in out["degraded_reason"]
+
+    def test_password_query_param_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?password=SECRET123 failed")
+        assert "password" in out["degraded_reason"]
+
+    def test_basic_scheme_in_query_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "GET https://h/x?Basic SECRET123 failed")
+        assert "Basic" in out["degraded_reason"]
+
+    def test_bare_key_is_not_leaked(self, monkeypatch):
+        out = self._assert_clean(monkeypatch, "upstream rejected key SECRET123")
+        assert "rejected" in out["degraded_reason"]
+
+    # --- Reviewer round 1 (D1/D2): the QUOTED value and the assignment in plain prose ---------
+    # The five named tests above used the bare ``?key=SECRET123`` form. Gateways quote the URL
+    # and the value (``url https://h/x?key="SECRET123"``, cURL messages), and they write the
+    # assignment into prose without a ``?&;`` lead (``invalid token, api_key=SECRET123``). Both
+    # used to leave the token in place while the text still looked redacted.
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            'url https://h/x?key="SECRET123" 401',
+            "url https://h/x?key='SECRET123' 401",
+            'url https://h/x?x-api-key="SECRET123" 401',
+        ],
+    )
+    def test_quoted_query_value_is_not_leaked(self, monkeypatch, error):
+        """D1: a quote around the query value must not push the token outside the mask."""
+        out = self._assert_clean(monkeypatch, error)
+        assert "401" in out["degraded_reason"], "the status code must survive"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "invalid token, api_key=SECRET123 was revoked",
+            "bad credential: client_secret=SECRET123",
+            "upstream said x-api-key=SECRET123 is disabled",
+        ],
+    )
+    def test_assignment_in_prose_is_not_leaked(self, monkeypatch, error):
+        """D2: without a ``?&;`` lead the name must not be eaten and the value left bare."""
+        out = self._assert_clean(monkeypatch, error)
+        assert "SECRET123" not in out["degraded_reason"].replace("[REDACTED]", "")

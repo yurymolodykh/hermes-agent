@@ -5,7 +5,7 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_kanban import owner_delivery_policy_default
+from hermes_cli.config_defaults_kanban import code_card_guards_default, owner_delivery_policy_default
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -1900,6 +1900,10 @@ DEFAULT_CONFIG = {
         # Deliver Kanban subscriptions from this gateway; false stops the idle board probe.
         "notify_in_gateway": True,
         "owner_delivery_policy": owner_delivery_policy_default(),
+        # Machine guards against silent work loss on code cards: a handoff must name a
+        # commit a real repository holds, and a development profile's card never lands
+        # in the disposable scratch directory (whose cleanup deletes the work).
+        "code_card_guards": code_card_guards_default(),
         # Run the dispatcher inside the gateway process (~300µs per idle tick). False only if you
         # run it as a separate unit or don't want the gateway spawning workers.
         "dispatch_in_gateway": True,
@@ -1919,7 +1923,20 @@ DEFAULT_CONFIG = {
         # drain, so a wedged card can never hold the gateway open forever. Keep it under the service
         # manager's ``TimeoutStopSec`` (the gate is sized into that budget); 0 disables the wait
         # entirely (gate reads the count once and proceeds).
-        "restart_gate_timeout": 1800,
+        # 420, not 1800: the gate plus the drain it hands over to must fit inside the kanban
+        # worker's owner-silence budget (``HERMES_KANBAN_OWNER_WAIT_SECONDS``, 600s floor) minus the
+        # MEASURED path back to a control socket (42s gate → socket, 69s gate → ``Gateway running``,
+        # t_0964b7dc). 420 + 60 drain + 90 reserve = 570 < 600. A 1800 default only survived because
+        # the owner-wait clamp cut it to 450; shipping it as the documented value made the operator
+        # believe a 530s gate was safe when it produced 611s of silence and ``owner_lost``.
+        "restart_gate_timeout": 420,
+        # Separate ceiling (seconds) for the live chat/managed *turn* half of the same open
+        # condition (``cards + turns <= restart_gate_max_running``). A turn is a user-facing reply
+        # that resumes on the next message, so holding an interactive restart for the full card
+        # ceiling is a stall with no saved work; the cards keep their own, longer budget. Defaults
+        # to the ordinary stop drain (``agent.restart_drain_timeout``) and is clamped to
+        # ``restart_gate_timeout``. 0 disables the turn wait (open as soon as cards allow).
+        "restart_gate_turn_timeout": 90,
         # How often (seconds) the gate re-reads the kanban ``running`` count. Capped at 5s: a slower
         # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
         # SQLite reads to a path that is already stopping.

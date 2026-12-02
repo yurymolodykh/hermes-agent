@@ -10,11 +10,14 @@ import time
 from typing import Any, Dict, List, Optional
 
 import hermes_yaml as yaml
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from hermes_cli.config import get_config_path, read_raw_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import corrupt_store_as_status
+from hermes_cli.web_routers._session_acl import (
+    require_request_profile, require_request_profile_write, resolve_scoped_profile,
+)
 from hermes_cli.web_server_profiles import (
     _approval_mode_of, _aux_task_summary, _aux_usage_rows, _broadcast_gateway_session_info, _is_other_profile, _merge_aux_into_by_model,
 )
@@ -32,14 +35,20 @@ save_config = late("save_config", "hermes_cli.config")
 
 
 @router.get("/api/config/raw")
-async def get_config_raw(profile: Optional[str] = None):
+async def get_config_raw(request: Request = None, profile: Optional[str] = None):
     """Raw config.yaml text plus its resolved path.
 
     ``path`` is resolved inside ``_profile_scope`` so the Config page header
     shows the file the switched profile actually reads/writes — /api/status's
     ``config_path`` is machine-global and always reports the dashboard
     process's own profile, which is wrong under the global profile switcher.
+
+    ``?profile=`` is gated first: another person's ``config.yaml`` is not this
+    caller's to read (404, like an unknown name), and an OMITTED name resolves to
+    the caller's own root rather than the process's launch home.
     """
+    profile = resolve_scoped_profile(request, profile)
+
     def _run():
         from hermes_cli.config_backend import supports_file_tooling
         if not supports_file_tooling():
@@ -55,19 +64,27 @@ async def get_config_raw(profile: Optional[str] = None):
 
 
 @router.put("/api/config/raw")
-async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None):
+async def update_config_raw(
+    body: RawConfigUpdate, request: Request = None, profile: Optional[str] = None,
+):
+    # ``profile`` may arrive in the BODY (the raw editor's own field) or the query
+    # string; both are checked here. A WRITE needs ownership, not just visibility:
+    # using a shared runtime never means rewriting its config.yaml.
+    target = require_request_profile_write(request, body.profile or profile)
+    target = resolve_scoped_profile(request, target)
+
     def _run():
         parsed = yaml.safe_load(body.yaml_text)
         if not isinstance(parsed, dict):
             raise HTTPException(status_code=400, detail="YAML must be a mapping")
-        with _profile_scope(body.profile or profile):
+        with _profile_scope(target):
             # Full-document replacement: the editor owns the whole file; never
             # merge omitted sections back from disk.
             # See #62723.
             approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
             save_config(parsed, merge_existing=False)
         # Same indicator refresh as the schema-driven save.
-        if approvals_mode_changed and not _is_other_profile(body.profile or profile):
+        if approvals_mode_changed and not _is_other_profile(target):
             _broadcast_gateway_session_info()
         return {"ok": True}
 
@@ -149,12 +166,15 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
 @router.get("/api/analytics/usage")
 async def get_usage_analytics(
     days: int = Query(30, ge=1, le=365),
+    request: Request = None,
     profile: Optional[str] = None,
 ):
     """``days`` is clamped to 1-365 (idea from #74778): huge or non-positive
     values would force expensive full-history SQL and InsightsEngine work, or
     produce empty/inverted time windows. The UI only offers 7/30/90-day
-    presets."""
+    presets. ``?profile=`` picks whose ``state.db`` is read: a foreign profile
+    answers the shared 404, and an omitted name is the caller's own root."""
+    profile = resolve_scoped_profile(request, profile)
     with corrupt_store_as_status(_session_db_path_for_profile(profile)):
         return await asyncio.to_thread(_get_usage_analytics, days, profile)
 
@@ -414,8 +434,13 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
 @router.get("/api/analytics/models")
 async def get_models_analytics(
     days: int = Query(30, ge=1, le=365),
+    request: Request = None,
     profile: Optional[str] = None,
 ):
-    """Return model analytics without blocking the serving event loop."""
+    """Return model analytics without blocking the serving event loop.
+
+    Same ``?profile=`` gate as ``/usage``: a foreign name is refused, an omitted
+    one is the caller's own store."""
+    profile = resolve_scoped_profile(request, profile)
     with corrupt_store_as_status(_session_db_path_for_profile(profile)):
         return await asyncio.to_thread(_get_models_analytics, days, profile)

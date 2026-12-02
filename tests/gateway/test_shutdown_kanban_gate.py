@@ -17,6 +17,7 @@ The board probe is replaced by a scripted count: these are contract tests for th
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -88,6 +89,7 @@ def _settings(state):
     s = state["settings"]
     return RestartGateSettings(
         max_running=s["max_running"], timeout_s=s["timeout_s"], poll_interval_s=s["poll_interval_s"],
+        turn_timeout_s=s.get("turn_timeout_s"),
     )
 
 
@@ -302,6 +304,125 @@ async def test_sigterm_handler_waits_at_the_gate_before_the_drain(gate_env, monk
 
 
 
+# ─── the gate and the drain share ONE budget (card t_ba40345f) ───
+
+@pytest.mark.asyncio
+async def test_drain_inherits_the_gate_remainder_so_a_long_run_is_not_killed(gate_env):
+    """Gate opens at ``running=1`` with 600s configured and 5s spent: the drain gets the remaining 595s.
+
+    The defect this reproduces: the gate correctly opens while one run is live (``max_running=1``,
+    comment "идущие воркеры дорабатывают"), then the drain ran with the flat
+    ``restart_drain_timeout=60`` and interrupted that very run — on every restart (live journal
+    30.11: ``kanban gate open: running=1 after 0s`` → 60s → ``drain timed out ... interrupting``,
+    run 2049 lost after 2813s).
+    """
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 0.01          # the flat, deliberately tiny configured drain
+    drain_budgets = []
+
+    async def _drain(timeout, cron_timeout=None):
+        drain_budgets.append(timeout)
+        return {}, False
+
+    gw._drain_active_agents = _drain  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+
+    assert len(drain_budgets) == 1, "the drain must run exactly once"
+    budget = drain_budgets[0]
+    assert budget > gw._restart_drain_timeout, (
+        "the drain kept the flat restart_drain_timeout and would kill the run the gate just let "
+        f"through (budget {budget}, configured {gw._restart_drain_timeout})"
+    )
+    # The drain inherits what the gate did not spend. At 600s configured the owner-wait clamp caps
+    # the gate at 600 - 10 (drain floor) - 90 (measured path reserve) = 500s, so ~500s is what is
+    # left over here; the bound only has to prove the remainder was handed down, not the clamp value.
+    assert 400 < budget <= 600, f"the drain must inherit the gate remainder, not exceed its ceiling ({budget})"
+
+
+@pytest.mark.asyncio
+async def test_drain_keeps_its_budget_when_the_gate_opened_idle(gate_env):
+    """``running=0`` at open: nothing was left over, so the plain drain budget stands unchanged."""
+    gate_env["counts"] = [0]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 7.0
+    drain_budgets = []
+
+    async def _drain(timeout, cron_timeout=None):
+        drain_budgets.append(timeout)
+        return {}, False
+
+    gw._drain_active_agents = _drain  # type: ignore[method-assign]
+    await gw_mod.GatewayRunner.stop(gw)
+    assert drain_budgets == [7.0], "an idle gate must not extend the drain"
+
+
+@pytest.mark.asyncio
+async def test_gate_leftover_budget_never_exceeds_the_configured_ceiling(gate_env, monkeypatch):
+    """Two runs left over at 590s of a 600s ceiling: the drain gets ~10s, never 600 more."""
+    import time as _time
+
+    from gateway.restart import RestartGateSettings
+
+    monkeypatch.setattr("gateway.restart.restart_gate_settings",
+                        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=600.0, poll_interval_s=0.01))
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic() - 590.0
+    ctx.gate_leftover_runs = 2
+    ctx.gate_leftover_budget_s = 10.0
+    assert gw_mod.GatewayRunner._gate_leftover_drain_budget(gw, ctx, 60.0) == 60.0, (
+        "a remainder smaller than the ordinary drain must not shorten it"
+    )
+    ctx.gate_leftover_budget_s = 595.0
+    budget = gw_mod.GatewayRunner._gate_leftover_drain_budget(gw, ctx, 60.0)
+    assert budget <= 595.0 + 1e-6, f"the drain must not outlive the gate ceiling ({budget})"
+
+
+# ─── the journal line names the budget (P3-2 of the t_4bd56794 acceptance) ───
+
+@pytest.mark.asyncio
+async def test_gate_open_line_names_the_ceiling_and_envelope(gate_env, monkeypatch):
+    """``kanban gate open: running=1 after 0s (ceiling 600s, envelope 750s; max_running=1)``."""
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: 750.0)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    # The owner-wait leash is not what this line is about: lift it so the envelope alone is tested.
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "3600")
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append((fmt, args))
+
+        def warning(self, fmt, *args):
+            records.append((fmt, args))
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    await gw._stop_kanban_running_gate(ctx)
+    opens = [(f, a) for f, a in records if "kanban gate open" in f]
+    assert len(opens) == 1
+    fmt, args = opens[0]
+    assert "cards_budget" in fmt and "turns_budget" in fmt and "envelope" in fmt and "max_running" in fmt, fmt
+    assert args[0] == 1 and args[1] == 1 and args[3] == 600.0 and args[4] == 600.0, args
+    assert args[5] == "750s" and args[6] == 1, args
+    assert 0.0 <= float(args[2]) < 5.0, f"the gate opened at once, so elapsed must be ~0 ({args[2]})"
+    # The rendered line is what an operator reads: no float noise, both budgets on one line. With
+    # ``turn_timeout_s`` unset the double keeps the pre-split behaviour, so both budgets are 600s.
+    assert fmt % args == (
+        "kanban gate open: running=1 (cards=1) after 0s (cards_budget 600s, turns_budget 600s, "
+        "envelope 750s; max_running=1)"
+    ), fmt % args
+
+
 # ─── the unit that sizes the envelope: the leaf, never the per-user manager ───
 
 #: The live cgroup of the gateway under user-systemd (read 29.11 from /proc/3458713/cgroup).
@@ -386,6 +507,8 @@ def test_envelope_reads_the_leaf_unit_not_the_manager(monkeypatch):
     monkeypatch.setattr(gate_mod, "_gateway_unit_name", lambda: "hermes-gateway.service")
     monkeypatch.setattr(shutdown_forensics, "_systemd_timeout_stop_us", _fake_stop_us)
     monkeypatch.setattr(gate_mod, "_ENVELOPE_CACHE", gate_mod._UNSET_ENVELOPE)
+    # The envelope is the only leash under test here: lift the owner-wait clamp (600 - 10 - 90 = 500).
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "3600")
 
     assert gate_mod._systemd_stop_envelope_s() == 750.0
     assert asked == ["hermes-gateway.service"], "the envelope must be read from the leaf unit"
@@ -441,3 +564,333 @@ def test_envelope_is_unknown_outside_systemd(monkeypatch):
     assert gate_mod._systemd_stop_envelope_s() == 750.0
     assert asked == ["hermes-gateway.service"]
 
+
+
+# ─── the two budgets: cards keep the long fuse, live turns get their own short one ───
+#
+# 30.11.2026: the gate waited the full ``restart_gate_timeout`` (600s) while ONE live chat turn kept
+# ``running`` at 1, then the drain added 60s — every interactive restart cost 600-681s and the
+# service manager's stop budget was spent on a reply that resumes on the next message. The count is
+# still ``cards + turns`` (a live turn must not be interrupted by the drain), but the turn half may
+# only hold the gate for ``kanban.restart_gate_turn_timeout``, and the cards keep their own budget.
+
+@pytest.mark.asyncio
+async def test_live_turn_releases_the_gate_on_the_turn_budget(gate_env):
+    """``turns=1`` and ``cards=1`` forever: the gate opens on the TURN budget, not after 600s.
+
+    The card count is at ``max_running``, so nothing about the cards justifies the wait; only the
+    live turn holds it. When its 0.15s budget is spent the gate opens and the stop proceeds — with
+    no leftover drain budget, because an interrupted turn resumes from the next message.
+    """
+    gate_env["counts"] = [1]
+    gate_env["settings"] = {
+        "max_running": 1, "timeout_s": 5.0, "poll_interval_s": 0.01, "turn_timeout_s": 0.15,
+    }
+    gw = _GateGateway([])
+    gw._awaitable_turn_count = lambda: 1  # type: ignore[method-assign]
+    records: list[str] = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(fmt % args)
+
+        def warning(self, fmt, *args):
+            records.append(fmt % args)
+
+    started = time.monotonic()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gate_mod, "logger", _Capture())
+        await gw_mod.GatewayRunner.stop(gw)  # type: ignore[arg-type] -- stop-path double
+    elapsed = time.monotonic() - started
+
+    assert gw.drain_calls == 1
+    assert elapsed < 3.0, (
+        f"the gate charged the card ceiling (5s) for a live turn: stop took {elapsed:.1f}s"
+    )
+    assert elapsed >= 0.15, f"the gate closed before the turn budget was spent ({elapsed:.2f}s)"
+    assert gate_env["paused"] is False, "the gate left dispatch paused"
+    text = "\n".join(records)
+    assert "hold the gate; the turn budget is" in text, f"the turn fuse must be announced:\n{text}"
+    assert "turn budget spent" in text, f"the terminal line must name WHY the gate opened:\n{text}"
+    assert "cards_budget 5s" in text and "turns_budget 0s" in text, text
+
+
+@pytest.mark.asyncio
+async def test_cards_over_the_limit_still_wait_the_full_card_ceiling(gate_env):
+    """``cards=6`` forever: the card budget governs — wait to the ceiling and log ``kanban gate timeout``.
+
+    This is the behaviour the split must NOT change: six running cards are six lost runs if the drain
+    interrupts them, so the gate holds for the card ceiling and only then hands over to the drain.
+    """
+    gate_env["counts"] = [6]
+    gate_env["settings"] = {
+        "max_running": 1, "timeout_s": 0.2, "poll_interval_s": 0.01, "turn_timeout_s": 0.05,
+    }
+    gw = _GateGateway([])
+    gw._awaitable_turn_count = lambda: 0  # type: ignore[method-assign]
+
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(("info", fmt % args))
+
+        def warning(self, fmt, *args):
+            records.append(("warning", fmt % args))
+
+    started = time.monotonic()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gate_mod, "logger", _Capture())
+        await gw_mod.GatewayRunner.stop(gw)
+    elapsed = time.monotonic() - started
+
+    assert gw.drain_calls == 1, "the timeout path must still reach the drain"
+    assert elapsed >= 0.2, f"the gate opened before the card ceiling ({elapsed:.2f}s)"
+    timeouts = [line for level, line in records if level == "warning" and "kanban gate timeout" in line]
+    assert timeouts, f"the ceiling expiry must be logged as a timeout, got {records}"
+    line = timeouts[0]
+    assert "cards=6" in line and "cards_budget" in line and "turns_budget" in line, line
+
+def test_turn_budget_defaults_to_its_own_key_and_is_clamped_to_the_card_ceiling():
+    """``restart_gate_turn_timeout`` resolves independently and can never exceed the card ceiling."""
+    from gateway.restart import restart_gate_settings
+
+    resolved = restart_gate_settings(
+        {"kanban": {"restart_gate_max_running": 1, "restart_gate_timeout": 420,
+                    "restart_gate_turn_timeout": 90, "restart_gate_poll_interval": 5}}
+    )
+    assert resolved.timeout_s == 420.0 and resolved.turn_timeout_s == 90.0
+    assert resolved.effective_turn_timeout_s == 90.0
+
+    # Above the card ceiling: clamped, because a "turn" budget longer than the card one would make
+    # the card ceiling unreachable.
+    clamped = restart_gate_settings(
+        {"kanban": {"restart_gate_timeout": 100, "restart_gate_turn_timeout": 500}}
+    )
+    assert clamped.timeout_s == 100.0 and clamped.turn_timeout_s == 100.0
+    assert clamped.effective_turn_timeout_s == 100.0
+
+    # Absent key: the shipped default (90s) applies — a config written before the split gets the
+    # short turn fuse for free, so an un-updated config.yaml cannot keep the 600s stall forever.
+    legacy = restart_gate_settings({"kanban": {"restart_gate_timeout": 600}})
+    assert legacy.turn_timeout_s == 90.0
+    assert legacy.effective_turn_timeout_s == 90.0
+
+
+def test_ceiling_plus_drain_over_the_owner_silence_budget_is_warned(monkeypatch):
+    """A gate whose ceiling + drain reaches the worker owner-silence budget must be visible.
+
+    30.11.2026: the gate held exactly 600s with six live runs while the worker's owner-silence budget
+    was also 600s (``OWNER_WAIT_S``), and five workers died ``owner_lost`` in one second. The gate does
+    not silently clamp the operator's number — it warns with the safe value, so the deadly pairing
+    cannot come back unnoticed.
+    """
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    monkeypatch.setattr(gate_mod, "_owner_silence_budget_s", lambda: 600.0)
+    monkeypatch.setattr(gate_mod, "_drain_budget_s", lambda runner: 60.0)
+
+    from gateway.restart import RestartGateSettings
+
+    monkeypatch.setattr(
+        "gateway.restart.restart_gate_settings",
+        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=600.0, poll_interval_s=5.0),
+    )
+
+    records: list[str] = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(fmt % args)
+
+        def warning(self, fmt, *args):
+            records.append("WARNING " + fmt % args)
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+
+    assert configured == 600.0, "the operator's number must not be silently rewritten"
+    # The owner-wait clamp (wt/t_92056608) may lower the ceiling; the warning still has to fire,
+    # because even the clamped 450s plus a 60s drain and the 90s measured-path reserve equals 600s.
+    assert ceiling <= 600.0
+    warnings = [line for line in records if line.startswith("WARNING") and "owner-silence" in line]
+    assert warnings, f"the deadly ceiling+budget pairing must warn, got {records}"
+    # The safe value is named: 600 - 60 drain - 90 measured-path reserve = 450.
+    assert "450s" in warnings[0], warnings[0]
+
+    # The safe side of the line: 420 + 60 drain + 90 reserve = 570 < 600, so no warning.
+    records.clear()
+    monkeypatch.setattr(
+        "gateway.restart.restart_gate_settings",
+        lambda cfg=None: RestartGateSettings(max_running=1, timeout_s=420.0, poll_interval_s=5.0),
+    )
+    ceiling, _ = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert ceiling == 420.0
+    assert not [line for line in records if "owner-silence" in line], records
+
+# ─── the gate must open before the kanban worker gives up on its owner ───
+
+def test_owner_wait_clamp_reserves_the_measured_path(gate_env, monkeypatch):
+    """600s gate vs 600s owner-wait: the ceiling must fit ``drain + measured path`` inside 600s.
+
+    A kanban submitter exits ``owner_lost`` after ``owner_wait_seconds()`` and never drains: the two
+    equal budgets made the gate spend the worker's whole patience waiting, then five live runs died
+    in the same second (30.11.2026 20:39:48). The reserve is NOT ``2*poll`` (10s at poll=5): the
+    measured gate → drain → control-socket path is 42s and gate → ``Gateway running`` is 69s
+    (``t_0964b7dc``), so 530s of ceiling still produced 611s of silence against a 600s budget.
+    """
+    monkeypatch.delenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", raising=False)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 60.0
+
+    records = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append((fmt, args))
+
+        def warning(self, fmt, *args):
+            records.append((fmt, args))
+
+        def error(self, fmt, *args):
+            records.append((fmt, args))
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 600.0
+    # 600 - 60 drain - 90 measured-path reserve.
+    assert ceiling == 450.0, f"the clamp must reserve the measured path, not 2*poll (got {ceiling})"
+    # The real invariant: the WORST case silence still fits the worker's patience. 450 + 60 + 69s
+    # (measured to ``Gateway running``) = 579 < 600. With the old 2*poll reserve this was 611 > 600.
+    assert ceiling + 60.0 + _MEASURED_GATE_TO_RUNNING_S <= 600.0
+    clamp_lines = [fmt % args for fmt, args in records if "owner-wait" in fmt]
+    assert clamp_lines, f"the clamp must be logged (got {[f for f, _ in records]})"
+    assert "cannot outlive the worker's owner-wait" in clamp_lines[0], clamp_lines[0]
+
+
+def test_no_headroom_means_an_explicitly_logged_disabled_gate(gate_env, monkeypatch):
+    """A ceiling below the sane minimum must be logged loudly, never silently zeroed.
+
+    ``ceiling = 0`` is the documented "read the count once" path, which reads in the journal exactly
+    like a working gate. When the arithmetic leaves no real wait the operator must see WHY.
+    """
+    monkeypatch.delenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", raising=False)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    # A drain budget that eats the whole headroom: 600 - 420 - 90 = 90s < 120s minimum.
+    gw._restart_drain_timeout = 420.0
+
+    records: list[tuple[str, str]] = []
+
+    class _Capture:
+        def info(self, fmt, *args):
+            records.append(("info", fmt % args))
+
+        def warning(self, fmt, *args):
+            records.append(("warning", fmt % args))
+
+        def error(self, fmt, *args):
+            records.append(("error", fmt % args))
+
+    monkeypatch.setattr(gate_mod, "logger", _Capture())
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+
+    assert ceiling == 0.0
+    errors = [line for level, line in records if level == "error"]
+    assert errors, f"a disabled gate must be an ERROR line, got {records}"
+    assert "gate disabled: owner_wait leaves no headroom" in errors[0], errors[0]
+    # The numbers that produced it are named, not implied.
+    for needle in ("owner_wait=600s", "drain_reserve=420s", "path_reserve=90s", "ceiling=90s"):
+        assert needle in errors[0], f"{needle!r} missing from {errors[0]!r}"
+    # And the stop path says what happens instead of a wait.
+    warnings = [line for level, line in records if level == "warning"]
+    assert any("wait disabled" in line for line in warnings), warnings
+
+
+#: Measured gate → ``Gateway running`` (t_0964b7dc: 21.0s to ``Gateway stopped`` + 69.0s to
+#: ``Gateway running`` from the stop, of which 48s resumes after the socket is up). The invariant
+#: tests below use the longest leg — the moment the owner can answer again.
+_MEASURED_GATE_TO_RUNNING_S = 69.0
+
+
+@pytest.mark.parametrize(
+    "owner_wait_env, configured, drain",
+    [
+        (None, 600.0, 60.0),    # ship defaults of the clamp arithmetic
+        (None, 420.0, 60.0),    # the live config.yaml pair
+        (None, 1800.0, 60.0),   # a config written before the split: clamped, still safe
+        ("1000", 600.0, 60.0),  # raised patience: the clamp moves with it
+        ("1000", 1800.0, 60.0),
+        (None, 600.0, 0.0),     # drain timeout 0: the tail floor applies
+    ],
+)
+def test_full_silence_stays_inside_the_owner_wait(gate_env, monkeypatch, owner_wait_env, configured, drain):
+    """The contract is the WHOLE silence, not the ceiling: ``ceiling + drain + path <= owner_wait``.
+
+    The previous test only asserted ``ceiling <= 530`` and therefore stayed green while 530 + 60 +
+    42 = 632s of silence killed every live worker. Here the assertion is the sum the worker actually
+    experiences. Mutation guard: put ``2*poll`` back into ``_owner_wait_reserve_s`` and the first case
+    yields 530 + 60 + 69 = 659 > 600 — the test goes red.
+    """
+    if owner_wait_env is None:
+        monkeypatch.delenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", raising=False)
+        owner_wait = 600.0
+    else:
+        monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", owner_wait_env)
+        owner_wait = float(owner_wait_env)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": configured, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = drain
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+
+    ceiling, configured_s = gw._kanban_gate_ceiling_s(ctx)
+    assert configured_s == configured
+    assert ceiling > 0.0, f"{configured}/{drain} must still leave a real gate (got {ceiling})"
+    silence = ceiling + drain + _MEASURED_GATE_TO_RUNNING_S
+    assert silence <= owner_wait, (
+        f"{configured:.0f}s configured / {drain:.0f}s drain gives {ceiling:.0f}s ceiling → "
+        f"{silence:.0f}s of silence, over the {owner_wait:.0f}s owner wait"
+    )
+
+def test_owner_wait_override_lets_the_gate_use_its_configured_ceiling(gate_env, monkeypatch):
+    """``HERMES_KANBAN_OWNER_WAIT_SECONDS=1200``: the 600s configured ceiling is no longer clamped."""
+    monkeypatch.setenv("HERMES_KANBAN_OWNER_WAIT_SECONDS", "1200")
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 3600.0)
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 600.0, "poll_interval_s": 5.0}
+    gw = _GateGateway([])
+    gw._restart_drain_timeout = 60.0
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 600.0
+    assert ceiling == 600.0, f"1200s of patience allows the configured 600s gate (got {ceiling})"
+
+    # A configured ceiling above the patched allowance is still clamped by it:
+    # 1200 - 60 drain - 90 measured-path reserve = 1050.
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 1800.0, "poll_interval_s": 5.0}
+    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    assert configured == 1800.0
+    assert ceiling == 1050.0, f"the override sets the allowance, the gate still fits under it ({ceiling})"
+
+    # ...and even at the raised patience the whole silence (ceiling + drain + measured path to
+    # ``Gateway running``) stays inside it: 1050 + 60 + 69 = 1179 <= 1200.
+    # NOTE: an owner budget above ~1000s is only reachable if systemd's TimeoutStopSec is raised
+    # with it (the 750s envelope clamps the gate at 740s long before this arithmetic runs).
+    assert ceiling + 60.0 + _MEASURED_GATE_TO_RUNNING_S <= 1200.0

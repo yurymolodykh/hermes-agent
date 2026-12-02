@@ -58,6 +58,28 @@ def _run_restart():
     gw._cmd_restart(SimpleNamespace(system=False, all=False, force=False))
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_planned_restart(monkeypatch):
+    """``_cmd_restart`` now goes through ``gateway.planned_restart``, whose window file, drain
+    snapshot and post-restart probe are module globals. Left real, a unit test would write the
+    host-wide maintenance window into the live ``~/.hermes`` and then poll the real gateway for
+    the whole verify budget. Fake the three effects, keep every original assertion."""
+    from gateway import planned_restart as pr
+
+    opened = []
+    monkeypatch.setattr(pr, "write_window", lambda **k: opened.append(k))
+    monkeypatch.setattr(pr, "clear_window", lambda home: True)
+    monkeypatch.setattr(pr, "wait_for_ready", lambda home, **k: (True, None, "ready"))
+    monkeypatch.setattr(pr, "in_flight_snapshot",
+                        lambda: {"cron": [], "kanban": [], "count": 0})
+    # ``_disk_code_sha`` shells out to ``git rev-parse HEAD`` through
+    # ``version_info.installed_commit_sha``; a unit test that counts subprocess launches must
+    # not see it (the default arg is bound at def time, so the callee is faked, not the module name).
+    from hermes_cli import version_info
+    monkeypatch.setattr(version_info, "installed_commit_sha", lambda: None)
+    return opened
+
+
 def test_external_supervisor_gateway_restarts_via_sigusr1_handback(restart_calls, capsys):
     _run_restart()
     assert restart_calls["sigusr1"] == (4321, 7.0), "must SIGUSR1 the supervised gateway, not stop it"

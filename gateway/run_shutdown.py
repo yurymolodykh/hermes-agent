@@ -154,6 +154,14 @@ class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMi
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
         api_live: int = 0
+        # Set by the kanban running gate: how many runs it let through at open, and how much of its
+        # ceiling was left for them. The drain inherits that remainder (see
+        # ``_gate_leftover_drain_budget``), so a "drain timed out" line can name the budget it had.
+        gate_leftover_runs: int = 0
+        gate_leftover_budget_s: float = 0.0
+        # Budget the drain actually ran with — named in the "drain timed out" warning so the reader
+        # sees whether 60s or the gate remainder was spent.
+        drain_budget_s: float = 0.0
 
         def elapsed(self) -> float:
             return time.monotonic() - self.started_at
@@ -1796,6 +1804,7 @@ class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMi
                 _cron_at_start, _api_at_start, _cron_timeout, _cron_drain_cfg, timeout,
             )
         _drain_started_at = time.monotonic()
+        ctx.drain_budget_s = float(timeout)
         ctx.active_agents, ctx.timed_out = await self._drain_active_agents(timeout, _cron_timeout)
         ctx.drain_elapsed = time.monotonic() - _drain_started_at
         logger.info(
@@ -1826,9 +1835,12 @@ class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMi
         # 01:16:32: 6 units killed, journal said 0). Name them, or an operator cannot tell which
         # work the force-stop interrupted.
         logger.warning(
-            "Gateway drain timed out after %.1fs with %d active agent(s), "
+            "Gateway drain timed out after %.1fs (budget %.0fs: restart_drain_timeout plus %d run(s) "
+            "the restart gate let through, %d of them still live) with %d active agent(s), "
             "%d managed-worker turn(s), %d in-flight cron job(s), %d api_server run(s), and "
-            "%d deferred agent worker(s); interrupting remaining work.", ctx.drain_elapsed,
+            "%d deferred agent worker(s); interrupting remaining work.",
+            ctx.drain_elapsed, ctx.drain_budget_s, ctx.gate_leftover_runs,
+            self._running_agent_count() + managed_turn_count(self),
             self._running_agent_count(), managed_turn_count(self),
             self._active_cron_job_count(), self._active_api_run_count(), ctx.deferred_count(),
         )
@@ -2134,6 +2146,18 @@ class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMi
             _gate_engaged = GatewayRunner._engage_kanban_gate(self)
             await GatewayRunner._stop_kanban_running_gate(self, ctx)
             timeout = effective_stop_drain_timeout(self)
+            # The gate and the drain are ONE wait with one budget: when the gate opened with
+            # max_running runs still live, the drain inherits the rest of the gate ceiling instead
+            # of the flat restart_drain_timeout, or the promise in restart_gate_max_running's
+            # comment ("идущие воркеры дорабатывают") costs exactly one run per restart.
+            _gate_budget = GatewayRunner._gate_leftover_drain_budget(self, ctx, timeout)
+            if _gate_budget > timeout:
+                logger.info(
+                    "Shutdown drain extended to %.0fs (restart_drain_timeout=%.0fs) for %d run(s) the "
+                    "restart gate let through — the gate and the drain share one ceiling",
+                    _gate_budget, timeout, ctx.gate_leftover_runs,
+                )
+                timeout = _gate_budget
             if timeout < self._restart_drain_timeout:
                 logger.warning(
                     "Shutdown drain capped to %.0fs (configured %.0fs) to fit the live launchd exit "

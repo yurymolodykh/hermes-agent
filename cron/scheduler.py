@@ -2634,6 +2634,12 @@ def run_job(
         return True, output, final_response, None
 
     except (Exception, ConfigBackendUnavailable) as e:  # the plane being down fails THIS fire only
+        # A maintenance pause (``Gateway draining: update_paused``) is a scheduling outcome, not a
+        # failed run: re-raise so ``_run_one_job_body`` books it as a deferral (slot restored,
+        # ``deferred`` ledger row, no alert) instead of a FAILED result with ``last_status=error``.
+        from cron.maintenance_defer import CronMaintenanceDeferred
+        if isinstance(e, CronMaintenanceDeferred):
+            raise
         error_msg = f"{type(e).__name__}: {e!s}"
         logger.exception("Job '%s' failed: %s", job_name, error_msg)
         # Cowork-style unreachable-model re-run (cron/unreachable_retry.py): flag failures where
@@ -3418,6 +3424,31 @@ def _run_one_job_body(
 
     except BaseException as e:
         from cron.scheduler_authority import CronExecutionUnknown
+        from cron.maintenance_defer import CronMaintenanceDeferred
+        if isinstance(e, CronMaintenanceDeferred):
+            # The install was paused for maintenance (``Gateway draining: update_paused``) and the
+            # fire never reached the owner: nothing ran, nothing was delivered, nothing failed.
+            # Deferring restores the occurrence the pre-dispatch advance consumed and retries after
+            # the pause lifts. Booked as ``deferred`` — never ``failed``, never an alert, and
+            # ``last_status``/``failure_streak`` are left untouched so a nightly job does not look
+            # broken because an update happened to land on its slot.
+            from cron.executions import record_deferred_execution
+            from cron.maintenance_defer import plan_deferral
+            stamped = plan_deferral(job["id"], reason=e.reason)
+            if stamped:
+                record_deferred_execution(
+                    execution_id, reason=e.reason, retry_at=stamped.get("until"))
+                logger.warning(
+                    "Cron %s: deferred — install paused for maintenance (%s); retrying at %s",
+                    job["id"], e.reason, stamped.get("until"))
+            else:
+                # No deferral was stamped (job gone, or the deferral bound is exhausted): book the
+                # row honestly instead of leaving it claimed forever.
+                record_deferred_execution(execution_id, reason=e.reason)
+                logger.error(
+                    "Cron %s: maintenance pause (%s) and no deferral could be stamped",
+                    job["id"], e.reason)
+            return True
         if isinstance(e, CronExecutionUnknown):
             from cron.executions import give_up_execution
             from cron.scheduler_authority import pause_for_unknown

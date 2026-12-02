@@ -7,6 +7,7 @@ to match the claim-time fingerprint is not proof of death. Terminal states are i
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, TypeVar
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -48,13 +49,19 @@ HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
 # ``missed``: never started — one row books every occurrence the scheduler skipped past.
-_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
-_STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled','missed')"
+# ``deferred``: the fire hit a maintenance pause (install draining for an update) and was
+# rescheduled instead of run — booked so run history shows the hold, never as a failure.
+_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed", "deferred")
+_STATUS_CHECK = (
+    "('claimed','running','completed','failed','unknown','cancelled','missed','deferred')")
+_STATUS_LITERALS = (
+    "'claimed','running','completed','failed','unknown','cancelled','missed','deferred'")
 # Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
 # dead-owner sweep must treat these as final, never replay or re-book them.
-FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled", "deferred"})
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
+T = TypeVar("T")
 
 
 # --- executions ledger --------------------------------------------------------------------------
@@ -118,24 +125,37 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
 
 
 def _widen_status_check(conn: sqlite3.Connection) -> None:
-    """Rebuild a ledger created before ``cancelled``/``missed`` existed: SQLite cannot alter a
-    CHECK constraint in place. Copies every column the old table has; runs once per file, and
+    """Rebuild a ledger created before ``cancelled``/``missed``/``deferred`` existed: SQLite cannot
+    alter a CHECK constraint in place. Copies every column the old table has; runs once per file, and
     re-reads the schema under the write lock so two processes opening it together rebuild once."""
     def current_sql() -> Optional[str]:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='executions'").fetchone()
         return row[0] if row is not None else None
 
-    if "'missed'" in (current_sql() or "'missed'"):
+    if "'deferred'" in (current_sql() or "'deferred'"):
         return
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        old_sql = current_sql() or "'missed'"
-        if "'missed'" not in old_sql:
+        old_sql = current_sql() or "'deferred'"
+        if "'deferred'" not in old_sql:
             columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(executions)"))
             conn.execute("ALTER TABLE executions RENAME TO executions_pre_widen")
-            conn.execute(old_sql.replace("'unknown')", "'unknown','cancelled','missed')", 1))
+            # Widen from whatever the old literals were: each anchor adds only the ones missing
+            # after it, so an OLD (``'unknown'``-only) ledger lands on the full set.
+            widened = old_sql
+            for anchor, tail in (
+                ("'unknown')", "'unknown','cancelled','missed','deferred')"),
+                ("'cancelled')", "'cancelled','missed','deferred')"),
+                ("'missed')", "'missed','deferred')"),
+            ):
+                if anchor in widened:
+                    widened = widened.replace(anchor, tail, 1)
+                    break
+            if "'deferred'" not in widened:  # nothing matched: take the canonical literal set
+                widened = old_sql.replace(")", ",'deferred')", 1) if old_sql.endswith(")") else old_sql
+            conn.execute(widened)
             conn.execute(
                 f"INSERT INTO executions ({columns}) SELECT {columns} FROM executions_pre_widen")
             conn.execute("DROP TABLE executions_pre_widen")
@@ -151,6 +171,28 @@ def _transaction() -> Iterator[sqlite3.Connection]:
 
     with _lock, transaction(_connect()) as conn:
         yield conn
+
+
+def _retry_on_lock(fn: Callable[..., T]) -> Callable[..., T]:
+    """Replay a ledger call while SQLite reports ``database is locked``.
+
+    The whole function body is the retry unit: a refused statement rolls its transaction back (and
+    ``transaction`` always closes the connection), so the only durable effect of a failed attempt is
+    none, and the state emission / prune work all sit AFTER the ``with _transaction()`` block — a
+    refused attempt never reaches them. Waiting longer inside one statement is not an option: the
+    nightly maintenance hold lasts 21-72 s per profile, so ``busy_timeout`` alone always loses.
+    """
+    from hermes_cli.sqlite_util import retry_on_lock
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> T:
+        return retry_on_lock(
+            lambda: fn(*args, **kwargs),
+            db_label="cron/executions.db",
+            logger=logger,
+        )
+
+    return wrapper
 
 
 def _fetch(conn: sqlite3.Connection, execution_id: str) -> Optional[dict[str, Any]]:
@@ -232,6 +274,7 @@ def _stale_age_seconds(claimed_at: str, progress_at: Optional[str]) -> float:
     return _claim_age_seconds(progress_at or claimed_at)
 
 
+@_retry_on_lock
 def touch_execution_progress(execution_id: str) -> bool:
     """Stamp ``progress_at`` on a running attempt this process owns. Returns False when the row
     is no longer ours or no longer running (the caller treats that as informational only)."""
@@ -356,6 +399,7 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
 
 
 
+@_retry_on_lock
 def create_execution(
     job_id: str, *, source: str, scheduled_instant: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -379,6 +423,7 @@ def create_execution(
     return record  # type: ignore[return-value]
 
 
+@_retry_on_lock
 def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
     """Bind the store-claimed snapshot before a provider hands it to a worker."""
     from cron.occurrences import scheduled_instant
@@ -393,6 +438,7 @@ def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
             raise RuntimeError("Cron occurrence could not be bound before dispatch")
 
 
+@_retry_on_lock
 def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]]:
     """Fence restart recovery while an external worker is adopting a claim."""
     with _transaction() as conn:
@@ -410,6 +456,7 @@ def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]
     return record
 
 
+@_retry_on_lock
 def adopt_claimed_execution(execution_id: str) -> Optional[dict[str, Any]]:
     """Atomically transfer and start an attempt in its worker process.
 
@@ -436,6 +483,7 @@ def adopt_claimed_execution(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+@_retry_on_lock
 def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     """Transition one claimed attempt to running exactly once."""
     now = _hermes_now().isoformat()
@@ -455,6 +503,7 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+@_retry_on_lock
 def finish_execution(
     execution_id: str, *, success: bool, error: Optional[str] = None,
     delivery_outcome: Optional[str] = None, cancelled: bool = False,
@@ -486,6 +535,37 @@ def finish_execution(
     return record
 
 
+@_retry_on_lock
+def record_deferred_execution(
+    execution_id: str, *, reason: str, retry_at: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Book a fire that hit a maintenance pause as terminal ``deferred`` — never as a failure.
+
+    Nothing ran: the owner refused the admission because the install was draining, so there is no
+    output, no delivery and no failure to count. The row exists only so run history shows the hold
+    (and the summary can list what is waiting) instead of showing the occurrence as lost.
+    """
+    now = _hermes_now().isoformat()
+    detail = reason if not retry_at else f"{reason} (retry from {retry_at})"
+    with _transaction() as conn:
+        owner = (_PROCESS_ID, os.getpid())
+        cur = conn.execute(
+            """UPDATE executions
+               SET status='deferred', finished_at=?, error=?, handoff_pending=0,
+                   handoff_started_at=NULL
+               WHERE id=? AND status IN ('claimed','running')
+                 AND process_id=? AND pid=?""",
+            (now, detail, execution_id, *owner),
+        )
+        if cur.rowcount != 1:
+            return None
+        record = _fetch(conn, execution_id)
+    _emit_execution_state(record)
+    record_cron_finish(record, None)
+    return record
+
+
+@_retry_on_lock
 def record_missed_occurrences(
     job_id: str, *, count: int, first_instant: Optional[str], detail: str,
 ) -> Optional[dict[str, Any]]:
@@ -514,6 +594,7 @@ def record_missed_occurrences(
     return record
 
 
+@_retry_on_lock
 def recover_receipted_execution(execution_id, job_id, *, success, error=None, delivery_outcome=None):
     """Settle a verified canonical receipt after owner loss, including its unknown audit row.
 
@@ -560,6 +641,7 @@ def execution_owner_live(execution_id: str, job_id: str) -> bool:
     return row is not None and _row_owner_live(row)
 
 
+@_retry_on_lock
 def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     """Replace a terminal attempt's ``queued`` delivery outcome with the drain's real one.
 
@@ -587,6 +669,7 @@ _OWNER_WEDGED_REASON = (
 )
 
 
+@_retry_on_lock
 def settle_unstarted_execution(execution_id: str, job_id: str, error: str) -> None:
     """Close the receipt of a run that never started: a ``claimed`` row never resolves. Best-effort
     so a ledger write cannot mask the failure the caller logs or re-raises."""
@@ -597,6 +680,7 @@ def settle_unstarted_execution(execution_id: str, job_id: str, error: str) -> No
                      job_id, execution_id, error, record_err)
 
 
+@_retry_on_lock
 def recover_interrupted_executions() -> int:
     """Mark abandoned attempts unknown without scheduling retries: rows whose owner is provably
     dead, plus rows whose live owner holds a claim older than the derived stale bound (the
@@ -673,6 +757,7 @@ def recover_interrupted_executions() -> int:
     return changed
 
 
+@_retry_on_lock
 def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
     """Record one attempt as ``unknown`` with a cause this process actually observed.
 
@@ -728,6 +813,7 @@ def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
     return True
 
 
+@_retry_on_lock
 def give_up_execution(execution_id: str, *, reason: str) -> bool:
     """The firer itself gave up on its in-flight attempt (``CronExecutionUnknown``): record it
     ``unknown`` now, owner-fenced to this process, instead of leaving it ``running`` until a

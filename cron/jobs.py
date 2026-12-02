@@ -1002,6 +1002,9 @@ def _job_is_stale_error_recurring(
     from cron.quota_hold import hold_active
     if hold_active(job, now):
         return False  # deliberately parked past a provider usage window, not wedged (#89376)
+    from cron.maintenance_defer import defer_active
+    if defer_active(job, now):
+        return False  # held through an install maintenance pause; its own retry re-arms it
     if _job_running_in_this_process(str(job.get("id") or "")):
         return False
     # A fresh fire_claim means the job is running in ANOTHER process sharing this
@@ -2419,6 +2422,10 @@ def _record_run_outcome(
             job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         else:
             job["failure_streak"] = 0
+        # The install is reachable again: the maintenance deferral did its job, so a later pause
+        # starts its attempt count from zero instead of inheriting this one's headroom.
+        from cron.maintenance_defer import clear_state as _clear_maintenance_defer
+        _clear_maintenance_defer(job)
     elif not cancelled:
         job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
@@ -3089,7 +3096,9 @@ def _reanchor_stale_cron(d: _DueJob) -> bool:
     if stale_class == STALE_CRON_EXPR_EDIT:
         from cron.quota_hold import is_recovery_fire
         from cron.unreachable_retry import is_retry_fire
-        if is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run):
+        from cron.maintenance_defer import is_defer_fire
+        if (is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run)
+                or is_defer_fire(d.job, d.next_run)):
             logger.info(
                 "cron.off_lattice_fire job='%s' id=%s expr=%r at=%s",
                 d.label, d.job.get("id"), d.schedule.get("expr"), d.next_run)

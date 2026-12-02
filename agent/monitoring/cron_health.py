@@ -22,11 +22,14 @@ from cron.store_health import degraded_records
 from hermes_time import now as _now
 
 logger = logging.getLogger(__name__)
-# ``cancelled``: an operator stopped the run; ``missed``: the scheduler skipped past its slots.
-_KNOWN_STATUSES = {"claimed", "running", "completed", "failed", "unknown", "cancelled", "missed"}
+# ``cancelled``: an operator stopped the run; ``missed``: the scheduler skipped past its slots;
+# ``deferred``: the fire hit a maintenance pause (drain/update window) and re-runs on the first
+# tick after it closes — a scheduled non-event, never a failure.
+_KNOWN_STATUSES = {"claimed", "running", "completed", "failed", "unknown", "cancelled", "missed",
+                   "deferred"}
 _KNOWN_SOURCES = {"builtin", "direct", "external"}
 _KNOWN_DELIVERY_OUTCOMES = {"queued", "delivered", "failed", "suppressed", "suppressed_acked", "not_configured"}
-_TERMINAL_STATUSES = {"completed", "failed", "unknown", "cancelled", "missed"}
+_TERMINAL_STATUSES = {"completed", "failed", "unknown", "cancelled", "missed", "deferred"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +114,19 @@ def emit_execution_state(record: Optional[dict[str, Any]], *, delivery_outcome: 
         logger.debug("cron execution telemetry emit failed", exc_info=True)
 
 
+def _defer_active(job: dict[str, Any]) -> bool:
+    """True while the job carries an unexpired maintenance deferral.
+
+    The deferral state is the authority (``last_status`` is deliberately left alone: a night job
+    must not look broken because an update landed on its slot).
+    """
+    try:
+        from cron.maintenance_defer import defer_active
+        return bool(defer_active(job))
+    except Exception:
+        return False
+
+
 def _is_overdue(job: dict[str, Any], now: datetime) -> bool:
     if not job.get("enabled", True):
         return False
@@ -133,6 +149,27 @@ def _job_metrics(metrics: list[GatewayMetric]) -> None:
     enabled = [job for job in load_jobs() if job.get("enabled", True)]
     metrics.append(GatewayMetric("hermes.cron.jobs.enabled", len(enabled), {}))
     metrics.append(GatewayMetric("hermes.cron.jobs.overdue", sum(1 for job in enabled if _is_overdue(job, _now())), {}))
+    # A deferral leaves ``last_status`` untouched on purpose (a night job must not look broken
+    # because an update landed on its slot), so the count reads the live deferral state instead.
+    metrics.append(GatewayMetric(
+        "hermes.cron.jobs.deferred", sum(1 for job in enabled if _defer_active(job)), {}))
+
+
+def _hold_metric(metrics: list[GatewayMetric]) -> None:
+    """Expose the live maintenance hold, so a silent cron is proven announced, not dead."""
+    try:
+        from cron.maintenance_window import hold_detail
+    except ImportError:
+        return
+    detail = hold_detail()
+    metrics.append(GatewayMetric("hermes.cron.dispatch_held", 1 if detail else 0, {}))
+    if detail:
+        metrics.append(GatewayMetric(
+            "hermes.cron.dispatch_hold_reason",
+            1,
+            {"reason": str(detail.get("reason") or "maintenance_window"),
+             "source": str(detail.get("source") or ""),
+             "until": str(detail.get("until") or "")}))
 
 
 def _freshness_metric(name: str, reader: Callable[[], Optional[float]]) -> Callable[[list[GatewayMetric]], None]:
@@ -155,6 +192,7 @@ _METRIC_GROUPS: tuple[tuple[Callable[[list[GatewayMetric]], None], str], ...] = 
     (_freshness_metric("hermes.cron.scheduler.last_success_age_seconds", lambda: get_ticker_success_age()), "cron freshness metric unavailable"),
     (_single_metric("hermes.cron.scheduler.catch_up_occurrences", lambda: get_catch_up_occurrence_count()), "cron catch-up metric unavailable"),
     (_job_metrics, "cron job metrics unavailable"),
+    (_hold_metric, "cron maintenance-hold metric unavailable"),
     (_single_metric("hermes.cron.jobs.running", lambda: len(get_running_job_ids())), "cron running-job metric unavailable"),
     # Host-wide: the exporter runs in the launch profile's scope, but every served profile's ticker
     # shares this process, so a secondary profile's outage must not read as healthy.

@@ -99,7 +99,11 @@ class TestScopeExpansion:
     def test_owner_person_resolves_to_every_legacy_stamp(self, acl_on, registry):
         scope = hermes_acl_scope.request_owner_scope(_Request(OWNER_PERSON))
         assert scope is not None
-        assert set(scope) == {OWNER_PERSON, OWNER, "cron-owner", "125805788"}
+        # The owner bootstrap records the BARE id (``125805788``) and the gateway stamps Telegram
+        # rows ``tg:<id>``; ``_platform_id_forms`` derives each from the other so the owner's own
+        # messages stay in scope whichever form either side holds. Nothing else is added.
+        assert set(scope) == {OWNER_PERSON, OWNER, "cron-owner", "125805788", "tg:125805788",
+                              "uid:1001"}
 
     def test_a_legacy_stamp_resolves_to_the_same_scope(self, acl_on, registry):
         from_person = hermes_acl_scope.request_owner_scope(_Request(OWNER_PERSON))

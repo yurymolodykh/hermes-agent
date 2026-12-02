@@ -438,6 +438,11 @@ _SPECS = [
     _cmd("notify-list", [_arg("task_id", nargs="?"), _json_flag()],
          help="List notification subscriptions (optionally for a single task)"),
     _cmd("notify-unsubscribe", [_TASK_ID, *_NOTIFY_TARGET], help="Remove a gateway subscription from a task"),
+    _cmd("notify-dedupe", [
+        _arg("--dry-run", action="store_true",
+             help="Show the duplicate DM groups and the rows that would be deleted, change nothing"),
+        _json_flag(),
+    ], help="Collapse historical duplicate DM subscriptions: one row per (task, platform, person)"),
     _cmd("log", [_TASK_ID, _arg("--tail", type=int, help="Only print the last N bytes")],
          help="Print the worker log for a task (from <kanban-root>/kanban/logs/)"),
     _cmd("runs", [_TASK_ID, _json_flag(), *_run_state_args("filter runs by task_runs column")],

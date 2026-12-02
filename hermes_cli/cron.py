@@ -212,6 +212,16 @@ def cron_list(show_all: bool = False):
 
 
 def _last_run_display(job: dict[str, Any]) -> str:
+    # A maintenance deferral leaves ``last_status`` alone by design (no run happened, nothing
+    # failed), so it is shown from the deferral state, ahead of last_status.
+    try:
+        from cron.maintenance_defer import defer_active, STATE_KEY
+        if defer_active(job):
+            until = str((job.get(STATE_KEY) or {}).get("until") or "")
+            reason = str((job.get(STATE_KEY) or {}).get("reason") or "maintenance")
+            return color(f"deferred after maintenance ({reason}); retrying at {until}", Colors.YELLOW)
+    except Exception:
+        pass
     last_status = job["last_status"]
     if last_status == "ok":
         return color("ok", Colors.GREEN)

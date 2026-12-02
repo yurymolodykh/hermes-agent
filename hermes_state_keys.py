@@ -59,6 +59,71 @@ def legacy_cron_run_job(session_id):
     return match.group(1) if match else None
 
 
+# The transport prefix ``hermes_acl_bindings`` records for a Telegram person (``telegram_subject``).
+# It is also the canonical form a Telegram row's ``sessions.user_id`` carries, so a row and the
+# registry record that owns it compare equal instead of one hiding the other.
+TELEGRAM_STAMP_PREFIX = 'tg:'
+
+
+def _platform_text(platform):
+    """The transport name of *platform*: a ``Platform`` enum's value, else the string itself."""
+    value = getattr(platform, 'value', platform)
+    return str(value or '').strip().lower()
+
+
+def _bare_digits(value):
+    """The digit string of *value*, or ``''`` (an empty/None/non-digit label names no platform id)."""
+    text = str(value or '').strip()
+    return text if text.isdigit() else ''
+
+
+def session_owner_stamp(platform, user_id):
+    """The ``sessions.user_id`` stamp to store for a gateway row of *platform* sent by *user_id*.
+
+    A Telegram sender is recorded under ``tg:<id>`` — the form the ACL bindings registry names a
+    person by — so the stored row and the person's own ``owner_stamps`` compare equal. Every other
+    transport keeps its historical bare id: the registry records nothing else, and prefixing them
+    would rewrite a stamp no reader expects.
+
+    Returns *user_id* unchanged when it is absent, already carries a separator (an
+    ``auth:v1:[...]`` subject, an ``uid:1001`` principal, an already-prefixed ``tg:`` id) or the
+    platform is not Telegram.
+    """
+    text = str(user_id or '').strip()
+    if not text or ':' in text or _platform_text(platform) != 'telegram':
+        return text
+    digits = _bare_digits(text)
+    return f'{TELEGRAM_STAMP_PREFIX}{digits}' if digits else text
+
+
+def session_owner_forms(platform, user_id):
+    """Every stored ``user_id`` form a Telegram row of *user_id* may carry, canonical first.
+
+    A lookup by ``(platform, user_id)`` must find a row written BEFORE the ``tg:`` canonicalisation
+    as well as one written after it, or the first inbound turn after the change mints a fresh
+    session over a live transcript. Non-Telegram transports and labels holding a separator name one
+    form only (``[user_id]``), so their matching stays exactly as strict as before.
+    """
+    text = str(user_id or '').strip()
+    if not text:
+        return [text]
+    if _platform_text(platform) != 'telegram':
+        return [text]
+    if ':' in text:
+        # Already stamped (``tg:123``): still name the bare form so a legacy row written before
+        # the canonicalisation is found. Any OTHER separator (``auth:v1:...``, ``uid:1001``)
+        # names no platform id and keeps its single, exact form.
+        prefix, _, rest = text.partition(':')
+        rest = rest.strip()
+        if prefix.strip().lower() == 'tg' and rest.isdigit():
+            return [text, rest]
+        return [text]
+    digits = _bare_digits(text)
+    if not digits:
+        return [text]
+    return [f'{TELEGRAM_STAMP_PREFIX}{digits}', digits]
+
+
 def admission_fingerprint(*, canonical_target: str, payload: dict) -> str:
     """Canonical payload identity after authorization and immutable media capture."""
     encoded = json.dumps(

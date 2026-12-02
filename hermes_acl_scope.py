@@ -33,7 +33,11 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional, Sequence
+
+if TYPE_CHECKING:  # the scope object lives in the store layer; import only for typing
+    from hermes_state_owner_scope import SharedRowScope
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +58,63 @@ def _cfg(*keys: str, default: Any = None) -> Any:
         return default
 
 
+def _user_layer_flag(section: str, key: str, config_path=None) -> Optional[bool]:
+    """One config file's USER layer flag, or ``None`` when that file is silent about it.
+
+    The user layer (not the merged config) is what distinguishes "off" from "unset": the
+    shipped ``DEFAULT_CONFIG`` already carries the ``acl`` section, so a merged read answers
+    ``False`` for every home that simply never mentioned it.
+    """
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_cli.config_effective import load_user_config_effective
+
+        path = config_path if config_path is not None else get_config_path()
+        layer = load_user_config_effective(path)
+        block = layer.get(section) if isinstance(layer, dict) else None
+        if not isinstance(block, dict) or key not in block:
+            return None
+        return bool(block.get(key))
+    except Exception:  # an unreadable layer is "silent", never "on"
+        logger.debug("acl scope: user layer unreadable for %s.%s", section, key, exc_info=True)
+        return None
+
+
+def _deployment_flag(key: str, default: bool = False) -> bool:
+    """An ACL flag that a profile home INHERITS from the root ``config.yaml``.
+
+    ``acl.enabled`` / ``acl.multi_user`` are deployment decisions, not per-profile tastes. A
+    profile home whose own ``config.yaml`` says nothing about them must answer what the root
+    says — otherwise every per-profile process (a profile-scoped socket, an ``owner_scope``d
+    worker, the sidebar fan-out that opens each profile's store) reports "off" and the
+    owner-scoped listing silently degrades to "every row", which is the leak the ACL exists to
+    prevent. An explicit value in the profile's own file still wins: that is a deliberate act.
+    """
+    own = _user_layer_flag(ACL_SECTION, key)
+    if own is not None:
+        return own
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_constants import get_default_hermes_root
+
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if root_config != Path(get_config_path()):
+            inherited = _user_layer_flag(ACL_SECTION, key, root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:  # no root resolvable: fall through to the merged read
+        logger.debug("acl scope: root config unresolvable for %s", key, exc_info=True)
+    return bool(_cfg(ACL_SECTION, key, default=default))
+
+
 def acl_enabled() -> bool:
-    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour."""
-    return bool(_cfg(ACL_SECTION, "enabled", default=False))
+    """Whether session history is owner-scoped. Absent/false = the legacy unscoped behaviour.
+
+    Inherited from the ROOT ``config.yaml`` exactly like ``acl.multi_user``
+    (:func:`hermes_acl_identity.multi_user_enabled`): a profile home that does not set it must
+    not switch owner scoping off for the store it serves.
+    """
+    return _deployment_flag("enabled", default=False)
 
 
 def identity_trust() -> str:
@@ -120,17 +178,17 @@ def owner_stamps(identity: Optional[str]) -> list[str]:
             stamps.extend(_identity_subject_stamps(user))
     for stamp in list(stamps):
         stamps.extend(_binding_stamps(stamp))
-    # A gateway stores a messaging row under the BARE platform id (``241213869``) while the
-    # registry names the same person ``tg:241213869``; the two forms must scope the same rows or the
-    # owner's own Telegram chats stay hidden from them. Deriving the bare id ONLY from a stamp the
-    # registry itself recorded keeps this exact (no prefix match) and, just as importantly, leaves
-    # an identity the registry does not name holding nothing but itself — an unknown stamp must not
-    # conjure a second one from its own form.
+    # A stored row and the registry record that owns it must name the SAME person in the same
+    # FORM, or the owner's own Telegram chat is hidden from them. The registry records a messaging
+    # person either prefixed (``tg:241213869``) or, for a bootstrapped owner, as the BARE id
+    # (``125805788``); the gateway row carries whichever form was canonical when it was written.
+    # Both directions are therefore derived — and ONLY from a stamp the registry itself recorded,
+    # which keeps this exact (no prefix match) and leaves an identity the registry does not name
+    # holding nothing but itself.
     for stamp in list(stamps):
         for recorded in _binding_stamps(stamp):
-            bare = _bare_platform_id(recorded)
-            if bare:
-                stamps.append(bare)
+            for mirror in _platform_id_forms(recorded):
+                stamps.append(mirror)
     seen: list[str] = []
     for stamp in stamps:
         if stamp and stamp not in seen:
@@ -144,20 +202,31 @@ def owner_stamps(identity: Optional[str]) -> list[str]:
 _REGISTRY_PREFIX_BY_PROVIDER = {"telegram": "tg"}
 
 
-def _bare_platform_id(stamp: str) -> str:
-    """The bare id a ``tg:<id>`` stamp also owns (``tg:125805788`` → ``125805788``); ``''`` otherwise.
+def _platform_id_forms(stamp: str) -> list[str]:
+    """The OTHER stored form of a Telegram stamp: ``tg:125805788`` → ``['125805788']`` and back.
+
+    A registry record names its person in ONE form — prefixed (``tg:241213869``, what
+    ``telegram_subject`` writes for a bound person) or bare (``125805788``, what the owner
+    bootstrap wrote) — while a stored row carries whichever form was canonical when it was
+    written (and, before that change, always the bare id). Folding both directions here is what
+    keeps the owner's own rows visible whichever form either side happens to hold.
 
     Only the Telegram prefix is folded: it is the form this install's registry records
-    (``telegram_subject``) while the gateway stamps the raw id on the row. A sticker id is emitted
-    only when the remainder is entirely digits, so an ``auth:v1:...`` or ``uid:1001`` stamp never
-    contributes a second, unrelated stamp.
+    (``telegram_subject``) while the gateway stamps the raw id on the row. A mirror is emitted
+    only when the remaining/whole text is entirely digits, so an ``auth:v1:...`` or ``uid:1001``
+    stamp never contributes a second, unrelated stamp. The input stamp itself is NOT returned —
+    the caller already holds it.
     """
     text = (stamp or "").strip()
-    prefix, _, rest = text.partition(":")
-    if prefix.strip().lower() != "tg":
-        return ""
-    candidate = rest.strip()
-    return candidate if candidate.isdigit() else ""
+    if not text:
+        return []
+    prefix, sep, rest = text.partition(":")
+    if sep and prefix.strip().lower() == "tg":
+        bare = rest.strip()
+        return [bare] if bare.isdigit() else []
+    if ":" not in text and text.isdigit():
+        return [f"tg:{text}"]
+    return []
 
 
 def _identity_subject_stamps(identity: str) -> list[str]:
@@ -220,6 +289,51 @@ def caller_subject() -> str:
         return str(os.getenv("HERMES_SESSION_ACTOR_ID", "") or "").strip()
 
 
+def _turn_platform() -> str:
+    """The transport of the running turn (``telegram``/``discord``/…), else ``""``.
+
+    Read alongside the actor because the OWNER-STAMP folding below is per transport: a bare
+    numeric id means a Telegram person only on a Telegram turn, so the platform must come from
+    the same bound context as the subject rather than be guessed from the id's shape.
+    """
+    try:
+        from gateway.session_context import get_session_env
+        return str(get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip().lower()
+    except Exception:  # CLI / script context without the gateway modules
+        import os
+        return str(os.getenv("HERMES_SESSION_PLATFORM", "") or "").strip().lower()
+
+
+def turn_owner_scope(subject: str, platform: str) -> list[str]:
+    """The owner stamps a turn's *subject* may hold, CANONICAL FORM INCLUDED, for *platform*.
+
+    A Telegram turn binds its actor with the sender's BARE id (``543447681``), while the row the
+    same turn writes carries the canonical stamp (``tg:543447681``, ``session_owner_stamp``). The
+    registry names that person ``tg:<id>``, so :func:`owner_stamps` of the bare id resolves to
+    nothing registered and the turn cannot read the row it just wrote. Both forms are therefore
+    resolved and merged — the canonical one for the new row, the bare one for the rows written
+    before the canonicalisation — which is what makes a turn's own history readable in both.
+
+    The widening is deliberately PLATFORM-GATED and lives here rather than in
+    :func:`owner_stamps`: a bare numeric id is a Discord/Slack id too, and folding it into a
+    ``tg:`` stamp on those transports would let a Discord sender numerically equal to a
+    registered Telegram id inherit that person's history. Only a Telegram turn folds.
+
+    A subject that is not a bare numeric id (already ``tg:``-stamped, an ``auth:v1:[...]``
+    dashboard subject, ``uid:1001``) is resolved exactly as before, so no other surface changes.
+    """
+    text = (subject or "").strip()
+    if not text:
+        return owner_stamps(text)
+    if (platform or "").strip().lower() != "telegram" or not text.isdigit():
+        return owner_stamps(text)
+    merged: list[str] = []
+    for stamp in [*owner_stamps(text), *owner_stamps(f"tg:{text}")]:
+        if stamp and stamp not in merged:
+            merged.append(stamp)
+    return merged
+
+
 def caller_owner_scope() -> Optional[list[str]]:
     """Owner scope for a tool read: ``None`` when unscoped, else the stamps (possibly empty).
 
@@ -227,11 +341,14 @@ def caller_owner_scope() -> Optional[list[str]]:
     established: an empty subject yields ``[]``, which the store renders as ``1 = 0``. A bindings
     registry that cannot be validated also yields ``[]`` — the rights check refuses instead of
     falling back to the narrower stamp set.
+
+    The subject is canonicalised for its own transport (:func:`turn_owner_scope`) so a Telegram
+    turn compares the same ``tg:<id>`` form its row was written with.
     """
     if not acl_enabled():
         return None
     try:
-        return owner_stamps(caller_subject())
+        return turn_owner_scope(caller_subject(), _turn_platform())
     except _bindings_errors() as exc:
         logger.warning("acl scope: bindings registry unusable — DENYING session history (%s)", exc)
         return []
@@ -338,20 +455,41 @@ class _NeverRaised(Exception):
     """Placeholder so the ``except`` clause stays valid when the registry module is absent."""
 
 
-def row_outside_scope(session: Any, scope: Sequence[str]) -> bool:
+def row_outside_scope(session: Any, scope: Sequence[str] | "SharedRowScope") -> bool:
     """Whether a stored session row falls OUTSIDE an owner scope (``True`` = must not be served).
 
     Exact match against the row's ``user_id`` stamp — the same comparison the SQL listing makes
     (``COALESCE(s.user_id, '') IN (...)``), so the open/delete path and the listing cannot disagree.
     A row carrying NO owner stamp is outside every scope: an owner-scoped surface refuses to
     disclose a transcript nobody's identity claims.
+
+    *scope* may be a :class:`hermes_state_owner_scope.SharedRowScope` (a registry-shared profile):
+    then a row is inside when its stamp is the caller's OR its ``source`` is a machine one AND its
+    stamp names no person — the same OR arm the SQL listing builds, so the detail route and the
+    list cannot disagree either. The human stamp is the narrower claim and wins: a machine-source
+    row carrying a person's stamp is that person's row, not team material.
     """
+    from hermes_state_owner_scope import SharedRowScope, is_human_stamp
+
+    if isinstance(scope, SharedRowScope):
+        try:
+            source = str((session or {}).get("source") or "")
+            stored_stamp = str((session or {}).get("user_id") or "")
+        except Exception:  # a non-mapping row is outside any scope
+            return True
+        stamps = set(scope.stamps)
+        if source and source in set(scope.machine_sources) and not is_human_stamp(stored_stamp):
+            return False
+        if not stamps:
+            return True
+    else:
+        stamps = set(scope)
     stored = ""
     try:
         stored = str((session or {}).get("user_id") or "")
     except Exception:  # a non-mapping row is outside any scope
         return True
-    return not (stored and stored in set(scope))
+    return not (stored and stored in stamps)
 
 
 def is_shared_chat(chat_type: Optional[str]) -> bool:

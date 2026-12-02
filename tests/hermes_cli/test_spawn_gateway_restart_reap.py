@@ -43,6 +43,28 @@ def test_backend_spawns_restart_without_stopping_anything(mock_spawn, mock_subcm
     assert proc is mock_proc and not reused
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_planned_restart(monkeypatch):
+    """``_cmd_restart`` now goes through ``gateway.planned_restart``, whose window file, drain
+    snapshot and post-restart probe are module globals. Left real, a unit test would write the
+    host-wide maintenance window into the live ``~/.hermes`` and then poll the real gateway for
+    the whole verify budget. Fake the three effects, keep every original assertion."""
+    from gateway import planned_restart as pr
+
+    opened = []
+    monkeypatch.setattr(pr, "write_window", lambda **k: opened.append(k))
+    monkeypatch.setattr(pr, "clear_window", lambda home: True)
+    monkeypatch.setattr(pr, "wait_for_ready", lambda home, **k: (True, None, "ready"))
+    monkeypatch.setattr(pr, "in_flight_snapshot",
+                        lambda: {"cron": [], "kanban": [], "count": 0})
+    # ``_disk_code_sha`` shells out to ``git rev-parse HEAD`` through
+    # ``version_info.installed_commit_sha``; a unit test that counts subprocess launches must
+    # not see it (the default arg is bound at def time, so the callee is faked, not the module name).
+    from hermes_cli import version_info
+    monkeypatch.setattr(version_info, "installed_commit_sha", lambda: None)
+    return opened
+
+
 def test_cli_restart_reaps_after_the_refusal_guard(monkeypatch):
     order: list[str] = []
     monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a, **k: None)
