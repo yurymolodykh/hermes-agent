@@ -24,24 +24,30 @@ NOTHING = "1 = 0"
 
 #: Sources whose rows are MACHINE work, not a person's conversation. The test is evidence, not
 #: naming: a source is machine only when its rows carry NO human stamp and the producer is the
-#: system itself. Counted across every live store on 2026-12-01 (root store + all profile
-#: stores, ``sessions`` table, read-only):
+#: system itself. Counted across every live store on 2026-12-02 (root store + all profile
+#: stores, ``sessions`` table, read-only; ``scripts/audit_session_sources.py``):
 #:
-#: * ``kanban``   1163 rows, every one stamped ``uid:1001`` — the dispatcher's worker account,
+#: * ``kanban``   1043 rows, every one stamped ``uid:1001`` — the dispatcher's worker account,
 #:                never a person typing. MACHINE.
-#: * ``cron``       89 rows, every one stamped ``cron-owner`` — the scheduler. MACHINE.
-#: * ``oneshot``   147 rows, stamped ``uid:1001`` (56 in 01-orchestrator, 36 in the root store):
-#:                a finite ``hermes chat -q`` run the owner started by hand. A HUMAN conversation
-#:                with a human stamp — it obeys the ordinary "own stamp" rule, never this list.
-#: * ``api_server``  5 rows, stamped ``api`` — the dashboard chat, and the stamp does not even
+#: * ``cron``      108 rows, every one stamped ``cron-owner`` — the scheduler. MACHINE.
+#: * ``oneshot``   125 rows, stamped ``uid:1001``: a finite ``hermes chat -q`` run the owner
+#:                started by hand. A HUMAN conversation with a human stamp — it obeys the
+#:                ordinary "own stamp" rule, never this list.
+#: * ``api_server`` 46 rows, stamped ``api`` — the dashboard chat, and the stamp does not even
 #:                identify the person. A human channel with no identity is the worst case to treat
 #:                as machine. HUMAN.
 #: * ``local`` / ``gui`` / ``tui`` / ``desktop`` / ``telegram`` — human surfaces, several people
 #:                each. HUMAN.
 #:
-#: ``probe`` (1 row, empty stamp) is neither: it is unlabelled, so it is closed to everyone but the
-#: host owner by the ordinary rule, exactly like any row nobody's identity claims.
-MACHINE_SOURCES = ("kanban", "cron")
+#: ``probe`` (1 row, empty stamp) is MACHINE, and by evidence rather than by name: the single
+#: live row (``probe-ops13-note-1``, "PROBE-NOTE-A/B", started 2026-11-18) was minted by an
+#: operational probe — a throwaway ``hermes chat -q`` the platform operator ran against this
+#: profile's own store to read a metric back, not a person's conversation. Its ``user_id`` is
+#: empty and it is never a channel anyone types into (no adapter mints a ``probe`` source), so
+#: keeping it machine is what lets it stay hidden from colleagues. Treating it human would mean
+#: an empty-stamp row that no identity can ever claim — permanently invisible and permanently
+#: ambiguous. Anything a *person* runs by hand is minted as ``oneshot``/``local``, never ``probe``.
+MACHINE_SOURCES = ("kanban", "cron", "probe")
 
 #: Sources that LOOK machine-ish by name and must never be admitted here — pinned by a test so a
 #: later "we forgot a source" edit cannot quietly re-open somebody's transcript.
@@ -155,6 +161,28 @@ def service_stamp_sql(column: str) -> tuple[str, list[Any]]:
         params += [len(prefix), prefix]
     return f"({' OR '.join(parts)})", params
 
+
+
+def classified_sources() -> frozenset[str]:
+    """Every ``source`` the owner-scope policy has an opinion about.
+
+    The two lists are meant to be COMPLETE: a source in neither is not "harmless by omission", it
+    is a source whose visibility nobody decided. :func:`unclassified_sources` is the testable
+    form: pass the sources a live store actually holds and get back the ones that fell through.
+    """
+    return frozenset(MACHINE_SOURCES) | frozenset(HUMAN_SOURCES_NEVER_MACHINE)
+
+
+def unclassified_sources(sources: "set[str] | dict[str, object] | tuple[str, ...]") -> list[str]:
+    """The *sources* NOT covered by either list, sorted — ``[]`` means the policy is complete.
+
+    *sources* is any iterable of names (or a mapping, whose keys are used), e.g. the distinct
+    ``sessions.source`` values read from the live stores. A source that appears here is the P3
+    "neither machine nor human" case this card exists to close: add it to one list with the
+    evidence for the choice.
+    """
+    known = classified_sources()
+    return sorted({str(source) for source in sources if str(source) not in known})
 
 
 @dataclass(frozen=True)

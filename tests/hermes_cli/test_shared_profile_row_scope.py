@@ -26,8 +26,10 @@ from hermes_state_owner_scope import (
     HUMAN_SOURCES_NEVER_MACHINE,
     MACHINE_SOURCES,
     SharedRowScope,
+    classified_sources,
     owner_arm,
     stamp_trim_sql,
+    unclassified_sources,
 )
 
 ALICE = "person/alice"
@@ -86,21 +88,45 @@ class TestSharedRowScopeArm:
         assert params[:len(MACHINE_SOURCES)] == list(MACHINE_SOURCES)
 
     def test_machine_sources_come_from_evidence_not_from_names(self):
-        # Counted read-only across every live store on 2026-12-01 (root + all profile stores,
-        # ``sessions``): kanban 1163 rows all stamped ``uid:1001`` (the dispatcher's worker
-        # account), cron 89 rows all stamped ``cron-owner``. Those two are the machine ones.
-        assert set(MACHINE_SOURCES) == {"kanban", "cron"}
+        # Counted read-only across every live store on 2026-12-02 (root + all profile stores,
+        # ``sessions``): kanban 1043 rows all stamped ``uid:1001`` (the dispatcher's worker
+        # account), cron 108 rows all stamped ``cron-owner``. Both carry no human author.
+        # ``probe`` (1 row, empty stamp, id ``probe-ops13-note-1``) is an operational probe run
+        # against the store, not a person's conversation — see hermes_state_owner_scope.
+        assert set(MACHINE_SOURCES) == {"kanban", "cron", "probe"}
 
     def test_human_sources_are_never_whitelisted(self):
         # Each of these writes rows with a HUMAN stamp — or, for api_server, a stamp (``api``)
         # that does not even identify the person. Whichever it is, the source is somebody's
         # conversation and must obey the ordinary "own stamp" rule, not the machine seam.
-        # ``local`` 168, ``telegram`` 60, ``gui`` 19, ``tui`` 4, ``desktop`` 2 rows live;
-        # ``oneshot`` 147 and ``api_server`` 5 are the two the defect re-opened.
+        # ``local`` 175, ``telegram`` 65, ``gui`` 20, ``tui`` 4, ``desktop`` 2 rows live;
+        # ``oneshot`` 125 and ``api_server`` 46 are the two the defect re-opened.
         for human in HUMAN_SOURCES_NEVER_MACHINE:
             assert human not in MACHINE_SOURCES, f"{human} must not be a machine source"
-        for human in ("local", "telegram", "gui", "tui", "desktop", "probe"):
+        for human in ("local", "telegram", "gui", "tui", "desktop", "oneshot", "api_server"):
             assert human not in MACHINE_SOURCES
+
+    def test_the_two_lists_do_not_intersect(self):
+        # A source in both lists would make the machine seam and the human rule contradict each
+        # other; the test pins the disjointness that the evidence comments claim.
+        assert set(MACHINE_SOURCES) & set(HUMAN_SOURCES_NEVER_MACHINE) == set()
+
+    def test_probe_is_classified_as_machine(self):
+        # L1 of the card: ``probe`` used to be in NEITHER list ("neutral by omission"). It is now
+        # pinned as a machine source, so the policy is total, not partial.
+        assert "probe" in MACHINE_SOURCES
+
+    def test_every_live_source_is_classified(self):
+        # The completeness test: take the sources a store actually holds and assert none falls
+        # through the policy gap. Uses a realistic fixture set (every source seen live on
+        # 2026-12-02); a new unclassified source fails here.
+        live = {"kanban", "local", "oneshot", "cron", "telegram", "api_server", "gui",
+                "tui", "desktop", "probe"}
+        assert unclassified_sources(live) == []
+        assert set(live) <= classified_sources()
+        # And a genuinely unknown source IS caught (the red condition of the guard).
+        assert unclassified_sources(live | {"brand_new_surface"}) == ["brand_new_surface"]
+
 
     def test_a_plain_scope_is_still_the_exact_in_list(self):
         sql, params = owner_arm("s.user_id", [ALICE, BOB])
