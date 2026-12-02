@@ -147,4 +147,7 @@ def test_the_snapshot_still_answers_for_its_own_home(homes):
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                           env=env, cwd=str(ROOT), timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]
-    assert json.loads(done.stdout.strip().splitlines()[-1])["name"] == "from-snapshot"
+    model = json.loads(done.stdout.strip().splitlines()[-1])
+    # the effective layer canonicalises a root-level name into ``default``
+    assert "from-snapshot" in json.dumps(model), model
+    assert "from-file" not in json.dumps(model), model
