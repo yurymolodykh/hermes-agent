@@ -175,7 +175,7 @@ def _subject_view(request: Request) -> Any:
     if (getattr(state, "session", None) is not None
             or getattr(state, "native_http_principal", None) is not None):
         return request
-    owner = _bind_owner_session(request)
+    owner = None  # MUTATION A: never read the bind credential
     if owner is None:
         return request
     from types import SimpleNamespace
