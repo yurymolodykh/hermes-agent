@@ -25,6 +25,13 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 # First line of the advisory; also the idempotency key (a card carries at most one).
 SIZING_COMMENT_TAG = "**card-sizing**"
+# First line of the blocking gate's note; same idempotency trick.
+GATE_COMMENT_TAG = "**card-size-gate**"
+# Cards created before this instant keep the old advisory-only rule. Set when the gate
+# went live (02.12.2026); a retroactive gate would have pushed every pre-existing
+# oversized card into ``triage`` in a single tick, which is a different change with its
+# own blast radius.
+GATE_SINCE = 1796195861
 
 _SIZING_COMMENT_SQL = (
     "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1"
@@ -122,11 +129,133 @@ def note_if_ready(
     return note_promotion(conn, task_id, author=author)
 
 
+def _gate_row(conn: sqlite3.Connection, task_id: str):
+    return conn.execute(
+        "SELECT assignee, body, status, created_at FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+
+
+def promotion_refusal(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Why this card must not be promoted, or None when it may.
+
+    The gate is blocking only for cards created at or after ``GATE_SINCE``: the board
+    already holds cards authored under the advisory rule, and a retroactive gate would
+    dump them into ``triage`` in one tick. Everything else about the estimate (the
+    iteration and wall axes) stays advisory — this function answers one question only:
+    is the card's *shape* inside what one run can finish.
+
+    A body carrying ``РАЗМЕР-ОБОСНОВАНИЕ:`` is never refused (verdict ``override``).
+    Fail-open: any internal error resolves to None, because a broken estimate must not
+    stop the board.
+    """
+    try:
+        from agent.kanban_card_sizing import (
+            SIZE_OVERRIDE_MARKER,
+            count_acceptance_items,
+            count_proof_surfaces,
+            estimate_card,
+            has_integration_work,
+            sizing_verdict,
+        )
+
+        row = _gate_row(conn, task_id)
+        if row is None:
+            return None
+        if int(row["created_at"] or 0) < GATE_SINCE:
+            return None
+        body = row["body"] or ""
+        estimate = estimate_card(body, None)
+        verdict = sizing_verdict(estimate, body)
+        if verdict in ("ok", "override"):
+            return None
+        return (
+            f"verdict={verdict}; пунктов приёмки={count_acceptance_items(body)}, "
+            f"поверхностей доказательства={count_proof_surfaces(body)}, "
+            f"интеграционная работа={'да' if has_integration_work(body) else 'нет'}"
+        )
+    except Exception:
+        logger.exception("card size gate failed open for %s", task_id)
+        return None
+
+
+def refusal_body(task_id: str, reason: str) -> str:
+    """The operator-facing text written when the gate holds a card back."""
+    return (
+        f"{GATE_COMMENT_TAG} карточка не прошла гейт размера и не продвигается в работу.\n"
+        "\n"
+        f"- {reason}\n"
+        f"- порог: ≤4 пункта приёмки, ≤3 поверхностей доказательства; "
+        "пятый пункт или четвёртая поверхность — предмет резания, а не повод\n"
+        "\n"
+        "Что делать: сузить тело до одной проверяемой поставки, вынести остаток\n"
+        "карточкой-продолжением с `parents` = эта, либо — если резать нельзя —\n"
+        f"добавить в тело строку `РАЗМЕР-ОБОСНОВАНИЕ: <причина>` и продвинуть заново."
+    )
+
+
+def note_refusal(conn: sqlite3.Connection, task_id: str, *, author: str) -> bool:
+    """Write the gate refusal once per card; True when written."""
+    try:
+        if conn.execute(
+            "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1",
+            (task_id, GATE_COMMENT_TAG + "%"),
+        ).fetchone() is not None:
+            return False
+        reason = promotion_refusal(conn, task_id)
+        if reason is None:
+            return False
+        from hermes_cli.kanban_db import add_comment
+
+        add_comment(conn, task_id, author, refusal_body(task_id, reason))
+        return True
+    except Exception:
+        logger.exception("card size gate comment failed for %s", task_id)
+        return False
+
+
+def recheck_after_edit(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Re-size a card whose body just changed; demote ``ready`` back to ``todo``.
+
+    A card is sized when it is authored, and the advisory is written once. Editing the
+    body afterwards — the exact event that fattened ``t_d5be3b9a`` six minutes after
+    creation — used to leave both the estimate and the gate looking at a body that no
+    longer existed. This is the hook that makes the second edit count: the card is
+    re-sized, and a card that no longer fits leaves the lane it can no longer occupy.
+    """
+    try:
+        row = _gate_row(conn, task_id)
+        if row is None or row["status"] != "ready":
+            return False
+        if promotion_refusal(conn, task_id) is None:
+            return False
+        from hermes_cli.kanban_db import write_txn, _append_event
+
+        with write_txn(conn):
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'ready'",
+                (task_id,),
+            )
+            if cur.rowcount != 1:
+                return False
+            _append_event(conn, task_id, "demoted_by_size_gate", {"from": "ready", "to": "todo"})
+        note_refusal(conn, task_id, author="size-gate")
+        return True
+    except Exception:
+        logger.exception("card size gate recheck failed for %s", task_id)
+        return False
+
+
 __all__ = [
+    "GATE_COMMENT_TAG",
+    "GATE_SINCE",
     "SIZING_COMMENT_TAG",
     "comment_body",
     "has_sizing_comment",
     "note_if_ready",
     "note_promotion",
+    "note_refusal",
     "promotion_note",
+    "promotion_refusal",
+    "recheck_after_edit",
+    "refusal_body",
 ]

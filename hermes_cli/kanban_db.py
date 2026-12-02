@@ -2248,6 +2248,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
         failure_limit = DEFAULT_FAILURE_LIMIT
     promoted = 0
     sized: list[str] = []
+    withheld: list[str] = []
     with write_txn(conn):
         todo_rows = conn.execute(
             "SELECT id, status, consecutive_failures, max_retries "
@@ -2265,6 +2266,12 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 "WHERE l.child_id = ?", (task_id,),
             ).fetchall()
             if all(p["status"] in ("done", "archived") for p in parents):
+                # Size gate: a card whose shape is beyond one run stays where it is.
+                # The estimate is read inside the txn (read-only), the note is written
+                # after the commit, exactly like the advisory.
+                if kanban_db_sizing.promotion_refusal(conn, task_id) is not None:
+                    withheld.append(task_id)
+                    continue
                 resume_status = _resume_status_from_events(conn, task_id)
                 if cur_status == "blocked":
                     # At the breaker limit, no auto-recovery (else block ->
@@ -2296,6 +2303,8 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 promoted += 1
     for task_id in sized:
         kanban_db_sizing.note_promotion(conn, task_id, author="dispatcher")
+    for task_id in withheld:
+        kanban_db_sizing.note_refusal(conn, task_id, author="size-gate")
     return promoted
 
 
@@ -3476,6 +3485,10 @@ def edit_task(
                 run_id=run_id,
             )
     notify_task_updated(conn, task_id, changed_fields, board=board)
+    if body is not None:
+        # The body just changed, so the size judgement on record is stale: re-size and,
+        # when the card no longer fits, take it out of the lane it can no longer occupy.
+        kanban_db_sizing.recheck_after_edit(conn, task_id)
     return True
 
 
@@ -3872,6 +3885,17 @@ def promote_task(
 
     if dry_run:
         return True, None
+
+    refusal = kanban_db_sizing.promotion_refusal(conn, task_id)
+    if refusal is not None:
+        # The gate is what "not yet ready" means for an oversized card: the operator
+        # is told the shape, not just "no". An explicit `РАЗМЕР-ОБОСНОВАНИЕ:` in the
+        # body removes the refusal, so the exception path stays open and written down.
+        return False, (
+            f"card size gate: {refusal} — сузить тело до одной проверяемой поставки, "
+            f"вынести остаток карточкой-продолжением, либо добавить в тело строку "
+            f"`РАЗМЕР-ОБОСНОВАНИЕ: <причина>`"
+        )
 
     with write_txn(conn):
         upd = conn.execute(

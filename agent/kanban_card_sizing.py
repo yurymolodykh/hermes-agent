@@ -128,6 +128,69 @@ _ACCEPTANCE_HEADING = re.compile(
 _ITEM = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 
 
+# --- Size gate (blocking since 02.12.2026) -------------------------------------
+#
+# The rule used to be advisory end to end: the estimate was written as a comment and
+# nothing refused the work. Card ``t_d5be3b9a`` showed the cost — 6 acceptance items,
+# an estimate of 220 iterations against a 180 budget; the advisory was read and
+# ignored, and the card then burned 13 runs (4 review round-trips, 4 budget stops,
+# 3 operator reclaims) on the single weekday slot.
+#
+# Two markers keep the freedom the rule always claimed without the silence: an
+# explicit override and an explicit rebuild note, both searched in the card body.
+SIZE_OVERRIDE_MARKER = "РАЗМЕР-ОБОСНОВАНИЕ:"
+REBUILD_MARKER = "ПЕРЕСБОРКА:"
+
+# Independent proof surfaces: distinct file paths a card names as evidence.
+_SURFACE_PATH = re.compile(
+    r"""[`"']([~/][^`"'\s]{3,120}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']"""
+)
+# Merging a moving head and re-running a full suite: the work that made the looping
+# card loop, and the one axis an acceptance-item count can never see.
+_INTEGRATION = re.compile(
+    r"(?i)(?:\bmerge\b|слияни|слить|влит|собрать дерево|сборк[аиу]|run_tests"
+    r"|полный набор тестов|full test suite)"
+)
+
+
+def count_proof_surfaces(body: Optional[str]) -> int:
+    """Distinct evidence surfaces a card names (file paths), 0 when it names none.
+
+    Separate from ``count_acceptance_items`` on purpose: item count says how many
+    claims a card makes, surfaces say how many independent places must be touched and
+    proven. A six-item card naming one file is cheaper than a three-item card naming
+    four, and the item axis alone cannot tell them apart.
+    """
+    return len({m.group(1) for m in _SURFACE_PATH.finditer(body or "")})
+
+
+def has_integration_work(body: Optional[str]) -> bool:
+    """True when the card names a merge, a tree assembly or a full-suite run."""
+    return bool(_INTEGRATION.search(body or ""))
+
+
+def sizing_verdict(estimate: "CardSizeEstimate", body: Optional[str]) -> str:
+    """``ok`` | ``trim`` | ``split`` | ``override`` — the gate's decision for a card.
+
+    ``override`` wins whenever the body carries ``РАЗМЕР-ОБОСНОВАНИЕ:``: the point of
+    the gate is that a deliberate exception is written down, not that it is rare.
+
+    Escalation is monotone in three inputs, each measured on the board rather than
+    guessed: acceptance items (the calibrated axis), distinct proof surfaces, and the
+    presence of integration work.
+    """
+    if SIZE_OVERRIDE_MARKER in (body or ""):
+        return "override"
+    items = estimate.acceptance_items
+    surfaces = count_proof_surfaces(body)
+    integration = has_integration_work(body)
+    if items >= 7 or surfaces >= 6 or (integration and items >= 5):
+        return "split"
+    if items >= 5 or surfaces >= 4 or (integration and items >= 4):
+        return "trim"
+    return "ok"
+
+
 def _interpolate_minutes(table: dict[int, int], acceptance_items: int) -> int:
     """The table's figure for this item count: linear between points, clamped at both ends."""
     items = max(0, acceptance_items)
@@ -372,9 +435,14 @@ __all__ = [
     "CARD_MINUTE_TARGET",
     "FALLBACK_MAX_RUNTIME_SECONDS",
     "ITERATIONS_PER_CRITERION",
+    "REBUILD_MARKER",
+    "SIZE_OVERRIDE_MARKER",
     "CardSizeEstimate",
     "assignee_iteration_budget",
     "count_acceptance_items",
+    "count_proof_surfaces",
+    "has_integration_work",
+    "sizing_verdict",
     "default_wall_seconds",
     "estimate_card",
     "estimate_iterations",
