@@ -231,6 +231,74 @@ def test_the_mirror_never_sends_more_than_the_source_channel_was_given(home, mon
         "so the notifier must hand it `kanban_notify_subs.notifier_profile`")
 
 
+def test_a_desktop_card_does_not_ship_service_files_to_the_owner_telegram(home, monkeypatch):
+    """The DEFECT of t_c608971e criterion 4: the mirror bypassed the owner's extension rule.
+
+    A card born in the desktop (``local``) session is not a platform the delivery policy covers,
+    so the notifier never narrowed its payload — ``policy_active`` is ``False`` and
+    ``_policy_artifact_payload`` is skipped. The mirror, which always sends to Telegram, then took
+    the payload as-is and shipped the card's intermediate ``.py``/``.json`` files to the owner's
+    personal chat, past the standing rule "only final artifacts, no JSONs, no intermediate python".
+
+    The gate therefore belongs to the mirror's DESTINATION platform: the same whitelist is applied
+    there, and every withheld file is journalled as ``service:extension:<ext>`` so the narrowing
+    is never silent.
+    """
+    report = home / "report.html"
+    report.write_text("<html>СНО</html>", encoding="utf-8")
+    script = home / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    data = home / "data.json"
+    data.write_text("{}\n", encoding="utf-8")
+    task_id = _card_multi("local", "local-f80f324f", [report, script, data])
+
+    desktop, telegram = AttachingDesktopAdapter(success=False), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [Path(d["path"]).name for d in telegram.documents] == ["report.html"], (
+        "only the deliverable may reach the owner's Telegram; service files must stay on the board")
+    suppressed = [r for r in _rows(home / "logs" / "delivery-policy-suppressed.log")
+                  if r["task_id"] == task_id]
+    reasons = sorted(r["reason"] for r in suppressed)
+    assert reasons == ["service:extension:.json", "service:extension:.py"], (
+        f"each withheld service file must be journalled, got {reasons}")
+    assert all(r["platform"] == "telegram" for r in suppressed)
+    assert not any(r["reason"].startswith("owner-mirror:delivered:3")
+                   for r in _rows(home / "logs" / "delivery-journal.log"))
+
+
+def _card_multi(sub_platform: str, chat_id: str, artifacts: list[Path]) -> str:
+    with kbc.connect() as conn:
+        task_id = kb.create_task(conn, title="Инфографика СНО", assignee="02-hermes-platform")
+        kbn.add_notify_sub(conn, task_id=task_id, platform=sub_platform, chat_id=chat_id,
+                           notifier_profile=None)
+        kb.complete_task(conn, task_id, summary="готово",
+                         metadata={"artifacts": [str(p) for p in artifacts]})
+    return task_id
+
+
+def test_a_desktop_card_marked_final_keeps_its_offlist_report(home, monkeypatch):
+    """The escape hatch survives the new gate: a card that declares ``final: true`` wins."""
+    report = home / "report.md"
+    report.write_text("# отчёт\n", encoding="utf-8")
+
+    with kbc.connect() as conn:
+        task_id = kb.create_task(conn, title="Отчёт", assignee="02-hermes-platform")
+        kbn.add_notify_sub(conn, task_id=task_id, platform="local", chat_id="local-1",
+                           notifier_profile=None)
+        kb.complete_task(conn, task_id, summary="готово",
+                         metadata={"artifacts": [str(report)], "final": True})
+
+    desktop, telegram = AttachingDesktopAdapter(success=False), TelegramAdapter()
+    _patch_owner(monkeypatch)
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [Path(d["path"]).name for d in telegram.documents] == ["report.md"]
+
+
 def test_a_desktop_card_on_a_multiplex_host_reaches_the_owner_telegram(home, monkeypatch, caplog):
     """The live shape: the gateway runs as the default profile with multiplex serving the bots.
 

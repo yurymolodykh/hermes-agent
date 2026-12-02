@@ -311,6 +311,63 @@ def _artifact_paths(event_payload: Any) -> list[str]:
     return out
 
 
+def _apply_owner_artifact_gate(
+    actual: list[str],
+    *,
+    task_id: str,
+    chat_id: str,
+    event_kind: str,
+    event_payload: Any,
+    suppression_journal: Optional[Path],
+) -> tuple[list[str], list[str]]:
+    """``(deliverable, suppressed)`` for the mirror's Telegram copy.
+
+    The gate belongs to the DESTINATION, not to the source subscription: the owner's rule is
+    about what lands in their Telegram chat, and the mirror always sends there. A ``local``
+    subscription is not a covered platform, so the notifier never narrowed its payload — the
+    desktop-born card's ``.py``/``.json``/``.log`` files would ride straight out. Re-filtering
+    here (with the same whitelist and the same ``final: true`` escape hatch) closes that bypass.
+    Every suppressed file is journalled ``service:extension:<ext>``: a file the owner does not
+    get is never a silent loss.
+    """
+    from gateway.owner_delivery_policy import deliverable_artifacts, record_suppressed
+
+    config = _owner_delivery_config()
+    if not config.covers("telegram"):
+        # Policy rollback (``enabled: false`` / telegram removed from ``platforms``): the
+        # documented pre-policy behaviour is to ship the payload as-is.
+        return list(actual), []
+    raw = event_payload.get("artifacts") if isinstance(event_payload, dict) else None
+    entries = raw if isinstance(raw, (list, tuple)) else ()
+    delivered, suppressed = deliverable_artifacts(
+        entries, config.artifact_extensions, payload=event_payload)
+    wanted = {os.path.expanduser(p) for p in delivered}
+    blocked = {os.path.expanduser(p) for p in suppressed}
+    kept = [p for p in actual if p in wanted]
+    dropped = [p for p in actual if p in blocked]
+    for path in dropped:
+        record_suppressed(
+            task_id=task_id,
+            event_kind=event_kind,
+            platform="telegram",
+            chat_id=chat_id,
+            reason=f"service:extension:{Path(path).suffix.lower() or '<none>'}",
+            path=suppression_journal,
+        )
+    return kept, dropped
+
+
+def _owner_delivery_config() -> Any:
+    """``kanban.owner_delivery_policy`` as it applies to the mirror's destination.
+
+    Imported lazily and kept as a module attribute so a test (and an operator) can pin it
+    without touching the notifier's own per-tick read.
+    """
+    from gateway.owner_delivery_policy import owner_delivery_config
+
+    return owner_delivery_config()
+
+
 def mirror_caption(task_id: str, title: str = "") -> str:
     """The note that makes the copy self-explaining in the owner's chat."""
     head = f"Итоговый артефакт карточки {task_id}"
@@ -402,6 +459,7 @@ async def mirror_final_artifacts(
     board: Optional[str] = None,
     journal: Optional[Path] = None,
     notify_journal: Optional[Path] = None,
+    suppression_journal: Optional[Path] = None,
     source_profile: Optional[str] = None,
     source_attachment_outcome: Optional[str] = None,
 ) -> Optional[str]:
@@ -469,6 +527,21 @@ async def mirror_final_artifacts(
     if already_mirrored(task_id, journal=journal):
         return _skip(f"{MIRROR_SKIPPED}:already-mirrored", len(paths))
 
+    # The destination gate: this copy lands in the owner's Telegram, so the owner's artifact
+    # whitelist applies HERE regardless of what the source subscription's platform was. Without
+    # it a desktop-born card ships its intermediate ``.py``/``.json``/``.log`` files.
+    recipients = ",".join(targets)
+    paths, suppressed_paths = _apply_owner_artifact_gate(
+        paths,
+        task_id=task_id,
+        chat_id=recipients,
+        event_kind=event_kind,
+        event_payload=event_payload,
+        suppression_journal=suppression_journal,
+    )
+    if not paths:
+        return _skip(f"{MIRROR_SKIPPED}:no-deliverable-artifact", 0)
+
     adapter = _telegram_adapter(runner, source_profile)
     if adapter is None:
         return _skip(f"{MIRROR_SKIPPED}:telegram-adapter-unavailable", len(paths))
@@ -514,7 +587,6 @@ async def mirror_final_artifacts(
             except Exception as exc:  # health: allow BLE001 -- report it, never raise into the tick
                 errors.append(f"{chat_id}: {Path(path).name}: {exc}")
 
-    recipients = ",".join(targets)
     if errors:
         reason = (f"{MIRROR_FAILED}:{sent}/{len(candidates) * len(targets)}-artifact(s); "
                   + "; ".join(errors)[:400])
@@ -529,6 +601,7 @@ async def mirror_final_artifacts(
             subject=subject, event_kind=event_kind, artifacts=sent,
             journal=journal, notify_journal=notify_journal)
     logger.info("[Telegram] kanban owner mirror delivered %d artifact(s) of card %s to %s "
-                "(source %s/%s, source outcome %s)",
-                sent, task_id, recipients, source_platform or "?", source_chat_id or "?", outcome or "-")
+                "(source %s/%s, source outcome %s, suppressed %d service file(s))",
+                sent, task_id, recipients, source_platform or "?", source_chat_id or "?",
+                outcome or "-", len(suppressed_paths))
     return reason
