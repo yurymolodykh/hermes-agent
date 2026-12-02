@@ -134,6 +134,24 @@ def _packed(*values: int) -> bytes:
     return b"".join(int(v).to_bytes(8, "little", signed=False) for v in values)
 
 
+def _file_mask(path: str, access: int) -> int:
+    """Narrow a rule for a non-directory path to the rights a FILE can carry.
+
+    Landlock accepts a rule tied to a single file, but only EXECUTE / WRITE_FILE / READ_FILE:
+    a "fs r <file>" line also sets READ_DIR, which the kernel answers with EINVAL and which
+    aborted the whole policy (measured 01.12.2026 on ~/.gitconfig). Directories keep the mask.
+    """
+    try:
+        if os.path.isdir(path):
+            return access
+    except OSError:
+        return access
+    from hermes_acl import landlock as ll  # module-level alias keeps the constants in one place
+    file_rights = (ll.FS_RIGHTS["execute"][0] | ll.FS_RIGHTS["write_file"][0] |
+                   ll.FS_RIGHTS["read_file"][0])
+    return access & file_rights
+
+
 def _add_path(libc: ctypes.CDLL, ruleset_fd: int, path: str, access: int) -> None:
     if not os.path.exists(path):
         # A path that is not there grants nothing; refusing the whole child would make every
@@ -144,6 +162,9 @@ def _add_path(libc: ctypes.CDLL, ruleset_fd: int, path: str, access: int) -> Non
     except OSError as exc:
         raise ShimError(f"open {path}: {exc}") from exc
     try:
+        access = _file_mask(path, access)
+        if not access:
+            return
         rule = ll._PathBeneath(access, pfd)
         ctypes.set_errno(0)
         rc = libc.syscall(ll.SYS_LANDLOCK_ADD_RULE, ruleset_fd, ll.LANDLOCK_RULE_PATH_BENEATH,

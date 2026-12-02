@@ -212,6 +212,17 @@ int main(int argc, char **argv) {
         struct landlock_path_beneath_attr pb;
         memset(&pb, 0, sizeof pb);
         pb.allowed_access = fs[i].access;
+        /* Landlock ties a rule to a DIRECTORY or to a single FILE, and a file accepts only
+         * EXECUTE / WRITE_FILE / READ_FILE. A spec line "fs r <file>" carries READ_DIR too, which
+         * the kernel rejects with EINVAL — measured 01.12.2026: granting ~/.gitconfig that way
+         * failed with "add_rule: Invalid argument" and aborted the whole policy, which is why git
+         * could not read its own config inside the boundary. Narrow the mask instead of aborting. */
+        struct stat st;
+        if (fstat(pfd, &st) == 0 && !S_ISDIR(st.st_mode)) {
+            pb.allowed_access &= (LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+                                 LANDLOCK_ACCESS_FS_READ_FILE);
+            if (!pb.allowed_access) { close(pfd); continue; }
+        }
         pb.parent_fd = pfd;
         if (syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &pb, 0) != 0) {
             fprintf(stderr, "hermes-acl-shim: add_rule %s: %s\n", fs[i].path, strerror(errno));
