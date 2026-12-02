@@ -58,26 +58,73 @@ def _cfg(*keys: str, default: Any = None) -> Any:
         return default
 
 
+def _shipped_default(section: str, key: str) -> Any:
+    """The value ``DEFAULT_CONFIG`` ships for ``section.key``, or a private sentinel."""
+    try:
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        return DEFAULT_CONFIG.get(section, {}).get(key, _UNSET)
+    except Exception:
+        return _UNSET
+
+
+#: Keys whose shipped default is NOT a declaration about the deployment: they are inherited from
+#: the root ``config.yaml`` unless the profile's own file says otherwise.
+_INHERITED_DEPLOYMENT_KEYS = frozenset({("acl", "enabled"), ("acl", "multi_user")})
+_UNSET = object()
+
+
 def _user_layer_flag(section: str, key: str, config_path=None) -> Optional[bool]:
     """One config file's USER layer flag, or ``None`` when that file is silent about it.
 
     The user layer (not the merged config) is what distinguishes "off" from "unset": the
     shipped ``DEFAULT_CONFIG`` already carries the ``acl`` section, so a merged read answers
     ``False`` for every home that simply never mentioned it.
-    """
-    try:
-        from hermes_cli.config import get_config_path
-        from hermes_cli.config_effective import load_user_config_effective
 
-        path = config_path if config_path is not None else get_config_path()
-        layer = load_user_config_effective(path)
+    A frozen-policy worker reads its OWN layer from the snapshot it bound, and the snapshot is
+    built from the merged config — so it carries the shipped ``acl.enabled: false`` whether or
+    not the profile ever mentioned it. For the deployment keys in
+    :data:`_INHERITED_DEPLOYMENT_KEYS` such a value is not a profile decision: it is the
+    default echoing back. Then the REAL file decides (``None`` when it is silent, so the root
+    value is inherited). An explicit non-default value, or any value read from a real file,
+    still wins.
+    """
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_effective import load_user_config_effective
+
+    path = config_path if config_path is not None else get_config_path()
+    try:
+        from agent.safe_worker_policy import worker_config_snapshot
+        frozen = worker_config_snapshot() is not None and Path(path) == Path(get_config_path())
+    except Exception:  # no agent package (installer tail): an ordinary file read is the answer
+        frozen = False
+    layer = load_user_config_effective(path)
+    flag: Optional[bool]
+    try:
         block = layer.get(section) if isinstance(layer, dict) else None
-        if not isinstance(block, dict) or key not in block:
-            return None
-        return bool(block.get(key))
+        flag = bool(block.get(key)) if isinstance(block, dict) and key in block else None
     except Exception:  # an unreadable layer is "silent", never "on"
         logger.debug("acl scope: user layer unreadable for %s.%s", section, key, exc_info=True)
         return None
+    if not frozen or flag is None or (section, key) not in _INHERITED_DEPLOYMENT_KEYS:
+        return flag
+    shipped = _shipped_default(section, key)
+    if shipped is _UNSET or flag != bool(shipped):
+        return flag  # the snapshot says something the shipped default does not: a real choice
+    try:
+        from hermes_cli.config_backend import read_config_doc
+    except ImportError:
+        return flag
+    try:
+        raw = read_config_doc(Path(path))
+    except FileNotFoundError:
+        return None  # no real profile file at all: the profile is silent
+    except Exception:
+        logger.debug("acl scope: real user file unreadable for %s.%s", section, key, exc_info=True)
+        return None
+    real = raw.get(section) if isinstance(raw, dict) else None
+    if isinstance(real, dict) and key in real:
+        return bool(real.get(key))
+    return None  # the profile is silent: inherit the root (the caller's next step)
 
 
 def _deployment_flag(key: str, default: bool = False) -> bool:
