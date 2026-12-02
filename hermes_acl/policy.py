@@ -103,6 +103,87 @@ def _code_roots() -> list[str]:
     return roots
 
 
+#: Directories under the Hermes install that hold TOOLS and code, never personal data: the
+#: bundled interpreters and helpers agents ship (``tools/``), the venvs an entry point runs from
+#: (``installs/``), and the plugin packages loaded into every profile. Without them a confined
+#: child cannot execute what it was given: measured on the live installation (01.12.2026),
+#: ``search_files`` failed with ``exec …/tools/ripgrep-15.2.0-linux-x64/rg: Permission denied``
+#: and a bare ``python3`` died while importing its own ``pyvenv.cfg``.
+_HERMES_INFRA = ("tools", "installs", "plugins", "bin")
+
+
+def _hermes_install_root() -> Optional[str]:
+    """The install root (``…/.hermes``), even when the caller runs inside a profile home."""
+    try:
+        from hermes_constants import get_hermes_home
+        home = Path(os.path.realpath(str(get_hermes_home())))
+    except Exception:
+        return None
+    return str(home.parent.parent) if home.parent.name == "profiles" else str(home)
+
+
+def _hermes_infra_roots() -> list[str]:
+    """Read+execute roots for the toolchain: ``tools/``, ``installs/``, ``plugins/``, ``bin/``.
+
+    Named individually and narrowly — the install root ALSO holds every profile's state, so
+    granting the root itself would hand the child the other subjects' memories.
+    """
+    root = _hermes_install_root()
+    if not root:
+        return []
+    out: list[str] = []
+    for name in _HERMES_INFRA:
+        candidate = os.path.join(root, name)
+        if not os.path.isdir(candidate):
+            continue
+        real = os.path.realpath(candidate)
+        if real not in out:
+            out.append(real)
+    return out
+
+
+def _profile_home() -> Optional[str]:
+    """The caller's OWN profile home — ``…/.hermes/profiles/<name>``, never a parent of it.
+
+    A profile home is the person's own files (durable notes, skills, state). A terminal that
+    cannot reach it refuses on its own journal with "outside the policy", and the operator is
+    sent hunting a permissions bug that does not exist. The test is narrow on purpose: only a
+    directory whose parent is ``profiles/`` qualifies, so neither the shared install root nor a
+    human home ever becomes writable through this path.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+        home = Path(os.path.realpath(str(get_hermes_home())))
+    except Exception:
+        return None
+    return str(home) if home.parent.name == "profiles" else None
+
+
+#: Toolchain the shell reaches OUTSIDE the install root: ``uv``-managed interpreters (the venv a
+#: bundled CLI points at is a symlink into ``~/.local/share/uv/python``, and without it every
+#: ``.venv/bin/python`` died with EACCES) and user binaries on PATH. Directories only: Landlock's
+#: ``path_beneath`` takes directories — a single FILE (``~/.profile``) is rejected with
+#: ``add_rule: Invalid argument`` and would abort the whole spec. The login-shell rc files stay
+#: unreadable, which ``bash -lic`` reports on stderr and then continues past.
+_HOME_TOOLCHAIN = ("~/.local/bin", "~/.local/share/uv", "~/.cargo/bin", "~/.npm-global/bin",
+                   "~/.config/uv", "~/.config/pip")
+
+
+def _home_toolchain_roots() -> list[tuple[str, str]]:
+    """``(path, perms)`` for the interpreter/toolchain roots outside the install — narrow, named."""
+    out: list[tuple[str, str]] = []
+    try:
+        home = os.path.realpath(str(Path.home()))
+    except Exception:
+        return out
+    for pattern in _HOME_TOOLCHAIN:
+        candidate = os.path.realpath(
+            os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
+        if os.path.isdir(candidate) and (candidate, "rx") not in out:
+            out.append((candidate, "rx"))
+    return out
+
+
 def _inside(path: str, parent: str) -> bool:
     """Whether *path* is *parent* or lives under it (both already real-pathed)."""
     path = path.rstrip("/") or "/"
@@ -184,8 +265,27 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
     # rewrite the very code that builds the boundary.
     for path in _code_roots():
         fs.append((path, "rx"))
+    # The toolchain inside the install root: ``rg``, the bundled interpreters, plugin packages.
+    # Without these every search and every bundled interpreter dies on its own binary.
+    known = [p for p, _ in fs]
+    for path in _hermes_infra_roots():
+        if path not in known:
+            fs.append((path, "rx"))
+            known.append(path)
+    # Interpreter/uv/PATH toolchain and login-shell rc files living in the human home. Named
+    # files and directories only — the home itself stays unreadable.
+    for path, perms in _home_toolchain_roots():
+        if path not in known:
+            fs.append((path, perms))
+            known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)
+    # A profile home is the caller's own files; ``_writable_roots`` drops it by design (it IS the
+    # memory home), so it is appended here instead — the rule that guards against granting a
+    # root CONTAINING other subjects must not lock a person out of their own notes.
+    own_home = _profile_home()
+    if own_home and own_home not in rw_roots:
+        rw_roots.append(own_home)
     for path in rw_roots:
         # ``rw`` on the workspace implies directory TRAVERSAL of its parents, which
         # ``path_beneath`` does NOT grant: without it a child cannot stat its way to the
@@ -260,6 +360,14 @@ _DENIAL_MARKERS = (
 #: The offending path inside a denial line: after a quote, or the first absolute token.
 _DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)")
 
+#: Login-shell startup files. ``bash -lic`` sources them before running the command; when the
+#: boundary hides them bash prints one warning per file and then runs the command anyway. Naming
+#: the policy for those lines is a false alarm — measured 01.12.2026: a plain ``pytest`` run
+#: reported "hermes_acl: /usr/bin/bash вне политики" although bash executed and only ``~/.profile``
+#: was refused. The parser must not blame the boundary for a cosmetic startup warning.
+_RC_FILE_RE = re.compile(r"/\.(?:profile|bashrc|bash_profile|bash_login|bash_logout|zshrc|"
+                         r"zshenv|zprofile|zlogin|kshrc)$")
+
 
 def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
     """A policy-naming line for a refused command, or ``None`` when *output* has no denial.
@@ -277,6 +385,9 @@ def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
             continue
         found = _DENIED_PATH_RE.search(line)
         where = (found.group(1) or found.group(2)) if found else "путь"
+        if _RC_FILE_RE.search(where):
+            # A startup-file warning, not the reason a command failed.
+            continue
         return f"hermes_acl: {where} вне политики (acl.enabled=true, spec={spec_path})"
     return None
 

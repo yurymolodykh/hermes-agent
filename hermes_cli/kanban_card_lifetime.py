@@ -59,8 +59,14 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     from hermes_cli.kanban_db_sizing import GATE_SINCE
 
     anchor = max(_anchor(conn, task_id), int(GATE_SINCE))
+    # A spawn the *host* refused never reached the card: the worker never started, no
+    # model call was made, and the same refusal will repeat the next tick. Counting it
+    # would send a perfectly shaped card to ``triage`` for a broken host.
     row = conn.execute(
-        "SELECT COUNT(*) AS runs, "
+        "SELECT "
+        "SUM(CASE WHEN outcome = 'spawn_failed' "
+        "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
+        "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
         "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns "
