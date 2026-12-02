@@ -1477,11 +1477,12 @@ def create_task(
         try:
             # allow_nested: graph builders compose create_task under one outer
             # commit so the dispatcher never sees a half-built graph.
+            size_refusal = kanban_db_sizing.refusal_for_body(body)
             with write_txn(conn, allow_nested=True):
                 task_status, tenant = initial_task_state(conn, parents, initial_status, triage, tenant)
                 # Size gate: an oversized card does not enter the lane it cannot leave.
                 # It lands in ``todo`` and carries the refusal note instead of a worker.
-                if task_status == "ready" and kanban_db_sizing.refusal_for_body(body):
+                if task_status == "ready" and size_refusal:
                     task_status = "todo"
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
@@ -1563,7 +1564,7 @@ def create_task(
             kanban_db_sizing.note_if_ready(
                 conn, task_id, task_status, author=created_by or "creator",
             )
-            if task_status == "ready" and kanban_db_sizing.refusal_for_body(body):
+            if size_refusal:
                 # The gate reached only promotions, and a card born ready never crosses
                 # one — so an oversized card could still enter the lane it can no longer
                 # leave. The refusal note says what to change; the card waits in ``todo``.
