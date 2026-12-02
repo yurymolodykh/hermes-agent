@@ -2653,13 +2653,44 @@ class ContextCompressor(
         base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
         threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
-        cap = self._effective_threshold_cap(context_length)
+        cap = self._effective_threshold_cap(context_length, model)
         if cap is not None:
             threshold = min(threshold, cap)
         return base_percent, effective_percent, threshold
 
-    def _effective_threshold_cap(self, context_length: int) -> int | None:
-        """The configured ``threshold_tokens`` cap clamped to the window; None when no cap is configured."""
+    def _model_threshold_tokens_override(self, model: str) -> tuple[bool, int | None]:
+        """``(matched, cap)`` from ``model_threshold_tokens`` for this model.
+
+        Keys use the same matching rules as ``model_thresholds`` (longest substring wins,
+        ``<provider>:<substr>`` scopes to one route). ``cap`` is the token count, or ``None``
+        when the entry means "no absolute cap" (value 0 / non-numeric) so the ratio alone
+        decides for that model.
+        """
+        overrides = getattr(self, "model_threshold_tokens", None) or {}
+        if not overrides or not model:
+            return False, None
+        best: tuple[tuple[int, int], str] | None = None
+        for key in overrides:
+            rank = _model_threshold_key_rank(key, model, self.provider)
+            if rank is not None and (best is None or rank > best[0]):
+                best = (rank, key)
+        if best is None:
+            return False, None
+        try:
+            value = int(overrides[best[1]])
+        except (TypeError, ValueError):
+            return True, None
+        return True, (value if value > 0 else None)
+
+    def _effective_threshold_cap(self, context_length: int, model: str | None = None) -> int | None:
+        """The configured ``threshold_tokens`` cap clamped to the window; None when no cap is configured.
+
+        A matching ``model_threshold_tokens`` entry wins over the global cap: a positive value is
+        that model's own cap, and an explicit 0 disables the cap for it (ratio-only route).
+        """
+        matched, model_cap = self._model_threshold_tokens_override(model if model is not None else self.model)
+        if matched:
+            return min(model_cap, context_length) if model_cap else None
         cap = self.threshold_tokens_cap
         return min(cap, context_length) if cap is not None and cap > 0 else None
 
@@ -2739,7 +2770,7 @@ class ContextCompressor(
     def _apply_threshold_tokens_cap(self) -> None:
         """Clamp threshold_tokens to the configured cap (itself clamped to the context length) and to the
         auxiliary summariser's window when the feasibility probe installed one."""
-        cap = self._effective_threshold_cap(self.context_length)
+        cap = self._effective_threshold_cap(self.context_length, getattr(self, "model", None))
         if cap is not None and cap < self.threshold_tokens:
             self.threshold_tokens = cap
         # Durable, so every recomputation honours it rather than a one-time assignment (#114707).
@@ -2802,6 +2833,7 @@ class ContextCompressor(
         base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
         api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
         model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        model_threshold_tokens: dict[str, int] | None = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,
@@ -2820,6 +2852,8 @@ class ContextCompressor(
         self.threshold_percent = self._base_threshold_percent
         # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        # Per-model absolute caps that override threshold_tokens_cap (0 = ratio-only for that model).
+        self.model_threshold_tokens = model_threshold_tokens or {}
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
         self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n

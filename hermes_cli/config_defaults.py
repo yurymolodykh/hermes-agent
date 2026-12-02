@@ -578,6 +578,12 @@ DEFAULT_CONFIG = {
         # lower of the ratio threshold and this count. Clamped to the model's context length.
         # Off by default: no single count suits windows from 64K to 1M+, so the ratio decides.
         "threshold_tokens": None,
+        # model_threshold_tokens: per-model absolute caps that override `threshold_tokens` above.
+        # Keys are substring-matched against the model id (longest match wins; "<provider>:<substr>"
+        # scopes a key to one route — same rules as `model_thresholds`). A positive value caps that
+        # model; 0 means "no cap", so the ratio alone decides. Lets one route keep a fixed count
+        # (e.g. 120000 on a 262K window) while a large-window route follows its percentage.
+        "model_threshold_tokens": {},
         # "progress_notices": False,    # opt-in (#52995): when True, routine compression
         "target_ratio": 0.20,         # fraction of threshold to preserve as recent tail
         # tail_mode: "lean" = clamped 2.5%-of-window tail (10K floor / 25K cap) plus chunked
