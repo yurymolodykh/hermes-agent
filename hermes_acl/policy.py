@@ -60,23 +60,80 @@ def acl_enabled() -> bool:
         return False
 
 
-def net_allow() -> list[tuple[str, int]]:
-    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log."""
+def _acl_rows(*keys: str):
+    """``acl.<keys...>`` inherited from the ROOT ``config.yaml`` like ``acl.enabled``.
+
+    ``net_allow`` is a DEPLOYMENT decision (which destinations the operator opens for every
+    profile), not a per-profile taste. The profile-scoped ``load_config()`` a worker binds does
+    not carry the root's ``acl.shim`` block, so reading it from there silently answered "no ports
+    open" while the root said otherwise — the failure mode this whole path exists to remove. The
+    rule mirrors :func:`hermes_acl_scope._deployment_flag`: the profile's OWN file wins only when
+    it actually states a value; otherwise the ROOT ``config.yaml`` is authoritative; the merged
+    read is the last resort.
+    """
+    from hermes_cli.config import cfg_get, get_config_path, load_config
+    from hermes_cli.config_effective import load_user_config_effective
+
+    def _from(path) -> Any:
+        try:
+            layer = load_user_config_effective(path)
+        except Exception:
+            return None
+        node: Any = layer
+        for key in ("acl", *keys):
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+        return node
+
+    own = _from(get_config_path())
+    if own is not None:
+        return own
     try:
-        from hermes_cli.config import cfg_get, load_config
-        rows = cfg_get(load_config(), "acl", "shim", "net_allow", default=None)
+        from hermes_constants import get_default_hermes_root
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if root_config != Path(get_config_path()):
+            inherited = _from(root_config)
+            if inherited is not None:
+                return inherited
     except Exception:
-        return []
+        logger.debug("acl shim: root config unresolvable for net_allow", exc_info=True)
+    try:
+        return cfg_get(load_config(), "acl", *keys, default=None)
+    except Exception:
+        return None
+
+
+def net_allow() -> list[tuple[str, int]]:
+    """``acl.shim.net_allow`` as ``[(kind, port)]``; malformed entries are dropped with a log.
+
+    Two spellings are accepted, because both are natural to write by hand and a silent drop is
+    the worst outcome (the operator believes a port is open and the kernel still refuses it):
+
+    * a bare port number — ``net_allow: [8787, 443]`` — always a ``connect`` rule;
+    * an object — ``{kind: connect, port: 8787}`` — for a ``bind`` rule or an explicit kind.
+
+    Values are inherited from the ROOT ``config.yaml`` (see :func:`_acl_rows`), because the
+    network boundary is one deployment decision shared by every profile.
+    """
+    rows = _acl_rows("shim", "net_allow")
     out: list[tuple[str, int]] = []
     for row in rows or []:
-        if not isinstance(row, dict):
-            logger.warning("acl shim: net_allow entry %r is not an object; ignored", row)
+        if isinstance(row, bool):  # bool is an int subclass: not a port
+            logger.warning("acl shim: net_allow entry %r is not a port; ignored", row)
             continue
-        kind = str(row.get("kind", "connect")).strip().lower()
+        if isinstance(row, int):
+            kind, raw_port = "connect", row
+        elif isinstance(row, dict):
+            kind = str(row.get("kind", "connect")).strip().lower()
+            raw_port = row.get("port", -1)
+        else:
+            logger.warning("acl shim: net_allow entry %r is not a port or object; ignored", row)
+            continue
         try:
-            port = int(row.get("port", -1))
+            port = int(raw_port)
         except (TypeError, ValueError):
-            logger.warning("acl shim: net_allow port %r is not an integer; ignored", row.get("port"))
+            logger.warning("acl shim: net_allow port %r is not an integer; ignored", raw_port)
             continue
         if kind not in ("connect", "bind") or not 0 <= port <= 65535:
             logger.warning("acl shim: net_allow entry %r is out of range; ignored", row)
