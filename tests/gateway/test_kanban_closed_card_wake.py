@@ -327,3 +327,72 @@ async def test_crashed_wake_reaches_the_real_notifier_gate(tmp_path, monkeypatch
             f"the journal row must say card_archived@<phase>: {rows}"
         assert any(_json.loads(row).get("event_kind", "").startswith("crashed") for row in rows), \
             f"the journal row must name the event kind: {rows}"
+
+
+def _subscribed_completed_card(tmp_path, monkeypatch, status):
+    """The same real card, but its one event is the `completed` receipt the worker left.
+
+    AC2: a `completed` wake is the message a person reads after the work finished — it is
+    delivered even when the card is already `archived`. Only the failure/flow kinds are dropped.
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="completed card", assignee="worker",
+                             session_id="agent:main:telegram:dm:42")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42", user_id="42",
+                           chat_type="dm", delivery_mode="notify+wake")
+        kb.claim_task(conn, tid)
+        run_id = kb.get_task(conn, tid).current_run_id
+        conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                     "VALUES (?, ?, 'completed', ?, ?)",
+                     (tid, run_id, '{"summary": "done once", "artifacts": []}', 1_795_209_469))
+        if status == "archived":
+            conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                         "VALUES (?, NULL, 'archived', NULL, ?)", (tid, 1_795_209_570))
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, tid))
+        conn.commit()
+        return tid
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["archived", "done"])
+async def test_the_completion_receipt_is_delivered_on_a_closed_card(tmp_path, monkeypatch, status):
+    """AC2: `completed` on `archived` (and on `done`) reaches the chat — it is the receipt."""
+    _subscribed_completed_card(tmp_path, monkeypatch, status)
+    sent, handled = [], []
+
+    class Adapter:
+        supports_async_delivery = True
+        platform = Platform.TELEGRAM
+
+        async def send(self, chat_id, text, metadata=None):
+            sent.append(text)
+
+        async def handle_message(self, event):
+            handled.append(event.text)
+            event._gateway_accepted = True
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner.adapters = {Platform.TELEGRAM: Adapter()}
+    runner._kanban_sub_fail_counts = {}
+    runner._kanban_dispatcher_lock_handle = object()
+
+    await _one_notifier_tick(monkeypatch, runner)
+
+    # The passive notification (the artifact/summary card) is what a person reads: it must land.
+    # A `completed` wake additionally *waking* the agent is a separate turn the policy may mute;
+    # that mute is journalled, but the receipt itself is never dropped.
+    assert sent, f"the completion receipt on a {status} card must be delivered: {sent!r}"
+    assert any("done once" in str(text) or "completed" in str(text) for text in sent), sent
