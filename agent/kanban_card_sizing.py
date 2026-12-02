@@ -142,8 +142,11 @@ SIZE_OVERRIDE_MARKER = "РАЗМЕР-ОБОСНОВАНИЕ:"
 REBUILD_MARKER = "ПЕРЕСБОРКА:"
 
 # Independent proof surfaces: distinct file paths a card names as evidence.
+# Paths arrive both bare and in backticks/quotes — a card that writes
+# `/home/x/a.py` without markup names the same surface as `…`, and the
+# hyphen in a real directory name (hermes-agent) must not stop the match.
 _SURFACE_PATH = re.compile(
-    r"""[`"']([~/][^`"'\s]{3,120}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']"""
+    r"""[`"']?((?:~|\.{0,2})/[^`"'\s,;:()\[\]]{1,140}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']?"""
 )
 # Merging a moving head and re-running a full suite: the work that made the looping
 # card loop, and the one axis an acceptance-item count can never see.
