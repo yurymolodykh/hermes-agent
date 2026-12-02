@@ -471,8 +471,8 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
     if ok:
         print(
             f"VERDICT: ok — {len(reservations)} cards on {distinct} key(s), no key "
-            f"above {limit} card(s), background key #{background_id} not handed to "
-            f"any card"
+            f"above {limit} card(s), background keys {sorted(background_ids)} not "
+            f"handed to any card"
         )
         return 0
     print(
