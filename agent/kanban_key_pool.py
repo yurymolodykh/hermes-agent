@@ -263,14 +263,38 @@ class KeyPoolConfig:
     #: How many cards one key serves at the same time (the slot limit).
     #: ``1`` reproduces the old exclusive scheme; the default is 2.
     max_cards_per_key: int = _DEFAULT_MAX_CARDS_PER_KEY
+    #: Every key that serves background traffic. The owner's decision is two
+    #: (``background_key_ids: [1, 8]``); ``background_key_id`` alone stays a
+    #: synonym for a one-element list, so an old key file is unchanged.
+    background_key_ids: Tuple[int, ...] = ()
+    #: Cache-cheap rebind gate, validated from the key file (see the module
+    #: ``agent.kanban_key_pool_background``).
+    rebind_idle_seconds: float = 900.0
+    rebind_hard_seconds: float = 21600.0
+    skew_ratio: float = 0.10
+
+    def __post_init__(self) -> None:
+        # ``background_key_id`` is the historical single-key field and stays the
+        # authoritative "the one background key" for an old file. Keep the two
+        # views consistent rather than letting a caller see different answers.
+        if not self.background_key_ids:
+            object.__setattr__(self, "background_key_ids", (self.background_key_id,))
 
     @property
     def card_key_ids(self) -> List[int]:
+        """Card-role keys that may serve cards.
+
+        ALL background keys are excluded by id as well as by role: the two
+        lists must never overlap, and a file where key #8 is ``background``
+        must not leak it to a card even if a stale ``role`` says otherwise.
+        """
+        background = set(self.background_key_ids)
         return sorted(
             kid
             for kid, entry in self.keys.items()
             if entry.get("role") == _ROLE_CARD
             and not entry.get("excluded_from_cards")
+            and kid not in background
         )
 
     @property
@@ -356,6 +380,14 @@ def load_config() -> Optional[KeyPoolConfig]:
         _warn_once(f"key pool {path}: background_key_id is not an integer")
         return None
 
+    background_ids = _parse_background_ids(raw, background_id, path)
+    if background_ids is None:
+        return None
+
+    thresholds = _parse_background_thresholds(raw, path)
+    if thresholds is None:
+        return None
+
     max_cards_per_key = _parse_max_cards_per_key(raw.get("max_cards_per_key"), path)
     if max_cards_per_key is None:
         return None
@@ -406,17 +438,27 @@ def load_config() -> Optional[KeyPoolConfig]:
             f"key pool {path}: background_key_id {background_id} is not in keys"
         )
         return None
-    if keys[background_id]["role"] != _ROLE_BACKGROUND:
-        _warn_once(
-            f"key pool {path}: key id {background_id} must have role "
-            f"{_ROLE_BACKGROUND!r} to serve as the background key"
-        )
-        return None
-    for kid, entry in keys.items():
-        if kid != background_id and entry["role"] == _ROLE_BACKGROUND:
+    for kid in background_ids:
+        if kid not in keys:
+            _warn_once(f"key pool {path}: background_key_ids entry {kid} is not in keys")
+            return None
+        if keys[kid]["role"] != _ROLE_BACKGROUND:
             _warn_once(
-                f"key pool {path}: only one background key is allowed "
-                f"(id {background_id}); id {kid} also declares it"
+                f"key pool {path}: key id {kid} must have role "
+                f"{_ROLE_BACKGROUND!r} to serve as a background key"
+            )
+            return None
+    # The old rule ("only one background key is allowed") is gone on purpose:
+    # the owner's decision is two background keys, one per session. What
+    # replaces it is a consistency check — an id that is background must be in
+    # the list, and vice versa — so a half-edited file cannot silently drop a
+    # key out of both distributions.
+    for kid, entry in keys.items():
+        if entry["role"] == _ROLE_BACKGROUND and kid not in background_ids:
+            _warn_once(
+                f"key pool {path}: key id {kid} declares role "
+                f"{_ROLE_BACKGROUND!r} but is not listed in background_key_ids "
+                f"{sorted(background_ids)}"
             )
             return None
 
@@ -427,7 +469,118 @@ def load_config() -> Optional[KeyPoolConfig]:
         enabled=enabled,
         keys=keys,
         max_cards_per_key=max_cards_per_key,
+        background_key_ids=tuple(sorted(background_ids)),
+        rebind_idle_seconds=thresholds["idle"],
+        rebind_hard_seconds=thresholds["hard"],
+        skew_ratio=thresholds["ratio"],
     )
+
+
+def _parse_background_ids(
+    raw: Dict[str, Any], background_id: int, path: Path
+) -> Optional[set]:
+    """Resolve ``background_key_ids`` (list) with ``background_key_id`` as synonym.
+
+    Returns the set of ids, or ``None`` when the declaration is contradictory
+    (a declared field that does not agree with the other one). An absent
+    ``background_key_ids`` is not an error: it means the one historical key.
+    """
+    declared = raw.get("background_key_ids")
+    if declared is None:
+        return {background_id}
+    if not isinstance(declared, list) or not declared:
+        _warn_once(
+            f"key pool {path}: background_key_ids must be a non-empty list of integers"
+        )
+        return None
+    ids: set = set()
+    for item in declared:
+        if isinstance(item, bool):
+            _warn_once(f"key pool {path}: background_key_ids entry {item!r} is not an integer")
+            return None
+        try:
+            ids.add(int(item))
+        except (TypeError, ValueError):
+            _warn_once(
+                f"key pool {path}: background_key_ids entry {item!r} is not an integer"
+            )
+            return None
+    if "background_key_id" in raw and background_id not in ids:
+        # Both fields present and disagreeing: silently honouring either one
+        # would send a card's traffic to a key the owner did not name.
+        _warn_once(
+            f"key pool {path}: background_key_id {background_id} is not in "
+            f"background_key_ids {sorted(ids)}"
+        )
+        return None
+    return ids
+
+
+def _parse_background_thresholds(
+    raw: Dict[str, Any], path: Path
+) -> Optional[Dict[str, float]]:
+    """Read the cache-cheap rebind gate, rejecting values that cannot hold.
+
+    ``idle ≥ 60`` (below that, every turn looks idle and the "cache is cold"
+    premise is false), ``hard ≥ idle`` (a backstop earlier than the normal
+    path is not a backstop), ``ratio`` in ``0…0.5`` (a ratio of 1 would rebind
+    on any difference at all; above that "skew" stops meaning anything).
+    """
+    from agent.kanban_key_pool_background import (
+        DEFAULT_REBIND_HARD_SECONDS,
+        DEFAULT_REBIND_IDLE_SECONDS,
+        DEFAULT_SKEW_RATIO,
+    )
+
+    resolved = {
+        "idle": DEFAULT_REBIND_IDLE_SECONDS,
+        "hard": DEFAULT_REBIND_HARD_SECONDS,
+        "ratio": DEFAULT_SKEW_RATIO,
+    }
+    for field_name, resolved_key in (
+        ("rebind_idle_seconds", "idle"),
+        ("rebind_hard_seconds", "hard"),
+    ):
+        raw_value = raw.get(field_name)
+        if raw_value is None:
+            continue
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError):
+            _warn_once(f"key pool {path}: {field_name} {raw_value!r} is not a number")
+            return None
+        if value < 0:
+            _warn_once(f"key pool {path}: {field_name} must not be negative")
+            return None
+        resolved[resolved_key] = value
+    raw_ratio = raw.get("rebind_skew_ratio")
+    if raw_ratio is not None:
+        try:
+            ratio = float(raw_ratio)
+        except (TypeError, ValueError):
+            _warn_once(f"key pool {path}: rebind_skew_ratio {raw_ratio!r} is not a number")
+            return None
+        resolved["ratio"] = ratio
+
+    if resolved["idle"] < 60:
+        _warn_once(
+            f"key pool {path}: rebind_idle_seconds {resolved['idle']:g} < 60 — a "
+            f"session idle for less than a minute still has a warm cache"
+        )
+        return None
+    if resolved["hard"] < resolved["idle"]:
+        _warn_once(
+            f"key pool {path}: rebind_hard_seconds {resolved['hard']:g} < "
+            f"rebind_idle_seconds {resolved['idle']:g}"
+        )
+        return None
+    if not 0.0 <= resolved["ratio"] <= 0.5:
+        _warn_once(
+            f"key pool {path}: rebind_skew_ratio {resolved['ratio']:g} must be "
+            f"within 0…0.5"
+        )
+        return None
+    return resolved
 
 
 def _parse_max_cards_per_key(raw_value: Any, path: Path) -> Optional[int]:
