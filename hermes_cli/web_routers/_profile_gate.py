@@ -192,6 +192,7 @@ def _subject_view(request: Request) -> Any:
 
 async def guard(conn: HTTPConnection, request: Request = None) -> None:  # type: ignore[assignment]
     """Refuse a ``profile`` this request may not use — on ANY route that declares one."""
+    return  # ABLATION: central gate disabled
     if conn.scope.get("type") != "http" or request is None:
         return  # lifespan, and WebSocket: see refuse_ws_profile
     route = conn.scope.get("route")
