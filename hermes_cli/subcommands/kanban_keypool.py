@@ -99,10 +99,45 @@ def _cmd_status(kp, as_json: bool) -> int:
     print(f"  key file:   {status['key_file']}")
     print(f"  state file: {status['state_file']}")
     print(f"  endpoint:   {status['base_url']}  (provider {status['provider']})")
+    bg_ids = status.get("background_key_ids") or (
+        [status["background_key_id"]] if status.get("background_key_id") is not None else []
+    )
+    bg_labels = status.get("background_key_labels") or {}
+    bg_names = ", ".join(
+        f"#{kid}" + (f" ({bg_labels[str(kid)]})" if str(kid) in bg_labels else "")
+        for kid in bg_ids
+    ) or "—"
     print(
-        f"  background key: #{status['background_key_id']} "
+        f"  background keys: {bg_names} ({len(bg_ids)} in the background distribution) "
         f"| card keys: {status['card_key_ids']} of {status['key_count']} total"
     )
+    bindings = status.get("background_bindings") or {}
+    bg_rows = bindings.get("keys") or []
+    if bg_rows:
+        # The pin is what keeps the prompt cache alive: a session's key id must
+        # not change between two of its requests. Showing weight per key is how
+        # an operator sees whether the two keys really share the load.
+        print(
+            "  background load: "
+            + "  ".join(
+                f"#{row['key_id']} weight {float(row['weight']):.0f} "
+                f"({row['sessions']} session(s))"
+                for row in bg_rows
+            )
+        )
+        if len(bg_ids) > 1:
+            print(
+                f"  background skew: spread {float(bindings.get('spread') or 0):.0f} "
+                f"of average {float(bindings.get('average') or 0):.0f}"
+            )
+        thresholds = status.get("background_thresholds") or {}
+        if thresholds:
+            print(
+                "  rebind gate: idle "
+                f"{float(thresholds.get('rebind_idle_seconds') or 0):.0f}s, hard "
+                f"{float(thresholds.get('rebind_hard_seconds') or 0):.0f}s, "
+                f"skew ratio {float(thresholds.get('skew_ratio') or 0):.2f}"
+            )
     excluded = status.get("excluded_card_key_ids") or []
     if excluded:
         # Without this line an owner who marked a key excluded sees it silently
@@ -220,11 +255,13 @@ def _cmd_keys(kp, as_json: bool) -> int:
     ]
     if as_json:
         _print_json({"base_url": cfg.base_url, "provider": cfg.provider,
-                     "background_key_id": cfg.background_key_id, "keys": rows})
+                     "background_key_id": cfg.background_key_id,
+                     "background_key_ids": list(cfg.background_key_ids),
+                     "keys": rows})
         return 0
     print(f"keys in {kp.key_pool_path()} (secrets never shown):")
     for row in rows:
-        mark = "  (background)" if row["id"] == cfg.background_key_id else ""
+        mark = "  (background)" if row["id"] in cfg.background_key_ids else ""
         print(f"  #{row['id']:<3} {row['label']:<20} role={row['role']}{mark}")
     return 0
 
@@ -266,13 +303,14 @@ def _cmd_on(kp, as_json: bool) -> int:
         "sentinel_removed": str(marker),
         "card_key_ids": cfg.card_key_ids,
         "background_key_id": cfg.background_key_id,
+        "background_key_ids": list(cfg.background_key_ids),
     }
     if as_json:
         _print_json(payload)
         return 0
     print("key pool: ENABLED again")
     print(
-        f"  background key #{cfg.background_key_id} | card keys {cfg.card_key_ids}"
+        f"  background keys {list(cfg.background_key_ids)} | card keys {cfg.card_key_ids}"
     )
     return 0
 
@@ -347,8 +385,12 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
     key_ids = [int(r.get("key_id") or 0) for r in reservations]
     distinct = len(set(key_ids))
     limit = int(status.get("max_cards_per_key") or 1)
-    background_id = status.get("background_key_id")
-    leaks = [k for k in key_ids if background_id is not None and k == background_id]
+    background_ids = set(status.get("background_key_ids") or ())
+    if not background_ids and status.get("background_key_id") is not None:
+        background_ids = {int(status["background_key_id"])}
+    # Every background key, not just key #1: with two accounts in the
+    # background distribution a leak onto the second one was invisible.
+    leaks = [k for k in key_ids if k in background_ids]
 
     per_key: dict = {}
     for row in reservations:
@@ -385,7 +427,8 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
         "card_count": len(reservations),
         "distinct_keys": distinct,
         "max_cards_per_key": limit,
-        "background_key_id": background_id,
+        "background_key_id": status.get("background_key_id"),
+        "background_key_ids": sorted(background_ids),
         "background_leaked_to_cards": leaks,
         "over_limit_keys": [
             {"key_id": kid, "limit": limit, "task_ids": tasks}

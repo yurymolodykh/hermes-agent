@@ -214,8 +214,8 @@ def _maybe_rebind(
     key population.
     """
     ids = list(cfg.background_key_ids)
-    spread, average = skew(bindings, ids)
-    if spread <= float(cfg.skew_ratio) * average:
+    spread, _average = skew(bindings, ids)
+    if spread <= float(cfg.skew_ratio) * _average:
         return current
     if current != max(ids, key=lambda kid: weights[kid]):
         return current
@@ -230,6 +230,16 @@ def _maybe_rebind(
         return current
     target = min(ids, key=lambda kid: weights[kid])
     if target == current:
+        return current
+    # A move is only worth its price if it actually *reduces* the spread. With
+    # one heavy session and an empty key, hopping moves the whole weight across
+    # and leaves the imbalance identical — that is churn, not balancing, and it
+    # would destroy whatever cache the session had left for nothing.
+    moved = float(entry.get("weight") or 0.0)
+    after = dict(weights)
+    after[current] -= moved
+    after[target] += moved
+    if max(after.values()) - min(after.values()) >= spread:
         return current
     # The session's weight travels with it: it measures *this session's* volume,
     # and the account that served it is exactly what the balance is about.
