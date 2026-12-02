@@ -125,7 +125,20 @@ def _session_mutation_context(request, profile):
         raise HTTPException(status_code=403, detail='profile_mismatch')
     authority = owner
     if native is not None and native['profile_id'] != authority.profile_id:
-        raise HTTPException(status_code=403, detail='profile_mismatch')
+        # The browser can name a profile the signed-in person does not own (a stale default kept in
+        # its local storage). The person's own home wins, exactly as the entry redirect does, instead
+        # of refusing every create with ``profile_mismatch``; a profile they CAN read keeps the strict
+        # boundary, so this never widens access to someone else's ledger.
+        from hermes_acl_profiles import allows
+
+        own_home = Path(native['profile_id'])
+        own = authority_for_home(runner, own_home) if runner is not None else None
+        if own is None and own_home.resolve() == Path(authority.db.db_path).parent.resolve():
+            own = authority
+        readable = bool(profile) and allows(native.get('subject'), profile)
+        if own is None or readable:
+            raise HTTPException(status_code=403, detail='profile_mismatch')
+        authority = own
     if native is not None:
         # One transport per verified native request, so the grant's own profile can claim its old
         # local history exactly as over the native socket (``require_history_claim``); a shared
