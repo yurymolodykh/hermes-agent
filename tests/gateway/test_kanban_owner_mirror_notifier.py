@@ -236,8 +236,11 @@ def test_a_desktop_card_on_a_multiplex_host_reaches_the_owner_telegram(home, mon
     task_id = _card("local", "local-f80f324f", artifact, notifier_profile="01-orchestrator")
 
     desktop, telegram = DesktopAdapter(), TelegramAdapter()
-    runner = _runner(desktop=desktop, telegram=None)  # primary map: no Telegram bot at all
-    runner._profile_adapters = {"01-orchestrator": {Platform.TELEGRAM: telegram}}
+    runner = _runner(desktop=None, telegram=None)  # primary map: no Telegram bot at all
+    # Live shape: the served secondary owns both its LOCAL adapter (every profile has one) and
+    # its bot. It has a credential platform, so `_adapters_for_profile` hands out ITS map alone —
+    # the local subscription must be served from there, and the mirror must find TELEGRAM there.
+    runner._profile_adapters = {"01-orchestrator": {Platform.LOCAL: desktop, Platform.TELEGRAM: telegram}}
     runner.config = GatewayConfig(multiplex_profiles=True, profile_routes=[])
 
     monkeypatch.setattr(mirror, "owner_telegram_chat_id", lambda: "125805788")
