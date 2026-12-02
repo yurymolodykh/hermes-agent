@@ -22,8 +22,8 @@ report were all gone while the handoff was honest.
    and the attached report, never in its ``summary``/``result``. Reading prose is a
    forward-looking safety net — 11 historical prose claims, 0 of them phantom. Prose is
    read narrowly, because a false refusal is its own failure: only full 40-hex ids, only
-   next to a claim marker (``commit``,
-   ``коммит``, ``sha``, ``хед``) on the same line or inside the same paragraph, only for
+   next to a claim marker (``commit``, ``коммит``, ``sha``, ``хед``) on the same line or
+   inside the same paragraph, only for
    code profiles (a document card quoting a sha is not claiming one), and a hash any repo
    simply *holds* is never a refusal.
 
