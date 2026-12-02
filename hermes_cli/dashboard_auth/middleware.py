@@ -341,6 +341,28 @@ def _revoked_detail(request: Request, *, access_token: str | None, provider_hint
     return ""
 
 
+def _stamp_public_session(request: Request) -> None:
+    """Stamp the cookie session on a PUBLIC path that names ``?profile=``.
+
+    Best effort and non-failing: a valid cookie gives the app-level profile gate the caller's
+    verified identity (so their OWN profile is answered instead of the foreign-name 404); no
+    cookie, an expired one, or a provider failure simply leaves the request anonymous — the
+    public feed then behaves exactly as before. No refresh and no cookie is written here.
+    """
+    try:
+        gateway = webapp_sign_in.cookie_gateway(request)
+        access_token, _refresh = read_session_cookies(request, gateway)
+        if not access_token:
+            return
+        session = _verify_access_token(
+            request, access_token=access_token,
+            provider_hint=read_session_provider(request, gateway), audit=False)
+        if session is not None:
+            request.state.session = session
+    except Exception:  # an unverifiable cookie must not turn a public feed into a 500
+        _log.debug("public-path session stamp failed", exc_info=True)
+
+
 async def gated_auth_middleware(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     """Engaged only when ``app.state.auth_required is True``."""
@@ -359,6 +381,15 @@ async def gated_auth_middleware(
     other_page = not own_origin and _browser_says_other_page(request)
     cookie_logout = (own_origin or other_page) and request.url.path == "/auth/logout"
     if _path_is_public(request.url.path) and not cookie_logout:
+        # Public read-only feeds stay public, but one that NAMES a profile
+        # (``/api/model/info?profile=01-maria-safronova``, ``/api/status?profile=…``) is
+        # judged by the app-level profile gate. Without a stamped session that gate sees
+        # "nobody" and answers the 404 a foreign name gets — so a signed-in person's own
+        # profile was refused on exactly these paths, and the SPA's readiness probe never
+        # cleared ("waking up …"). Stamp the cookie session when one is present; an absent
+        # or invalid cookie leaves the request anonymous, exactly as before.
+        if request.query_params.get("profile"):
+            _stamp_public_session(request)
         return await call_next(request)
     # RFC 8252 native-app bearer path: the same provider-minted access token the cookie flow
     # stores, verified with the same provider stack, no cookie read or set. A presented-but-
