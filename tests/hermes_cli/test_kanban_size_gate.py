@@ -191,3 +191,22 @@ def test_a_wide_review_return_is_noted_once(kanban_home: Path) -> None:
         ]
         assert len(notes) == 1
         assert str(kbs.RETURN_ITEM_LIMIT + 2) in notes[0][0]
+
+
+def test_a_wait_is_not_an_attempt(kanban_home: Path) -> None:
+    """Three dependency waits are not three runs: a waiting card must still start."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="waiter", body=SMALL,
+                             assignee="03-software-engineer")
+        now = int(time.time())
+        for i in range(kbl.RUNS_LIMIT):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at)"
+                " VALUES (?, ?, 'blocked', 'blocked', ?)",
+                (tid, "03-software-engineer", now + i),
+            )
+        conn.commit()
+
+        assert kbl.lifetime_stats(conn, tid)["runs"] == 0
+        assert kbl.escalate_if_stuck(conn, tid) is None
+        assert kb.get_task(conn, tid).status != "triage"

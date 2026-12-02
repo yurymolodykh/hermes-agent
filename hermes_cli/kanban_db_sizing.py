@@ -160,7 +160,7 @@ def refusal_for_body(body: Optional[str]) -> Optional[str]:
 
         text = body or ""
         verdict = sizing_verdict(estimate_card(text, None), text)
-        if verdict in ("ok", "override"):
+        if verdict not in ("trim", "split"):
             return None
         return (
             f"verdict={verdict}; пунктов приёмки={count_acceptance_items(text)}, "
@@ -209,7 +209,10 @@ def promotion_refusal(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
         body = row["body"] or ""
         estimate = estimate_card(body, None)
         verdict = sizing_verdict(estimate, body)
-        if verdict in ("ok", "override"):
+        # Only the *size* verdicts block promotion. A body with no acceptance section at
+        # all (``no_ac``) is a different complaint, already carried by the advisory and by
+        # the reviewer — a card whose body arrives later must still be able to start.
+        if verdict not in ("trim", "split"):
             return None
         return (
             f"verdict={verdict}; пунктов приёмки={count_acceptance_items(body)}, "

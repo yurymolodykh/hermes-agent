@@ -61,10 +61,12 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     anchor = max(_anchor(conn, task_id), int(GATE_SINCE))
     # A spawn the *host* refused never reached the card: the worker never started, no
     # model call was made, and the same refusal will repeat the next tick. Counting it
-    # would send a perfectly shaped card to ``triage`` for a broken host.
+    # would send a perfectly shaped card to ``triage`` for a broken host. A ``blocked``
+    # row is the same kind of non-attempt — it is the record of a wait (a dependency,
+    # an input), and three waits in a row say nothing about the card's shape.
     row = conn.execute(
         "SELECT "
-        "SUM(CASE WHEN outcome = 'spawn_failed' "
+        "SUM(CASE WHEN outcome = 'spawn_failed' OR outcome = 'blocked' "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
