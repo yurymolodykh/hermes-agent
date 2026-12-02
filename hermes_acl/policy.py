@@ -161,12 +161,15 @@ def _profile_home() -> Optional[str]:
 
 #: Toolchain the shell reaches OUTSIDE the install root: ``uv``-managed interpreters (the venv a
 #: bundled CLI points at is a symlink into ``~/.local/share/uv/python``, and without it every
-#: ``.venv/bin/python`` died with EACCES) and user binaries on PATH. Directories only: Landlock's
-#: ``path_beneath`` takes directories — a single FILE (``~/.profile``) is rejected with
-#: ``add_rule: Invalid argument`` and would abort the whole spec. The login-shell rc files stay
-#: unreadable, which ``bash -lic`` reports on stderr and then continues past.
+#: ``.venv/bin/python`` died with EACCES) and user binaries on PATH.
 _HOME_TOOLCHAIN = ("~/.local/bin", "~/.local/share/uv", "~/.cargo/bin", "~/.npm-global/bin",
                    "~/.config/uv", "~/.config/pip")
+
+#: Single FILES the shell needs out of the human home. ``git`` reads ``~/.gitconfig`` before
+#: anything else: without it every command inside the boundary died with "fatal: unknown error
+#: while reading configuration files" (measured 01.12.2026), so even ``git rev-parse`` refused to
+#: run. Landlock accepts a rule tied to one file, but only with EXECUTE/WRITE_FILE/READ_FILE.
+_HOME_FILES = ("~/.gitconfig", "~/.gitignore_global")
 
 
 def _home_toolchain_roots() -> list[tuple[str, str]]:
@@ -181,7 +184,26 @@ def _home_toolchain_roots() -> list[tuple[str, str]]:
             os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
         if os.path.isdir(candidate) and (candidate, "rx") not in out:
             out.append((candidate, "rx"))
+    for pattern in _HOME_FILES:
+        candidate = os.path.realpath(
+            os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
+        if os.path.isfile(candidate) and (candidate, "r") not in out:
+            out.append((candidate, "r"))
     return out
+
+
+def _hermes_secret_roots() -> list[str]:
+    """The install's own credential store (``<root>/secrets``), read-only.
+
+    ``~/.gitconfig`` points its credential helper at ``secrets/git-credentials``; without the
+    directory every authenticated fetch/push fails even though the config itself is readable.
+    Read-only on purpose: a command may USE the stored credential, not rewrite it.
+    """
+    root = _hermes_install_root()
+    if not root:
+        return []
+    candidate = os.path.join(root, "secrets")
+    return [candidate] if os.path.isdir(candidate) else []
 
 
 def _inside(path: str, parent: str) -> bool:
@@ -277,6 +299,11 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
     for path, perms in _home_toolchain_roots():
         if path not in known:
             fs.append((path, perms))
+            known.append(path)
+    # The install's git credential store, readable so an authenticated fetch works at all.
+    for path in _hermes_secret_roots():
+        if path not in known:
+            fs.append((path, "r"))
             known.append(path)
 
     rw_roots = _writable_roots(workspace, extra_rw)

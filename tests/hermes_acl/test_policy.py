@@ -242,3 +242,43 @@ class TestToolchainIsReachable:
         hint = policy.denial_hint("grep: /home/alice/.hermes/profiles/bob/x: Permission denied",
                                   "/tmp/spec.txt")
         assert hint and "/home/alice/.hermes/profiles/bob/x" in hint
+
+    def test_a_single_file_grant_is_narrowed_not_rejected(self, tmp_path):
+        """A rule tied to one FILE carries READ_DIR in ``r``; the kernel answers EINVAL.
+
+        Measured 01.12.2026: ``fs r ~/.gitconfig`` aborted the whole policy with
+        ``add_rule: Invalid argument``, so git could not read its own config. The mask is
+        narrowed to the file-capable rights instead of dropping the rule.
+        """
+        from hermes_acl import landlock as ll, shim
+
+        secret = tmp_path / "config-file"
+        secret.write_text("x")
+        read = ll.FS_RIGHTS["read_file"][0] | ll.FS_RIGHTS["read_dir"][0]
+        narrowed = shim._file_mask(str(secret), read)
+        assert narrowed == ll.FS_RIGHTS["read_file"][0], narrowed
+        assert shim._file_mask(str(tmp_path), read) == read, "a directory keeps its full mask"
+
+    def test_the_home_gitconfig_is_granted_read_only(self, tmp_path, monkeypatch):
+        home = tmp_path / "human"
+        home.mkdir()
+        (home / ".gitconfig").write_text("[user]\n\tname = x\n")
+        monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+        grants = dict(policy._home_toolchain_roots())
+        assert grants.get(str(home / ".gitconfig")) == "r", grants
+
+    def test_a_file_is_actually_readable_under_the_spec(self, tmp_path):
+        """End to end through the shim: the grant is not just a line in a file."""
+        from hermes_acl import native, spec as spec_mod
+
+        allowed = tmp_path / "allowed.txt"
+        allowed.write_text("VISIBLE-42")
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        base = policy.build_terminal_spec(workspace=str(workspace))
+        spec = spec_mod.build([*[(r.path, r.perms) for r in base.fs], (str(allowed), "r")],
+                              net_mode="deny")
+        spec_path = policy.write_spec(spec)
+        result = subprocess.run([*native.shim_argv(spec_path), "cat", str(allowed)],
+                                capture_output=True, text=True, timeout=60)
+        assert "VISIBLE-42" in result.stdout, (result.stdout, result.stderr)

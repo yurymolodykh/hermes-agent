@@ -3825,6 +3825,7 @@ def request_changes(
         if implementer is None:
             return False, "review handoff has no valid implementer provenance"
         reviewer = _canonical_assignee(_nonblank_str(task_row["assignee"]))
+        item_count = kanban_db_sizing.count_return_items(reason)
 
         new_status = _landing_status_after_parents(conn, task_id)
         # consecutive_failures deliberately PRESERVED: a review transition is
@@ -3855,9 +3856,12 @@ def request_changes(
                 "implementer": implementer,
                 "reviewer": reviewer,
                 "status": new_status,
+                "return_items": item_count,
             },
             run_id=run_id,
         )
+        if item_count > kanban_db_sizing.RETURN_ITEM_LIMIT:
+            kanban_db_sizing.note_wide_return(conn, task_id, item_count, author="size-gate")
     return True, implementer
 
 

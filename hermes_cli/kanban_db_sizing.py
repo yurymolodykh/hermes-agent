@@ -19,6 +19,7 @@ will spawn), never the creator's, and an unreadable or unlimited budget means si
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from typing import Optional
 
@@ -27,6 +28,10 @@ logger = logging.getLogger(__name__)
 SIZING_COMMENT_TAG = "**card-sizing**"
 # First line of the blocking gate's note; same idempotency trick.
 GATE_COMMENT_TAG = "**card-size-gate**"
+# Первая строка заметки о широком возврате из ревью (П3).
+WIDE_RETURN_COMMENT_TAG = "**card-size-gate: return**"
+# Больше четырёх пунктов правок в возврате — это новый объём, а не правка.
+RETURN_ITEM_LIMIT = 4
 # Cards created before this instant keep the old advisory-only rule. Set when the gate
 # went live (02.12.2026); a retroactive gate would have pushed every pre-existing
 # oversized card into ``triage`` in a single tick, which is a different change with its
@@ -127,6 +132,19 @@ def note_if_ready(
     if status != "ready":
         return False
     return note_promotion(conn, task_id, author=author)
+
+
+def count_return_items(reason: Optional[str]) -> int:
+    """Пункты правок в возврате из ревью (П3, 02.12.2026).
+
+    Считаются строки-пункты: `- …`, `* …`, `1. …`, `1) …`. Возврат без разметки
+    считается одним пунктом — он и есть одна просьба «переделай».
+    """
+    n = 0
+    for line in (reason or "").splitlines():
+        if re.match(r"^\s*(?:[-*•]|\d+[.)])\s+\S", line):
+            n += 1
+    return n
 
 
 def refusal_for_body(body: Optional[str]) -> Optional[str]:
@@ -235,6 +253,38 @@ def note_refusal(conn: sqlite3.Connection, task_id: str, *, author: str) -> bool
         return True
     except Exception:
         logger.exception("card size gate comment failed for %s", task_id)
+        return False
+
+
+def note_wide_return(conn: sqlite3.Connection, task_id: str, items: int, *, author: str) -> bool:
+    """Один комментарий на карточку: возврат из ревью шире четырёх пунктов (П3).
+
+    Ревьюера не блокируем — его замечания важнее формата, а пинг-понг уже ограничен
+    пожизненным бюджетом (2 возврата -> triage). Но новый объём должен быть виден там,
+    где его читает следующий исполнитель: правки одного файла остаются, остальное —
+    карточка-продолжение с ``parents`` = эта.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1",
+            (task_id, WIDE_RETURN_COMMENT_TAG + "%"),
+        ).fetchone() is not None:
+            return False
+        from hermes_cli.kanban_db import add_comment
+
+        body = (
+            f"{WIDE_RETURN_COMMENT_TAG} возврат из ревью содержит {items} пунктов правок "
+            f"(порог {RETURN_ITEM_LIMIT}).\n\n"
+            "- правки одного файла остаются в этой карточке;\n"
+            "- остальное — карточка-продолжение с `parents` = эта;\n"
+            "- бюджет следующего прогона считается по новому объёму, а не по старому;\n"
+            f"- {items} пунктов и больше — признак, что объект приёмки выбран неверно: "
+            "резать по шву, а не по вкусу ревьюера."
+        )
+        add_comment(conn, task_id, author, body)
+        return True
+    except Exception:
+        logger.exception("wide-return note failed for %s", task_id)
         return False
 
 
