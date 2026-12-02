@@ -38,6 +38,8 @@ def read_state(path: Path) -> Dict[str, Any]:
         "failed_keys": {},
         "rr_cursor": None,
         "usage": {},
+        "background_bindings": {},
+        "background_rr_cursor": None,
     }
     if not path.exists():
         return empty
@@ -80,7 +82,54 @@ def read_state(path: Path) -> Dict[str, Any]:
         "failed_keys": failed_keys,
         "rr_cursor": rr_cursor,
         "usage": _usage.filter_today(raw.get("usage")),
+        "background_bindings": read_background_bindings(raw.get("background_bindings")),
+        "background_rr_cursor": _optional_int(raw.get("background_rr_cursor")),
     }
+
+
+def _optional_int(raw: Any) -> Optional[int]:
+    try:
+        return None if raw is None else int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_background_bindings(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """Normalise the session → background key bindings, dropping junk rows.
+
+    ``background_bindings`` answers one question — "which key did this session
+    already pin?" — so a malformed row must vanish rather than fail the whole
+    state read (that would strand every card's reservation behind one bad
+    entry). ``weight`` is the volume proxy the picker balances on; ``last_seen``
+    is what ``keypool sweep`` ages out.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    bindings: Dict[str, Dict[str, Any]] = {}
+    for session_id, entry in raw.items():
+        if not isinstance(entry, dict) or not str(session_id).strip():
+            continue
+        key_id = _optional_int(entry.get("key_id"))
+        if key_id is None:
+            continue
+        try:
+            weight = float(entry.get("weight") or 0.0)
+        except (TypeError, ValueError):
+            weight = 0.0
+        bindings[str(session_id)] = {
+            "key_id": key_id,
+            "assigned_at": _optional_float(entry.get("assigned_at")),
+            "last_seen": _optional_float(entry.get("last_seen")),
+            "weight": weight if weight >= 0 else 0.0,
+        }
+    return bindings
+
+
+def _optional_float(raw: Any) -> Optional[float]:
+    try:
+        return None if raw is None else float(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def fold_reservation(key: Any, entry: Any) -> Optional[Dict[str, Any]]:
@@ -153,6 +202,15 @@ def serialize_state(state: Dict[str, Any]) -> Dict[str, Any]:
     usage = state.get("usage")
     if isinstance(usage, dict) and usage:
         out["usage"] = {str(k): dict(v) for k, v in usage.items() if isinstance(v, dict)}
+    # Same rule for the background bindings: an install with no background
+    # session pinned yet keeps byte-identical state, so a rollback to the
+    # previous build reads a file it fully understands.
+    bindings = state.get("background_bindings")
+    if isinstance(bindings, dict) and bindings:
+        out["background_bindings"] = {
+            str(k): dict(v) for k, v in bindings.items() if isinstance(v, dict)
+        }
+        out["background_rr_cursor"] = state.get("background_rr_cursor")
     return out
 
 

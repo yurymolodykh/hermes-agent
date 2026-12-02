@@ -68,6 +68,59 @@ def cmd_keypool(args: argparse.Namespace) -> int:
 # ── status ─────────────────────────────────────────────────────────────────
 
 
+def _print_background_block(status: dict) -> None:
+    """Print the background distribution: keys, load, skew and the rebind gate.
+
+    Split out of :func:`_cmd_status` on purpose: that function is already a
+    long ladder of "why is the pool not in force" branches, and folding two
+    more conditional groups into it pushes its cyclomatic complexity over the
+    project target.
+    """
+    bg_ids = status.get("background_key_ids") or (
+        [status["background_key_id"]]
+        if status.get("background_key_id") is not None
+        else []
+    )
+    bg_labels = status.get("background_key_labels") or {}
+    bg_names = ", ".join(
+        f"#{kid}" + (f" ({bg_labels[str(kid)]})" if str(kid) in bg_labels else "")
+        for kid in bg_ids
+    ) or "—"
+    print(
+        f"  background keys: {bg_names} ({len(bg_ids)} in the background "
+        f"distribution) | card keys: {status['card_key_ids']} of "
+        f"{status['key_count']} total"
+    )
+    view = status.get("background_bindings") or {}
+    rows = view.get("keys") or []
+    if not rows:
+        return
+    # The pin is what keeps the prompt cache alive: a session's key id must not
+    # change between two of its requests. The weight per key is how an operator
+    # sees whether the two keys really share the load.
+    print(
+        "  background load: "
+        + "  ".join(
+            f"#{row['key_id']} weight {float(row['weight']):.0f} "
+            f"({row['sessions']} session(s))"
+            for row in rows
+        )
+    )
+    thresholds = status.get("background_thresholds") or {}
+    if len(bg_ids) > 1:
+        print(
+            f"  background skew: spread {float(view.get('spread') or 0):.0f} "
+            f"of average {float(view.get('average') or 0):.0f}"
+        )
+    if thresholds:
+        print(
+            "  rebind gate: idle "
+            f"{float(thresholds.get('rebind_idle_seconds') or 0):.0f}s, hard "
+            f"{float(thresholds.get('rebind_hard_seconds') or 0):.0f}s, "
+            f"skew ratio {float(thresholds.get('skew_ratio') or 0):.2f}"
+        )
+
+
 def _cmd_status(kp, as_json: bool) -> int:
     status = kp.pool_status()
     if as_json:
@@ -99,10 +152,7 @@ def _cmd_status(kp, as_json: bool) -> int:
     print(f"  key file:   {status['key_file']}")
     print(f"  state file: {status['state_file']}")
     print(f"  endpoint:   {status['base_url']}  (provider {status['provider']})")
-    print(
-        f"  background key: #{status['background_key_id']} "
-        f"| card keys: {status['card_key_ids']} of {status['key_count']} total"
-    )
+    _print_background_block(status)
     excluded = status.get("excluded_card_key_ids") or []
     if excluded:
         # Without this line an owner who marked a key excluded sees it silently
@@ -148,8 +198,9 @@ def _cmd_status(kp, as_json: bool) -> int:
             )
             print(
                 "  Common causes: invalid JSON, duplicate key id, empty "
-                "api_key, a role outside {background, card}, or a "
-                "background_key_id that is not the one background key."
+                "api_key, a role outside {background, card}, a background "
+                "key whose role is not 'background' or that is missing from "
+                "background_key_ids, or a background_key_id outside that list."
             )
             print(
                 "  The exact reason is the [key-pool] warning on stderr; a "
@@ -220,11 +271,13 @@ def _cmd_keys(kp, as_json: bool) -> int:
     ]
     if as_json:
         _print_json({"base_url": cfg.base_url, "provider": cfg.provider,
-                     "background_key_id": cfg.background_key_id, "keys": rows})
+                     "background_key_id": cfg.background_key_id,
+                     "background_key_ids": list(cfg.background_key_ids),
+                     "keys": rows})
         return 0
     print(f"keys in {kp.key_pool_path()} (secrets never shown):")
     for row in rows:
-        mark = "  (background)" if row["id"] == cfg.background_key_id else ""
+        mark = "  (background)" if row["id"] in cfg.background_key_ids else ""
         print(f"  #{row['id']:<3} {row['label']:<20} role={row['role']}{mark}")
     return 0
 
@@ -266,13 +319,14 @@ def _cmd_on(kp, as_json: bool) -> int:
         "sentinel_removed": str(marker),
         "card_key_ids": cfg.card_key_ids,
         "background_key_id": cfg.background_key_id,
+        "background_key_ids": list(cfg.background_key_ids),
     }
     if as_json:
         _print_json(payload)
         return 0
     print("key pool: ENABLED again")
     print(
-        f"  background key #{cfg.background_key_id} | card keys {cfg.card_key_ids}"
+        f"  background keys {list(cfg.background_key_ids)} | card keys {cfg.card_key_ids}"
     )
     return 0
 
@@ -288,12 +342,24 @@ def _cmd_sweep(kp, as_json: bool) -> int:
     if not dropped:
         print("key pool: nothing to reap — every reservation is alive")
         return 0
-    print(f"key pool: reaped {len(dropped)} stale reservation(s)")
-    for entry in dropped:
-        print(
-            f"  key #{entry.get('key_id')} task {entry.get('task_id')} "
-            f"pid {entry.get('pid')} ({entry.get('released_reason')})"
-        )
+    reservations = [row for row in dropped if row.get("kind") != "background_binding"]
+    bindings = [row for row in dropped if row.get("kind") == "background_binding"]
+    if reservations:
+        print(f"key pool: reaped {len(reservations)} stale reservation(s)")
+        for entry in reservations:
+            print(
+                f"  key #{entry.get('key_id')} task {entry.get('task_id')} "
+                f"pid {entry.get('pid')} ({entry.get('released_reason')})"
+            )
+    if bindings:
+        # A reaped binding is a session that stopped resolving a key over a day
+        # ago; it has no task/pid, so the reservation line would print None.
+        print(f"key pool: reaped {len(bindings)} stale background binding(s)")
+        for entry in bindings:
+            print(
+                f"  session {entry.get('session_id')} key #{entry.get('key_id')} "
+                f"(weight {float(entry.get('weight') or 0):.0f})"
+            )
     return 0
 
 
@@ -347,8 +413,12 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
     key_ids = [int(r.get("key_id") or 0) for r in reservations]
     distinct = len(set(key_ids))
     limit = int(status.get("max_cards_per_key") or 1)
-    background_id = status.get("background_key_id")
-    leaks = [k for k in key_ids if background_id is not None and k == background_id]
+    background_ids = set(status.get("background_key_ids") or ())
+    if not background_ids and status.get("background_key_id") is not None:
+        background_ids = {int(status["background_key_id"])}
+    # Every background key, not just key #1: with two accounts in the
+    # background distribution a leak onto the second one was invisible.
+    leaks = [k for k in key_ids if k in background_ids]
 
     per_key: dict = {}
     for row in reservations:
@@ -385,7 +455,8 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
         "card_count": len(reservations),
         "distinct_keys": distinct,
         "max_cards_per_key": limit,
-        "background_key_id": background_id,
+        "background_key_id": status.get("background_key_id"),
+        "background_key_ids": sorted(background_ids),
         "background_leaked_to_cards": leaks,
         "over_limit_keys": [
             {"key_id": kid, "limit": limit, "task_ids": tasks}
@@ -428,8 +499,8 @@ def _cmd_check(kp, args: argparse.Namespace, as_json: bool) -> int:
     if ok:
         print(
             f"VERDICT: ok — {len(reservations)} cards on {distinct} key(s), no key "
-            f"above {limit} card(s), background key #{background_id} not handed to "
-            f"any card"
+            f"above {limit} card(s), background keys {sorted(background_ids)} not "
+            f"handed to any card"
         )
         return 0
     print(
@@ -454,9 +525,9 @@ def build_keypool_parser(parent_subparsers: argparse._SubParsersAction) -> argpa
         description=(
             "Inspect and control the per-card API-key pool. Each Kanban card "
             "reserves one key for its whole run; background traffic (chat, cron, "
-            "auxiliary) always uses the designated background key and cards can "
-            "never receive it. With no key file configured, behaviour is the "
-            "plain single-key scheme."
+            "auxiliary) is pinned per session to one of the declared background "
+            "keys and cards can never receive one of them. With no key file "
+            "configured, behaviour is the plain single-key scheme."
         ),
     )
     sub = parser.add_subparsers(dest="keypool_action")
