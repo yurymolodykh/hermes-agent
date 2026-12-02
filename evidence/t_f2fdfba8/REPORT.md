@@ -46,7 +46,7 @@
 
 ```
 $ PYTHONPATH=. TZ=UTC python3 evidence/t_c608971e/probe_c4_desktop_service_extensions.py
-task: t_3ac514ef
+task: t_1bc30a75   # id генерируется пробой заново на каждом прогоне
 доставлено в Telegram: ['report.html']
 служебных файлов в Telegram: []
 delivery-journal.log:
@@ -110,8 +110,12 @@ E  assert ['report.html', 'tool.py', 'data.json'] == ['report.html']
 ## Ревизия
 
 Правка в ветке `wt/t_f2fdfba8` (worktree `.worktrees/t_f2fdfba8`), коммиты `wip(auto)` подхвачены
-ops-autocommit; последний коммит, менявший `gateway/kanban_owner_mirror.py` — `f25ebfa8fe5f`
-(2026-12-02 18:16 MSK). База — `741869f93e8` (через merge `58d51d027c1c`).
+реестр подхватывает каждый шаг ops-autocommit; проверенная ревизия — **`a11e154fb2053c4dd399cc5ee038255049b8c38c`**
+(2026-12-02 18:22 MSK), на ней выполнены оба прогона приёмки ниже. Коммит, внёсший саму правку
+зеркала, — `f25ebfa8fe5f`; база — `741869f93e8` (через merge `58d51d027c1c`).
+`git show HEAD:gateway/kanban_owner_mirror.py | grep -c _apply_owner_artifact_gate` → 2,
+`git show HEAD:gateway/owner_delivery_policy.py | grep -c 'def owner_delivery_config'` → 1,
+оба новых теста присутствуют в `HEAD`.
 
 Файлы правки (относительно `741869f93e8`, только нужные):
 
