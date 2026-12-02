@@ -130,6 +130,22 @@ def test_a_missing_state_db_does_not_raise_or_name_the_profile(tmp_path, monkeyp
     assert warned == []
 
 
+def test_the_notice_does_not_call_machine_rows_invisible(tmp_path, monkeypatch, root, caplog):
+    """``MACHINE_SOURCES = ("kanban", "cron")`` rows WITHOUT an owner stamp are VISIBLE — they ride
+    a separate OR arm. The notice must not tell an operator the opposite (D-R2)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    silent = _profile(root, "01-maria", acl=None, sessions=1)
+    warned = _run(tmp_path, monkeypatch, caplog, multiplex=True, serve=[("01-maria", silent)])
+    assert len(warned) == 1
+    text = warned[0]
+    assert "(api_server, legacy, machine)" not in text
+    assert "outside the machine list (kanban, cron)" in text
+    # the machine list itself is exactly what the row-scope module says it is
+    import hermes_state_owner_scope
+    assert hermes_state_owner_scope.MACHINE_SOURCES == ("kanban", "cron")
+
+
 def test_the_probe_never_raises_on_an_unreadable_store(tmp_path, monkeypatch, root):
     """A corrupt store must not take the startup log down with it."""
     monkeypatch.setenv("HOME", str(tmp_path))
