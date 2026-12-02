@@ -59,6 +59,22 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from agent import kanban_key_pool_state as _state
 from agent import kanban_key_pool_usage as _usage
+from agent import kanban_key_pool_config as _cfg_parse
+from agent import kanban_key_pool_background as _background
+from agent.kanban_key_pool_background import (
+    DEFAULT_REBIND_HARD_SECONDS,
+    DEFAULT_REBIND_IDLE_SECONDS,
+    DEFAULT_SKEW_RATIO,
+)
+
+#: Defaults for the background rebind gate, in the shape the config parser
+#: takes them. Declared here (not imported into the parser's signature) so a
+#: caller reading this module sees the live numbers.
+_BACKGROUND_DEFAULTS = {
+    "idle": DEFAULT_REBIND_IDLE_SECONDS,
+    "hard": DEFAULT_REBIND_HARD_SECONDS,
+    "ratio": DEFAULT_SKEW_RATIO,
+}
 
 #: Facade seam for the Moscow-day bucket key. Callers and tests read the day
 #: boundary through the facade, so the accounting window lives with the code
@@ -124,6 +140,10 @@ ENV_KEYPOOL_STATE = "HERMES_KANBAN_KEYPOOL_STATE"
 #: exclusive scheme back without touching the file. The key file's
 #: ``max_cards_per_key`` is the declared value; this env var wins over it.
 ENV_MAX_CARDS_PER_KEY = "HERMES_KANBAN_KEYPOOL_MAX_CARDS_PER_KEY"
+#: Session identity for background-key pinning. The runtime dict wins when it
+#: carries ``session_id``; this is the fallback for a worker process that only
+#: has the env. Absent is fine — such a caller gets a key but no pin.
+ENV_SESSION_ID = "HERMES_SESSION_ID"
 
 _ROLE_BACKGROUND = "background"
 _ROLE_CARD = "card"
@@ -380,29 +400,76 @@ def load_config() -> Optional[KeyPoolConfig]:
         _warn_once(f"key pool {path}: background_key_id is not an integer")
         return None
 
-    background_ids = _parse_background_ids(raw, background_id, path)
+    background_ids = _cfg_parse.parse_background_ids(raw, background_id, path)
     if background_ids is None:
         return None
 
-    thresholds = _parse_background_thresholds(raw, path)
+    thresholds = _cfg_parse.parse_background_thresholds(
+        raw, path, _BACKGROUND_DEFAULTS
+    )
     if thresholds is None:
         return None
 
-    max_cards_per_key = _parse_max_cards_per_key(raw.get("max_cards_per_key"), path)
+    max_cards_per_key = _cfg_parse.parse_max_cards_per_key(
+        raw.get("max_cards_per_key"),
+        path,
+        default=_DEFAULT_MAX_CARDS_PER_KEY,
+        env_value=(os.environ.get(ENV_MAX_CARDS_PER_KEY) or "").strip(),
+        env_name=ENV_MAX_CARDS_PER_KEY,
+    )
     if max_cards_per_key is None:
         return None
 
-    keys: Dict[int, Dict[str, Any]] = {}
-    raw_keys = raw.get("keys")
+    keys = _parse_keys(raw.get("keys"), path)
+    if keys is None:
+        return None
+
+    if background_id not in keys:
+        _warn_once(
+            f"key pool {path}: background_key_id {background_id} is not in keys"
+        )
+        return None
+    if not _cfg_parse.validate_background_roles(
+        keys, background_ids, path, _ROLE_BACKGROUND
+    ):
+        return None
+
+    return KeyPoolConfig(
+        base_url=base_url,
+        provider=provider,
+        background_key_id=background_id,
+        enabled=enabled,
+        keys=keys,
+        max_cards_per_key=max_cards_per_key,
+        background_key_ids=tuple(sorted(background_ids)),
+        rebind_idle_seconds=thresholds["idle"],
+        rebind_hard_seconds=thresholds["hard"],
+        skew_ratio=thresholds["ratio"],
+    )
+
+
+def _parse_keys(
+    raw_keys: Any, path: Path
+) -> Optional[Dict[int, Dict[str, Any]]]:
+    """Normalise the ``keys`` array into ``{id: entry}``, or ``None`` if invalid.
+
+    A key file is the one declaration that must be all-or-nothing: parsing the
+    good half would hand cards a distribution the owner never wrote.
+    """
     if not isinstance(raw_keys, list):
         _warn_once(f"key pool {path}: 'keys' must be a list")
         return None
+    keys: Dict[int, Dict[str, Any]] = {}
     for index, item in enumerate(raw_keys):
         if not isinstance(item, dict):
             _warn_once(f"key pool {path}: keys[{index}] is not an object")
             return None
+        raw_id = item.get("id")
+        if raw_id is None or isinstance(raw_id, bool):
+            _warn_once(f"key pool {path}: keys[{index}] has no integer id")
+            return None
         try:
-            kid = int(item.get("id"))
+            kid = int(raw_id)
         except (TypeError, ValueError):
             _warn_once(f"key pool {path}: keys[{index}] has no integer id")
             return None
@@ -432,219 +499,12 @@ def load_config() -> Optional[KeyPoolConfig]:
             # holding the key keeps it (see ``reserve_for_card`` reuse branch).
             "excluded_from_cards": bool(item.get("excluded_from_cards")),
         }
-
-    if background_id not in keys:
-        _warn_once(
-            f"key pool {path}: background_key_id {background_id} is not in keys"
-        )
-        return None
-    for kid in background_ids:
-        if kid not in keys:
-            _warn_once(f"key pool {path}: background_key_ids entry {kid} is not in keys")
-            return None
-        if keys[kid]["role"] != _ROLE_BACKGROUND:
-            _warn_once(
-                f"key pool {path}: key id {kid} must have role "
-                f"{_ROLE_BACKGROUND!r} to serve as a background key"
-            )
-            return None
-    # The old rule ("only one background key is allowed") is gone on purpose:
-    # the owner's decision is two background keys, one per session. What
-    # replaces it is a consistency check — an id that is background must be in
-    # the list, and vice versa — so a half-edited file cannot silently drop a
-    # key out of both distributions.
-    for kid, entry in keys.items():
-        if entry["role"] == _ROLE_BACKGROUND and kid not in background_ids:
-            _warn_once(
-                f"key pool {path}: key id {kid} declares role "
-                f"{_ROLE_BACKGROUND!r} but is not listed in background_key_ids "
-                f"{sorted(background_ids)}"
-            )
-            return None
-
-    return KeyPoolConfig(
-        base_url=base_url,
-        provider=provider,
-        background_key_id=background_id,
-        enabled=enabled,
-        keys=keys,
-        max_cards_per_key=max_cards_per_key,
-        background_key_ids=tuple(sorted(background_ids)),
-        rebind_idle_seconds=thresholds["idle"],
-        rebind_hard_seconds=thresholds["hard"],
-        skew_ratio=thresholds["ratio"],
-    )
-
-
-def _parse_background_ids(
-    raw: Dict[str, Any], background_id: int, path: Path
-) -> Optional[set]:
-    """Resolve ``background_key_ids`` (list) with ``background_key_id`` as synonym.
-
-    Returns the set of ids, or ``None`` when the declaration is contradictory
-    (a declared field that does not agree with the other one). An absent
-    ``background_key_ids`` is not an error: it means the one historical key.
-    """
-    declared = raw.get("background_key_ids")
-    if declared is None:
-        return {background_id}
-    if not isinstance(declared, list) or not declared:
-        _warn_once(
-            f"key pool {path}: background_key_ids must be a non-empty list of integers"
-        )
-        return None
-    ids: set = set()
-    for item in declared:
-        if isinstance(item, bool):
-            _warn_once(f"key pool {path}: background_key_ids entry {item!r} is not an integer")
-            return None
-        try:
-            ids.add(int(item))
-        except (TypeError, ValueError):
-            _warn_once(
-                f"key pool {path}: background_key_ids entry {item!r} is not an integer"
-            )
-            return None
-    if "background_key_id" in raw and background_id not in ids:
-        # Both fields present and disagreeing: silently honouring either one
-        # would send a card's traffic to a key the owner did not name.
-        _warn_once(
-            f"key pool {path}: background_key_id {background_id} is not in "
-            f"background_key_ids {sorted(ids)}"
-        )
-        return None
-    return ids
-
-
-def _parse_background_thresholds(
-    raw: Dict[str, Any], path: Path
-) -> Optional[Dict[str, float]]:
-    """Read the cache-cheap rebind gate, rejecting values that cannot hold.
-
-    ``idle ≥ 60`` (below that, every turn looks idle and the "cache is cold"
-    premise is false), ``hard ≥ idle`` (a backstop earlier than the normal
-    path is not a backstop), ``ratio`` in ``0…0.5`` (a ratio of 1 would rebind
-    on any difference at all; above that "skew" stops meaning anything).
-    """
-    from agent.kanban_key_pool_background import (
-        DEFAULT_REBIND_HARD_SECONDS,
-        DEFAULT_REBIND_IDLE_SECONDS,
-        DEFAULT_SKEW_RATIO,
-    )
-
-    resolved = {
-        "idle": DEFAULT_REBIND_IDLE_SECONDS,
-        "hard": DEFAULT_REBIND_HARD_SECONDS,
-        "ratio": DEFAULT_SKEW_RATIO,
-    }
-    for field_name, resolved_key in (
-        ("rebind_idle_seconds", "idle"),
-        ("rebind_hard_seconds", "hard"),
-    ):
-        raw_value = raw.get(field_name)
-        if raw_value is None:
-            continue
-        try:
-            value = float(raw_value)
-        except (TypeError, ValueError):
-            _warn_once(f"key pool {path}: {field_name} {raw_value!r} is not a number")
-            return None
-        if value < 0:
-            _warn_once(f"key pool {path}: {field_name} must not be negative")
-            return None
-        resolved[resolved_key] = value
-    raw_ratio = raw.get("rebind_skew_ratio")
-    if raw_ratio is not None:
-        try:
-            ratio = float(raw_ratio)
-        except (TypeError, ValueError):
-            _warn_once(f"key pool {path}: rebind_skew_ratio {raw_ratio!r} is not a number")
-            return None
-        resolved["ratio"] = ratio
-
-    if resolved["idle"] < 60:
-        _warn_once(
-            f"key pool {path}: rebind_idle_seconds {resolved['idle']:g} < 60 — a "
-            f"session idle for less than a minute still has a warm cache"
-        )
-        return None
-    if resolved["hard"] < resolved["idle"]:
-        _warn_once(
-            f"key pool {path}: rebind_hard_seconds {resolved['hard']:g} < "
-            f"rebind_idle_seconds {resolved['idle']:g}"
-        )
-        return None
-    if not 0.0 <= resolved["ratio"] <= 0.5:
-        _warn_once(
-            f"key pool {path}: rebind_skew_ratio {resolved['ratio']:g} must be "
-            f"within 0…0.5"
-        )
-        return None
-    return resolved
-
-
-def _parse_max_cards_per_key(raw_value: Any, path: Path) -> Optional[int]:
-    """Resolve the per-key slot limit: env override → file → default.
-
-    Returns ``None`` when a *declared* value is unusable, which makes the caller
-    reject the whole key file (an ambiguous limit is worse than a broken pool:
-    it would put more cards on one account than the owner allowed). An absent
-    field is not an error — it means the default.
-    """
-    default = _DEFAULT_MAX_CARDS_PER_KEY
-    file_value = raw_value
-    if file_value is not None:
-        if isinstance(file_value, bool) or not isinstance(file_value, int):
-            try:
-                file_value = int(str(file_value).strip())
-            except (TypeError, ValueError):
-                _warn_once(
-                    f"key pool {path}: max_cards_per_key {raw_value!r} is not an integer"
-                )
-                return None
-    env_value = (os.environ.get(ENV_MAX_CARDS_PER_KEY) or "").strip()
-    if env_value:
-        try:
-            env_value_int = int(env_value)
-        except ValueError:
-            _warn_once(
-                f"key pool: {ENV_MAX_CARDS_PER_KEY}={env_value!r} is not an integer; "
-                f"using the file value"
-            )
-            env_value_int = None
-        if env_value_int is not None:
-            if env_value_int < 1:
-                _warn_once(
-                    f"key pool: {ENV_MAX_CARDS_PER_KEY}={env_value_int} < 1; "
-                    f"forcing 1"
-                )
-                return 1
-            return env_value_int
-    if file_value is None:
-        return default
-    if file_value < 1:
-        _warn_once(
-            f"key pool {path}: max_cards_per_key {file_value} < 1; forcing 1"
-        )
-        return 1
-    return file_value
-
-
-_warned: set = set()
+    return keys
 
 
 def _warn_once(message: str) -> None:
-    if message in _warned:
-        return
-    _warned.add(message)
-    logger.warning("key-pool: %s", message)
-    # Also to stderr: worker logs are the only surface an operator reads for a
-    # headless card, and a silently ignored pool is exactly the failure mode
-    # that looks like "the feature did nothing".
-    try:
-        print(f"[key-pool] {message}", file=sys.stderr)
-    except Exception:  # pragma: no cover - closed stderr
-        pass
+    """One warning per distinct message, log and stderr (see the sibling)."""
+    _cfg_parse.warn_once(message)
 
 
 # ── cross-process lock ──────────────────────────────────────────────────────
@@ -1720,16 +1580,27 @@ def clear_quarantine(key_id: Optional[int] = None) -> List[Dict[str, Any]]:
 # ── background / card resolution ───────────────────────────────────────────
 
 
-def background_key() -> Optional[KeyBinding]:
-    """Return the background binding (key #1), or ``None`` when not pooled.
+def background_key(
+    session_id: Optional[str] = None, now: Optional[float] = None
+) -> Optional[KeyBinding]:
+    """Return the background binding for this session, or ``None`` when not pooled.
 
     Used for every non-card resolution: interactive chat, cron, auxiliary and
-    background work. Cards never see this id — ``card_key_ids`` excludes it.
+    background work. Two or more background keys are allowed (the owner's
+    decision — 2 background, 6 card); a key is **pinned to the session** for
+    the life of that session because the prompt cache lives on the account and
+    a mid-session hop would re-bill the whole context as ``input``.
+
+    The choice of *which* key a session gets lives in
+    :mod:`agent.kanban_key_pool_background`; this facade keeps the name, the
+    enable gate and the ``KeyBinding`` shape callers already use. With a single
+    declared background key the behaviour is exactly the old one: that key, no
+    state, no time.
     """
     cfg = load_config()
     if cfg is None or not cfg.enabled:
         return None
-    kid = cfg.background_key_id
+    kid = _background.binding_for_session(cfg, session_id, now)
     return KeyBinding(
         key_id=kid,
         label=cfg.label(kid),
@@ -1737,6 +1608,23 @@ def background_key() -> Optional[KeyBinding]:
         api_key=cfg.secret(kid),
         status=_STATUS_ACTIVE,
     )
+
+
+def _session_identity(runtime: Dict[str, Any]) -> Optional[str]:
+    """Best available session id for background pinning: runtime → env → None.
+
+    The runtime dict is authoritative when it names a session; the env var
+    covers a worker spawned as its own process. ``None`` is a legitimate
+    answer (a one-shot cron shell with no session): it still needs a key, it
+    just cannot pin one.
+    """
+    for candidate in (runtime.get("session_id"), os.environ.get(ENV_SESSION_ID)):
+        if candidate is None:
+            continue
+        text = str(candidate).strip()
+        if text:
+            return text
+    return None
 
 
 def _urls_match(a: str, b: str) -> bool:
@@ -1794,7 +1682,7 @@ def apply_card_key(runtime: Dict[str, Any]) -> Dict[str, Any]:
 
     task_id, run_id = _card_identity()
     if not task_id:
-        bg = background_key()
+        bg = background_key(_session_identity(runtime))
         if bg is None or not bg.api_key:
             return runtime
         out = dict(runtime)
@@ -2116,6 +2004,22 @@ def pool_status() -> Dict[str, Any]:
         "base_url": cfg.base_url if cfg else None,
         "provider": cfg.provider if cfg else None,
         "background_key_id": cfg.background_key_id if cfg else None,
+        # Every background key, so a two-key pool is visible as such instead of
+        # looking like a one-key pool with an unexplained second account.
+        "background_key_ids": list(cfg.background_key_ids) if cfg else [],
+        "background_key_labels": (
+            {str(kid): cfg.label(kid) for kid in cfg.background_key_ids}
+            if cfg else {}
+        ),
+        "background_thresholds": (
+            {
+                "rebind_idle_seconds": cfg.rebind_idle_seconds,
+                "rebind_hard_seconds": cfg.rebind_hard_seconds,
+                "skew_ratio": cfg.skew_ratio,
+            }
+            if cfg else {}
+        ),
+        "background_bindings": background_bindings_view(cfg, state, now),
         "card_key_ids": cfg.card_key_ids if cfg else [],
         # The owner's intentional exclusions, so the status view can say *why*
         # a card-role key is absent from distribution instead of leaving the
