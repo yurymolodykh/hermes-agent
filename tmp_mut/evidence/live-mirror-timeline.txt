@@ -1,0 +1,20 @@
+# Живая хронология зеркала владельцу (notify-delivery.jsonl, профиль 01-orchestrator)
+# снято 2026-12-02 ~05:25 MSK инструментом, не по памяти
+
+no-owner-telegram-address: 86 строк, 2026-11-30T09:30:53Z .. 2026-12-01T10:41:32Z
+telegram-adapter-unavailable: 21 строк, 2026-12-01T13:27:17Z .. 2026-12-02T02:07:28Z
+owner-mirror:delivered: 4 строк (все — прогоны проб 01.12 03:50Z, chat 125805788)
+
+# Вывод: адресная причина умерла 2026-12-01T10:41Z (после слияния правки скоупа владельца),
+# и с 13:27Z отказы сменились на telegram-adapter-unavailable — то есть следующий шов,
+# который и чинит эта ветка.
+
+{"ts": "2026-12-01T07:21:56Z", "task_id": "t_5c9c4dd8", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:no-owner-telegram-address", "artifacts": 2}
+{"ts": "2026-12-01T09:33:36Z", "task_id": "t_faeb56d0", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:no-owner-telegram-address", "artifacts": 12}
+{"ts": "2026-12-01T10:41:32Z", "task_id": "t_4cf3ee55", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:no-owner-telegram-address", "artifacts": 1}
+{"ts": "2026-12-01T13:27:17Z", "task_id": "t_4dfa5b5a", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 1}
+{"ts": "2026-12-01T13:59:16Z", "task_id": "t_b977e2c7", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 5}
+{"ts": "2026-12-01T13:59:27Z", "task_id": "t_b977e2c7", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 5}
+{"ts": "2026-12-02T01:59:27Z", "task_id": "t_52acd1cb", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 3}
+{"ts": "2026-12-02T02:06:27Z", "task_id": "t_14962276", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 1}
+{"ts": "2026-12-02T02:07:28Z", "task_id": "t_5f53d278", "platform": "telegram", "chat_id": "", "subject": "", "event_kind": "completed", "verdict": "refused", "reason": "owner-mirror:skipped:telegram-adapter-unavailable", "artifacts": 2}
