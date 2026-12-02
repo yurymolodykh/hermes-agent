@@ -20,6 +20,12 @@ Design constraints, each of which is a way this can go wrong:
 * a card whose OWNER already holds a Telegram subscription is NOT mirrored — that subscription's
   own tick delivers the file, and a second copy would be a duplicate. A colleague's Telegram
   subscription on the same card is a different person and does not suppress the owner's copy;
+* the artifact set is the one the owner accepts in a Telegram chat
+  (``owner_delivery_policy.deliverable_artifacts``), filtered HERE and not inherited from the
+  source channel: the rule is about what lands in the owner's chat, so the gate belongs to the
+  mirror's DESTINATION platform. A desktop-born card whose payload was never narrowed by the
+  policy (``local`` is not a covered platform) must not ship its intermediate ``.py``/``.json``/
+  ``.log`` files to Telegram; each suppressed file is journalled ``service:extension:<ext>``;
 * a mirror attempt is journalled whether it succeeded, was skipped or failed
   (``notify-delivery.jsonl`` + ``delivery-journal.log``); a silent non-delivery is the bug
   this module exists to remove.
