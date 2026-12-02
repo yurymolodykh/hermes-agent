@@ -1043,6 +1043,7 @@ class GatewayStartupMixin:
         """
         with _log_suppressed(logging.DEBUG, "acl inheritance startup log failed", exc_info=True):
             import hermes_acl_scope
+            import hermes_state_owner_scope
             from hermes_cli.profiles import profiles_to_serve
 
             flipped = [name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
@@ -1051,19 +1052,26 @@ class GatewayStartupMixin:
             affected = [name for name in flipped if self._acl_home_holds_sessions(name)]
             if not affected:
                 return
+            # Read the machine-source list from the policy module, never restate it here: the list
+            # grows (``probe`` was added after this line was first written) and a hand-copied
+            # enumeration makes the notice name a stale subset of the rows that are actually
+            # visible to everyone.
+            machine = hermes_state_owner_scope.MACHINE_SOURCES
             logger.warning(
                 "Access separation (acl.enabled) is ON for %d profile store(s) that do not set it "
                 "themselves — inherited from the root config.yaml: %s%s. Session listings there "
                 "show the caller's own rows (plus machine rows in registry-shared profiles) instead "
                 "of every row, so a caller used to the unscoped list sees fewer conversations than "
-                "the store holds — rows without an owner stamp from sources outside the machine "
-                "list (kanban, cron), i.e. api_server and legacy, stay invisible to everyone. "
+                "the store holds — rows without an owner stamp are visible to everyone when their "
+                "source is a machine one (%s); the same rows from any other source (api_server, "
+                "legacy and the like) stay invisible to everyone. "
                 "This is the profile's effective mode, announced on every "
                 "boot so the reason is visible without an investigation. To opt one out "
                 "deliberately, set `acl: {enabled: false}` in that profile's own config.yaml.",
                 len(affected), ", ".join(sorted(affected)),
                 "" if len(affected) == len(flipped)
                 else f" (and {len(flipped) - len(affected)} more with no stored sessions)",
+                ", ".join(machine),
             )
 
     def _acl_is_profile_home(self, home) -> bool:

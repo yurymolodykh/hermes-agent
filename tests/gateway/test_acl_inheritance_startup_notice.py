@@ -130,20 +130,55 @@ def test_a_missing_state_db_does_not_raise_or_name_the_profile(tmp_path, monkeyp
     assert warned == []
 
 
-def test_the_notice_does_not_call_machine_rows_invisible(tmp_path, monkeypatch, root, caplog):
-    """``MACHINE_SOURCES = ("kanban", "cron")`` rows WITHOUT an owner stamp are VISIBLE — they ride
-    a separate OR arm. The notice must not tell an operator the opposite (D-R2)."""
+def _machine_parenthetical(text: str) -> list[str]:
+    """Names the notice lists as machine sources (the parenthetical after "source is a machine one")."""
+    marker = "source is a machine one ("
+    assert marker in text, text
+    tail = text.split(marker, 1)[1]
+    names = tail.split(")", 1)[0]
+    return [n.strip() for n in names.split(",") if n.strip()]
+
+
+def test_the_notice_takes_the_machine_source_list_from_the_policy_module(
+    tmp_path, monkeypatch, root, caplog
+):
+    """Property, not an enumeration: the notice derives the machine list from the policy module.
+
+    ``MACHINE_SOURCES`` grew afterwards (``probe`` joined kanban/cron), and a hand-copied
+    enumeration made both the notice and this test name a stale subset. Assert the property —
+    every machine source is named, and the parenthetical holds nothing that is not one — plus a
+    generated case: a source the test invents must reach the text through the module alone.
+    """
+    import hermes_state_owner_scope
+
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(root))
     silent = _profile(root, "01-maria", acl=None, sessions=1)
-    warned = _run(tmp_path, monkeypatch, caplog, multiplex=True, serve=[("01-maria", silent)])
-    assert len(warned) == 1
-    text = warned[0]
-    assert "(api_server, legacy, machine)" not in text
-    assert "outside the machine list (kanban, cron)" in text
-    # the machine list itself is exactly what the row-scope module says it is
-    import hermes_state_owner_scope
-    assert hermes_state_owner_scope.MACHINE_SOURCES == ("kanban", "cron")
+
+    def notice() -> str:
+        warned = _run(tmp_path, monkeypatch, caplog, multiplex=True, serve=[("01-maria", silent)])
+        assert len(warned) == 1
+        return warned[0]
+
+    text = notice()
+    machines = hermes_state_owner_scope.MACHINE_SOURCES
+    assert len(machines) >= 2
+    for name in machines:
+        assert name in text, f"machine source {name!r} missing from the notice"
+    listed = _machine_parenthetical(text)
+    assert set(listed) == set(machines)
+    # no source the policy calls human may be presented as machine/visible
+    assert not set(listed) & set(hermes_state_owner_scope.HUMAN_SOURCES_NEVER_MACHINE)
+    assert "api_server" in text and "stay invisible to everyone" in text
+
+    # generated: a source invented here can only reach the text via the module
+    monkeypatch.setattr(
+        hermes_state_owner_scope,
+        "MACHINE_SOURCES",
+        (*machines, "fixture-src"),
+    )
+    caplog.clear()
+    assert "fixture-src" in _machine_parenthetical(notice())
 
 
 def test_the_probe_never_raises_on_an_unreadable_store(tmp_path, monkeypatch, root):
