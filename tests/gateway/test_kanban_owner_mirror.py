@@ -92,11 +92,25 @@ class _Task:
 @pytest.fixture()
 def journals(tmp_path):
     return {"journal": tmp_path / "logs" / "notify-delivery.jsonl",
-            "delivery": tmp_path / "logs" / "delivery-journal.log"}
+            "delivery": tmp_path / "logs" / "delivery-journal.log",
+            "suppressed": tmp_path / "logs" / "delivery-policy-suppressed.log"}
 
 
 def _paths(journals):
-    return {"journal": journals["delivery"], "notify_journal": journals["journal"]}
+    return {"journal": journals["delivery"], "notify_journal": journals["journal"],
+            "suppression_journal": journals["suppressed"]}
+
+
+@pytest.fixture(autouse=True)
+def _shipped_policy(monkeypatch):
+    """Pin the mirror's destination policy to the shipped defaults (Telegram, owner whitelist).
+
+    The mirror reads the policy at call time from the active profile's config; a test must not
+    depend on the machine's own ``kanban.owner_delivery_policy`` block.
+    """
+    from gateway.owner_delivery_policy import OwnerDeliveryConfig
+
+    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig())
 
 
 def _html(tmp_path, name="card.html"):
@@ -274,6 +288,90 @@ def test_a_completion_without_artifacts_is_not_mirrored(tmp_path, monkeypatch, j
 
     assert reason is None
     assert telegram.documents == []
+
+
+# --- the destination gate: service extensions never reach the owner's Telegram ---------
+
+
+def _service_files(tmp_path):
+    report = tmp_path / "report.html"
+    report.write_text("<html></html>", encoding="utf-8")
+    script = tmp_path / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    data = tmp_path / "data.json"
+    data.write_text("{}\n", encoding="utf-8")
+    return [str(report), str(script), str(data)]
+
+
+def test_service_extensions_are_withheld_and_journalled(tmp_path, monkeypatch, journals):
+    """The mirror always sends to Telegram, so the owner's whitelist applies at the destination.
+
+    The bypass this pins: on a ``local`` subscription ``policy_active`` is ``False``, the
+    notifier never narrows the payload, and the mirror used to ship ``.py``/``.json`` files
+    straight to the owner's personal chat.
+    """
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    report, script, data = _service_files(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [report, script, data]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)", reason
+    assert [d["path"] for d in telegram.documents] == [report]
+    suppressed = [r["reason"] for r in _rows(journals["suppressed"])]
+    assert sorted(suppressed) == ["service:extension:.json", "service:extension:.py"]
+    assert all(r["platform"] == "telegram" for r in _rows(journals["suppressed"]))
+
+
+def test_a_card_marked_final_ships_its_offlist_artifact(tmp_path, monkeypatch, journals):
+    """The ``final: true`` escape hatch is honoured at the destination gate too."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    report = tmp_path / "report.md"
+    report.write_text("# отчёт\n", encoding="utf-8")
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [str(report)], "final": True}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)"
+    assert [d["path"] for d in telegram.documents] == [str(report)]
+
+
+def test_only_service_files_is_a_journalled_skip_not_an_empty_delivery(tmp_path, monkeypatch, journals):
+    """When nothing survives the gate the mirror says so — it does not report a delivery."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+    script = tmp_path / "tool.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [str(script)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:no-deliverable-artifact"
+    assert telegram.documents == []
+    assert [r["reason"] for r in _rows(journals["suppressed"])] == ["service:extension:.py"]
+
+
+def test_policy_rollback_ships_the_payload_as_before(tmp_path, monkeypatch, journals):
+    """``enabled: false`` is the documented rollback: no destination gate, no suppression."""
+    from gateway.owner_delivery_policy import OwnerDeliveryConfig
+
+    _patch_identity(monkeypatch)
+    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig(enabled=False))
+    telegram = AttachingAdapter()
+    report, script, data = _service_files(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [report, script, data]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:3_artifact(s)"
+    assert len(telegram.documents) == 3
+    assert _rows(journals["suppressed"]) == []
 
 
 # --- identity -------------------------------------------------------------------------
