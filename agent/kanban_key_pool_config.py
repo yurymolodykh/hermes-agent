@@ -40,7 +40,7 @@ def warn_once(message: str) -> None:
     logger.warning("key-pool: %s", message)
     try:
         print(f"[key-pool] {message}", file=sys.stderr)
-    except Exception:  # pragma: no cover - closed stderr
+    except Exception:  # health: allow BLE001, S110 -- a closed or redirected stderr must not turn a config warning into a crash of the reserving process; the log line above already carries the message
         pass
 
 
