@@ -110,7 +110,7 @@ def _shipped_policy(monkeypatch):
     """
     from gateway.owner_delivery_policy import OwnerDeliveryConfig
 
-    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig())
+    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig(), raising=False)
 
 
 def _html(tmp_path, name="card.html"):
@@ -361,7 +361,8 @@ def test_policy_rollback_ships_the_payload_as_before(tmp_path, monkeypatch, jour
     from gateway.owner_delivery_policy import OwnerDeliveryConfig
 
     _patch_identity(monkeypatch)
-    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig(enabled=False))
+    monkeypatch.setattr(mirror, "_owner_delivery_config", lambda: OwnerDeliveryConfig(enabled=False),
+                        raising=False)
     telegram = AttachingAdapter()
     report, script, data = _service_files(tmp_path)
 
