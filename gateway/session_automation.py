@@ -1013,7 +1013,15 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     from gateway.session_detached import detached_live, detached_route_of, route_entry
     authority = active_authority(runner)
     key = runner._session_key_for_source(source)
-    restore_completion_route(runner, key)  # a closed local session boot left unrestored has no store entry yet
+    # A closed local session boot left unrestored has no store entry yet. A refusal that proves the
+    # store cannot serve it at all (no receipt, unreadable receipt) is not something a retry clears,
+    # so it is raised with its own field instead of being swallowed into a bare "not accepted" that
+    # the caller can only rewind.
+    refusal = restore_completion_route(runner, key)
+    if refusal is not None:
+        from gateway.wake import PERMANENT_REFUSAL_FIELDS
+        if getattr(refusal, 'field', None) in PERMANENT_REFUSAL_FIELDS:
+            raise refusal
     entry = route_entry(authority, key) if authority is not None else None
     if authority is None or entry is None:
         return False
