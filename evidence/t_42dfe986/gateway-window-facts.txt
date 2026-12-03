@@ -1,0 +1,25 @@
+## captured
+2026-12-03 02:46:49 
+
+## gateway_unit
+MainPID=4004366
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-12-02 22:12:43 MSK
+ActiveState=active
+SubState=running
+RefuseManualStop=yes
+
+## live_branch_log
+93ce64132d724 2026-12-03 01:45:17 +0300 Merge kanban wake closed-card refusal across claim and push seams (t_7d808074)
+32889c495d4bc 2026-12-03 01:22:33 +0300 kanban wake: AC2 receipt tests — completed on archived/done is delivered
+67be5bae02d4d 2026-12-03 01:15:18 +0300 kanban wake: refuse a closed card on the claim and push seams
+32418162860a4 2026-12-03 01:12:57 +0300 fix(gateway): a channel without a native file transport is an unconfirmed upload, not a delivery
+4620f8c2594c2 2026-12-02 22:12:02 +0300 dashboard auth: stamp the cookie session on public feeds that name ?profile= (own-profile 404 fix)
+
+## ancestry_3241816_in_93ce6413
+YES
+
+## timers
+Thu 2026-12-03 09:00:00 MSK 6h left       n/a                         n/a          gw-deploy-7d808074.timer                  gw-deploy-7d808074.service
+Thu 2026-12-03 09:00:00 MSK 6h left       Wed 2026-12-02 20:00:01 MSK 6h ago       gw-night-ban.timer                        gw-night-ban.service
+Thu 2026-12-03 09:05:00 MSK 6h left       n/a                         n/a          gw-reload-t01ca29df.timer                 gw-reload-t01ca29df.service

@@ -1,0 +1,51 @@
+# state snapshot captured 2026-12-03 02:27:22 
+
+$ systemctl --user show hermes-gateway -p MainPID -p ActiveState -p SubState -p ExecMainStartTimestamp -p NRestarts -p RefuseManualStop
+MainPID=4004366
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-12-02 22:12:43 MSK
+ActiveState=active
+SubState=running
+RefuseManualStop=yes
+
+$ git --git-dir=/home/hermes/.hermes/hermes-agent/.git log -6 --format='%h %ci %s' refs/heads/feature/multiuser-access
+93ce64132d724 2026-12-03 01:45:17 +0300 Merge kanban wake closed-card refusal across claim and push seams (t_7d808074)
+32889c495d4bc 2026-12-03 01:22:33 +0300 kanban wake: AC2 receipt tests — completed on archived/done is delivered
+67be5bae02d4d 2026-12-03 01:15:18 +0300 kanban wake: refuse a closed card on the claim and push seams
+32418162860a4 2026-12-03 01:12:57 +0300 fix(gateway): a channel without a native file transport is an unconfirmed upload, not a delivery
+4620f8c2594c2 2026-12-02 22:12:02 +0300 dashboard auth: stamp the cookie session on public feeds that name ?profile= (own-profile 404 fix)
+f9ddab3c533cd 2026-12-02 21:04:37 +0300 wip(auto): hermes-agent @ 2026-12-02 21:04 МСК
+
+$ systemctl --user list-timers --all --no-pager | grep -E 'gw-deploy-7d808074|gw-reload-t01ca29df|gw-night-ban'
+Thu 2026-12-03 09:00:00 MSK 6h left       n/a                         n/a          gw-deploy-7d808074.timer                  gw-deploy-7d808074.service
+Thu 2026-12-03 09:00:00 MSK 6h left       Wed 2026-12-02 20:00:01 MSK 6h ago       gw-night-ban.timer                        gw-night-ban.service
+Thu 2026-12-03 09:05:00 MSK 6h left       n/a                         n/a          gw-reload-t01ca29df.timer                 gw-reload-t01ca29df.service
+
+$ git --git-dir=/home/hermes/.hermes/hermes-agent/.git merge-base --is-ancestor 32418162860a4 93ce64132d724 && echo 'YES: 32418162860a4 is ancestor of 93ce64132d724' || echo NO
+YES: 32418162860a4 is ancestor of 93ce64132d724
+
+$ git --git-dir=/home/hermes/.hermes/hermes-agent/.git diff --stat 4620f8c2594c 32418162860a4
+ gateway/kanban_watchers.py | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+$ grep -cE '\b(ERROR|CRITICAL|Traceback)\b' /home/hermes/.hermes/logs/gateway.log
+0
+
+$ grep -n '\[Telegram\]' /home/hermes/.hermes/logs/gateway.log | tail -3
+645:2026-12-02 14:08:06,006 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+1096:2026-12-02 20:04:18,330 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+1274:2026-12-02 21:34:51,915 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+
+$ tail -12 /home/hermes/.hermes/gateway-starts.log
+1796054982.223069
+1796060322.668534
+1796122340.815261
+1796127618.636239
+1796191644.927034
+1796196507.688969
+1796197779.066215
+1796201151.020597
+1796209698.412921
+1796231081.179648
+1796236526.099624
+1796238781.049173

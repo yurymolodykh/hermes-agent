@@ -1,0 +1,24 @@
+# Замер дублей и доставок — t_42dfe986
+снято: 2026-12-03 02:50:43 
+источник: /home/hermes/.hermes/kanban.db (mode=ro), logs/notify-delivery.jsonl + профильные,
+          profiles/01-orchestrator/logs/delivery-journal.log
+
+## Подписки kanban_notify_subs
+всего:                    198
+telegram:                 100
+local:                    98
+дублей (task,platform,chat,thread): 0
+курсоров last_event_id > max(task_events.id)=109539: 0
+
+## notify-delivery.jsonl — файлов 6, строк 653, telegram-строк 155
+строк с ts >= 2026-12-02T19:12:43Z (старт процесса 22:12:43 MSK): 9
+из них telegram: 1
+дублей (task,platform,chat) среди telegram после старта: 0
+
+telegram-доставки после старта:
+  {"ts": "2026-12-02T21:56:54Z", "task_id": "t_5d015f09", "platform": "telegram", "chat_id": "125805788", "subject": "auto-decomposer", "event_kind": "completed", "verdict": "delivered", "reason": "recipient-on-card", "artifacts": 2}
+
+## delivery-journal.log (профиль 01-orchestrator)
+строк всего: 17
+строк после старта процесса: 0
+файла delivery-journal.log в /home/hermes/.hermes/logs: НЕТ

@@ -1,0 +1,15 @@
+kanban notifier: artifact upload for t_67bb1e6f to local-f80f324f unconfirmed: report.html: native file send unavailable; side.py: native file send unavailable; side.json: native file send unavailable; side.md: native file send unavailable; side.sh: native file send unavailable; side.log: native file send unavailable; side.slice: native file send unavailable
+task: t_67bb1e6f
+доставлено в Telegram: ['report.html']
+служебных файлов в Telegram: []
+delivery-journal.log:
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "owner-mirror:delivered:1_artifact(s)"}
+delivery-policy-suppressed.log:
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.py"}
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.json"}
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.md"}
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.sh"}
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.log"}
+  {"ts": "2026-12-02T21:50:09Z", "task_id": "t_67bb1e6f", "event_kind": "completed", "platform": "telegram", "chat_id": "125805788", "reason": "service:extension:.slice"}
+
+КРИТЕРИЙ 4 (десктопная карточка): ПРОЙДЕНО

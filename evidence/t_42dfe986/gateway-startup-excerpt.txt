@@ -1,0 +1,16 @@
+Gateway startup excerpt — /home/hermes/.hermes/logs/gateway.log
+Process: ExecMainStartTimestamp=2026-12-02 22:12:43 MSK, MainPID=4004366, NRestarts=0
+Sanity: 0 lines with ERROR/CRITICAL/Traceback in the whole file (1562 lines)
+
+2026-12-02 22:13:20,750 INFO gateway.control_socket: Gateway control socket listening at /home/hermes/.hermes/gateway.sock
+2026-12-02 22:13:24,074 WARNING gateway.lifecycle_ledger: Previous gateway life (pid=3907662, started_at=2026-12-02T18:35:53.675652+00:00) exited UNCLEANLY (no exit path ran — SIGKILL / OOM / VM death, or a process kill issued by the agent or one of its descendants, e.g. a pkill/taskkill of the host interpreter image; see #113667). last_heartbeat_at=2026-12-02T19:12:14.620735+00:00 last_mem={'rss_kib': 1037532, 'mem_total_kib': 16124144, 'mem_available_kib': 12071268, 'swap_used_kib': 4802120} suspected_oom=False
+2026-12-02 22:13:25,377 INFO hermes_plugins.archeo_rag__home_c96e0316849e: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:26,184 INFO hermes_plugins.archeo_rag__home_be3e743a1f94: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:27,408 INFO hermes_plugins.archeo_rag__home_5975c50ada06: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:28,824 INFO hermes_plugins.archeo_rag__home_04f37cfccab9: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:29,905 INFO hermes_plugins.archeo_rag__home_d93617cad8c2: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:31,611 INFO hermes_plugins.archeo_rag__home_e72d6bc2628a: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:32,903 INFO hermes_plugins.archeo_rag__home_aa37e120fdd0: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:34,020 INFO hermes_plugins.archeo_rag__home_e7d32bb97001: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:35,080 INFO hermes_plugins.archeo_rag__home_9c1a6bb5aa1e: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)
+2026-12-02 22:13:35,979 INFO hermes_plugins.archeo_rag__home_b60154c195ad: archeo-rag: warm start skipped (already warmed anchor=0f22cdfa454e0221)

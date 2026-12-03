@@ -1,0 +1,64 @@
+{
+  "captured_at": "2026-12-03T01:34:04",
+  "card": {
+    "id": "t_b83c12eb",
+    "title": "Живой контроль t_6d7aeebf: десктопная карточка → .html в Telegram",
+    "status": "done",
+    "created_at": 1796250147,
+    "completed_at": 1796250157,
+    "assignee": "01-orchestrator",
+    "created_by": "01-orchestrator"
+  },
+  "card_times_local": {
+    "created": "2026-12-03 01:22:27",
+    "completed": "2026-12-03 01:22:37"
+  },
+  "subs": [
+    {
+      "task_id": "t_b83c12eb",
+      "platform": "local",
+      "chat_id": "local-a58ad36f699795be0b695ef6e684e204c5d4b7c7dc088155418a2092395b6914",
+      "thread_id": "",
+      "user_id": null,
+      "user_id_alt": null,
+      "chat_type": "dm",
+      "notifier_profile": "15-sre-qa",
+      "delivery_mode": "notify+wake",
+      "delivery_metadata": null,
+      "created_at": 1796250147,
+      "last_event_id": 108991,
+      "last_ping_event_id": 108994
+    }
+  ],
+  "events": [
+    {
+      "id": 108990,
+      "kind": "created",
+      "ts": "2026-12-03 01:22:27",
+      "artifacts": []
+    },
+    {
+      "id": 108991,
+      "kind": "blocked",
+      "ts": "2026-12-03 01:22:27",
+      "artifacts": []
+    },
+    {
+      "id": 108994,
+      "kind": "completed",
+      "ts": "2026-12-03 01:22:37",
+      "artifacts": [
+        "/home/hermes/.hermes/kanban/workspaces/t_01ca29df/evidence/t_6d7aeebf/live-delivery-check.html"
+      ]
+    }
+  ],
+  "health": {
+    "ok": true,
+    "version": "0.23.1",
+    "displayVersion": "0.23.1+1465",
+    "commit": "4620f8c2594c254ecc0d6c1494b8f27c9c9c7ad8",
+    "auth_required": true
+  },
+  "gateway_started": "Wed 2026-12-02 22:12:43 MSK",
+  "main_pid": "4004366"
+}

@@ -1,0 +1,13 @@
+file=/home/hermes/.hermes/logs/gateway.log
+lines=1562
+ERROR/CRITICAL/Traceback count=0
+[Telegram] lines count=7
+
+last [Telegram] lines:
+2026-12-02 09:07:12,229 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 10:28:14,339 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 10:49:24,756 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 11:45:36,211 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 14:08:06,006 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 20:04:18,330 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
+2026-12-02 21:34:51,915 INFO hermes_plugins.platforms__telegram__home_5bf6c9ccdb4c.adapter: [Telegram] Disconnected from Telegram
