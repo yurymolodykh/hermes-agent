@@ -2466,6 +2466,19 @@ def _hold_if_workspace_unready(
 
 
 # health: allow CC -- one added branch: the per-provider gate; the rules live in kanban_db_provider_slots
+def _note_pool_handout(assignment: Any, slot_cfg: Any,
+                       pool_tally: Optional[dict[str, int]]) -> None:
+    """Count a pool hand-out so later cards in this tick do not reuse its key.
+
+    Only the pool provider is counted: the pool's ceiling is the number of free
+    keys, and a card given KTS this tick frees no key of its own (D6).
+    """
+    if assignment is None or slot_cfg is None or pool_tally is None:
+        return
+    if getattr(assignment, "provider", None) == getattr(slot_cfg, "pool_provider", None):
+        pool_tally["n"] = pool_tally.get("n", 0) + 1
+
+
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2484,6 +2497,7 @@ def _dispatch_lane_task(
     keypool_exempt: bool = False,
     slot_cfg: Any = None,
     slot_counts: Optional[dict[str, int]] = None,
+    pool_tally: Optional[dict[str, int]] = None,
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -2552,6 +2566,7 @@ def _dispatch_lane_task(
         row, slot_cfg=slot_cfg, slot_counts=slot_counts,
         spawned_this_tick=spawned_this_tick, keypool_exempt=keypool_exempt,
         keypool_free=_keypool_has_free_slot,
+        pool_reserved=(pool_tally or {}).get("n", 0),
     )
     if denied is not None:
         getattr(result, denied).append(task_id)
@@ -2569,6 +2584,7 @@ def _dispatch_lane_task(
         # real ceiling (or the skip reason) from it.
         if assignment is not None and slot_counts is not None:
             _kbslots.claim_slot(slot_counts, assignment)
+        _note_pool_handout(assignment, slot_cfg, pool_tally)
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
@@ -2578,6 +2594,7 @@ def _dispatch_lane_task(
         return False
     if assignment is not None:
         _kbslots.apply_assignment(conn, claimed, assignment, slot_counts)
+    _note_pool_handout(assignment, slot_cfg, pool_tally)
     try:
         resolved_branch_name = None
         if claimed.workspace_kind == "worktree":
@@ -3000,11 +3017,16 @@ def _dispatch_once_locked(
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     ):
         ready_budget = max(spawn_budget - 1, 0)
+    # Cards handed the POOL provider in this tick. The pool's own ceiling is a
+    # key count, so a KTS hand-out must not eat a pooled key: the reserve passed
+    # to the slot table is this tally, not the tick-wide spawn count (D6).
+    pool_tally: dict[str, int] = {"n": 0}
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
         keypool_exempt=keypool_exempt, slot_cfg=slot_cfg, slot_counts=slot_counts,
+        pool_tally=pool_tally,
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0

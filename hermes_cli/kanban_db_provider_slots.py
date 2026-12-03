@@ -211,7 +211,13 @@ def running_counts(conn: sqlite3.Connection) -> dict[str, int]:
     except sqlite3.Error:
         log.warning("provider slots: cannot count running cards by provider", exc_info=True)
         return {}
-    return {_provider_name(row[0]): int(row[1]) for row in rows if row[0]}
+    counts: dict[str, int] = {}
+    for prov, n in rows:
+        if not prov:
+            continue
+        name = _provider_name(prov)
+        counts[name] = counts.get(name, 0) + int(n)
+    return counts
 
 
 def running_counts_other_boards(board: Optional[str] = None) -> dict[str, int]:
@@ -359,7 +365,8 @@ def _provider_name(value: Any) -> str:
 
 def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional[dict[str, int]],
               spawned_this_tick: int, keypool_exempt: bool,
-              keypool_free=lambda reserve=0: True) -> tuple[Optional[Assignment], Optional[str]]:
+              keypool_free=lambda reserve=0: True,
+              pool_reserved: int = 0) -> tuple[Optional[Assignment], Optional[str]]:
     """Hand one lane row a provider, or name the ``DispatchResult`` bucket it waits in.
 
     One branch for the dispatcher: with the queue configured the card is handed a
@@ -368,8 +375,11 @@ def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional
     nothing and stays ``ready``.
     """
     if slot_cfg is not None:
+        # The pool's ceiling is a count of KEYS, so only pool hand-outs may
+        # reserve against it; a card given KTS in this same tick frees no key
+        # and must not shrink the pool (D6).
         assignment = choose_for_row(row, slot_cfg, slot_counts or {},
-                                    reserved=spawned_this_tick)
+                                    reserved=pool_reserved)
         return assignment, None if assignment is not None else "skipped_no_capacity"
     if not keypool_exempt and not keypool_free(reserve=spawned_this_tick):
         return None, "skipped_keypool_capped"
