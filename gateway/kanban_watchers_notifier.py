@@ -968,6 +968,31 @@ class _KanbanNotification:
         else:
             await self.rewind()
 
+    async def _wake_refused(self, exc: Any) -> None:
+        """A refusal whose FIELD proves the destination can never serve this wake.
+
+        An absent/unreadable receipt or an adapter with no inbound handler cannot come true by
+        retrying, so the claimed event is consumed and journalled after ONE WARNING line. The
+        subscription itself stays: the same card's later events must still reach a destination that
+        does get served (a receipt restored, a handler installed), and a dropped-sub loop is what
+        this replaces, not a liveness guarantee for this one event.
+        """
+        field, detail, reason = (getattr(exc, 'field', None), getattr(exc, 'detail', None),
+                                 getattr(exc, 'reason', None))
+        logger.warning(
+            "kanban notifier: wake refused for %s on %s (reason=%s field=%s detail=%s); "
+            "event consumed, subscription kept", self.task_id, self.platform_str, reason, field, detail)
+        try:
+            from gateway.owner_delivery_policy import record_suppressed
+            record_suppressed(
+                task_id=self.task_id, event_kind="wake", platform=self.platform_str,
+                chat_id=str(self.sub.get("chat_id") or ""),
+                reason=f"wake_refused:{field or reason or 'refused'}@{self.platform_str}",
+            )
+        except Exception as _j_exc:  # a journal problem is not a delivery problem
+            logger.debug("kanban notifier: cannot journal refused wake for %s: %s", self.task_id, _j_exc)
+        await self.advance()
+
     async def _wake_failed(self, fmt: str, exc: Exception, *, check: tuple = ()) -> None:
         """Bump the failure counter on a failed wake. ``check`` is the refusal's own diagnosis
         (``field``/``detail``/``reason``), folded into the exception the warning prints so the line
@@ -1331,14 +1356,13 @@ class _KanbanNotification:
                 self.clear_failures()
             except WakeNotAccepted as _wake_exc:
                 # Startup / a full queue is not a dead destination: keep the durable subscription
-                # and retry. A refusal whose FIELD proves the destination store cannot serve this
-                # session at all (an absent or unreadable receipt) never clears — retrying it every
-                # tick is what flooded the journal — so it takes the bounded failure path instead.
+                # and retry. A refusal whose FIELD proves the destination can never serve this wake
+                # (an absent or unreadable receipt, an adapter with no inbound handler) never clears
+                # — retrying it every tick is what flooded the journal (139 rows in 12 min for one
+                # card) — so it is journalled and dropped on the first refusal, one line only.
                 from gateway.wake import PERMANENT_REFUSAL_FIELDS
                 if getattr(_wake_exc, 'field', None) in PERMANENT_REFUSAL_FIELDS:
-                    await self._wake_failed(
-                        "kanban notifier: wake refused for %s on %s (attempt %d/%d): %s", _wake_exc,
-                        check=(_wake_exc.field, _wake_exc.detail, _wake_exc.reason))
+                    await self._wake_refused(_wake_exc)
                     return
                 logger.info(
                     "kanban notifier: wake deferred for %s on %s (reason=%s field=%s); claim rewound",

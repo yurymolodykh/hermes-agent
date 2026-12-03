@@ -1,6 +1,5 @@
 """Restore only private, profile-bound local policy into the existing authority."""
 import asyncio
-import contextlib
 import json
 import logging
 from pathlib import Path
@@ -485,14 +484,22 @@ _BOOT_RECEIPTS_SQL = (
 def restore_completion_route(runner, session_key):
     """Background work that outlived its local session reports after a restart: boot left that ended
     session unrestored, so restore it first, as ``authorize`` does on a viewer's first touch, and its
-    completion is noted on it as before. Anything else is left to the delivery's own checks."""
+    completion is noted on it as before. Anything else is left to the delivery's own checks.
+
+    The restore here is best-effort, but it returns the store's refusal instead of only logging it:
+    a caller with no fallback (a wake handed to a local adapter that cannot run a turn) must be able
+    to tell "this store holds no such session" from "try again later" and bound itself.
+    """
     from gateway.run import _parse_session_key
     from gateway.session_authorities import active_authority
     authority, parsed = active_authority(runner), _parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
-        return
-    with contextlib.suppress(RuntimeStoreError):
+        return None
+    try:
         restore_local_session(authority, parsed['chat_id'])
+    except RuntimeStoreError as exc:
+        return exc
+    return None
 
 
 def release_handed_off_receipts(db, *, epoch):

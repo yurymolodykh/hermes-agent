@@ -63,8 +63,11 @@ class WakeNotAccepted(RuntimeError):
 
 #: ``field`` values that prove the destination cannot receive this wake at all: the profile store
 #: the wake runs in holds no such session (``receipt_missing``) or an unreadable one
-#: (``receipt_corrupt``). Retrying those is a permanent loop, so a durable producer may bound them.
-PERMANENT_REFUSAL_FIELDS = frozenset({'receipt_missing', 'receipt_corrupt'})
+#: (``receipt_corrupt``), or the adapter it would be handed to has no inbound handler at all
+#: (``no_message_handler`` — the desktop ``local`` adapter never has one, so it can only serve
+#: turns admitted through the session authority). Retrying those is a permanent loop, so a durable
+#: producer may bound them.
+PERMANENT_REFUSAL_FIELDS = frozenset({'receipt_missing', 'receipt_corrupt', 'no_message_handler'})
 
 
 def session_owned_by_profile(config: Any, profile: Optional[str], session_id: Any) -> bool:
@@ -117,6 +120,14 @@ async def admit_internal_event(adapter: Any, event: Any) -> None:
         raise WakeNotAccepted("gateway is draining; retry after restart", reason="runtime_draining")
     await adapter.handle_message(event)
     if event._gateway_accepted is not True:
+        # An adapter with no inbound handler cannot accept a synthetic event at all (the desktop
+        # ``local`` adapter never has one: its turns are authority admissions). Name that cause, so a
+        # durable producer bounds itself instead of rewinding the claim on a refusal that never clears.
+        if getattr(adapter, "_message_handler", None) is None:
+            raise WakeNotAccepted(
+                "internal wake not accepted by adapter: no inbound message handler",
+                reason="no_message_handler", field="no_message_handler",
+                detail=str(getattr(adapter, "name", "") or ""))
         raise WakeNotAccepted()
     # handle_message can await before it claims or queues the event (Telegram topic recovery, the
     # busy handler's profile scope). A drain seen here dooms the stored event: the drain gate refuses
