@@ -387,3 +387,38 @@ Write file td/telegram/td_api.hpp
 [255/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/AuthDataShared.cpp.o
 [256/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MissingInvitee.cpp.o
 [257/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/DcAuthManager.cpp.o
+[258/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/DcOptionsSet.cpp.o
+[259/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/ConnectionCreator.cpp.o
+[260/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/MtprotoHeader.cpp.o
+[261/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetActor.cpp.o
+[262/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQuery.cpp.o
+[263/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryDelayer.cpp.o
+[264/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryCreator.cpp.o
+[265/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryStats.cpp.o
+[266/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryDispatcher.cpp.o
+[267/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryVerifier.cpp.o
+[268/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetStatsManager.cpp.o
+[269/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeySharedCdn.cpp.o
+[270/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeySharedMain.cpp.o
+[271/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/Proxy.cpp.o
+[272/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/ProxyChecker.cpp.o
+[273/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeyWatchdog.cpp.o
+[274/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionMultiProxy.cpp.o
+[275/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/Session.cpp.o
+[276/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NewPasswordState.cpp.o
+[277/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionProxy.cpp.o
+[278/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/WebProxyManager.cpp.o
+[279/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationGroupType.cpp.o
+[280/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationGroupInfo.cpp.o
+[281/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSettingsScope.cpp.o
+[282/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o
+FAILED: td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o 
+/usr/bin/c++ -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/td/generate/auto -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdnet -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdutils -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/build/td/tdutils -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdactor -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tddb -I/home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tde2e -latomic -std=c++17 -fno-omit-frame-pointer -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -Wall -Wextra -flto-odr-type-merging -Walloc-zero -Wcast-qual -Wconversion -Wdeprecated -Wduplicated-branches -Wduplicated-cond -Wimplicit-fallthrough=2 -Wlogical-op -Wno-psabi -Wno-sign-conversion -Wno-tautological-compare -Wno-unused-parameter -Wnon-virtual-dtor -Wodr -Wpointer-arith -Wsign-compare -Wvla -Wno-maybe-uninitialized -Wno-redundant-move -Wno-stringop-overflow -O3 -DNDEBUG -fPIC -MD -MT td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o -MF td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o.d -o td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o -c /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/td/telegram/MessagesManager.cpp
+c++: fatal error: Убито signal terminated program cc1plus
+compilation terminated.
+[283/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSound.cpp.o
+[284/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSettingsManager.cpp.o
+[285/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageQueryManager.cpp.o
+[286/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Client.cpp.o
+[287/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationManager.cpp.o
+[288/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatManager.cpp.o
