@@ -545,8 +545,8 @@ def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
         if where is not None and _RC_FILE_RE.search(where):
             # A startup-file warning, not the reason a command failed.
             continue
-        named = where or "путь вне политики"
-        return f"hermes_acl: {named} вне политики (acl.enabled=true, spec={spec_path})"
+        named = f"{where} вне политики" if where else "путь вне политики"
+        return f"hermes_acl: {named} (acl.enabled=true, spec={spec_path})"
     return None
 
 
