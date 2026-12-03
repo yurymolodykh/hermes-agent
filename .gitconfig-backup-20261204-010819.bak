@@ -1,0 +1,4 @@
+safe.directory=/home/hermes/.hermes/hermes-agent
+credential.helper=store --file=/home/hermes/.hermes/secrets/git-credentials
+user.name=Hermes Backup
+user.email=ops@localhost
