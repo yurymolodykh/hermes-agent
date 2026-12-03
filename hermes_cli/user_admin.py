@@ -1,7 +1,7 @@
 """``hermes user add`` — one command that provisions a whole user, or nothing.
 
 A person in this install is four artefacts that must agree: a profile ``01-<login>``
-(with the personal SOUL clone and its questionnaire), a person record in the ACL
+(with the full orchestrator SOUL), a person record in the ACL
 bindings registry, a dashboard users-file record (the password they sign in with),
 and a ``gateway.profile_routes`` entry so their Telegram messages reach their
 profile through the owner's single bot. Creating them one command at a time is how
@@ -390,19 +390,11 @@ def add_user(
         created_profile = True
         undo.append((f"profile {profile}", lambda: delete_profile(profile, yes=True)))
 
-        # 2. SOUL and its questionnaire — the profile's whole point over a bare directory.
-        from hermes_acl_soul import QUESTIONNAIRE_FILENAME, seed_questionnaire
-
+        # 2. SOUL — the profile's whole point over a bare directory. No questionnaire: the owner
+        # retired it (2026-11-24), a new personal root carries the orchestrator's SOUL as-is.
         soul_path = get_profile_dir(profile) / "SOUL.md"
         if not soul_path.is_file() or not soul_path.read_text(encoding="utf-8-sig").strip():
             raise Failed(f"{soul_path} is missing or empty after creating {profile}")
-        try:
-            seed_questionnaire(get_profile_dir(profile), only_personal=True)
-        except OSError as exc:  # best effort: the SOUL is what the person reads first
-            _err(f"warning: could not write {QUESTIONNAIRE_FILENAME} ({exc})")
-        questionnaire = get_profile_dir(profile) / QUESTIONNAIRE_FILENAME
-        if not questionnaire.is_file():
-            _err(f"warning: {QUESTIONNAIRE_FILENAME} was not seeded into {profile}")
 
         # 3. Bindings: one person, their profile, their Telegram stamp.
         from hermes_acl_bindings import store as bindings_store
@@ -632,7 +624,7 @@ def build_user_parser(subparsers) -> None:
 
     p_add = sub.add_parser(
         "add", help="Create a user in one command (profile 01-<login>, SOUL, binding, password, route)",
-        description="Creates the profile, its personal SOUL clone and questionnaire, the ACL "
+        description="Creates the profile, its full orchestrator SOUL, the ACL "
                     "binding, the users-file record (with a generated password) and the "
                     "gateway.profile_routes entry. A duplicate profile, binding or login is "
                     "refused with exit code 2 before anything is written.")

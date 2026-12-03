@@ -82,16 +82,9 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
     if soul is not None:
         (profile_dir / "SOUL.md").write_text(soul, encoding="utf-8")
 
-    # A personal root also carries the questionnaire its person fills in on first entry. Best
-    # effort on purpose: the profile is already built by now, and a missing questionnaire must
-    # not fail a create — `hermes_acl_soul.seed_questionnaire` can re-place it later. The staging
-    # dir is named ``.<name>.staging-<pid>``, so the caller states the namespace instead of this
-    # function re-deriving it from the directory name.
-    if personal_root:
-        with contextlib.suppress(Exception):
-            from hermes_acl_soul import seed_questionnaire
-
-            seed_questionnaire(profile_dir)
+    # No questionnaire for a personal root: the owner retired it (2026-11-24) — a new profile
+    # carries the orchestrator's SOUL as-is. ``hermes_acl_soul.seed_questionnaire`` is still
+    # callable for an existing profile that already owns one, and stays for the apply endpoint.
 
     # Seed an empty .env so the profile owns a credentials file from day one. Without it,
     # profile-scoped env writes (dashboard Channels/Keys pages, `hermes -p <name> auth add`)

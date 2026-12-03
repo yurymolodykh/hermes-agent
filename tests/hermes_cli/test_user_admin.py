@@ -1,6 +1,6 @@
 """``hermes user add`` — one command, four artefacts, all-or-nothing.
 
-A user in this install is a profile ``01-<login>`` (personal SOUL + questionnaire), a
+A user in this install is a profile ``01-<login>`` (the full orchestrator SOUL), a
 ``person/<login>`` ACL binding, a users-file record with a password, and a
 ``gateway.profile_routes`` entry that sends their Telegram messages to the profile through
 the owner's single bot. These tests pin the three properties that make the command safe to
@@ -25,7 +25,6 @@ import stat
 import pytest
 
 import hermes_acl_bindings as hb
-from hermes_acl_soul import QUESTIONNAIRE_FILENAME
 from hermes_cli import user_admin as ua
 from hermes_cli.config import get_config_path
 from hermes_cli.config_backend import read_config_doc
@@ -94,7 +93,9 @@ def test_add_creates_profile_soul_binding_password_and_route(home):
 
     soul = profile_dir / "SOUL.md"
     assert soul.is_file() and soul.read_text(encoding="utf-8").strip(), "SOUL must not be empty"
-    assert (profile_dir / QUESTIONNAIRE_FILENAME).is_file()
+    # The questionnaire is retired (owner, 2026-11-24): a personal root carries the full
+    # orchestrator SOUL and nothing asks the person to narrow it.
+    assert not (profile_dir / "SOUL-QUESTIONNAIRE.md").exists()
 
     registry = _registry()
     record = registry.record("person/demo1")
