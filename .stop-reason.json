@@ -1,0 +1,1 @@
+{"reason": "limit_exceeded", "detail": "остановлен: лимит времени 10800 с (прошло 10812 с)", "source": "enforce_max_runtime", "pid": 2106982, "task_id": "t_84422426", "run_id": 2479, "ts": 1796320677}
