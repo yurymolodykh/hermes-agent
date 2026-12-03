@@ -122,8 +122,13 @@ def test_editing_a_body_back_over_the_line_demotes_the_card(kanban_home: Path) -
         assert len(_gate_comments(conn, tid)) == 1
 
 
-def test_a_card_that_used_its_lifetime_budget_goes_to_triage(kanban_home: Path) -> None:
-    """Three runs on the same card is a misshapen card, not a stuck worker."""
+def test_a_card_that_used_its_lifetime_budget_is_routed_to_analysis(kanban_home: Path) -> None:
+    """Three runs on the same card is a misshapen card, not a stuck worker.
+
+    Since 03.12.2026 the action is a разбор card, not ``triage``: the stuck card waits in
+    ``todo`` behind the analysis card and comes back by itself (see
+    ``test_kanban_card_lifetime_analysis.py``).
+    """
     with kbc.connect() as conn:
         tid = kb.create_task(
             conn, title="repeat offender", body=SMALL, assignee="03-software-engineer",
@@ -140,10 +145,12 @@ def test_a_card_that_used_its_lifetime_budget_goes_to_triage(kanban_home: Path) 
         conn.commit()
         assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
 
-        reason = kbl.escalate_if_stuck(conn, tid)
+        escalation = kbl.escalate_if_stuck(conn, tid)
 
-        assert reason, "the lifetime rule must fire on the third run"
-        assert kb.get_task(conn, tid).status == "triage"
+        assert escalation is not None, "the lifetime rule must fire on the third run"
+        assert escalation.kind == "analysis"
+        assert kb.get_task(conn, tid).status == "todo"
+        assert escalation.analysis_card in kb.parent_ids(conn, tid)
         assert kbl.escalate_if_stuck(conn, tid) is None, "escalation happens once"
 
 

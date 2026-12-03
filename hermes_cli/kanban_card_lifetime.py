@@ -365,6 +365,25 @@ def _card_assignee(conn: sqlite3.Connection, task_id: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def open_analysis_parent(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """The id of an analysis card still gating ``task_id``, or None.
+
+    A card already waiting behind an open разбор must not be routed a second time: its
+    gate re-fires on every tick until the analysis closes, and each re-fire would spawn
+    another analysis card for the same offence (measured before the guard: a card in
+    ``todo`` accumulated one analysis card per dispatcher tick).
+    """
+    row = conn.execute(
+        "SELECT p.id FROM task_links l JOIN tasks p ON p.id = l.parent_id "
+        "WHERE l.child_id = ? AND p.status NOT IN ('done', 'archived') "
+        "  AND EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = p.id "
+        "              AND e.kind = 'analysis_of') "
+        "ORDER BY p.created_at DESC, p.id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
 def _record_analysis(
     conn: sqlite3.Connection,
     task_id: str,
@@ -456,6 +475,12 @@ def escalate_if_stuck(
             return None
         if not isinstance(assignee, str) or not assignee:
             assignee = _card_assignee(conn, task_id)
+
+        # A card already waiting behind an open разбор has nothing left to do this tick:
+        # it sits in ``todo`` and the parent's completion is what reactivates it. Without
+        # this the gate would create one analysis card per tick for the same offence.
+        if open_analysis_parent(conn, task_id) is not None:
+            return None
 
         rounds = int(stats.get("analysis_rounds") or 0)
         if rounds >= settings.max_rounds:

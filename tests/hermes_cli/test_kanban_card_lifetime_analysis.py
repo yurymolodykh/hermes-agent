@@ -139,25 +139,19 @@ def test_the_third_trip_lands_in_triage(kanban_home: Path) -> None:
 
         first = kbl.escalate_if_stuck(conn, tid)
         assert first is not None and first.kind == "analysis"
-        # First analysis closes without fixing anything.
-        assert kb.claim_task(conn, first.analysis_card)
-        assert kb.complete_task(conn, first.analysis_card, summary="разбор 1")
-        # Body is NOT edited: the card keeps its history, so the defect count is unchanged.
-        second_from_same_runs = kbl.escalate_if_stuck(conn, tid)
-        assert second_from_same_runs is None, "the card is being analysed, not re-evaluated"
+        assert kbl.escalate_if_stuck(conn, tid) is None, "no second card while one is open"
 
-        # The replay: the same card is promoted again and hits the same wall.
-        conn.execute(
-            "UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,),
-        )
-        conn.commit()
+        # First analysis closes without fixing anything: the card comes back to the lane.
+        assert kb.claim_task(conn, first.analysis_card)
+        assert kb.complete_task(conn, first.analysis_card, summary="разбор 1: без изменения")
+        assert kb.get_task(conn, tid).status == "ready"
         assert kbl.lifetime_stats(conn, tid)["analysis_rounds"] == 1
 
         second = kbl.escalate_if_stuck(conn, tid)
         assert second is not None and second.kind == "analysis", "round 2 is still automated"
+        assert kb.claim_task(conn, second.analysis_card)
+        assert kb.complete_task(conn, second.analysis_card, summary="разбор 2: без изменения")
 
-        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,))
-        conn.commit()
         third = kbl.escalate_if_stuck(conn, tid)
 
         assert third is not None and third.kind == "triage", "round 3 is the human's"
@@ -198,6 +192,43 @@ def test_machine_hours_alone_route_to_analysis_with_a_split_instruction(kanban_h
         assert kb.get_task(conn, tid).status == "todo"
 
 
+def test_the_dispatcher_routes_the_incident_card_and_spawns_no_fourth_run(
+    kanban_home: Path, all_assignees_spawnable,
+) -> None:
+    """End to end through the dispatch lane: no fourth worker, one разбор card spawned."""
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="incident at the lane", assignee="03-software-engineer",
+            created_by="operator-01", workspace_kind="scratch",
+        )
+        _incident(conn, tid)
+        spawns: list[str] = []
+
+        result = kbd.dispatch_once(
+            conn, spawn_fn=lambda task, workspace, board=None: spawns.append(task.id) or 1,
+            max_spawn=None,
+        )
+
+        routed = dict(result.routed_to_analysis)
+        assert tid in routed, result.routed_to_analysis
+        analysis_card = routed[tid]
+        assert tid not in spawns, "the stuck card must not be spawned a fourth time"
+        assert kb.get_task(conn, tid).status == "todo"
+        assert kb.get_task(conn, analysis_card).assignee == "01-orchestrator"
+
+        # The next tick spawns the разбор card (its row was created after this tick's ready
+        # set was read) and must NOT manufacture a second analysis card for the same offence.
+        again = kbd.dispatch_once(
+            conn, spawn_fn=lambda task, workspace, board=None: spawns.append(task.id) or 1,
+            max_spawn=None,
+        )
+        assert dict(again.routed_to_analysis) == {}
+        assert spawns.count(analysis_card) == 1, "the разбор card is dispatched exactly once"
+        assert spawns.count(tid) == 0
+
+
 def test_the_gate_reads_its_four_knobs_from_the_kanban_section(
     kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,7 +256,7 @@ def test_the_gate_reads_its_four_knobs_from_the_kanban_section(
         first = mod.escalate_if_stuck(conn, tid)
         assert first is not None and first.kind == "analysis"
         assert kb.get_task(conn, first.analysis_card).max_runtime_seconds == 600
-        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,))
-        conn.commit()
+        assert kb.claim_task(conn, first.analysis_card)
+        assert kb.complete_task(conn, first.analysis_card, summary="разбор 1")
         second = mod.escalate_if_stuck(conn, tid)
         assert second is not None and second.kind == "triage", "max_rounds=1 spends on round 2"
