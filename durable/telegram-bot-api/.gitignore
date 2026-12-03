@@ -1,0 +1,8 @@
+# Сборка tdlib/telegram-bot-api: тяжёлые артефакты (112 МБ исходников, toolchain, объекты)
+# держим вне git — иначе чекпоинты worktree таймаутят на git add -A.
+src/
+build/
+toolchain/
+*.log
+.tokid
+.write-probe
