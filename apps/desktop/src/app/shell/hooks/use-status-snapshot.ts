@@ -22,6 +22,19 @@ const REFRESH_MS = 60_000
 // answer resets it; focus returns and `setup.ready` still check at once.
 const LOCAL_DOWN_RECHECK_MS = [60_000, 120_000, 300_000]
 
+// The last authoritative verdict, per backend scope. A socket reconnect or a
+// route seam tears this hook's effect down and up again; dropping the verdict
+// there made the statusbar blink back to "проверка" on every redial and every
+// session opened on another profile — the answer was already known and had not
+// changed. Only a verdict that belongs to a DIFFERENT backend may not be shown,
+// so the cache is keyed by the same scope the effect keys on.
+const readinessByScope = new Map<string, RuntimeReadinessResult>()
+
+/** Test seam: the cache outlives a hook instance, exactly like the app's window does. */
+export function resetReadinessCacheForTests(): void {
+  readinessByScope.clear()
+}
+
 // The scope the cached free-tier verdict was read under. Module-level because
 // $freeTierStatus is one app-wide atom, not per hook instance.
 let freeTierScope: string | undefined
@@ -57,11 +70,24 @@ export function useStatusSnapshot(
       localRecheckAt = 0
     }
 
-    const publishInferenceStatus = (next: RuntimeReadinessResult | null): void => {
+    const publishInferenceStatus = (next: RuntimeReadinessResult | null, cached = false): void => {
+      // A verdict restored from the cache is a display answer, not this run's
+      // answer: `readinessAnswered` must stay false so the round this seam
+      // already started still counts, and a failed round still retries.
+      if (cached) {
+        setInferenceStatus(next)
+
+        return
+      }
+
       // A down local model server is not settled: it may be starting, so the tick keeps checking,
       // on a growing gap.
       const localDown = next !== null && isLocalRuntimeUnavailable(next)
       readinessAnswered = next !== null && !localDown
+
+      if (next !== null && !localDown) {
+        readinessByScope.set(gatewayScope, next)
+      }
 
       if (localDown) {
         localRecheckAt = Date.now() + LOCAL_DOWN_RECHECK_MS[Math.min(localDownStreak, LOCAL_DOWN_RECHECK_MS.length - 1)]
@@ -79,7 +105,10 @@ export function useStatusSnapshot(
     // can keep gatewayState="open" throughout, so clear the previous source's
     // snapshot and start a fresh scoped request explicitly.
     setStatusSnapshot(null)
-    publishInferenceStatus(null)
+    // The verdict, unlike the snapshot, is restored for THIS scope: a redial or
+    // a return to a profile this window already asked about must not repaint
+    // "проверка" over an answer that is still true.
+    publishInferenceStatus(readinessByScope.get(gatewayScope) ?? null, true)
 
     // The free-tier verdict belongs to one profile too. Drop it on a real switch
     // only: a flap on the same scope keeps the last answer (refreshFreeTierStatus).
@@ -91,7 +120,8 @@ export function useStatusSnapshot(
 
     // A closed/connecting gateway cannot have an authoritative live-runtime
     // result. Clear readiness before starting the REST status leg so a hung
-    // getStatus() cannot leave a stale "ready" state visible after disconnect.
+    // getStatus() cannot leave a stale "ready" state visible after disconnect;
+    // the scope's verdict is restored the moment this backend is open again.
     if (gatewayState !== 'open') {
       publishInferenceStatus(null)
     }
