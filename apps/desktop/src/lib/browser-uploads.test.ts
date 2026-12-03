@@ -7,7 +7,7 @@ import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { BROWSER_UPLOAD_MAX_BYTES } from './browser-uploads'
+import { BROWSER_IMAGE_MAX_BYTES, BROWSER_UPLOAD_MAX_BYTES } from './browser-uploads'
 
 afterEach(() => {
   cleanup()
