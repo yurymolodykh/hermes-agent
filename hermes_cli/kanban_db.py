@@ -1591,11 +1591,12 @@ def create_task(
             kanban_db_sizing.note_if_ready(
                 conn, task_id, task_status, author=created_by or "creator",
             )
-            if size_refusal:
-                # The gate reached only promotions, and a card born ready never crosses
-                # one — so an oversized card could still enter the lane it can no longer
-                # leave. The refusal note says what to change; the card is parked
-                # ``blocked`` (``needs_input``) so a human, not a tick, decides.
+            if size_refusal and parked_by_gate:
+                # A card born ready never crosses a promotion, so the gate's note has to
+                # be written here. A card created behind an open parent is *not* parked
+                # yet — its ``todo`` means "waiting for the parent" (``dependency_wait``
+                # says so) and the refusal would be a live tag on a card the gate is not
+                # holding. The tick writes it when the parents close and the park happens.
                 kanban_db_sizing.note_refusal(
                     conn, task_id, author="size-gate",
                 )
