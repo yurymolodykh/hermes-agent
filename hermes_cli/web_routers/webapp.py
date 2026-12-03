@@ -358,6 +358,14 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
     identity, session_token = _ticket_principal(request)
     profile_home = None
     if checks_profile:
+        if not profile and socket == GATEWAY_SOCKET:
+            # A person's tab dials its first gateway socket with NO name, and that socket is then
+            # the LAUNCH home (the deployment's), so every later RPC the page sends with its own
+            # ``profile`` was refused ``profile_mismatch`` — the page sat in "waking up …" and the
+            # chat never opened. Bind such a ticket to the caller's OWN profile: their requests
+            # then name the home they are already on. The owner and single-user hosts keep the
+            # launch home exactly as before.
+            profile = _own_profile_for_principal(identity)
         if profile:
             # The tab asks for a profile's socket while the ticket it will carry is minted here: a
             # ticket for a profile this principal may not SEE opens a socket on it (one login's tab
