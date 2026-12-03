@@ -25,10 +25,30 @@ _REASON_LEASE_LOST = "session turn lease lost"
 
 LEASE_TTL_SECONDS = 300.0
 LEASE_WAIT_SECONDS = 1800.0
+# Hard ceiling for a *provider-silence* watchdog while this lease is held. Patience longer than the
+# lease is not patience: the row expires first, the refresher hard-interrupts the turn and the run
+# dies (exit 130) before the stale detector can retry the request in place. Leaving one refresh
+# interval of headroom means a stale kill is always followed by a renewal that extends the authority.
+MAX_STREAM_STALE_SECONDS = LEASE_TTL_SECONDS - 60.0
 # SessionDB's default write patience: a renewal waits this long for the write lock, never past the authority.
 _REFRESH_WRITE_PATIENCE_S = 20.0
 # Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
 _REFRESH_EXPIRY_MARGIN_S = 2.0
+
+
+def _refresh_error_is_ambiguous(exc: BaseException) -> bool:
+    """True when a failed lease renewal proves nothing about ownership.
+
+    A worker persists through a receipt over its owner's websocket (``worker.persist``); that
+    receipt is bounded (20s) while the owner may legitimately spend 60s on the same write, so a
+    timeout says only "no answer yet" — not "another holder took the row". Same for a dropped
+    connection mid-call. Killing the run on those turns a provider/transport blip into a lost card
+    run. Refusals and store errors that DO prove something stay fatal.
+    """
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    return type(exc).__name__ in ("WorkerPersistenceError", "ConnectionClosed", "ConnectionClosedError") and \
+        "timeout" in str(exc).lower()
 
 
 class DurableTurnLease:
@@ -55,6 +75,8 @@ class DurableTurnLease:
         self.interrupt_message: Optional[str] = None
         self.watchdog = None  # TurnLivenessWatchdog when configured
         self.timer_handles: list = []  # periodic_scheduler handles, cancelled in join_threads
+        # One reclaim of our own row after an unrefreshed expiry (see _reacquire_after_stall).
+        self._reacquired_after_stall = False
 
     def _current_session_id(self) -> str:
         return getattr(self.agent, "session_id", None) or self.session_id
@@ -192,11 +214,47 @@ class DurableTurnLease:
             if agent._execution_thread_id is not None:
                 _set_interrupt(False, agent._execution_thread_id)
 
-    def _stop_on_exhausted_authority(self) -> bool:
-        """State.db stayed locked until no renewal can land before the row expires: stop now."""
+    def _stop_on_exhausted_authority(self) -> Optional[bool]:
+        """The row can no longer be kept by renewal: reclaim our own row once, else stop.
+
+        Two very different situations reach here, and only the store can tell them apart: (a) a
+        successor took the row (this turn really lost the session — stop), (b) this process was
+        stalled past the TTL (host sleep, a wedged scheduler worker) so no tick ever ran and the row
+        expired while nobody else wanted it (the same turn still owns it — reclaim and carry on).
+        Reclaiming is bounded to one attempt per lease and one TTL past the deadline: beyond that
+        the row being free says nothing about this turn still being the live owner. When the deadline
+        has NOT passed yet, stopping before the expiry is still possible and wins: that path must not
+        spend minutes on a reclaim while a successor could take the row from under a running turn.
+        """
+        if time.time() >= self._authority_deadline and self._reacquire_after_stall():
+            self._authority_deadline = time.time() + LEASE_TTL_SECONDS
+            return None
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
         self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
         return False
+
+    def _reacquire_after_stall(self) -> bool:
+        """Reclaim this turn's own row after an unrefreshed expiry. The store refuses when another
+        holder owns a live row, so a real loss stays a loss. Bounded as described above."""
+        if self._reacquired_after_stall:
+            return False
+        if time.time() - self._authority_deadline > LEASE_TTL_SECONDS:
+            return False
+        self._reacquired_after_stall = True
+        try:
+            acquired = self.db.try_acquire_session_turn_lease(
+                self._current_session_id(), self.holder,
+                ttl_seconds=LEASE_TTL_SECONDS, patience_s=self.refresh_interval,
+            )
+        except Exception:
+            logger.debug("Session turn lease re-acquire after a stall failed", exc_info=True)
+            return False
+        if acquired:
+            logger.warning(
+                "Session turn lease re-acquired after the refresher missed its deadline: %s",
+                self._current_session_id(),
+            )
+        return bool(acquired)
 
     def refresh_tick(self):
         """One periodic renewal (every ``refresh_interval`` via the shared scheduler). A real
@@ -252,6 +310,20 @@ class DurableTurnLease:
             logger.warning(
                 "Failed to refresh session turn lease: %s", self._current_session_id(), exc_info=True,
             )
+            # A renewal that errored has not been REFUSED by the store: for a transport-level
+            # failure (a lost receipt, a dropped connection, a timeout) it is unknown whether the
+            # row still names this turn, and killing the run for one unconfirmed tick is what turns
+            # a network blip into a lost card run. Such an error is a missed tick while the next
+            # attempt can still land before the deadline; at the deadline the store settles ownership
+            # (see _stop_on_exhausted_authority). Every other error still fails closed.
+            if _refresh_error_is_ambiguous(exc):
+                if time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S >= self._authority_deadline:
+                    return self._stop_on_exhausted_authority()
+                logger.warning(
+                    "Session turn lease refresh failed ambiguously; will retry: %s",
+                    self._current_session_id(),
+                )
+                return None
             self._interrupt_turn(
                 "Session turn lease could not be refreshed; stopping to protect the transcript."
             )
