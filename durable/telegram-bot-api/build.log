@@ -1,0 +1,211 @@
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- The C compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Could NOT find ccache (this is NOT an error)
+-- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.0.2")
+-- Found OpenSSL: /usr/include /usr/lib/x86_64-linux-gnu/libssl.so;/usr/lib/x86_64-linux-gnu/libcrypto.so
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test HAVE_STD17
+-- Performing Test HAVE_STD17 - Success
+-- Performing Test HAVE_CXX_FLAG_WALL
+-- Performing Test HAVE_CXX_FLAG_WALL - Success
+-- Performing Test HAVE_CXX_FLAG_WEXTRA
+-- Performing Test HAVE_CXX_FLAG_WEXTRA - Success
+-- Performing Test HAVE_CXX_FLAG_FLTO_ODR_TYPE_MERGING
+-- Performing Test HAVE_CXX_FLAG_FLTO_ODR_TYPE_MERGING - Success
+-- Performing Test HAVE_CXX_FLAG_QUNUSED_ARGUMENTS
+-- Performing Test HAVE_CXX_FLAG_QUNUSED_ARGUMENTS - Failed
+-- Performing Test HAVE_CXX_FLAG_WALLOC_ZERO
+-- Performing Test HAVE_CXX_FLAG_WALLOC_ZERO - Success
+-- Performing Test HAVE_CXX_FLAG_WCXX17_COMPAT_PEDANTIC
+-- Performing Test HAVE_CXX_FLAG_WCXX17_COMPAT_PEDANTIC - Failed
+-- Performing Test HAVE_CXX_FLAG_WCAST_QUAL
+-- Performing Test HAVE_CXX_FLAG_WCAST_QUAL - Success
+-- Performing Test HAVE_CXX_FLAG_WCONVERSION
+-- Performing Test HAVE_CXX_FLAG_WCONVERSION - Success
+-- Performing Test HAVE_CXX_FLAG_WDEPRECATED
+-- Performing Test HAVE_CXX_FLAG_WDEPRECATED - Success
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_BRANCHES
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_BRANCHES - Success
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_COND
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_COND - Success
+-- Performing Test HAVE_CXX_FLAG_WIMPLICIT_FALLTHROUGH_2
+-- Performing Test HAVE_CXX_FLAG_WIMPLICIT_FALLTHROUGH_2 - Success
+-- Performing Test HAVE_CXX_FLAG_WLOGICAL_OP
+-- Performing Test HAVE_CXX_FLAG_WLOGICAL_OP - Success
+-- Performing Test HAVE_CXX_FLAG_WPSABI
+-- Performing Test HAVE_CXX_FLAG_WPSABI - Success
+-- Performing Test HAVE_CXX_FLAG_WSIGN_CONVERSION
+-- Performing Test HAVE_CXX_FLAG_WSIGN_CONVERSION - Success
+-- Performing Test HAVE_CXX_FLAG_WTAUTOLOGICAL_COMPARE
+-- Performing Test HAVE_CXX_FLAG_WTAUTOLOGICAL_COMPARE - Success
+-- Performing Test HAVE_CXX_FLAG_WUNKNOWN_WARNING_OPTION
+-- Performing Test HAVE_CXX_FLAG_WUNKNOWN_WARNING_OPTION - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_COMMAND_LINE_ARGUMENT
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_COMMAND_LINE_ARGUMENT - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PARAMETER
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PARAMETER - Success
+-- Performing Test HAVE_CXX_FLAG_WNON_VIRTUAL_DTOR
+-- Performing Test HAVE_CXX_FLAG_WNON_VIRTUAL_DTOR - Success
+-- Performing Test HAVE_CXX_FLAG_WODR
+-- Performing Test HAVE_CXX_FLAG_WODR - Success
+-- Performing Test HAVE_CXX_FLAG_WPOINTER_ARITH
+-- Performing Test HAVE_CXX_FLAG_WPOINTER_ARITH - Success
+-- Performing Test HAVE_CXX_FLAG_WSIGN_COMPARE
+-- Performing Test HAVE_CXX_FLAG_WSIGN_COMPARE - Success
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_MEMBER_FUNCTION
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_MEMBER_FUNCTION - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PRIVATE_FIELD
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PRIVATE_FIELD - Failed
+-- Performing Test HAVE_CXX_FLAG_WVLA
+-- Performing Test HAVE_CXX_FLAG_WVLA - Success
+-- Performing Test HAVE_CXX_FLAG_WMAYBE_UNINITIALIZED
+-- Performing Test HAVE_CXX_FLAG_WMAYBE_UNINITIALIZED - Success
+-- Performing Test HAVE_CXX_FLAG_WREDUNDANT_MOVE
+-- Performing Test HAVE_CXX_FLAG_WREDUNDANT_MOVE - Success
+-- Performing Test HAVE_CXX_FLAG_WSTRINGOP_OVERFLOW
+-- Performing Test HAVE_CXX_FLAG_WSTRINGOP_OVERFLOW - Success
+-- Performing Test HAVE_CXX_FLAG_WBIDI_CHARS_NONE
+-- Performing Test HAVE_CXX_FLAG_WBIDI_CHARS_NONE - Failed
+-- Performing Test HAVE_CXX_FLAG_WBIDIRECTIONAL
+-- Performing Test HAVE_CXX_FLAG_WBIDIRECTIONAL - Failed
+-- Git state: f10611ee1f03f91ddae8185483a1ccfd3d664668
+-- Found ZLIB: /usr/lib/x86_64-linux-gnu/libz.so (found version "1.2.11")
+-- Found ZLIB: /usr/include /usr/lib/x86_64-linux-gnu/libz.so
+-- Performing Test ATOMICS_FOUND
+-- Performing Test ATOMICS_FOUND - Success
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR - Success
+-- Configuring done (5.0s)
+-- Generating done (0.3s)
+-- Build files have been written to: /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/build
+ninja: Entering directory `build'
+[1/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_file_outputer.cpp.o
+[2/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_string_outputer.cpp.o
+[3/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_outputer.cpp.o
+[4/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_file_utils.cpp.o
+[5/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_core.cpp.o
+[6/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_writer.cpp.o
+[7/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_hpp.cpp.o
+[8/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_jni_h.cpp.o
+[9/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_h.cpp.o
+[10/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_td.cpp.o
+[11/624] Building CXX object td/tdutils/generate/CMakeFiles/generate_mime_types_gperf.dir/generate_mime_types_gperf.cpp.o
+[12/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_config.cpp.o
+[13/624] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/crc32.c.o
+[14/624] Linking CXX executable td/tdutils/generate/generate_mime_types_gperf
+[15/624] Generating /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdutils/generate/auto/mime_type_to_extension.gperf, /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdutils/generate/auto/extension_to_mime_type.gperf
+Extension "wmz" matches more than one type
+Extension "sub" matches more than one type
+[16/624] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/tlc.c.o
+[17/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_jni_cpp.cpp.o
+[18/624] Building CXX object td/td/generate/CMakeFiles/generate_mtproto.dir/generate_mtproto.cpp.o
+[19/624] Building CXX object td/td/generate/CMakeFiles/generate_common.dir/generate_common.cpp.o
+[20/624] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_cpp.cpp.o
+[21/624] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_generate.cpp.o
+[22/624] Linking CXX static library td/tdtl/libtdtl.a
+[23/624] Linking CXX static library td/td/generate/libtl_writer_cpp.a
+[24/624] Linking CXX executable td/td/generate/generate_common
+[25/624] Linking CXX executable td/td/generate/generate_mtproto
+[26/624] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/tl-parser.c.o
+[27/624] Linking C executable td/td/generate/tl-parser/tl-parser
+[28/624] Generate TLO files
+[29/624] Generate MTProto API source files
+Write file td/mtproto/mtproto_api.cpp
+Write file td/mtproto/mtproto_api.h
+Write file td/mtproto/mtproto_api.hpp
+[30/624] Generate common TL source files
+Write file td/telegram/telegram_api_0.cpp
+Write file td/telegram/telegram_api_1.cpp
+Write file td/telegram/telegram_api_2.cpp
+Write file td/telegram/telegram_api_3.cpp
+Write file td/telegram/telegram_api_4.cpp
+Write file td/telegram/telegram_api_5.cpp
+Write file td/telegram/telegram_api_6.cpp
+Write file td/telegram/telegram_api_7.cpp
+Write file td/telegram/telegram_api_8.cpp
+Write file td/telegram/telegram_api_9.cpp
+Write file td/telegram/telegram_api.h
+Write file td/telegram/telegram_api.hpp
+Write file td/telegram/secret_api.cpp
+Write file td/telegram/secret_api.h
+Write file td/telegram/secret_api.hpp
+Write file td/telegram/e2e_api.cpp
+Write file td/telegram/e2e_api.h
+Write file td/telegram/e2e_api.hpp
+Write file td/telegram/td_api_0.cpp
+Write file td/telegram/td_api_1.cpp
+Write file td/telegram/td_api_2.cpp
+Write file td/telegram/td_api_3.cpp
+Write file td/telegram/td_api_4.cpp
+Write file td/telegram/td_api_5.cpp
+Write file td/telegram/td_api_6.cpp
+Write file td/telegram/td_api_7.cpp
+Write file td/telegram/td_api_8.cpp
+Write file td/telegram/td_api_9.cpp
+Write file td/telegram/td_api.h
+Write file td/telegram/td_api.hpp
+[31/624] Generating /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdutils/generate/auto/mime_type_to_extension.cpp
+[32/624] Generating /home/hermes/.hermes/hermes-agent/.worktrees/t_5887bbec/durable/telegram-bot-api/src/telegram-bot-api/td/tdutils/generate/auto/extension_to_mime_type.cpp
+[33/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Stats.cpp.o
+[34/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Watchdog.cpp.o
+[35/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Query.cpp.o
+[36/624] Building CXX object td/CMakeFiles/memprof.dir/memprof/memprof.cpp.o
+[37/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/AuthData.cpp.o
+[38/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/ConnectionManager.cpp.o
+[39/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/HttpStatConnection.cpp.o
+[40/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/HttpConnection.cpp.o
+[41/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/DhHandshake.cpp.o
+[42/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Handshake.cpp.o
+[43/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/HttpTransport.cpp.o
+[44/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/telegram-bot-api.cpp.o
+[45/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/WebhookActor.cpp.o
+[46/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/HandshakeActor.cpp.o
+[47/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/KDF.cpp.o
+[48/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/ClientManager.cpp.o
+[49/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/ProxySecret.cpp.o
+[50/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/PingConnection.cpp.o
+[51/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/IStreamTransport.cpp.o
+[52/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Ping.cpp.o
+[53/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/RSA.cpp.o
+[54/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TlsReaderByteFlow.cpp.o
+[55/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/RawConnection.cpp.o
+[56/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TcpTransport.cpp.o
+[57/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/utils.cpp.o
+[58/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Transport.cpp.o
+[59/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TlsInit.cpp.o
+[60/624] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/SessionConnection.cpp.o
+[61/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AgeVerificationParameters.cpp.o
+[62/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ActiveStoryState.cpp.o
+[63/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AffiliateType.cpp.o
+[64/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AiComposeStyle.cpp.o
+[65/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AiComposeToneExample.cpp.o
+[66/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AlarmManager.cpp.o
+[67/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AiComposeTone.cpp.o
+[68/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AuctionBidLevel.cpp.o
+[69/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Application.cpp.o
+[70/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AnimationsManager.cpp.o
+[71/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AutoDownloadSettings.cpp.o
+[72/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AttachMenuManager.cpp.o
+[73/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AudiosManager.cpp.o
+[74/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AccountManager.cpp.o
+[75/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BackgroundInfo.cpp.o
+[76/624] Building C object td/sqlite/CMakeFiles/tdsqlite.dir/sqlite/sqlite3.c.o
+[77/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AuthManager.cpp.o
+[78/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AutosaveManager.cpp.o
+[79/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BaseTheme.cpp.o
