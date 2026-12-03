@@ -389,3 +389,89 @@ def test_configured_slots_replace_the_host_day_cap(conn, monkeypatch, home):
     # 3 KTS + 2 Letovo: the slot table is the ceiling, not the host-wide cap.
     assert len(res.spawned) == 5, (res.budget_hold, len(res.skipped_no_capacity),
                                    len(res.skipped_per_profile_capped), len(res.skipped_nonspawnable))
+
+
+# ── D6: only pool hand-outs reserve the pool ───────────────────────────────
+
+
+def test_a_kts_handout_does_not_eat_a_pooled_key(monkeypatch):
+    """One free key + three free KTS slots: one Letovo card, not zero.
+
+    Regression (acceptance-2, D6): the reserve passed to the pool was the whole
+    tick's spawn count, so handing three cards to KTS made ``free - reserved``
+    negative and Letovo got nothing at all.
+    """
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 6, "night": 6}})
+    monkeypatch.setattr("hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 1)
+    counts: dict[str, int] = {}
+    pool_reserved = 0
+
+    for _ in range(3):
+        a = kbslots.choose(cfg, counts, pinned=None, reserved=pool_reserved)
+        assert a is not None and a.provider == "deepseek-kb"
+        counts["deepseek-kb"] = counts.get("deepseek-kb", 0) + 1
+
+    # Only the pooled provider reserved anything so far.
+    a = kbslots.choose(cfg, counts, pinned=None, reserved=pool_reserved)
+    assert a is not None and a.provider == "letovo"
+    counts["letovo"] = counts.get("letovo", 0) + 1
+    pool_reserved += 1
+
+    # The single key is now spoken for.
+    assert kbslots.choose(cfg, counts, pinned=None, reserved=pool_reserved) is None
+
+
+def test_dispatch_gives_pool_cards_after_kts_in_the_same_tick(conn, monkeypatch, home):
+    """Real tick: KTS slots filled first must leave the pooled key usable."""
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 6, "night": 6}})
+    _install(monkeypatch, cfg, pool_free=2)
+    for i in range(5):
+        _ready(conn, f"mix-{i}")
+
+    # A real pass, so each hand-out is persisted (a dry pass records nothing).
+    res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 5151,
+                            reconcile_orphans=False)
+
+    by_provider = {"deepseek-kb": 0, "letovo": 0}
+    for tid, _assignee, _ws in res.spawned:
+        row = conn.execute(
+            "SELECT assigned_provider FROM tasks WHERE id = ?", (tid,)).fetchone()
+        by_provider[row[0]] += 1
+    # 3 KTS + 2 Letovo (two keys) — not 3 KTS + 0 Letovo, not 5 Letovo.
+    assert by_provider == {"deepseek-kb": 3, "letovo": 2}, by_provider
+
+
+# ── D7: one provider spelled two ways is still one provider ────────────────
+
+
+def test_running_counts_sums_provider_spellings(conn):
+    """``deepseek-kb`` and ``custom:deepseek-kb`` must add up, not overwrite."""
+    _running(conn, "plain", "deepseek-kb")
+    _running(conn, "plain-2", "deepseek-kb")
+    legacy = _ready(conn, "legacy")
+    with kb.write_txn(conn):
+        conn.execute(
+            "UPDATE tasks SET status='running', provider_override='custom:deepseek-kb' "
+            "WHERE id = ?", (legacy,))
+
+    assert kbslots.running_counts(conn) == {"deepseek-kb": 3}
+
+
+def test_a_legacy_pin_cannot_oversubscribe_its_provider(conn, monkeypatch, home):
+    """Three KTS running (one legacy spelling) at limit 3 → no fourth card."""
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 6, "night": 6}})
+    _install(monkeypatch, cfg, pool_free=10)
+    _running(conn, "a", "deepseek-kb")
+    _running(conn, "b", "deepseek-kb")
+    legacy = _ready(conn, "legacy-kts")
+    with kb.write_txn(conn):
+        conn.execute(
+            "UPDATE tasks SET status='running', provider_override='custom:deepseek-kb' "
+            "WHERE id = ?", (legacy,))
+    next_id = _ready(conn, "next-kts", provider_override="deepseek-kb")
+
+    res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 5252, dry_run=True,
+                            reconcile_orphans=False)
+
+    assert len(res.spawned) == 0
+    assert next_id in res.skipped_no_capacity
