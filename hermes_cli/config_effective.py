@@ -30,6 +30,19 @@ _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
 
 
+def _same_file(a, b) -> bool:
+    """Whether *a* and *b* name the same file once ``..`` and symlinks are resolved (D3).
+
+    A lexical ``Path(a) == Path(b)`` let ``<home>/x/../config.yaml`` and a symlinked directory
+    read the LIVE profile file where the worker's frozen snapshot was meant to answer. ``resolve()``
+    with ``strict=False`` also covers a path that does not exist yet, so a silent home still compares.
+    """
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except (OSError, RuntimeError):  # a broken link loop: fall back to the spelling, never raise
+        return Path(a) == Path(b)
+
+
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
     expanded = _config._expand_env_vars(raw)
     merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
@@ -75,7 +88,10 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             own = _config.get_config_path()
         except Exception:
             own = None
-        if config_path is None or (own is not None and Path(config_path) == Path(own)):
+        # Compare RESOLVED paths (D3): ``Path("..")``/a symlink spelling of the worker's own home
+        # is the same file and must answer the snapshot; a caller naming another profile's file
+        # (which can be reached through a resolved path from a symlink) must still read that file.
+        if config_path is None or (own is not None and _same_file(config_path, own)):
             return _effective(snapshot)
     if config_path is None:
         config_path = _config.get_config_path()

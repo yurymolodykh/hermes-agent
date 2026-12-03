@@ -489,12 +489,12 @@ _DENIAL_MARKERS = (
     "Permission denied", "Operation not permitted", "Отказано в доступе",
     "PermissionError", "EACCES",
 )
-#: The offending path inside a denial line: after a quote, or the first absolute token.
-_DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)")
-#: ``<program>: rest`` — the leading token is the program that hit the wall, not the wall.
+#: A path the child wrote in quotes (Python's ``PermissionError``, most GNU tools): exact.
+_QUOTED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]")
+#: Any absolute token in the line; the first one is often the PROGRAM, not the refused path.
+_AT_ABSOLUTE_RE = re.compile(r"(?<![\w/])(/[^\s:'\"]+)")
+#: ``<program>: rest`` — the leading token names the program that hit the wall, not the wall.
 _PROGRAM_PREFIX_RE = re.compile(r"^\s*(?P<prog>[^\s:]+):\s+")
-#: A bare executable name/path with no other absolute token: naming it would blame the tool.
-_EXECUTABLE_RE = re.compile(r"^(?:[\w.+-]+/)*[\w.+-]+$")
 
 #: Login-shell startup files. ``bash -lic`` sources them before running the command; when the
 #: boundary hides them bash prints one warning per file and then runs the command anyway. Naming
@@ -505,6 +505,25 @@ _RC_FILE_RE = re.compile(r"/\.(?:profile|bashrc|bash_profile|bash_login|bash_log
                          r"zshenv|zprofile|zlogin|kshrc)$")
 
 
+def _refused_path(line: str) -> Optional[str]:
+    """The path the child was refused, or ``None`` when the line only names the program.
+
+    A denial line usually reads ``<program>: <path>: <reason>``, and when the program was invoked
+    by its full path (``/bin/cat``, ``/bin/bash``) a naive "first absolute token" answers with the
+    PROGRAM — the operator is sent to the tool instead of the wall (defect D1). So: a quoted path
+    is exact and wins; otherwise the LAST absolute token is the refused one and the leading
+    program token is dropped; if nothing but the program is left, no path is claimed.
+    """
+    quoted = _QUOTED_PATH_RE.findall(line)
+    if quoted:
+        return quoted[-1]
+    program = _PROGRAM_PREFIX_RE.match(line)
+    tokens = _AT_ABSOLUTE_RE.findall(line)
+    if program is not None:
+        tokens = [t for t in tokens if t != program.group("prog")]
+    return tokens[-1] if tokens else None
+
+
 def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
     """A policy-naming line for a refused command, or ``None`` when *output* has no denial.
 
@@ -513,18 +532,21 @@ def denial_hint(output: str, spec_path: Optional[str]) -> Optional[str]:
     and the natural reaction is to hunt a permissions bug that does not exist. This turns the raw
     denial into one line naming the switch and the spec file the boundary was built from — the
     answer to "what do I look at next". Exit codes are never touched.
+
+    The caller passes only a FAILED result (see ``LocalEnvironment._wait_for_process``): a
+    successful command that merely prints the words "Permission denied" gets no hint (D4).
     """
     if not spec_path or not output:
         return None
     for line in output.splitlines():
         if not any(marker in line for marker in _DENIAL_MARKERS):
             continue
-        found = _DENIED_PATH_RE.search(line)
-        where = (found.group(1) or found.group(2)) if found else "путь"
-        if _RC_FILE_RE.search(where):
+        where = _refused_path(line)
+        if where is not None and _RC_FILE_RE.search(where):
             # A startup-file warning, not the reason a command failed.
             continue
-        return f"hermes_acl: {where} вне политики (acl.enabled=true, spec={spec_path})"
+        named = where or "путь вне политики"
+        return f"hermes_acl: {named} вне политики (acl.enabled=true, spec={spec_path})"
     return None
 
 

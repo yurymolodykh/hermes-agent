@@ -1209,6 +1209,8 @@ class LocalEnvironment(BaseEnvironment):
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None
                 release_process_groups([owned_pgid])
+        # A successful command that merely PRINTED "Permission denied" (``echo``, a test log, a
+        # report) is not a refusal: the hint belongs only to a failed run (D4).
         hint = self._acl_denial_hint(result, getattr(proc, "_hermes_acl_spec", None))
         if hint:
             result["output"] = f"{(result.get('output') or '').rstrip()}\n{hint}\n"
@@ -1217,6 +1219,8 @@ class LocalEnvironment(BaseEnvironment):
     @staticmethod
     def _acl_denial_hint(result: dict, spec_path) -> str | None:
         """The ``hermes_acl:`` line for a refused command, or None (see hermes_acl.policy)."""
+        if not spec_path or (result.get("returncode") or 0) == 0:
+            return None
         try:
             from hermes_acl.policy import denial_hint
         except Exception:  # a broken import must not turn a normal result into an error
