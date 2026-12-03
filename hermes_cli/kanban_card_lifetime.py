@@ -9,9 +9,30 @@ and ended with ``consecutive_failures = 0``, holding the only weekday slot.
 
 This module adds the missing ceiling, counted from ``task_runs`` rather than stored: no
 schema change, nothing to keep in sync, and the numbers already exist. Before a spawn,
-``escalate_if_stuck`` asks whether this card has had more attempts than one card should;
-if it has, the card leaves the lane for ``triage`` with a note naming the arithmetic
-instead of being spawned a fourth time.
+``escalate_if_stuck`` asks whether this card has had more attempts than one card should.
+
+The action is **analysis, not parking** (owner ruling 02.12.2026): ``triage`` is not
+served by the dispatcher, so a card parked there waits for a human, which is exactly
+what the owner asked to avoid while a machine decision is possible. Instead the gate
+
+1. creates a *разбор* card for ``kanban.analysis_profile`` (default
+   ``01-orchestrator``) with priority 900 and its own hard wall
+   (``kanban.analysis_max_runtime_seconds``, default 1800 s),
+2. makes that card a PARENT of the stuck card and puts the stuck card in ``todo``, so
+   closing the analysis card promotes the stuck card back to ``ready`` with no human
+   touch,
+3. records ``routed_to_analysis`` (payload ``{reason, stats, analysis_card}``) on the
+   stuck card and an ``analysis_of`` event on the analysis card.
+
+The loop "analysis → the same error → analysis" is bounded by counting
+``routed_to_analysis`` events since the card's last rebuild: after
+``kanban.analysis_max_rounds`` (default 2) rounds the next trip is a real ``triage``.
+Only then does a human enter.
+
+A fourth axis — total machine hours — is added to the three attempt counters. A card
+that spent ``kanban.card_max_machine_hours`` (default 4) of wall clock across its runs is
+not unlucky either; it is too big, and its analysis card carries an explicit
+"split along a seam" instruction.
 
 The count restarts at the card's last *rebuild* — a body edit or a previous triage
 hand-off — because that is the moment the author claims the shape changed. Without that
@@ -23,7 +44,8 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from typing import Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +56,93 @@ BUDGET_STOPS_LIMIT = 2
 # Two returns from review mean the acceptance surface is wrong, not the work.
 REVIEW_RETURNS_LIMIT = 2
 
+# Analysis routing defaults; every one of them is overridable under ``kanban:``.
+ANALYSIS_PROFILE = "01-orchestrator"
+ANALYSIS_MAX_ROUNDS = 2
+ANALYSIS_MAX_RUNTIME_SECONDS = 1800
+CARD_MAX_MACHINE_HOURS = 4.0
+# The analysis card outranks ordinary work: it unblocks a lane, it does not queue for one.
+ANALYSIS_PRIORITY = 900
+
 COMMENT_TAG = "**card-lifetime**"
+ANALYSIS_COMMENT_TAG = "**card-analysis**"
 _BUDGET_ERROR_PREFIX = "Iteration budget exhausted"
+# Where the analysis worker reads the decision rules (diagnosis A1–A5, five-line output).
+PROTOCOL_REFERENCE = "/home/hermes/.hermes/durable/kanban/orchestrator-auto-triage.md"
+
+_ABSENT = object()
+
+
+def _kanban_section() -> dict:
+    """``config.yaml`` ``kanban:`` section, or ``{}`` when config can't be loaded."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+        section = cfg.get("kanban") if isinstance(cfg, dict) else None
+        return section if isinstance(section, dict) else {}
+    except Exception:  # health: allow BLE001 -- a config read must never take the board down
+        return {}
+
+
+def _cfg_value(name: str, default: Any) -> Any:
+    """One ``kanban.<name>`` override, falling back to *default* on anything unusable."""
+    value = _kanban_section().get(name, _ABSENT)
+    if value is _ABSENT or value is None:
+        return default
+    return value
+
+
+def _cfg_int(name: str, default: int) -> int:
+    value = _cfg_value(name, default)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        logger.warning("kanban.%s=%r is not an integer; using %s", name, value, default)
+        return default
+
+
+def _cfg_float(name: str, default: float) -> float:
+    value = _cfg_value(name, default)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        logger.warning("kanban.%s=%r is not a number; using %s", name, value, default)
+        return default
+
+
+@dataclass(frozen=True)
+class AnalysisSettings:
+    """The four knobs the gate reads, resolved once per call."""
+
+    profile: str
+    max_rounds: int
+    max_runtime_seconds: int
+    card_max_machine_hours: float
+
+
+def analysis_settings() -> AnalysisSettings:
+    profile = str(_cfg_value("analysis_profile", ANALYSIS_PROFILE) or ANALYSIS_PROFILE).strip()
+    return AnalysisSettings(
+        profile=profile or ANALYSIS_PROFILE,
+        max_rounds=max(0, _cfg_int("analysis_max_rounds", ANALYSIS_MAX_ROUNDS)),
+        max_runtime_seconds=max(60, _cfg_int("analysis_max_runtime_seconds", ANALYSIS_MAX_RUNTIME_SECONDS)),
+        card_max_machine_hours=max(0.0, _cfg_float("card_max_machine_hours", CARD_MAX_MACHINE_HOURS)),
+    )
+
+
+@dataclass(frozen=True)
+class Escalation:
+    """What the gate did with a stuck card.
+
+    ``kind`` is ``"analysis"`` (routed to a разбор card, card back in ``todo``) or
+    ``"triage"`` (the analysis budget is spent, a human must look). ``analysis_card`` is
+    the new card's id for the analysis route and ``None`` otherwise.
+    """
+
+    kind: str
+    reason: str
+    analysis_card: Optional[str] = None
 
 
 def _anchor(conn: sqlite3.Connection, task_id: str) -> int:
@@ -55,6 +162,10 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     The activation cutoff keeps the board's history out of the count: a card that
     looped before the gate existed is not retroactively broken, but a card that loops
     after it trips within three runs.
+
+    ``machine_seconds`` is the wall clock the card has actually consumed: the sum of
+    ``ended_at - started_at`` over the same runs (open runs and clock skew contribute
+    zero, never a negative).
     """
     from hermes_cli.kanban_db_sizing import GATE_SINCE
 
@@ -71,20 +182,33 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
-        "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns "
+        "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns, "
+        "SUM(CASE WHEN ended_at IS NOT NULL AND ended_at > started_at "
+        "THEN ended_at - started_at ELSE 0 END) AS machine_seconds, "
+        "COUNT(*) AS analysis_rounds "
         "FROM task_runs WHERE task_id = ? AND started_at >= ?",
         (_BUDGET_ERROR_PREFIX + "%", task_id, anchor),
     ).fetchone()
-    return {
+    stats = {
         "anchor": anchor,
         "runs": int(row["runs"] or 0),
         "reclaimed": int(row["reclaimed"] or 0),
         "budget_stops": int(row["budget_stops"] or 0),
         "review_returns": int(row["review_returns"] or 0),
+        "machine_seconds": int(row["machine_seconds"] or 0),
     }
+    # Analysis rounds are counted from the event log, not from runs: a round happens
+    # without any run of the stuck card (that is the whole point of it).
+    rounds = conn.execute(
+        "SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? "
+        "AND kind = 'routed_to_analysis' AND created_at >= ?",
+        (task_id, anchor),
+    ).fetchone()
+    stats["analysis_rounds"] = int(rounds["n"] if rounds else 0)
+    return stats
 
 
-def escalation_reason(stats: dict) -> Optional[str]:
+def escalation_reason(stats: dict, *, card_max_machine_hours: Optional[float] = None) -> Optional[str]:
     """Why this card must not be spawned again, or None when it may.
 
     One line per breached threshold, so the operator sees which axis tripped instead of
@@ -101,16 +225,30 @@ def escalation_reason(stats: dict) -> Optional[str]:
         reasons.append(
             f"возвратов из ревью: {stats['review_returns']} (порог {REVIEW_RETURNS_LIMIT})"
         )
+    if card_max_machine_hours is not None:
+        limit_seconds = int(card_max_machine_hours * 3600)
+        if limit_seconds > 0 and int(stats.get("machine_seconds") or 0) >= limit_seconds:
+            hours = int(stats.get("machine_seconds") or 0) / 3600.0
+            reasons.append(
+                f"машинных часов на карточку: {hours:.1f} (порог {card_max_machine_hours:g})"
+            )
     return "; ".join(reasons) or None
 
 
-def _comment_body(task_id: str, stats: dict, reason: str) -> str:
+def machine_hours_tripped(stats: dict, card_max_machine_hours: float) -> bool:
+    """True when the machine-time axis alone is over the line."""
+    limit_seconds = int(card_max_machine_hours * 3600)
+    return limit_seconds > 0 and int(stats.get("machine_seconds") or 0) >= limit_seconds
+
+
+def _comment_body(stats: dict, reason: str) -> str:
     return (
-        f"{COMMENT_TAG} карточка исчерпала бюджет попыток и снята с работы до пересборки.\n"
+        f"{COMMENT_TAG} карточка исчерпала бюджет попыток.\n"
         "\n"
         f"- {reason}\n"
         f"- прогонов: {stats['runs']}, остановов по бюджету: {stats['budget_stops']}, "
-        f"возвратов из ревью: {stats['review_returns']}, снятий оператором: {stats['reclaimed']}\n"
+        f"возвратов из ревью: {stats['review_returns']}, снятий оператором: {stats['reclaimed']}, "
+        f"машинных часов: {int(stats.get('machine_seconds') or 0) / 3600.0:.1f}\n"
         "\n"
         "Счётчик сбрасывается правкой тела: пересоберите карточку (одна проверяемая\n"
         "поставка, ≤4 критерия, фиксированная голова) и верните её в `todo`.\n"
@@ -118,47 +256,295 @@ def _comment_body(task_id: str, stats: dict, reason: str) -> str:
     )
 
 
-def escalate_if_stuck(conn: sqlite3.Connection, task_id: str, *, author: str = "lifetime-gate") -> Optional[str]:
-    """Send an over-attempted card to ``triage``; return the reason, or None.
+def _triage_comment_body(stats: dict, reason: str, rounds: int) -> str:
+    return (
+        f"{COMMENT_TAG} исчерпан лимит разборов: {rounds} шт. (порог {rounds}) — "
+        "карточка ждёт человека.\n"
+        "\n"
+        f"- {reason}\n"
+        f"- прогонов: {stats['runs']}, остановов по бюджету: {stats['budget_stops']}, "
+        f"возвратов из ревью: {stats['review_returns']}, снятий оператором: {stats['reclaimed']}, "
+        f"машинных часов: {int(stats.get('machine_seconds') or 0) / 3600.0:.1f}\n"
+        "\n"
+        "Автоматический разбор уже пробовал решить карточку и не преуспел: тот же дефект\n"
+        "вернулся. Нужно решение владельца — пересобрать карточку, сменить объём или\n"
+        "отменить работу. Счётчик сбрасывается правкой тела карточки."
+    )
+
+
+def _last_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT outcome, error, profile, ended_at FROM task_runs WHERE task_id = ? "
+        "ORDER BY started_at DESC, id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+
+
+def analysis_body(
+    task_id: str,
+    *,
+    title: str,
+    assignee: str,
+    stats: dict,
+    reason: str,
+    split_required: bool,
+) -> str:
+    """The analysis card's body: the measurements, and what its worker must produce.
+
+    Everything the analysis worker needs to decide without re-measuring is written here;
+    the decision procedure itself lives in the protocol file, not in the body.
+    """
+    now = int(stats.get("anchor") or 0)
+    lines = [
+        f"# Разбор застрявшей карточки `{task_id}`",
+        "",
+        f"Карточка `{task_id}` — «{title}» — не закрывается: гейт жизни остановил её",
+        "до очередного спавна. Нужен диагноз и одно действие, без человека, если возможно.",
+        "",
+        "## Замеры (с последней пересборки)",
+        "",
+        f"- прогонов: **{stats['runs']}** (порог {RUNS_LIMIT})",
+        f"- остановов по бюджету итераций: **{stats['budget_stops']}** (порог {BUDGET_STOPS_LIMIT})",
+        f"- возвратов из ревью: **{stats['review_returns']}** (порог {REVIEW_RETURNS_LIMIT})",
+        f"- снятий оператором: {stats['reclaimed']}",
+        f"- машинных часов (сумма длительностей прогонов): "
+        f"**{int(stats.get('machine_seconds') or 0) / 3600.0:.1f}** "
+        f"(порог {analysis_settings().card_max_machine_hours:g})",
+        f"- кругов разбора до этого: {stats.get('analysis_rounds', 0)}",
+        f"- причина срабатывания: {reason}",
+        "",
+        "## Контекст карточки",
+        "",
+        f"- исполнитель: `{assignee}`",
+    ]
+    last = stats.get("last_run")
+    if last is not None:
+        error = (last["error"] or "").strip().replace("\n", " ")[:300]
+        lines.append(f"- последний outcome: `{last['outcome'] or '—'}`")
+        lines.append(f"- последняя ошибка (300 симв.): {error or '—'}")
+    else:
+        lines.append("- последний outcome: — (прогонов с последней пересборки нет)")
+    lines += [
+        f"- протокол разбора (обязателен): `{PROTOCOL_REFERENCE}`",
+        "",
+    ]
+    if split_required:
+        lines += [
+            "## Предписание: деление по шву",
+            "",
+            "Порог машинного времени пройден, то есть карточка объёмнее, чем один круг.",
+            "Решение — разделить её по шву на 2–3 карточки-ребёнка, у каждой свой выход и",
+            "свои критерии; родитель (эта застрявшая карточка) продолжает жить как",
+            "сводящая, а не как исполнитель. Разбор не выполняет работу исполнителя.",
+            "",
+        ]
+    lines += [
+        "## Обязательный выход",
+        "",
+        "Комментарий в застрявшую карточку из пяти строк:",
+        "```",
+        "РАЗБОР: диагноз <A1..A5>",
+        "ПРИЧИНА: <одна строка с наблюдаемым признаком>",
+        "РЕШЕНИЕ: <что сделано с карточкой>",
+        "ИСПОЛНИТЕЛЬ: <профиль и что именно от него требуется>",
+        "ПРОВЕРКА: <как будет видно, что это сработало>",
+        "```",
+        "Действия с застрявшей карточкой (правка тела, смена исполнителя, деление, блок)",
+        "выполнить в этом же прогоне. Работу исполнителя не выполнять, новых карточек",
+        "верхнего уровня не создавать. По закрытии этой карточки застрявшая автоматически",
+        "вернётся в работу.",
+        "",
+        f"<sub>гейт жизни карточки, снимок {now}</sub>" if now else "",
+    ]
+    return "\n".join(line for line in lines if line is not None)
+
+
+def _card_assignee(conn: sqlite3.Connection, task_id: str) -> str:
+    row = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    value = row["assignee"] if row is not None else None
+    return value if isinstance(value, str) else ""
+
+
+def _record_analysis(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    reason: str,
+    stats: dict,
+    assignee: str,
+    author: str,
+) -> str:
+    """Create the analysis card, re-point the stuck card at it, return the new id.
+
+    Everything happens under one write transaction (``create_task`` nests itself under a
+    savepoint), so a failure leaves neither a half-linked card nor a stuck card in a lane
+    whose gate just fired.
+    """
+    from hermes_cli.kanban_db import _append_event, _link, create_task, write_txn
+
+    settings = analysis_settings()
+    title_row = conn.execute("SELECT title FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    card_title = (title_row["title"] if title_row else "") or ""
+    stats = dict(stats)
+    stats["last_run"] = _last_run(conn, task_id)
+    body = analysis_body(
+        task_id,
+        title=card_title,
+        assignee=assignee,
+        stats=stats,
+        reason=reason,
+        split_required=machine_hours_tripped(stats, settings.card_max_machine_hours),
+    )
+    analysis_card = create_task(
+        conn,
+        title=f"Разбор застрявшей карточки {task_id}: «{card_title[:80]}»",
+        body=body,
+        assignee=settings.profile,
+        created_by=author,
+        creator_task_id=task_id,
+        priority=ANALYSIS_PRIORITY,
+        max_runtime_seconds=settings.max_runtime_seconds,
+        # A разбор reads the board and edits its cards; it writes no code, so it must not
+        # claim a worktree (and must not inherit a project's one).
+        workspace_kind="scratch",
+    )
+    # The analysis card is the PARENT: closing it is what promotes the stuck card back.
+    _link(conn, analysis_card, task_id)
+    cur = conn.execute(
+        "UPDATE tasks SET status = 'todo' "
+        "WHERE id = ? AND status IN ('ready', 'todo') AND current_run_id IS NULL",
+        (task_id,),
+    )
+    if cur.rowcount != 1:
+        # The stuck card moved under us (someone claimed it). The analysis card is a
+        # real, unlinked card at this point — keep the board consistent by parking it
+        # rather than deleting work the dispatcher may already have picked up.
+        raise RuntimeError(f"card {task_id} left the lane while routing to analysis")
+    _append_event(
+        conn, task_id, "routed_to_analysis",
+        {"reason": reason, "stats": {k: v for k, v in stats.items() if k != "last_run"},
+         "analysis_card": analysis_card},
+    )
+    _append_event(
+        conn, analysis_card, "analysis_of",
+        {"analysis_of": task_id, "reason": reason,
+         "runs": stats["runs"], "budget_stops": stats["budget_stops"],
+         "review_returns": stats["review_returns"],
+         "machine_seconds": int(stats.get("machine_seconds") or 0)},
+    )
+    return analysis_card
+
+
+def escalate_if_stuck(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    author: str = "lifetime-gate",
+    assignee: Optional[str] = None,
+) -> Optional[Escalation]:
+    """Route an over-attempted card to analysis (or ``triage`` when rounds are spent).
 
     Called from the dispatch lane before the claim, so the card stops occupying a spawn
     slot without producing a worker. Fail-open on any internal error: a bookkeeping bug
     must not take the board down.
     """
     try:
-        from hermes_cli.kanban_db import write_txn, _append_event, add_comment
-
+        settings = analysis_settings()
         stats = lifetime_stats(conn, task_id)
-        reason = escalation_reason(stats)
+        reason = escalation_reason(stats, card_max_machine_hours=settings.card_max_machine_hours)
         if reason is None:
             return None
+        if not isinstance(assignee, str) or not assignee:
+            assignee = _card_assignee(conn, task_id)
+
+        rounds = int(stats.get("analysis_rounds") or 0)
+        if rounds >= settings.max_rounds:
+            return _send_to_triage(conn, task_id, stats, reason, rounds, author)
+
+        from hermes_cli.kanban_db import write_txn
+
         with write_txn(conn):
-            cur = conn.execute(
-                "UPDATE tasks SET status = 'triage' "
-                "WHERE id = ? AND status IN ('ready', 'todo') AND current_run_id IS NULL",
-                (task_id,),
+            analysis_card = _record_analysis(
+                conn, task_id, reason=reason, stats=stats, assignee=assignee, author=author,
             )
-            if cur.rowcount != 1:
-                return None
-            _append_event(conn, task_id, "sent_to_triage", {"reason": reason, **stats})
-        body = _comment_body(task_id, stats, reason)
-        if conn.execute(
-            "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1",
-            (task_id, COMMENT_TAG + "%"),
-        ).fetchone() is None:
-            add_comment(conn, task_id, author, body)
-        return reason
-    except Exception:
+        _note_analysis(conn, task_id, stats, reason, analysis_card, author)
+        return Escalation(kind="analysis", reason=reason, analysis_card=analysis_card)
+    except Exception:  # health: allow BLE001 -- fail-open is the contract
         logger.exception("card lifetime gate failed open for %s", task_id)
         return None
 
 
+def _note_analysis(
+    conn: sqlite3.Connection, task_id: str, stats: dict, reason: str, analysis_card: str,
+    author: str,
+) -> None:
+    """One comment per analysis round on the stuck card, naming the card that decides."""
+    from hermes_cli.kanban_db import add_comment
+
+    body = (
+        f"{ANALYSIS_COMMENT_TAG} карточка передана на разбор `{analysis_card}` (профиль "
+        f"`{analysis_settings().profile}`) и ждёт его закрытия.\n"
+        "\n"
+        f"- {reason}\n"
+        f"- прогонов: {stats['runs']}, остановов по бюджету: {stats['budget_stops']}, "
+        f"возвратов из ревью: {stats['review_returns']}, "
+        f"машинных часов: {int(stats.get('machine_seconds') or 0) / 3600.0:.1f}\n"
+        f"- кругов разбора: {stats.get('analysis_rounds', 0)} → "
+        f"{int(stats.get('analysis_rounds', 0)) + 1} из "
+        f"{analysis_settings().max_rounds}\n"
+        "\n"
+        "Человек не требуется: по закрытии карточки-разбора эта карточка вернётся в работу."
+    )
+    already = conn.execute(
+        "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1",
+        (task_id, f"%{ANALYSIS_COMMENT_TAG}%`{analysis_card}`%"),
+    ).fetchone()
+    if already is None:
+        add_comment(conn, task_id, author, body)
+
+
+def _send_to_triage(
+    conn: sqlite3.Connection, task_id: str, stats: dict, reason: str, rounds: int, author: str,
+) -> Optional[Escalation]:
+    """The analysis budget is spent: park the card for a human, once."""
+    from hermes_cli.kanban_db import _append_event, add_comment, write_txn
+
+    with write_txn(conn):
+        cur = conn.execute(
+            "UPDATE tasks SET status = 'triage' "
+            "WHERE id = ? AND status IN ('ready', 'todo') AND current_run_id IS NULL",
+            (task_id,),
+        )
+        if cur.rowcount != 1:
+            return None
+        _append_event(conn, task_id, "sent_to_triage",
+                      {"reason": reason, "analysis_limit_reached": rounds, **stats})
+    body = _triage_comment_body(stats, reason, rounds)
+    if conn.execute(
+        "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1",
+        (task_id, COMMENT_TAG + "%"),
+    ).fetchone() is None:
+        add_comment(conn, task_id, author, body)
+    return Escalation(kind="triage", reason=reason)
+
+
 __all__ = [
+    "ANALYSIS_COMMENT_TAG",
+    "ANALYSIS_MAX_ROUNDS",
+    "ANALYSIS_MAX_RUNTIME_SECONDS",
+    "ANALYSIS_PRIORITY",
+    "ANALYSIS_PROFILE",
+    "AnalysisSettings",
     "BUDGET_STOPS_LIMIT",
+    "CARD_MAX_MACHINE_HOURS",
     "COMMENT_TAG",
+    "Escalation",
     "REVIEW_RETURNS_LIMIT",
     "RUNS_LIMIT",
+    "analysis_body",
+    "analysis_settings",
     "escalate_if_stuck",
     "escalation_reason",
     "lifetime_stats",
+    "machine_hours_tripped",
 ]

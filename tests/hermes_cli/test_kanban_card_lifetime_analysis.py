@@ -1,0 +1,231 @@
+"""The lifetime gate routes a stuck card to ANALYSIS instead of parking it.
+
+Owner ruling 02.12.2026: after three rounds the orchestrator analyses the situation and
+decides, and only a decision that genuinely needs the owner reaches a human. ``triage``
+is not served by the dispatcher, so parking a card there is exactly the wait the ruling
+forbids while a machine decision is possible.
+
+Pinned here:
+
+1. the incident shape (``t_d5be3b9a``): three runs over the limit, two budget stops, one
+   review return → NO fourth spawn, a разбор card for ``01-orchestrator``, the stuck card
+   back in ``todo`` with that card as its PARENT;
+2. closing the analysis card promotes the stuck card to ``ready`` for the profile the
+   analysis chose;
+3. the analysis budget itself is finite: the third trip lands in ``triage``;
+4. the machine-hour axis alone routes to analysis with a "split along a seam" instruction.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban_card_lifetime as kbl
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+
+
+@pytest.fixture
+def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from hermes_cli import kanban_db_sizing as kbs
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kbs, "GATE_SINCE", 0)
+    kb.init_db()
+    return home
+
+
+def _incident(conn, task_id: str, *, starts: int = 3, budget: int = 2, returns: int = 1,
+              seconds: tuple[int, ...] = (60, 60, 60)) -> None:
+    """Write the run history of ``t_d5be3b9a``: N runs, K budget stops, R review returns."""
+    now = int(time.time())
+    for i in range(starts):
+        outcome = "timed_out" if i < budget else ("changes_requested" if i < budget + returns else "completed")
+        error = "Iteration budget exhausted (180/180)" if i < budget else None
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+            " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (task_id, "03-software-engineer", "failed" if i < budget else "done", outcome,
+             now - 10_000 + i * 100, now - 10_000 + i * 100 + seconds[i % len(seconds)],
+             error),
+        )
+    conn.commit()
+
+
+def _events(conn, task_id: str, kind: str) -> list:
+    return conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = ?", (task_id, kind)
+    ).fetchall()
+
+
+def test_incident_card_is_routed_to_analysis_not_spawned_a_fourth_time(kanban_home: Path) -> None:
+    """``t_d5be3b9a`` shape: 3 runs, 2 budget stops, 1 review return → разбор card, todo."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="incident replay", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        _incident(conn, tid)
+        assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
+
+        escalation = kbl.escalate_if_stuck(conn, tid)
+
+        assert escalation is not None and escalation.kind == "analysis", escalation
+        assert escalation.analysis_card, "the gate must name the analysis card it created"
+        analysis = kb.get_task(conn, escalation.analysis_card)
+        assert analysis is not None
+        assert analysis.assignee == "01-orchestrator"
+        assert analysis.priority == kbl.ANALYSIS_PRIORITY
+        assert analysis.max_runtime_seconds == kbl.ANALYSIS_MAX_RUNTIME_SECONDS
+
+        stuck = kb.get_task(conn, tid)
+        assert stuck.status == "todo", "a routed card waits for its analysis, it is not parked"
+        assert escalation.analysis_card in kb.parent_ids(conn, tid)
+
+        routed = _events(conn, tid, "routed_to_analysis")
+        assert len(routed) == 1
+        import json
+
+        payload = json.loads(routed[0]["payload"])
+        assert payload["analysis_card"] == escalation.analysis_card
+        assert payload["reason"]
+        assert payload["stats"]["runs"] >= kbl.RUNS_LIMIT
+
+    with kbc.connect() as conn:
+        # The dispatcher must not spawn the stuck card while the analysis is open: it is
+        # in ``todo`` behind an unfinished parent, so no run appears.
+        assert kb.get_task(conn, tid).status == "todo"
+        runs_before = conn.execute(
+            "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ?", (tid,),
+        ).fetchone()["n"]
+        assert runs_before == kbl.RUNS_LIMIT
+
+
+def test_closing_the_analysis_returns_the_card_to_its_chosen_executor(kanban_home: Path) -> None:
+    """``done`` on the analysis card promotes the stuck card to ``ready``, assignee kept."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="needs analysis", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        _incident(conn, tid)
+        escalation = kbl.escalate_if_stuck(conn, tid)
+        assert escalation is not None and escalation.analysis_card
+        analysis_card = escalation.analysis_card
+
+        # The analysis worker decides the card must go to a different profile.
+        assert kb.assign_task(conn, tid, "15-sre-qa")
+        assert kb.claim_task(conn, analysis_card)
+        assert kb.complete_task(conn, analysis_card, summary="РАЗБОР: A1 смена исполнителя")
+
+        task = kb.get_task(conn, tid)
+        assert task.status == "ready", "the parent closed — the card is back in the lane"
+        assert task.assignee == "15-sre-qa", "the executor the analysis chose must be kept"
+
+
+def test_the_third_trip_lands_in_triage(kanban_home: Path) -> None:
+    """The analysis budget is finite: analysis → same defect → analysis → human."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="loop", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _incident(conn, tid)
+
+        first = kbl.escalate_if_stuck(conn, tid)
+        assert first is not None and first.kind == "analysis"
+        # First analysis closes without fixing anything.
+        assert kb.claim_task(conn, first.analysis_card)
+        assert kb.complete_task(conn, first.analysis_card, summary="разбор 1")
+        # Body is NOT edited: the card keeps its history, so the defect count is unchanged.
+        second_from_same_runs = kbl.escalate_if_stuck(conn, tid)
+        assert second_from_same_runs is None, "the card is being analysed, not re-evaluated"
+
+        # The replay: the same card is promoted again and hits the same wall.
+        conn.execute(
+            "UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,),
+        )
+        conn.commit()
+        assert kbl.lifetime_stats(conn, tid)["analysis_rounds"] == 1
+
+        second = kbl.escalate_if_stuck(conn, tid)
+        assert second is not None and second.kind == "analysis", "round 2 is still automated"
+
+        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,))
+        conn.commit()
+        third = kbl.escalate_if_stuck(conn, tid)
+
+        assert third is not None and third.kind == "triage", "round 3 is the human's"
+        assert third.analysis_card is None
+        assert kb.get_task(conn, tid).status == "triage"
+        comments = [c.body for c in kb.list_comments(conn, tid)]
+        assert any("исчерпан лимит разборов" in body for body in comments), comments
+
+
+def test_machine_hours_alone_route_to_analysis_with_a_split_instruction(kanban_home: Path) -> None:
+    """A card that burned the machine-hour ceiling is too big, even with few runs."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="long runner", assignee="03-software-engineer", created_by="operator-01",
+        )
+        now = int(time.time())
+        # Two runs, no budget stop, no review return — only the clock trips (2 × 2.5 h).
+        for i in range(2):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at) VALUES (?, ?, 'done', 'completed', ?, ?)",
+                (tid, "03-software-engineer", now - 40_000 + i, now - 40_000 + i + 9_000),
+            )
+        conn.commit()
+
+        stats = kbl.lifetime_stats(conn, tid)
+        assert stats["runs"] < kbl.RUNS_LIMIT, "only the machine-hour axis may trip here"
+        assert stats["machine_seconds"] >= kbl.CARD_MAX_MACHINE_HOURS * 3600
+
+        escalation = kbl.escalate_if_stuck(conn, tid)
+
+        assert escalation is not None and escalation.kind == "analysis"
+        analysis = kb.get_task(conn, escalation.analysis_card)
+        assert analysis is not None
+        body = analysis.body or ""
+        assert "деление по шву" in body, "the machine-hour route must prescribe a split"
+        assert "машинных часов" in body
+        assert kb.get_task(conn, tid).status == "todo"
+
+
+def test_the_gate_reads_its_four_knobs_from_the_kanban_section(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``kanban.analysis_*`` / ``card_max_machine_hours`` override the shipped defaults."""
+    from hermes_cli import kanban_card_lifetime as mod
+
+    monkeypatch.setattr(
+        mod, "_kanban_section",
+        lambda: {
+            "analysis_profile": "01-orchestrator",
+            "analysis_max_rounds": 1,
+            "analysis_max_runtime_seconds": 600,
+            "card_max_machine_hours": 1,
+        },
+    )
+    settings = mod.analysis_settings()
+    assert settings.max_rounds == 1
+    assert settings.max_runtime_seconds == 600
+    assert settings.card_max_machine_hours == 1.0
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="knobs", assignee="03-software-engineer",
+                             created_by="operator-01")
+        _incident(conn, tid)
+        first = mod.escalate_if_stuck(conn, tid)
+        assert first is not None and first.kind == "analysis"
+        assert kb.get_task(conn, first.analysis_card).max_runtime_seconds == 600
+        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,))
+        conn.commit()
+        second = mod.escalate_if_stuck(conn, tid)
+        assert second is not None and second.kind == "triage", "max_rounds=1 spends on round 2"
