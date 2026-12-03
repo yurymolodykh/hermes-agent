@@ -1,6 +1,0 @@
-{
- "artifacts": [
-  "/tmp/report.html"
- ]
-}
-control_exit=0
