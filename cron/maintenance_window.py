@@ -139,6 +139,41 @@ def read_window(home: str | Path | None = None) -> Optional[dict[str, Any]]:
     return read_marker(home)
 
 
+def _write_marker_atomic(path: Path, body: dict[str, Any]) -> None:
+    """Write the marker as plain JSON: temp file in the same dir, fsync, ``os.replace``.
+
+    Deliberately stdlib-only. The previous path went through ``utils.atomic_json_write``, which
+    lazily imports ``ruamel`` (YAML round-trip) — so under a bare ``/usr/bin/python3`` the window
+    silently failed to open (``ModuleNotFoundError``) and cron was preempted by the general drain
+    anyway. A five-key JSON marker needs no YAML engine, and a marker writer that can fail because
+    of a *formatting* library is a fail-open hole in the restart path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    payload = json.dumps(body, ensure_ascii=False, indent=2) + "\n"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:  # the rename itself durable
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
 def write_window(
     *,
     reason: str,
@@ -153,8 +188,6 @@ def write_window(
     but a longer request widens the deadline. ``principal`` names WHO is restarting, so a status
     read can say why cron is quiet.
     """
-    from utils import atomic_json_write
-
     seconds = float(timeout_s if timeout_s is not None else DEFAULT_WINDOW_SECONDS)
     seconds = max(1.0, min(seconds, MAX_WINDOW_SECONDS))
     started = (now or _now()).astimezone(timezone.utc)
@@ -173,7 +206,16 @@ def write_window(
         "deadline_at": deadline.isoformat(),
     }
     path = window_path(home)
-    atomic_json_write(path, body, mode=0o600, fsync_dir=True)
+    try:
+        _write_marker_atomic(path, body)
+    except Exception as exc:
+        # Loud degradation: the marker is the announcement, and a silent miss re-opens exactly the
+        # defect t_40d830b1 closed (cron preempted by a general drain nobody declared). Whoever
+        # called us must be able to see and decide; the marker writer itself has no optional
+        # dependencies, so any failure here is a real filesystem/permission problem.
+        logger.error("window: DEGRADED — маркер не записан (%s: %s); cron удержан не будет",
+                     type(exc).__name__, exc)
+        raise
     logger.info(
         "Maintenance window opened by %s (%s) until %s — cron dispatch and kanban claims are held",
         body["principal"], body["reason"], body["deadline_at"])

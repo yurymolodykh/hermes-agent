@@ -15,6 +15,9 @@ replacement's health AND ``code_sha``, and closes the window in ``finally``.
 from __future__ import annotations
 
 import json
+import logging
+import os
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -298,3 +301,43 @@ def test_summary_line_names_delegation(home):
         probe=lambda h: ("ready", "s"), disk_sha=lambda: "s",
     )
     assert "restarted=delegated" in out.summary_line()
+
+
+# --- the marker writer must not depend on an optional YAML engine -------------------------------
+# Incident (t_a1ebef11): the planned-restart path ran under a bare /usr/bin/python3, write_window
+# lazily imported utils -> ruamel, and the window silently failed to open - cron was then preempted
+# by the general drain, exactly the failure t_40d830b1 closed, but only on some interpreters.
+
+def test_write_window_works_without_ruamel(home, monkeypatch):
+    """The marker path must be stdlib-only: a missing ruamel may not break it."""
+    import builtins
+    real_import = builtins.__import__
+
+    def no_ruamel(name, *a, **kw):
+        if name.split(".")[0] in {"ruamel", "hermes_yaml", "utils"}:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_ruamel)
+    for name in ("utils", "hermes_yaml"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    body = mw.write_window(reason="gateway_restart", principal="bare", timeout_s=30, home=home)
+    assert mw.window_active(home) is True
+    assert mw.effective_hold(home) == "gateway_restart"
+    assert mw.read_marker(home)["pid"] == os.getpid()
+    assert body["principal"] == "bare"
+    on_disk = json.loads(mw.window_path(home).read_text(encoding="utf-8"))
+    assert set(on_disk) == {"reason", "principal", "pid", "started_at", "deadline_at"}
+
+
+def test_marker_write_failure_is_loud(home, monkeypatch, caplog):
+    """A failed write must be logged as DEGRADED and re-raised, never swallowed."""
+    def boom(path, body):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(mw, "_write_marker_atomic", boom)
+    with caplog.at_level(logging.ERROR, logger=mw.__name__):
+        with pytest.raises(OSError):
+            mw.write_window(reason="gateway_restart", principal="t", timeout_s=30, home=home)
+    assert any("DEGRADED" in rec.getMessage() for rec in caplog.records)
+    assert mw.window_active(home) is False
