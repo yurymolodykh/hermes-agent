@@ -53,14 +53,23 @@ def test_dispatcher_tick_does_not_promote_an_oversized_card(kanban_home: Path) -
             conn, title="child", body=BIG, assignee="03-software-engineer",
             parents=[parent],
         )
+        # Behind an open parent the ``todo`` is honest: the wait is real.
         assert kb.get_task(conn, child).status == "todo"
 
         kb.claim_task(conn, parent)
         assert kb.complete_task(conn, parent, summary="done")
 
-        assert kb.get_task(conn, child).status == "todo", "the gate must hold the card"
+        card = kb.get_task(conn, child)
+        assert card.status != "todo", "the gate must not leave the card looking like a parent wait"
+        assert card.status == "blocked"
+        assert card.block_kind == "needs_input"
         assert kbs.promotion_refusal(conn, child) is not None
         assert len(_gate_comments(conn, child)) == 1
+
+        # The park is sticky: a plain tick never promotes it back into the lane.
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, child).status == "blocked"
+        assert len(_gate_comments(conn, child)) == 1, "one note per card"
 
 
 def test_operator_promote_is_refused_with_the_reason(kanban_home: Path) -> None:
@@ -73,17 +82,21 @@ def test_operator_promote_is_refused_with_the_reason(kanban_home: Path) -> None:
 
         assert not ok
         assert "card size gate" in err and "split" in err
-        assert kb.get_task(conn, tid).status == "blocked"
+        card = kb.get_task(conn, tid)
+        assert card.status == "blocked"
+        assert card.block_kind is None, "an operator's own 'blocked' was never the gate's"
 
 
-def test_a_card_born_ready_waits_in_todo_instead(kanban_home: Path) -> None:
+def test_a_card_born_ready_is_parked_not_left_in_todo(kanban_home: Path) -> None:
     """The CLI default resolves to ``ready`` with no open parents; it must not slip by."""
     with kbc.connect() as conn:
         tid = kb.create_task(
             conn, title="cli big card", body=BIG, assignee="03-software-engineer",
             created_by="operator-01",
         )
-        assert kb.get_task(conn, tid).status == "todo"
+        card = kb.get_task(conn, tid)
+        assert card.status == "blocked"
+        assert card.block_kind == "needs_input"
         assert len(_gate_comments(conn, tid)) == 1
 
 
@@ -122,13 +135,84 @@ def test_editing_a_body_back_over_the_line_demotes_the_card(kanban_home: Path) -
         assert len(_gate_comments(conn, tid)) == 1
 
 
-def test_a_card_that_used_its_lifetime_budget_is_routed_to_analysis(kanban_home: Path) -> None:
-    """Three runs on the same card is a misshapen card, not a stuck worker.
+def test_editing_the_body_back_within_the_threshold_releases_the_park(kanban_home: Path) -> None:
+    """The judgement is on record and stale after an edit; narrowing must release it."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="narrowed later", body=BIG, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "blocked"
+        assert len(_gate_comments(conn, tid)) == 1
 
-    Since 03.12.2026 the action is a разбор card, not ``triage``: the stuck card waits in
-    ``todo`` behind the analysis card and comes back by itself (see
-    ``test_kanban_card_lifetime_analysis.py``).
-    """
+        assert kb.edit_task(conn, tid, body=SMALL)
+
+        card = kb.get_task(conn, tid)
+        assert card.status == "todo", "not 'blocked': the gate no longer holds it"
+        assert card.block_kind is None
+        assert _gate_comments(conn, tid) == [], (
+            "a ``todo`` card carrying the tag is what 'silently delayed' means"
+        )
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "ready"
+
+
+def test_the_override_marker_releases_a_parked_card(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="exception written down", body=BIG,
+            assignee="03-software-engineer", created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "blocked"
+
+        assert kb.edit_task(conn, tid, body=OVERRIDE)
+
+        assert kb.get_task(conn, tid).status == "todo"
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "ready"
+
+
+def test_unblock_refuses_a_parked_card_that_still_does_not_fit(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="still big", body=BIG, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "blocked"
+
+        # A blind unblock would hand the same oversized card to a worker one click
+        # later: the park is re-examined, not waved through.
+        assert kb.unblock_task(conn, tid) is False
+        assert kb.get_task(conn, tid).status == "blocked"
+        assert kbs.parked_by_gate(conn, tid)
+
+        # Narrowing the card IS the answer to the refusal, and it releases on its own.
+        kb.edit_task(conn, tid, body=SMALL)
+        assert kb.get_task(conn, tid).status == "todo"
+        assert not kbs.parked_by_gate(conn, tid)
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "ready"
+
+
+def test_a_human_needs_input_block_is_never_released_by_an_edit(kanban_home: Path) -> None:
+    """The gate only retires its own park: an operator's question keeps its answer."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="needs a decision", body=SMALL, assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kb.block_task(conn, tid, reason="какой провайдер?", kind="needs_input")
+
+        kb.edit_task(conn, tid, body=SMALL + "\nдополнение\n")
+
+        card = kb.get_task(conn, tid)
+        assert card.status == "blocked"
+        assert card.block_kind == "needs_input"
+
+
+def test_a_card_that_used_its_lifetime_budget_is_routed_to_analysis(kanban_home: Path) -> None:
+    """Three runs on the same card is a misshapen card, not a stuck worker."""
     with kbc.connect() as conn:
         tid = kb.create_task(
             conn, title="repeat offender", body=SMALL, assignee="03-software-engineer",
@@ -148,6 +232,8 @@ def test_a_card_that_used_its_lifetime_budget_is_routed_to_analysis(kanban_home:
         escalation = kbl.escalate_if_stuck(conn, tid)
 
         assert escalation is not None, "the lifetime rule must fire on the third run"
+        # The action is a разбор card, not a park: the routing itself is pinned in
+        # test_kanban_card_lifetime_analysis.py.
         assert escalation.kind == "analysis"
         assert kb.get_task(conn, tid).status == "todo"
         assert escalation.analysis_card in kb.parent_ids(conn, tid)
