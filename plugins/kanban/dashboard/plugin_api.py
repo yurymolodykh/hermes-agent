@@ -817,6 +817,12 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
             (task_id, int(time.time())))
     kanban_db.notify_task_updated(
         conn, task_id, [f for f in ("title", "body") if getattr(payload, f) is not None], board=board)
+    if payload.body is not None:
+        # Same rule as ``edit_task``: the body just changed, so the size judgement on
+        # record is stale — re-size and park/release the card accordingly.
+        from hermes_cli import kanban_db_sizing as _sizing
+
+        _sizing.recheck_after_edit(conn, task_id)
 
 
 @router.patch("/tasks/{task_id}")

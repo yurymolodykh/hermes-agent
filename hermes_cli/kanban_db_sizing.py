@@ -37,6 +37,20 @@ RETURN_ITEM_LIMIT = 4
 # oversized card into ``triage`` in a single tick, which is a different change with its
 # own blast radius.
 GATE_SINCE = 1796195861
+# A refused card is *parked for a human decision*, not silently delayed: it leaves
+# ``todo`` (where it is indistinguishable from "waiting for a parent") for a typed
+# ``blocked`` row. ``needs_input`` is the only kind ``recompute_ready`` treats as sticky
+# (``_has_sticky_block``), so the gate cannot be re-evaluated into a silent loop, and the
+# owner notifier routes it as a decision request. ``triage`` was rejected: the gateway's
+# auto-decomposer rewrites ``triage`` bodies with an aux LLM, and a refusal wants the
+# author to narrow the card, not a model to invent its split.
+REFUSAL_BLOCK_KIND = "needs_input"
+REFUSAL_BLOCK_REASON = "size_gate"
+# First line of the note that retires a refusal after the body was narrowed. Deliberately
+# carries no ``card-size-gate`` literal: "the card sits in ``todo`` carrying a live
+# refusal tag" is the invariant that makes a silent delay greppable, so a resolved card
+# must stop matching the tag while keeping the history of what was refused.
+STALE_TAG = "**гейт размера: снято**"
 
 _SIZING_COMMENT_SQL = (
     "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1"
@@ -259,6 +273,140 @@ def note_refusal(conn: sqlite3.Connection, task_id: str, *, author: str) -> bool
         return False
 
 
+def _event_reason(payload) -> Optional[str]:
+    try:
+        import json
+
+        return (json.loads(payload or "{}") or {}).get("reason")
+    except Exception:
+        return None
+
+
+def parked_by_gate(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the card sits ``blocked`` because *this* gate parked it.
+
+    Reads the newest ``blocked``/``unblocked`` pair, not the row alone: a human block
+    of the same ``needs_input`` kind must never be un-parked by an edit.
+    """
+    row = conn.execute(
+        "SELECT status, block_kind FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if row is None or row["status"] != "blocked" or row["block_kind"] != REFUSAL_BLOCK_KIND:
+        return False
+    event = conn.execute(
+        "SELECT kind, payload FROM task_events "
+        "WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    return bool(event) and event["kind"] == "blocked" and _event_reason(event["payload"]) == REFUSAL_BLOCK_REASON
+
+
+def park_refusal(
+    conn: sqlite3.Connection, task_id: str, *, author: str, reason: Optional[str] = None,
+) -> bool:
+    """Move a gate-refused card out of the work lane into a typed, sticky block.
+
+    ``todo`` is the wrong home for a refusal: it reads exactly like "waiting for a
+    parent", so the card silently occupies the queue and no human is told. The card is
+    parked ``blocked`` with ``block_kind='needs_input'`` — the only kind
+    ``recompute_ready`` will not promote back, and the kind the owner notifier treats as
+    a decision request. The refusal comment (``GATE_COMMENT_TAG``) is written after the
+    status flip, unchanged in text, because operators grep for it.
+
+    Idempotent: a card already parked with the same reason is left alone. Returns True
+    when this call flipped the status.
+    """
+    try:
+        if reason is None:
+            reason = promotion_refusal(conn, task_id)
+            if reason is None:
+                return False
+        from hermes_cli.kanban_db import write_txn, _append_event
+
+        flipped = False
+        with write_txn(conn):
+            row = conn.execute(
+                "SELECT status, block_kind FROM tasks WHERE id = ?", (task_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            source_status = row["status"]
+            if source_status == "blocked" and row["block_kind"] == REFUSAL_BLOCK_KIND:
+                flipped = False
+            elif source_status in ("todo", "ready"):
+                cur = conn.execute(
+                    "UPDATE tasks SET status = 'blocked', block_kind = ?, "
+                    "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
+                    "claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+                    "worker_started_at = NULL "
+                    "WHERE id = ? AND status = ? AND current_run_id IS NULL",
+                    (REFUSAL_BLOCK_KIND, task_id, source_status),
+                )
+                if cur.rowcount != 1:
+                    return False
+                _append_event(conn, task_id, "blocked", {
+                    "kind": REFUSAL_BLOCK_KIND,
+                    "reason": REFUSAL_BLOCK_REASON,
+                    "source_status": source_status,
+                    "detail": reason,
+                })
+                flipped = True
+            else:
+                return False
+        note_refusal(conn, task_id, author=author)
+        return flipped
+    except Exception:
+        logger.exception("card size gate park failed for %s", task_id)
+        return False
+
+
+def release_if_fits(conn: sqlite3.Connection, task_id: str, *, author: str) -> bool:
+    """Return a gate-parked card to ``todo`` once its body fits again.
+
+    Called after a body edit: the author narrowed the card (or wrote
+    ``РАЗМЕР-ОБОСНОВАНИЕ:``), so the park no longer describes it. ``todo`` and not
+    ``ready``: the next ``recompute_ready`` tick re-gates on parents and promotes it like
+    any other waiting card, so this path creates no second promotion rule.
+    """
+    try:
+        if not parked_by_gate(conn, task_id):
+            return False
+        if promotion_refusal(conn, task_id) is not None:
+            return False
+        from hermes_cli.kanban_db import write_txn, _append_event
+
+        with write_txn(conn):
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'todo', block_kind = NULL "
+                "WHERE id = ? AND status = 'blocked' AND block_kind = ?",
+                (task_id, REFUSAL_BLOCK_KIND),
+            )
+            if cur.rowcount != 1:
+                return False
+            # Retire the refusal *in place*: keep the measured reason, drop the live tag.
+            # "A ``todo`` card carrying the tag" is the invariant that stands for "a
+            # refusal is silently delaying this card", so a resolved card must stop
+            # matching it — otherwise the board check keeps flagging a card nobody needs
+            # to act on.
+            for row in conn.execute(
+                "SELECT id, body FROM task_comments WHERE task_id = ? AND body LIKE ?",
+                (task_id, GATE_COMMENT_TAG + "%"),
+            ).fetchall():
+                _, _, rest = (row["body"] or "").partition("\n")
+                conn.execute(
+                    "UPDATE task_comments SET body = ? WHERE id = ?",
+                    (f"{STALE_TAG} гейт снят: форма уложилась в порог "
+                     f"(правка тела от {author}).\n{rest}", row["id"]),
+                )
+            _append_event(conn, task_id, "unblocked", {
+                "status": "todo", "reason": "size_gate_cleared",
+            })
+        return True
+    except Exception:
+        logger.exception("card size gate release failed for %s", task_id)
+        return False
+
+
 def note_wide_return(conn: sqlite3.Connection, task_id: str, items: int, *, author: str) -> bool:
     """Один комментарий на карточку: возврат из ревью шире четырёх пунктов (П3).
 
@@ -292,17 +440,26 @@ def note_wide_return(conn: sqlite3.Connection, task_id: str, items: int, *, auth
 
 
 def recheck_after_edit(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Re-size a card whose body just changed; demote ``ready`` back to ``todo``.
+    """Re-size a card whose body just changed; park or release it accordingly.
 
     A card is sized when it is authored, and the advisory is written once. Editing the
     body afterwards — the exact event that fattened ``t_d5be3b9a`` six minutes after
     creation — used to leave both the estimate and the gate looking at a body that no
-    longer existed. This is the hook that makes the second edit count: the card is
-    re-sized, and a card that no longer fits leaves the lane it can no longer occupy.
+    longer existed. Three cases:
+
+    * ``ready`` and now oversized — leave the lane it can no longer occupy (``todo``
+      here; ``recompute_ready`` parks it on the next tick, the same as any other card);
+    * gate-parked ``blocked`` and now within the threshold (or carrying
+      ``РАЗМЕР-ОБОСНОВАНИЕ:``) — the park no longer describes it, return it to ``todo``;
+    * anything else — untouched.
     """
     try:
         row = _gate_row(conn, task_id)
-        if row is None or row["status"] != "ready":
+        if row is None:
+            return False
+        if row["status"] == "blocked":
+            return release_if_fits(conn, task_id, author="size-gate")
+        if row["status"] != "ready":
             return False
         if promotion_refusal(conn, task_id) is None:
             return False
@@ -326,14 +483,20 @@ def recheck_after_edit(conn: sqlite3.Connection, task_id: str) -> bool:
 __all__ = [
     "GATE_COMMENT_TAG",
     "GATE_SINCE",
+    "REFUSAL_BLOCK_KIND",
+    "REFUSAL_BLOCK_REASON",
     "SIZING_COMMENT_TAG",
+    "STALE_TAG",
     "comment_body",
     "has_sizing_comment",
     "note_if_ready",
     "note_promotion",
     "note_refusal",
+    "park_refusal",
+    "parked_by_gate",
     "promotion_note",
     "promotion_refusal",
     "recheck_after_edit",
     "refusal_body",
+    "release_if_fits",
 ]
