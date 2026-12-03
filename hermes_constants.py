@@ -28,7 +28,7 @@ DEFAULT_INDICATOR_STYLE: str = "kaomoji"
 # as a base64 data URL for the normal remote attachment RPC. Keep the upload
 # and read-back boundaries identical so a successful picker/drop can always be
 # attached afterward.
-WEBAPP_ATTACHMENT_MAX_BYTES: int = 16 * 1024 * 1024
+WEBAPP_ATTACHMENT_MAX_BYTES: int = 128 * 1024 * 1024
 
 
 def set_hermes_home_override(path: str | Path | None) -> Token:

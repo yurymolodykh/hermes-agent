@@ -9,10 +9,15 @@ import {
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
 
-/** The largest file the browser stages on the host, and the largest image it can send: sending reads
- *  a staged image back through /api/fs/read-data-url. Mirrors WEBAPP_ATTACHMENT_MAX_BYTES
- *  (hermes_constants.py), the cap on both. */
-export const BROWSER_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+/** The largest file the browser stages on the host. Mirrors WEBAPP_ATTACHMENT_MAX_BYTES
+ *  (hermes_constants.py), the cap on both the upload and the read-back. */
+export const BROWSER_UPLOAD_MAX_BYTES = 128 * 1024 * 1024
+
+/** The largest image the browser sends. Deliberately unchanged by the 128 MiB file cap: the
+ *  image path is a separate contract (/api/chat/image-upload stores at most 25 MiB decoded and
+ *  images are re-read for the message body), so an over-cap image is refused at the paste with
+ *  the limit named rather than uploaded and then refused by the server. */
+export const BROWSER_IMAGE_MAX_BYTES = 16 * 1024 * 1024
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.bmp': 'image/bmp',
@@ -275,11 +280,11 @@ export function createBrowserUploadsBridge({
       throw new Error("SVG and ICO images can't be attached in the browser. Attach a PNG, JPEG, GIF, WebP or BMP instead.")
     }
 
-    // /api/chat/image-upload stores images up to 25 MiB, but the send reads the staged image back
-    // with the 16 MiB file-read cap: refuse a larger one here, before it shows as attached.
-    if (imageMime && bytes.byteLength > BROWSER_UPLOAD_MAX_BYTES) {
+    // Images carry their own cap (BROWSER_IMAGE_MAX_BYTES); the file cap above is 8x larger and
+    // must not loosen it. Refuse an over-cap image here, before it shows as attached.
+    if (imageMime && bytes.byteLength > BROWSER_IMAGE_MAX_BYTES) {
       throw new Error(
-        `The image is larger than ${BROWSER_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB, the largest image the browser can send.`
+        `The image is larger than ${BROWSER_IMAGE_MAX_BYTES / (1024 * 1024)} MiB, the largest image the browser can send.`
       )
     }
 
