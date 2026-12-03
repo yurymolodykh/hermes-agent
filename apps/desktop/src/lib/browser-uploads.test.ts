@@ -28,22 +28,21 @@ function png(size: number): Uint8Array {
 }
 
 describe('browser image paste size', () => {
-  // A pasted or dropped image is staged on the host, and sending the message reads it back through
-  // /api/fs/read-data-url, which stops at 16 MiB. An image over that limit is refused at the paste,
-  // with the limit named, instead of attaching an image the message can never send.
+  // An image carries its own cap, separate from the (now much larger) file cap: over it is refused
+  // at the paste with the limit named, instead of attaching an image the message cannot send.
   it('refuses an image larger than the browser can send, before uploading it', async () => {
     seedWebappSession('served-token')
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(window.hermesDesktop!.saveImageBuffer(png(BROWSER_UPLOAD_MAX_BYTES + 1), '.png')).rejects.toThrow(
+    await expect(window.hermesDesktop!.saveImageBuffer(png(BROWSER_IMAGE_MAX_BYTES + 1), '.png')).rejects.toThrow(
       'The image is larger than 16 MiB, the largest image the browser can send.'
     )
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('stages an image of exactly the limit', async () => {
+  it('stages an image of exactly the image limit, even though the file cap is larger', async () => {
     seedWebappSession('served-token')
 
     const fetchMock = vi.fn().mockResolvedValue(
@@ -53,7 +52,7 @@ describe('browser image paste size', () => {
     vi.stubGlobal('fetch', fetchMock)
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(window.hermesDesktop!.saveImageBuffer(png(BROWSER_UPLOAD_MAX_BYTES), '.png')).resolves.toBe(
+    await expect(window.hermesDesktop!.saveImageBuffer(png(BROWSER_IMAGE_MAX_BYTES), '.png')).resolves.toBe(
       '/srv/hermes/cache/images/upload.png'
     )
     expect((fetchMock.mock.calls[0] as [URL])[0].pathname).toBe('/api/chat/image-upload')
@@ -64,7 +63,7 @@ describe('browser file stage size', () => {
   // A picked or dropped file over the upload limit gets the server's 413 "Upload request is too large",
   // which doesn't say what the limit is, and a refused image pick used to show nothing at all.
   const tooLarge = (name: string, type: string) => new File([new Uint8Array(BROWSER_UPLOAD_MAX_BYTES + 1)], name, { type })
-  const limitMessage = 'The file is larger than 16 MiB, the largest file the browser can attach.'
+  const limitMessage = `The file is larger than ${BROWSER_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB, the largest file the browser can attach.`
 
   async function installBrowser() {
     seedWebappSession('served-token')
