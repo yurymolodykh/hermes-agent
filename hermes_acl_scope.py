@@ -94,7 +94,10 @@ def _user_layer_flag(section: str, key: str, config_path=None) -> Optional[bool]
     path = config_path if config_path is not None else get_config_path()
     try:
         from agent.safe_worker_policy import worker_config_snapshot
-        frozen = worker_config_snapshot() is not None and Path(path) == Path(get_config_path())
+        from hermes_cli.config_effective import _same_file
+
+        frozen = (worker_config_snapshot() is not None
+                  and _same_file(path, get_config_path()))
     except Exception:  # no agent package (installer tail): an ordinary file read is the answer
         frozen = False
     layer = load_user_config_effective(path)
