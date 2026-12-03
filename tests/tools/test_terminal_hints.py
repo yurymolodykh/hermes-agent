@@ -81,6 +81,114 @@ class TestPermissionDenied:
         assert "Permission denied" in hint
 
 
+class TestAclBoundaryHint:
+    """The access boundary must name ITSELF on a denial; with acl off, nothing changes.
+
+    Round 3 (review acceptance, both directions):
+      1. speak when it must — a real boundary denial next to an rc-file warning still hints;
+      2. never lie — an other-owner path (``/root``-like) is NOT called "not filesystem rights";
+      3. name the refused path when the line carries one;
+      4. acl off => silence on every input;
+      5. the mixed "rc warning + real denial" input is the case that used to be swallowed.
+    """
+
+    def _with_acl(self, monkeypatch, *, enabled=True, net=()):
+        from hermes_acl import policy, spec as spec_mod
+        spec = spec_mod.build([("/home/u/ws", "rw"), ("/tmp", "rw"), ("/usr", "rx")],
+                              net_mode="deny", net=net)
+        monkeypatch.setattr(policy, "acl_enabled", lambda: enabled)
+        monkeypatch.setattr(policy, "build_terminal_spec", lambda **kwargs: spec)
+
+    def _owned_by(self, monkeypatch, uid):
+        """Pretend every path is owned by *uid* and the current user is 1001."""
+        from tools import terminal_hints
+
+        class _St:
+            st_uid = uid
+
+        monkeypatch.setattr(terminal_hints, "_acl_stat", lambda path: _St())
+        monkeypatch.setattr(terminal_hints.os, "geteuid", lambda: 1001, raising=False)
+
+    def test_acl_on_denial_names_the_policy(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        self._owned_by(monkeypatch, 1001)  # own path: the boundary is the likely cause
+        hint = annotate_failure("cat /home/other/x", 1,
+                                "cat: /home/other/x: Отказано в доступе")
+        assert hint and "acl.enabled=true" in hint
+        assert "/home/u/ws" in hint, "the allowed roots come from the policy spec, not a constant"
+        assert "/home/other/x" in hint, "the refused path must be named when extractable"
+        assert "не права ФС" in hint, "an own-user path: the boundary is the likely cause"
+
+    def test_other_owner_path_is_not_called_rights_free(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        self._owned_by(monkeypatch, 0)  # /root-like: owned by another user
+        hint = annotate_failure("ls", 1,
+                                "ls: cannot open directory '/root': Permission denied")
+        assert hint and "acl.enabled=true" in hint, "the boundary is still named"
+        assert "/root" in hint, "the refused path is named"
+        assert "не права ФС" not in hint, "an other-owner path may be a plain rights problem"
+        assert "другому пользователю" in hint, "the true likely cause is stated, not denied"
+
+    def test_acl_off_same_text_gives_no_acl_hint(self, monkeypatch):
+        self._with_acl(monkeypatch, enabled=False)
+        self._owned_by(monkeypatch, 0)
+        for out in ("cat: /home/other/x: Отказано в доступе",
+                    "ls: cannot open directory '/root': Permission denied"):
+            hint = annotate_failure("cat x", 1, out)
+            assert hint is None or "acl" not in hint, "no boundary hint when acl.enabled=false"
+
+    def test_english_permission_denied_gets_the_same_hint(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        ru = annotate_failure("cat x", 1, "cat: x: Отказано в доступе")
+        en = annotate_failure("cat x", 1, "cat: x: Permission denied")
+        assert en and "acl.enabled=true" in en
+        assert en == ru, "ru and en denials must produce the identical policy line"
+
+    def test_network_denial_mentions_the_network(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        hint = annotate_failure("curl https://example.com", 1,
+                                "curl: (7) Failed to connect: couldn't connect to host")
+        assert hint and "сеть запрещена" in hint
+
+    def test_rc_file_warning_does_not_trigger(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        out = ("bash: /home/u/.profile: Permission denied\n"
+               "pytest: 3 failed")
+        hint = annotate_failure("pytest", 1, out)
+        assert hint is None or "acl.enabled" not in hint, (
+            "a bash startup-rc warning is cosmetic: the command still ran")
+
+    def test_mixed_rc_warning_and_real_denial_still_hints(self, monkeypatch):
+        """The case that used to be swallowed: an rc warning next to a real boundary denial."""
+        self._with_acl(monkeypatch)
+        self._owned_by(monkeypatch, 1001)
+        out = ("bash: /home/hermes/.profile: Permission denied\n"
+               "cat: /home/hermes/.hermes/hermes-agent/.git/config: Отказано в доступе")
+        hint = annotate_failure("cat x", 1, out)
+        assert hint and "acl.enabled=true" in hint, "the real denial must not be masked by rc"
+        assert ".git/config" in hint, "the real refused path, not the rc file, is named"
+        assert ".profile" not in hint, "the rc path is never the named refusal"
+
+    def test_unresolvable_path_keeps_generic_text(self, monkeypatch):
+        self._with_acl(monkeypatch)
+        from tools import terminal_hints
+        monkeypatch.setattr(terminal_hints, "_acl_stat",
+                            lambda path: (_ for _ in ()).throw(FileNotFoundError()))
+        hint = annotate_failure("cat x", 1, "cat: /gone/x: Permission denied")
+        assert hint and "acl.enabled=true" in hint
+        assert "по метаданным отличить" in hint, "no invented cause when stat fails"
+
+    def test_broken_policy_never_raises(self, monkeypatch):
+        from hermes_acl import policy
+
+        def boom():
+            raise RuntimeError("config exploded")
+
+        monkeypatch.setattr(policy, "acl_enabled", boom)
+        hint = annotate_failure("cat x", 1, "cat: x: Permission denied")
+        assert hint is None or "acl.enabled" not in hint
+
+
 class TestBoundedScan:
     def test_pattern_beyond_scan_window_ignored(self):
         out = "x" * 5000 + "\npython: command not found"

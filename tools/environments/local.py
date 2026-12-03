@@ -121,6 +121,36 @@ def cleanup_terminal_temp_cache(max_age_hours: float = TERMINAL_TEMP_MAX_IDLE_HO
     return removed
 
 
+# --- The acl shim's applied report ---
+def log_acl_shim_report(report_dir: str | None) -> None:
+    """Log what the boundary ACTUALLY applied to this child, read from the shim's own report.
+
+    ``HERMES_ACL_SHIM_REPORT`` is handed to the child before execve and the shim writes the
+    applied facts (``net_enabled``, ``fs_handled``) there after restricting itself. Without
+    reading it back the enclosure is silent: an operator cannot tell "no network because the
+    policy says so" from "no network because the kernel lacks the right", and a report that was
+    never written looks identical to a boundary that was never applied. Deleting the whole
+    per-call directory afterwards keeps the terminal temp cache from growing a file per command.
+    """
+    if not report_dir:
+        return
+    path = os.path.join(report_dir, "report.json")
+    try:
+        raw = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except FileNotFoundError:
+        # A child the shim refused before its own report (bad spec, exec failure): the denial
+        # hint already names the boundary, so this is a debug detail, not a warning.
+        logger.debug("acl shim: no applied report at %s", path)
+        raw = ""
+    except OSError as exc:
+        logger.debug("acl shim: report unreadable at %s: %s", path, exc)
+        raw = ""
+    if raw:
+        logger.info("acl shim applied: %s", raw)
+    with contextlib.suppress(OSError):
+        shutil.rmtree(report_dir, ignore_errors=True)
+
+
 def _prune_terminal_temp_once() -> None:
     """Best-effort prune, at most once per process (CLI-only installs)."""
     global _terminal_temp_pruned_once
@@ -1162,9 +1192,19 @@ class LocalEnvironment(BaseEnvironment):
         # zero change). With it on, the kernel confines this child and everything it spawns —
         # filesystem roots from the policy, and NO network by default (Landlock net rights,
         # probed on this kernel; see hermes_acl/policy.py).
+        from hermes_acl.policy import acl_enabled as _acl_enabled
         from hermes_acl.policy import wrap_argv as _acl_wrap_argv
         _acl_spec: list[str] = []
-        args = _acl_wrap_argv(args, workspace=self.cwd, spec_out=_acl_spec)
+        # The shim writes its applied report (net_enabled, fs mask) to HERMES_ACL_SHIM_REPORT
+        # before execve; without it the enclosure is invisible after the fact. One directory per
+        # call so concurrent terminals never overwrite each other, and it is handed to the policy
+        # as an explicit rw root — the shim writes AFTER restricting itself, so a report dir the
+        # child cannot write would be silently dropped.
+        _acl_report_dir = tempfile.mkdtemp(prefix="hermes-acl-report-") if _acl_enabled() else None
+        args = _acl_wrap_argv(args, workspace=self.cwd, spec_out=_acl_spec,
+                              extra_rw=(_acl_report_dir,) if _acl_report_dir else ())
+        if _acl_spec and _acl_report_dir:
+            run_env["HERMES_ACL_SHIM_REPORT"] = os.path.join(_acl_report_dir, "report.json")
         # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
         # its group to the owner-death supervisor and _wait_for_process releases it.
         proc = subprocess.Popen(
@@ -1188,8 +1228,12 @@ class LocalEnvironment(BaseEnvironment):
                 from gateway.status import get_process_start_time
                 proc._hermes_pgid_start = get_process_start_time(proc.pid)
         # The spec file names the boundary this child got; _wait_for_process turns a bare
-        # "Permission denied" into a line pointing at it (hermes_acl.policy.denial_hint).
+        # "Permission denied" into a line pointing at it (hermes_acl.policy.denial_hint), and
+        # reads back the shim's own report (net actually enforced, fs mask applied).
         setattr(proc, "_hermes_acl_spec", _acl_spec[0] if _acl_spec else None)
+        # Stamped next to _hermes_acl_spec; read back in _wait_for_process to log the applied
+        # facts. Popen allows extra attributes, so no wrapper class is needed.
+        setattr(proc, "_hermes_acl_report_dir", _acl_report_dir)  # noqa: B010
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
         return proc
@@ -1212,6 +1256,7 @@ class LocalEnvironment(BaseEnvironment):
         hint = self._acl_denial_hint(result, getattr(proc, "_hermes_acl_spec", None))
         if hint:
             result["output"] = f"{(result.get('output') or '').rstrip()}\n{hint}\n"
+        log_acl_shim_report(getattr(proc, "_hermes_acl_report_dir", None))
         return result
 
     @staticmethod
