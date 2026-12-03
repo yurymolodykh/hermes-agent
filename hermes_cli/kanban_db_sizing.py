@@ -37,6 +37,15 @@ RETURN_ITEM_LIMIT = 4
 # oversized card into ``triage`` in a single tick, which is a different change with its
 # own blast radius.
 GATE_SINCE = 1796195861
+# A refused card is *parked for a human decision*, not silently delayed: it leaves
+# ``todo`` (where it is indistinguishable from "waiting for a parent") for a typed
+# ``blocked`` row. ``needs_input`` is the only kind ``recompute_ready`` treats as sticky
+# (``_has_sticky_block``), so the gate cannot be re-evaluated into a silent loop, and the
+# owner notifier routes it as a decision request. ``triage`` was rejected: the gateway's
+# auto-decomposer rewrites ``triage`` bodies with an aux LLM, and a refusal wants the
+# author to narrow the card, not a model to invent its split.
+REFUSAL_BLOCK_KIND = "needs_input"
+REFUSAL_BLOCK_REASON = "size_gate"
 
 _SIZING_COMMENT_SQL = (
     "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1"
