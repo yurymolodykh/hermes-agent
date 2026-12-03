@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from typing import Callable, Optional
 
 _SCAN_CHARS = 4000
@@ -91,13 +92,42 @@ def _acl_stat(path: str):
     return os.stat(path)
 
 
+def _acl_mode_grants_access(st, euid) -> Optional[bool]:
+    """Whether *st*'s permission bits let *euid* read the path, or ``None`` when undecidable.
+
+    The boundary and ordinary filesystem rights print the same ``EACCES`` text, so ownership alone
+    says nothing: an own file with ``chmod 000`` is denied by its mode. This reads the mode and
+    decides at most one thing — "the bits would have allowed it" — so the hint never claims that
+    rights are innocent when they are not.
+    """
+    mode = getattr(st, "st_mode", None)
+    if mode is None or euid is None:
+        return None
+    if euid == 0:
+        return True
+    owner = getattr(st, "st_uid", None)
+    if owner is None:
+        return None
+    if owner == euid:
+        return bool(mode & stat.S_IRUSR)
+    group = getattr(st, "st_gid", None)
+    try:
+        in_group = group is not None and group in os.getgroups()
+    except OSError:
+        in_group = False
+    if in_group:
+        return bool(mode & stat.S_IRGRP)
+    return bool(mode & stat.S_IROTH)
+
+
 def _acl_path_note(path: Optional[str], st, euid) -> str:
     """A HEDGED statement about why *path* was denied — never an unverifiable claim.
 
     The boundary and ordinary filesystem rights produce the same ``EACCES`` text, so the hint may
     only assert what the path's metadata supports: a path owned by another user is most likely a
-    plain rights problem, a path owned by this user is most likely the boundary. Anything else
-    (missing path, unreadable metadata, no ``geteuid``) stays neutral.
+    plain rights problem; an own path whose mode forbids access is a plain rights problem too
+    (``chmod 000``); only an own path whose mode allows access points at the boundary. Anything
+    else (missing path, unreadable metadata, no ``geteuid``) stays neutral.
     """
     if not path:
         return ("Причина может быть как границей acl, так и обычными правами ФС — "
@@ -109,8 +139,15 @@ def _acl_path_note(path: Optional[str], st, euid) -> str:
     if euid is not None and owner is not None and owner != euid:
         return (f"Отказано на {path} — путь принадлежит другому пользователю (uid {owner}), "
                 f"поэтому вероятная причина — обычные права ФС, а не только граница acl.")
-    return (f"Отказано на {path} — путь принадлежит тому же пользователю, поэтому обычные права "
-            f"ФС маловероятны: причина, скорее всего, в границе acl. Это не права ФС.")
+    access = _acl_mode_grants_access(st, euid)
+    if access is False:
+        return (f"Отказано на {path} — путь ваш, но права (mode) не разрешают доступ: это "
+                f"обычные права ФС, а не граница acl. Проверьте `ls -l {path}`.")
+    if access is True:
+        return (f"Отказано на {path} — владелец и mode доступ разрешают, поэтому причина, "
+                f"скорее всего, в границе acl, а не в обычных правах ФС.")
+    return (f"Отказано на {path} — путь принадлежит тому же пользователю; если владелец и mode "
+            f"разрешают доступ, причина в границе acl, иначе это обычные права ФС.")
 
 
 def _acl_policy(workspace: Optional[str] = None):

@@ -84,6 +84,9 @@ class TestPermissionDenied:
 class TestAclBoundaryHint:
     """The access boundary must name ITSELF on a denial; with acl off, nothing changes.
 
+    Round 4: an own path refused because of its MODE (``chmod 000``) is ordinary filesystem
+    rights — ownership alone must never be turned into "this is not filesystem rights".
+
     Round 3 (review acceptance, both directions):
       1. speak when it must — a real boundary denial next to an rc-file warning still hints;
       2. never lie — an other-owner path (``/root``-like) is NOT called "not filesystem rights";
@@ -99,29 +102,55 @@ class TestAclBoundaryHint:
         monkeypatch.setattr(policy, "acl_enabled", lambda: enabled)
         monkeypatch.setattr(policy, "build_terminal_spec", lambda **kwargs: spec)
 
-    def _owned_by(self, monkeypatch, uid):
-        """Pretend every path is owned by *uid* and the current user is 1001."""
+    def _owned_by(self, monkeypatch, uid, mode=None):
+        """Pretend every path is owned by *uid*, mode *mode*, and the current user is 1001."""
         from tools import terminal_hints
 
         class _St:
             st_uid = uid
+            st_gid = uid
+
+        if mode is not None:
+            _St.st_mode = mode
 
         monkeypatch.setattr(terminal_hints, "_acl_stat", lambda path: _St())
         monkeypatch.setattr(terminal_hints.os, "geteuid", lambda: 1001, raising=False)
+        monkeypatch.setattr(terminal_hints.os, "getgroups", lambda: [], raising=False)
 
     def test_acl_on_denial_names_the_policy(self, monkeypatch):
         self._with_acl(monkeypatch)
-        self._owned_by(monkeypatch, 1001)  # own path: the boundary is the likely cause
+        self._owned_by(monkeypatch, 1001, mode=0o644)  # own path, mode allows: boundary likely
         hint = annotate_failure("cat /home/other/x", 1,
                                 "cat: /home/other/x: Отказано в доступе")
         assert hint and "acl.enabled=true" in hint
         assert "/home/u/ws" in hint, "the allowed roots come from the policy spec, not a constant"
         assert "/home/other/x" in hint, "the refused path must be named when extractable"
-        assert "не права ФС" in hint, "an own-user path: the boundary is the likely cause"
+        assert "не в обычных правах ФС" in hint, (
+            "an own path whose mode allows access: the boundary is the likely cause")
+
+    def test_own_path_with_chmod_000_is_ordinary_rights(self, monkeypatch):
+        """Round 4: my own file with mode 000 is denied by its mode, not by the boundary."""
+        self._with_acl(monkeypatch)
+        self._owned_by(monkeypatch, 1001, mode=0o000)
+        hint = annotate_failure("cat /tmp/x", 1, "cat: /tmp/x: Permission denied")
+        assert hint and "acl.enabled=true" in hint, "the boundary is still named as context"
+        assert "/tmp/x" in hint, "the refused path is named"
+        assert "не права ФС" not in hint, "mode 000 IS ordinary filesystem rights"
+        assert "обычные права ФС" in hint, "the true likely cause is stated"
+        assert "mode" in hint, "the hint points at checking the mode"
+
+    def test_own_path_without_mode_stays_conditional(self, monkeypatch):
+        """No mode available: the wording must be conditional, never an absolute claim."""
+        self._with_acl(monkeypatch)
+        self._owned_by(monkeypatch, 1001)  # st has no st_mode
+        hint = annotate_failure("cat /tmp/x", 1, "cat: /tmp/x: Permission denied")
+        assert hint and "acl.enabled=true" in hint
+        assert "не права ФС" not in hint, "without mode the hint may not assert rights are free"
+        assert "если владелец и mode разрешают доступ" in hint, "conditional wording"
 
     def test_other_owner_path_is_not_called_rights_free(self, monkeypatch):
         self._with_acl(monkeypatch)
-        self._owned_by(monkeypatch, 0)  # /root-like: owned by another user
+        self._owned_by(monkeypatch, 0, mode=0o755)  # /root-like: owned by another user
         hint = annotate_failure("ls", 1,
                                 "ls: cannot open directory '/root': Permission denied")
         assert hint and "acl.enabled=true" in hint, "the boundary is still named"
@@ -133,7 +162,8 @@ class TestAclBoundaryHint:
         self._with_acl(monkeypatch, enabled=False)
         self._owned_by(monkeypatch, 0)
         for out in ("cat: /home/other/x: Отказано в доступе",
-                    "ls: cannot open directory '/root': Permission denied"):
+                    "ls: cannot open directory '/root': Permission denied",
+                    "cat: /tmp/x: Permission denied"):
             hint = annotate_failure("cat x", 1, out)
             assert hint is None or "acl" not in hint, "no boundary hint when acl.enabled=false"
 
