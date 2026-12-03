@@ -15,6 +15,7 @@ expands it) and can never be re-resolved through a profile's secret scope
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -23,11 +24,26 @@ from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc
 from hermes_cli.config_read_errors import _warn_config_parse_failure
 
+logger = logging.getLogger(__name__)
+
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
 _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
 # path -> (*user_signature, *managed_signature, effective, env_snapshot); see utils.file_signature.
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
+
+
+def _same_file(a, b) -> bool:
+    """Whether *a* and *b* name the same file once ``..`` and symlinks are resolved (D3).
+
+    A lexical ``Path(a) == Path(b)`` let ``<home>/x/../config.yaml`` and a symlinked directory
+    read the LIVE profile file where the worker's frozen snapshot was meant to answer. ``resolve()``
+    with ``strict=False`` also covers a path that does not exist yet, so a silent home still compares.
+    """
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except (OSError, RuntimeError):  # a broken link loop: fall back to the spelling, never raise
+        return Path(a) == Path(b)
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
@@ -75,8 +91,28 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             own = _config.get_config_path()
         except Exception:
             own = None
-        if config_path is None or (own is not None and Path(config_path) == Path(own)):
+        # Compare RESOLVED paths (D3): ``Path("..")``/a symlink spelling of the worker's own home
+        # is the same file and must answer the snapshot — a lexical compare let those spellings
+        # read the LIVE profile file the snapshot exists to replace.
+        if config_path is None or (own is not None and _same_file(config_path, own)):
             return _effective(snapshot)
+        # The ROOT config.yaml stays readable: inheritance of deployment flags (``acl.enabled`` /
+        # ``acl.multi_user``) is decided there, and answering the worker's own snapshot for it made
+        # that inheritance unreachable inside every managed worker.
+        try:
+            from hermes_constants import get_default_hermes_root
+
+            root_config = Path(get_default_hermes_root()) / "config.yaml"
+            if _same_file(config_path, root_config):
+                pass  # fall through: read the real root file
+            else:
+                # Any OTHER profile's live file: a frozen worker is detached from profile files
+                # precisely so it cannot read them. Naming one (directly or via a symlink that
+                # resolves into it) is refused, not answered — the leak D3 measured.
+                logger.debug("frozen worker: refusing another profile's config %s", config_path)
+                return {}
+        except Exception:  # no root resolvable (installer tail): read the file as before
+            logger.debug("frozen worker: root config unresolvable", exc_info=True)
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)

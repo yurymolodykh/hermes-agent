@@ -197,3 +197,134 @@ class TestDenialHint:
         assert result == (f"hermes_acl: {victim} вне политики "
                           f"(acl.enabled=true, spec={spec})")
         assert env._acl_denial_hint({"output": "ok", "returncode": 0}, str(spec)) is None
+
+
+class TestDenialHintNamesThePath:
+    """D1/D4: the refused PATH is named, never the program; a successful run gets no hint."""
+
+    @pytest.mark.parametrize("out,expected", [
+        ("/bin/cat: /abs/outside.txt: Permission denied", "/abs/outside.txt"),
+        ("/bin/bash: line 1: /usr/local/nobin/tool: Permission denied", "/usr/local/nobin/tool"),
+        ("bash: строка 1: /usr/local/nobin/tool: Отказано в доступе", "/usr/local/nobin/tool"),
+        ("cat: /abs/outside.txt: Отказано в доступе", "/abs/outside.txt"),
+    ])
+    def test_a_full_path_program_is_not_blamed(self, out, expected):
+        from hermes_acl.policy import denial_hint
+
+        hint = denial_hint(out, "/tmp/spec.txt")
+        assert hint is not None and expected in hint, hint
+        assert "/bin/cat " not in hint and "/bin/bash " not in hint, hint
+
+    def test_only_a_program_is_reported_generically(self):
+        from hermes_acl.policy import denial_hint
+
+        hint = denial_hint("/bin/bash: Permission denied", "/tmp/spec.txt")
+        assert hint is not None and "/bin/bash" not in hint, hint
+        assert "путь вне политики" in hint
+
+    def test_a_successful_command_gets_no_hint(self, tmp_path):
+        """D4: ``echo 'Permission denied'; exit 0`` is rc=0 and must not carry the policy line."""
+        from tools.environments.local import LocalEnvironment
+
+        spec = tmp_path / "spec.txt"
+        spec.write_text("", encoding="utf-8")
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+        assert env._acl_denial_hint(
+            {"output": "Permission denied", "returncode": 0}, str(spec)) is None
+        assert env._acl_denial_hint(
+            {"output": "cat: /x.txt: Permission denied", "returncode": 1}, str(spec))
+
+
+class TestMultiUserInheritedInFrozenWorker:
+    """D2: ``acl.multi_user`` is read by the SAME reader as ``acl.enabled``."""
+
+    def test_a_silent_profile_inherits_the_root_multi_user_inside_a_frozen_worker(self, homes, tmp_path):
+        root, profile = homes
+        (root / "config.yaml").write_text(
+            "acl:\n  enabled: true\n  multi_user: true\n", encoding="utf-8")
+        script = tmp_path / "mu_worker.py"
+        script.write_text(
+            f"import sys; sys.path.insert(0, {str(ROOT)!r})\n" + textwrap.dedent(
+                """
+                import json, os
+                from agent.safe_worker_policy import _bind_worker_config
+                _bind_worker_config(json.loads(os.environ["SNAP"]))
+                import hermes_acl_identity
+                print(json.dumps(hermes_acl_identity.multi_user_enabled()))
+                """
+            ),
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
+        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
+                   SNAP=json.dumps(_merged_snapshot(profile)))
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                              env=env, cwd=str(ROOT), timeout=120)
+        assert done.returncode == 0, done.stderr[-3000:]
+        assert json.loads(done.stdout.strip().splitlines()[-1]) is True, done.stdout
+
+
+class TestResolvedPathCompare:
+    """D3: ``..`` and a symlink spelling of the worker's own home answer the snapshot."""
+
+    def test_dotdot_and_symlink_spellings_answer_the_snapshot(self, homes, tmp_path):
+        root, profile = homes
+        (profile / "config.yaml").write_text("model:\n  name: from-LIVE-FILE\n", encoding="utf-8")
+        linkdir = tmp_path / "link-to-profile"
+        linkdir.symlink_to(profile)
+        script = tmp_path / "spellings.py"
+        script.write_text(
+            f"import sys; sys.path.insert(0, {str(ROOT)!r})\n" + textwrap.dedent(
+                """
+                import json, os
+                from agent.safe_worker_policy import _bind_worker_config
+                _bind_worker_config(json.loads(os.environ["SNAP"]))
+                from hermes_cli.config_effective import load_user_config_effective
+                home = os.environ["HERMES_HOME"]
+                out = {}
+                for label, path in (("own", home + "/config.yaml"),
+                                    ("dotdot", home + "/x/../config.yaml"),
+                                    ("symlink", os.environ["LINK"] + "/config.yaml")):
+                    out[label] = json.dumps(load_user_config_effective(__import__("pathlib").Path(path)))
+                print(json.dumps(out))
+                """
+            ),
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
+        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
+                   SNAP=json.dumps({"model": {"name": "from-snapshot"}}), LINK=str(linkdir))
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                              env=env, cwd=str(ROOT), timeout=120)
+        assert done.returncode == 0, done.stderr[-3000:]
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        for label, text in got.items():
+            assert "from-snapshot" in text, (label, text)
+            assert "from-LIVE-FILE" not in text, (label, text)
+
+    def test_another_profiles_live_file_is_not_read(self, homes, tmp_path):
+        root, profile = homes
+        other = root / "profiles" / "02-other"
+        other.mkdir(parents=True)
+        (other / "config.yaml").write_text("model:\n  name: other-LIVE-FILE\n", encoding="utf-8")
+        script = tmp_path / "foreign.py"
+        script.write_text(
+            f"import sys; sys.path.insert(0, {str(ROOT)!r})\n" + textwrap.dedent(
+                """
+                import json, os, pathlib
+                from agent.safe_worker_policy import _bind_worker_config
+                _bind_worker_config(json.loads(os.environ["SNAP"]))
+                from hermes_cli.config_effective import load_user_config_effective
+                print(json.dumps(load_user_config_effective(pathlib.Path(os.environ["OTHER"]))))
+                """
+            ),
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
+        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
+                   SNAP=json.dumps({"model": {"name": "from-snapshot"}}),
+                   OTHER=str(other / "config.yaml"))
+        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                              env=env, cwd=str(ROOT), timeout=120)
+        assert done.returncode == 0, done.stderr[-3000:]
+        assert "other-LIVE-FILE" not in done.stdout, done.stdout
