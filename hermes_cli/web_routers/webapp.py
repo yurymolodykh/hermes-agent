@@ -269,6 +269,34 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
     raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _own_profile_for_principal(identity: dict) -> str | None:
+    """The signed-in person's OWN profile name, or ``None`` (owner / single-user / no profile).
+
+    The browser's first gateway dial mints its ticket without a name and lands on the launch home;
+    a person then has a socket that may not answer their own ``?profile=`` RPCs. Naming their own
+    profile here makes that socket their home instead. Deliberately narrow: only the caller's own
+    ``01-<login>`` profile, only when it exists, only under ``acl.multi_user``, and never for the
+    host owner — the owner's launch home and the single-user host are untouched.
+    """
+    from hermes_acl_profiles import multi_user_enabled
+    from gateway.owner_identity import identity_is_host_owner
+    from hermes_cli.profiles import profile_exists
+    from hermes_cli.user_admin import personal_profile_name
+
+    if not multi_user_enabled() or identity_is_host_owner(identity):
+        return None
+    raw = str(identity.get("user_id") or "").strip()
+    candidates = [raw]
+    for separator in (":", "/"):
+        if separator in raw:
+            candidates.append(raw.rsplit(separator, 1)[-1])
+    for login in candidates:
+        name = personal_profile_name(login)
+        if name and profile_exists(name):
+            return name
+    return None
+
+
 def _require_profile_for_principal(request: Request, identity: dict, profile: str) -> None:
     """``hermes_acl_profiles.require_visible`` for the identity the ticket will CARRY.
 
