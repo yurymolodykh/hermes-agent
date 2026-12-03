@@ -15,7 +15,7 @@ import { $currentModel } from '@/store/session'
 
 import { deferred } from '../../../test/deferred'
 
-import { useStatusSnapshot } from './use-status-snapshot'
+import { resetReadinessCacheForTests, useStatusSnapshot } from './use-status-snapshot'
 
 vi.mock('@/hermes', () => ({
   getStatus: vi.fn()
@@ -41,6 +41,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({} as never)
   $setupReadyTick.set(0)
+  resetReadinessCacheForTests()
   $desktopOnboarding.set({ ...$desktopOnboarding.get(), flow: { status: 'idle' } })
   clearNotifications()
 })
@@ -158,6 +159,51 @@ describe('useStatusSnapshot', () => {
     expect(getStatus).toHaveBeenCalledOnce()
     // One refresh round = setup.status + setup.runtime_check + free_tier.status.
     expect(requestGateway).toHaveBeenCalledTimes(3)
+  })
+
+  it('holds the verdict through a socket redial instead of blinking back to checking', async () => {
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true })) as unknown as GatewayRequester
+
+    const { result, rerender } = renderHook(
+      ({ gatewayState }: { gatewayState: string }) => useStatusSnapshot(gatewayState, requestGateway, 'conn\0work'),
+      { initialProps: { gatewayState: 'open' } }
+    )
+
+    await flushAsync()
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
+
+    // A redial: the effect tears down and restarts on the same backend. The
+    // disconnected state itself carries no verdict (the pill reads
+    // "подключение"), but coming back must not blank a known answer.
+    rerender({ gatewayState: 'connecting' })
+    rerender({ gatewayState: 'open' })
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
+
+    await flushAsync()
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
+  })
+
+  it('answers a known backend at once when the user returns to it, and keeps other backends out', async () => {
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true })) as unknown as GatewayRequester
+
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: string }) => useStatusSnapshot('open', requestGateway, scope),
+      { initialProps: { scope: 'conn\0work' } }
+    )
+
+    await flushAsync()
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
+
+    // A backend this window has never asked about must not inherit the verdict.
+    rerender({ scope: 'conn\0other' })
+    expect(result.current.inferenceStatus).toBeNull()
+
+    // Back to the first one: the known answer is shown immediately, before its
+    // round answers.
+    rerender({ scope: 'conn\0work' })
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
   })
 
   it('keeps the last authoritative readiness through a transient RPC failure', async () => {
