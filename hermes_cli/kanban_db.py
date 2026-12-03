@@ -1490,9 +1490,15 @@ def create_task(
             with write_txn(conn, allow_nested=True):
                 task_status, tenant = initial_task_state(conn, parents, initial_status, triage, tenant)
                 # Size gate: an oversized card does not enter the lane it cannot leave.
-                # It lands in ``todo`` and carries the refusal note instead of a worker.
-                if task_status == "ready" and size_refusal:
-                    task_status = "todo"
+                # A card *born ready* (the CLI default) would wait forever in ``todo`` —
+                # indistinguishable from "an upstream parent is still open" — so it is
+                # born parked instead, typed ``needs_input``, carrying the refusal. A card
+                # with open parents stays ``todo``: there the wait is real and
+                # ``dependency_wait`` already explains it; the tick parks it the moment
+                # the parents close.
+                parked_by_gate = bool(size_refusal) and task_status == "ready"
+                if parked_by_gate:
+                    task_status = "blocked"
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
                 if project_obj is not None and workspace_kind == "worktree":
@@ -1546,12 +1552,24 @@ def create_task(
                     },
                 )
                 if task_status == "blocked":
-                    _append_event(
-                        conn,
-                        task_id,
-                        "blocked",
-                        {"reason": "initial_status", "status": "blocked", "actor": created_by or "user"},
-                    )
+                    if parked_by_gate:
+                        conn.execute(
+                            "UPDATE tasks SET block_kind = ?, block_recurrences = 1 WHERE id = ?",
+                            (kanban_db_sizing.REFUSAL_BLOCK_KIND, task_id),
+                        )
+                        _append_event(conn, task_id, "blocked", {
+                            "kind": kanban_db_sizing.REFUSAL_BLOCK_KIND,
+                            "reason": kanban_db_sizing.REFUSAL_BLOCK_REASON,
+                            "source_status": "created",
+                            "detail": size_refusal,
+                        })
+                    else:
+                        _append_event(
+                            conn,
+                            task_id,
+                            "blocked",
+                            {"reason": "initial_status", "status": "blocked", "actor": created_by or "user"},
+                        )
                 if task_status == "todo":
                     # Parked behind an open parent: record why, exactly as
                     # link_tasks does, so the board never shows an unexplained todo.
@@ -1576,7 +1594,8 @@ def create_task(
             if size_refusal:
                 # The gate reached only promotions, and a card born ready never crosses
                 # one — so an oversized card could still enter the lane it can no longer
-                # leave. The refusal note says what to change; the card waits in ``todo``.
+                # leave. The refusal note says what to change; the card is parked
+                # ``blocked`` (``needs_input``) so a human, not a tick, decides.
                 kanban_db_sizing.note_refusal(
                     conn, task_id, author="size-gate",
                 )
@@ -2274,7 +2293,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
         failure_limit = DEFAULT_FAILURE_LIMIT
     promoted = 0
     sized: list[str] = []
-    withheld: list[str] = []
+    refused: list[str] = []
     with write_txn(conn):
         todo_rows = conn.execute(
             "SELECT id, status, consecutive_failures, max_retries "
@@ -2292,11 +2311,28 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 "WHERE l.child_id = ?", (task_id,),
             ).fetchall()
             if all(p["status"] in ("done", "archived") for p in parents):
-                # Size gate: a card whose shape is beyond one run stays where it is.
-                # The estimate is read inside the txn (read-only), the note is written
-                # after the commit, exactly like the advisory.
-                if kanban_db_sizing.promotion_refusal(conn, task_id) is not None:
-                    withheld.append(task_id)
+                # Size gate: a card whose shape is beyond one run does not enter the
+                # lane. It must not wait in ``todo`` either — that is indistinguishable
+                # from "an upstream parent is still open" and no human is ever told.
+                # Park it ``blocked`` typed ``needs_input``: sticky for this function,
+                # and a decision request for the owner notifier. The comment carrying
+                # the measured refusal is written after the commit, as before.
+                refusal = kanban_db_sizing.promotion_refusal(conn, task_id)
+                if refusal is not None:
+                    if cur_status == "todo":
+                        conn.execute(
+                            "UPDATE tasks SET status = 'blocked', block_kind = ?, "
+                            "block_recurrences = COALESCE(block_recurrences, 0) + 1 "
+                            "WHERE id = ? AND status = 'todo' AND current_run_id IS NULL",
+                            (kanban_db_sizing.REFUSAL_BLOCK_KIND, task_id),
+                        )
+                        _append_event(conn, task_id, "blocked", {
+                            "kind": kanban_db_sizing.REFUSAL_BLOCK_KIND,
+                            "reason": kanban_db_sizing.REFUSAL_BLOCK_REASON,
+                            "source_status": "todo",
+                            "detail": refusal,
+                        })
+                    refused.append(task_id)
                     continue
                 resume_status = _resume_status_from_events(conn, task_id)
                 if cur_status == "blocked":
@@ -2329,7 +2365,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 promoted += 1
     for task_id in sized:
         kanban_db_sizing.note_promotion(conn, task_id, author="dispatcher")
-    for task_id in withheld:
+    for task_id in refused:
         kanban_db_sizing.note_refusal(conn, task_id, author="size-gate")
     return promoted
 
@@ -3973,9 +4009,23 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
 
 def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
-    when that is where it left off), closing any leaked run first."""
+    when that is where it left off), closing any leaked run first.
+
+    A card parked by the card-size gate stays parked while its body is still over the
+    threshold: the gate exists to stop an oversized card from spending a worker run, and
+    an unblock that ignored it would just reintroduce that run one click later. Narrow
+    the body (or write ``РАЗМЕР-ОБОСНОВАНИЕ:``) and the park releases itself.
+    """
     now = int(time.time())
     with write_txn(conn):
+        if (
+            kanban_db_sizing.parked_by_gate(conn, task_id)
+            and kanban_db_sizing.promotion_refusal(conn, task_id) is not None
+        ):
+            _append_event(conn, task_id, "unblock_refused", {
+                "reason": kanban_db_sizing.REFUSAL_BLOCK_REASON,
+            })
+            return False
         resume_status = (
             _resume_status_from_events(conn, task_id)
             if _task_status(conn, task_id) == "blocked"
