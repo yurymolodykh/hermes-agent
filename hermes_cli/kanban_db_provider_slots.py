@@ -254,7 +254,7 @@ class Assignment:
 
 
 def _capacity_left(cfg: SlotConfig, provider: str, counts: dict[str, int],
-                   now: Optional[float]) -> bool:
+                   now: Optional[float], reserved: int = 0) -> bool:
     limit = cfg.limit(provider, now)
     if limit is None:
         return True
@@ -265,12 +265,16 @@ def _capacity_left(cfg: SlotConfig, provider: str, counts: dict[str, int],
         # number can only narrow it, never lend keys that do not exist.
         from hermes_cli.kanban_db_keypool import keypool_free_slots
 
-        return keypool_free_slots() > 0
+        # The pool is also the ceiling *within* one tick: a key handed to an
+        # earlier card in the same pass is already spoken for, so the free count
+        # must be read net of ``reserved`` -- otherwise six cards are handed out
+        # against two keys and four workers die at key resolution.
+        return keypool_free_slots() - reserved > 0
     return True
 
 
 def choose(cfg: SlotConfig, counts: dict[str, int], *, pinned: Optional[str],
-           now: Optional[float] = None) -> Optional[Assignment]:
+           now: Optional[float] = None, reserved: int = 0) -> Optional[Assignment]:
     """Pick the provider for one card; ``None`` = no capacity anywhere.
 
     A pinned provider is tried alone (the queue never moves a pin), then the
@@ -282,11 +286,11 @@ def choose(cfg: SlotConfig, counts: dict[str, int], *, pinned: Optional[str],
             # A pin to an unmanaged provider keeps its own key/endpoint: the
             # slot table only governs providers it names.
             return Assignment(provider=pinned, model=cfg.models.get(pinned), source="pin")
-        if _capacity_left(cfg, pinned, counts, now):
+        if _capacity_left(cfg, pinned, counts, now, reserved):
             return Assignment(provider=pinned, model=cfg.models.get(pinned), source="pin")
         return None
     for provider in cfg.order:
-        if _capacity_left(cfg, provider, counts, now):
+        if _capacity_left(cfg, provider, counts, now, reserved):
             return Assignment(provider=provider, model=cfg.models.get(provider), source="queue")
     return None
 
@@ -311,7 +315,8 @@ def record_assignment(conn: sqlite3.Connection, task_id: str, assignment: Assign
 
 
 def choose_for_row(row: Any, cfg: SlotConfig, counts: dict[str, int],
-                   *, now: Optional[float] = None) -> Optional[Assignment]:
+                   *, now: Optional[float] = None,
+                   reserved: int = 0) -> Optional[Assignment]:
     """Pick the provider for one lane row WITHOUT persisting or counting it.
 
     The caller records the hand-out only once the card is actually claimed, so a
@@ -322,7 +327,7 @@ def choose_for_row(row: Any, cfg: SlotConfig, counts: dict[str, int],
     """
     try:
         pinned = _text(row["provider_override"]) or None
-        assignment = choose(cfg, counts, pinned=pinned, now=now)
+        assignment = choose(cfg, counts, pinned=pinned, now=now, reserved=reserved)
         if assignment is None:
             return None
         if assignment.source == "pin":
@@ -349,7 +354,8 @@ def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional
     nothing and stays ``ready``.
     """
     if slot_cfg is not None:
-        assignment = choose_for_row(row, slot_cfg, slot_counts or {})
+        assignment = choose_for_row(row, slot_cfg, slot_counts or {},
+                                    reserved=spawned_this_tick)
         return assignment, None if assignment is not None else "skipped_no_capacity"
     if not keypool_exempt and not keypool_free(reserve=spawned_this_tick):
         return None, "skipped_keypool_capped"

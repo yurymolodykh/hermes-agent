@@ -2564,6 +2564,11 @@ def _dispatch_lane_task(
             per_profile_running[name] = per_profile_running.get(name, 0) + 1
 
     if dry_run:
+        # A dry pass must reserve the slot exactly like a real one, otherwise it
+        # reports the whole backlog as spawnable and the operator cannot read the
+        # real ceiling (or the skip reason) from it.
+        if assignment is not None and slot_counts is not None:
+            _kbslots.claim_slot(slot_counts, assignment)
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
@@ -2752,7 +2757,15 @@ def _tick_spawn_budget(
     so 08:00 and 18:00 move the cap without a restart. With no ``kanban.day_*``
     config that is a no-op.
     """
-    max_in_progress = _kbday.resolve_day_window_cap(max_in_progress)
+    # With ``kanban.provider_order`` configured the per-provider slots ARE the
+    # ceiling (Letovo 1 by day / 6 by night, KTS 3 round the clock = 4 / 9), so
+    # the older host-wide caps -- the day-window one and the base
+    # ``max_in_progress`` -- must not narrow them back to a single card. Without
+    # the queue keys this stays exactly as before.
+    if _kbslots.load_slot_config() is not None:
+        max_in_progress = None
+    else:
+        max_in_progress = _kbday.resolve_day_window_cap(max_in_progress)
     # Count already-running tasks so max_spawn enforces concurrency, not a
     # per-tick budget: "running" tasks stay running until the worker makes a terminal
     # board call (kanban_complete/kanban_block/kanban_request_review) or the TTL reclaims them.

@@ -326,3 +326,66 @@ def test_the_key_is_held_for_the_run_and_released_at_the_end(conn, monkeypatch, 
         "SELECT assigned_provider, assigned_model FROM tasks WHERE id=?", (card,)
     ).fetchone()
     assert freed["assigned_provider"] is None and freed["assigned_model"] is None
+
+
+# ── D1: the pool is also a per-tick ceiling ────────────────────────────────
+
+
+def test_the_pool_counts_keys_spent_earlier_in_the_same_tick(monkeypatch):
+    """Two free keys hand out two Letovo cards in one tick, not six.
+
+    Regression: the pool branch asked ``keypool_free_slots() > 0`` without
+    netting what the same tick had already handed out, so a six-card night
+    window spawned six workers against two keys and four died at key
+    resolution (``KeyPoolSlotBusy``).
+    """
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 6, "night": 6}})
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 2)
+    counts = {"deepseek-kb": 3}
+
+    first = kbslots.choose(cfg, counts, pinned=None, reserved=0)
+    assert first is not None and first.provider == "letovo"
+    counts["letovo"] = counts.get("letovo", 0) + 1
+
+    second = kbslots.choose(cfg, counts, pinned=None, reserved=1)
+    assert second is not None and second.provider == "letovo"
+    counts["letovo"] += 1
+
+    # Both keys are spoken for: the third card waits for the next tick.
+    assert kbslots.choose(cfg, counts, pinned=None, reserved=2) is None
+
+
+# ── D2: a dry pass reserves exactly like a real one ────────────────────────
+
+
+def test_dry_run_reserves_slots_exactly_like_a_real_tick(conn, monkeypatch, home):
+    """``--dry-run`` reports the same count and the same skip as the real pass."""
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 2, "night": 2}})
+    _install(monkeypatch, cfg, pool_free=10)
+    for i in range(6):
+        _ready(conn, f"dry-{i}")
+
+    dry = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 4242, dry_run=True)
+    real = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 4242)
+
+    assert len(dry.spawned) == len(real.spawned) == 5
+    assert len(dry.skipped_no_capacity) == len(real.skipped_no_capacity) == 1
+
+
+# ── D3: the per-provider table replaces the host-wide day cap ──────────────
+
+
+def test_configured_slots_replace_the_host_day_cap(conn, monkeypatch, home):
+    """The old ``day_max_in_progress=1`` must not narrow the slots back to one."""
+    cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 2, "night": 2}})
+    _install(monkeypatch, cfg, pool_free=10)
+    for i in range(5):
+        _ready(conn, f"cap-{i}")
+
+    res = kbd.dispatch_once(
+        conn, spawn_fn=lambda *a, **k: 4343, max_in_progress=1, dry_run=True)
+
+    # 3 KTS + 2 Letovo: the slot table is the ceiling, not the host-wide cap.
+    assert len(res.spawned) == 5, (res.budget_hold, len(res.skipped_no_capacity),
+                                   len(res.skipped_per_profile_capped), len(res.skipped_nonspawnable))
