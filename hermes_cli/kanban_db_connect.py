@@ -917,6 +917,9 @@ _LATER_TASK_COLUMNS = (
     # deadline (a manual park, never woken by the tick). Wake mechanism:
     # ``hermes_cli.kanban_db_schedule``.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # Shared provider queue hand-out (``kanban_db_provider_slots``); NULL = unassigned.
+    ("assigned_provider", "assigned_provider TEXT"),
+    ("assigned_model", "assigned_model TEXT"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

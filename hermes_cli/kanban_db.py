@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- assigned_provider/assigned_model: the queue hand-out columns, schema+Task+release; behaviour lives in kanban_db_provider_slots
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards
@@ -236,7 +237,7 @@ _TICK_ACTIVITY_FIELDS = (
     "spawned", "reclaimed", "promoted", "reconciled_orphans", "reaped_terminal_workers", "crashed", "stale",
     "timed_out", "auto_blocked", "rate_limited", "auto_assigned_default",
     "respawn_guarded", "skipped_per_profile_capped", "skipped_unassigned",
-    "skipped_nonspawnable", "skipped_keypool_capped", "skipped_anonymous",
+    "skipped_nonspawnable", "skipped_keypool_capped", "skipped_anonymous", "skipped_no_capacity",
 )
 
 
@@ -830,6 +831,9 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch deadline of a parked card; NULL = none
+    # Dispatcher hand-out from the shared provider queue (not the human pin).
+    assigned_provider: Optional[str] = None
+    assigned_model: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -869,6 +873,7 @@ _TASK_OPTIONAL_COLUMNS = (
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
     "model_override", "provider_override", "reasoning_effort", "goal_max_turns", "block_kind",
+    "assigned_provider", "assigned_model",
 )
 
 
@@ -1075,7 +1080,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- ``hermes_cli.kanban_db_schedule`` through ``hermes kanban schedule --until``
     -- and cleared by the wake itself (``woken_by_timer``), by ``unblock`` and on
     -- completion — so one deadline produces exactly one wake.
-    scheduled_until      INTEGER
+    scheduled_until      INTEGER,
+    -- Shared queue's hand-out for this run (``kanban_db_provider_slots``); the
+    -- ``*_override`` columns stay the human's pin. Cleared when the run ends.
+    assigned_provider    TEXT,
+    assigned_model       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -2147,7 +2156,12 @@ def _end_run(
         """,
         (status or outcome, outcome, summary, error, _json_or_null(metadata), now, run_id),
     )
-    conn.execute("UPDATE tasks SET current_run_id = NULL WHERE id = ?", (task_id,))
+    # The hand-out belongs to the RUN: ending it frees the provider slot. The
+    # ``*_override`` pin is untouched.
+    conn.execute(
+        "UPDATE tasks SET current_run_id = NULL, assigned_provider = NULL, "
+        "assigned_model = NULL WHERE id = ?", (task_id,),
+    )
     return run_id
 
 

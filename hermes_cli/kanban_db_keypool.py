@@ -29,7 +29,7 @@ aggressive than the ephemeral sweep the operator runs by hand.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,57 @@ def _pool_config():
 
     cfg = load_config()
     return cfg if cfg is not None and cfg.usable else None
+
+
+def pool_provider() -> Optional[str]:
+    """The provider whose endpoint the pool's keys belong to, or ``None`` (no pool).
+
+    The slot table (``hermes_cli.kanban_db_provider_slots``) needs this to know
+    WHICH provider's capacity the pool actually is: the pool owns one endpoint
+    only, so a card assigned to another provider must neither read nor take one
+    of its keys. Fail-open: an unreadable pool config means "no pool provider",
+    which makes the exemption inapplicable and keeps today's gate.
+    """
+    try:
+        cfg = _pool_config()
+    except Exception:  # health: allow BLE001 -- a broken pool must never stop a tick
+        return None
+    if cfg is None:
+        return None
+    name = str(getattr(cfg, "provider", "") or "").strip()
+    return name or None
+
+
+def keypool_free_slots() -> int:
+    """Number of free card-key slots right now (``0`` when the pool is off).
+
+    Unlike :func:`keypool_has_free_slot` this reports the headroom instead of a
+    boolean, so the slot table can narrow a configured provider limit to the
+    keys that actually exist. Stale reservations do not count (same rule as the
+    boolean gate). A pool that is not configured returns 0: no pool means no
+    capacity to hand out — callers that predate the slot table keep using the
+    boolean gate, whose no-pool answer is ``True``.
+    """
+    try:
+        from agent.kanban_key_pool import pool_status
+
+        if _pool_config() is None:
+            return 0
+        status = pool_status() or {}
+        default_limit = int(status.get("max_cards_per_key") or 1) or 1
+        limits = {
+            int(row.get("key_id") or 0): int(row.get("limit") or default_limit)
+            for row in (status.get("keys") or [])
+        }
+        occupied: dict[int, int] = {}
+        for slot in (status.get("reservations") or []):
+            if slot.get("stale"):
+                continue
+            kid = int(slot.get("key_id") or 0)
+            occupied[kid] = occupied.get(kid, 0) + 1
+        return sum(max(0, limit - occupied.get(kid, 0)) for kid, limit in limits.items())
+    except Exception:  # health: allow BLE001 -- fail-open: a broken pool must never stop dispatch
+        return 0
 
 
 def keypool_has_free_slot(reserve: int = 0) -> bool:

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- shared provider queue keys (provider_order/provider_slots) for kanban_db_provider_slots; one-line defaults, no logic
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -5,7 +6,7 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_kanban import code_card_guards_default, owner_delivery_policy_default
+from hermes_cli.config_defaults_kanban import code_card_guards_default, owner_delivery_policy_default, provider_slots_defaults
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -2014,6 +2015,7 @@ DEFAULT_CONFIG = {
         # out-of-range number) still warns once and keeps the every-day window — a typo must
         # never widen the business-hours cap.
         "day_window_days": ["mon", "tue", "wed", "thu", "fri"],
+        **provider_slots_defaults(),
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- shared provider queue gate: one branch in the lane plus tick_state wiring; the rules live in kanban_db_provider_slots
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -31,6 +32,7 @@ from hermes_cli import kanban_db_capacity as _kbcap
 from hermes_cli import kanban_auto_continue as _kac
 from hermes_cli import kanban_db_day_window as _kbday
 from hermes_cli import kanban_db_load_gate as _kbgate
+from hermes_cli import kanban_db_provider_slots as _kbslots
 from hermes_cli import kanban_db_schedule as _kbschedule
 from hermes_cli import kanban_db_worker_env as _kbenv
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
@@ -178,6 +180,10 @@ class DispatchResult:
     picked up on a later tick when a key frees up — it is NOT blocked and NOT
     operator-actionable. Spawning it now would only crash the worker at key
     resolution and burn the retry budget. Empty when no pool is configured."""
+    skipped_no_capacity: list[str] = field(default_factory=list)
+    """Ready/review ids deferred because every provider in ``kanban.provider_order``
+    was at its slot limit (``hermes_cli.kanban_db_provider_slots``) and the card's
+    pin, if any, was full too. The card stays ``ready``. Empty without that config."""
     skipped_env_unready: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` deferred because the card's WORKSPACE cannot boot a
     worker yet — its tree has no committed dependency environment and the shared
@@ -299,7 +305,8 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
         if res.skipped_unassigned or res.skipped_nonspawnable or res.auto_blocked \
                 or res.crashed or res.stale or res.timed_out:
             return False
-        if res.skipped_keypool_capped or res.skipped_per_profile_capped:
+        no_capacity = getattr(res, "skipped_no_capacity", None) or []
+        if res.skipped_keypool_capped or res.skipped_per_profile_capped or no_capacity:
             saw_capacity = True
     return saw_capacity
 
@@ -2458,6 +2465,7 @@ def _hold_if_workspace_unready(
     return False
 
 
+# health: allow CC -- one added branch: the per-provider gate; the rules live in kanban_db_provider_slots
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2474,6 +2482,8 @@ def _dispatch_lane_task(
     per_profile_running: dict[str, int],
     spawned_this_tick: int = 0,
     keypool_exempt: bool = False,
+    slot_cfg: Any = None,
+    slot_counts: Optional[dict[str, int]] = None,
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -2535,8 +2545,16 @@ def _dispatch_lane_task(
     # off the board (KeyPoolError at startup, burned retry budget, auto-block on a
     # transient condition). The exemption is now OPT-IN and named: a spawner that
     # truly keys its workers another way passes ``keypool_exempt=True``.
-    if not keypool_exempt and not _keypool_has_free_slot(reserve=spawned_this_tick):
-        result.skipped_keypool_capped.append(task_id)
+    #
+    # With ``kanban.provider_order`` configured the gate is per provider instead,
+    # so a card queued for another endpoint stops eating a Letovo key slot.
+    assignment, denied = _kbslots.lane_gate(
+        row, slot_cfg=slot_cfg, slot_counts=slot_counts,
+        spawned_this_tick=spawned_this_tick, keypool_exempt=keypool_exempt,
+        keypool_free=_keypool_has_free_slot,
+    )
+    if denied is not None:
+        getattr(result, denied).append(task_id)
         return False
 
     def _count_spawn(name: str) -> None:
@@ -2553,6 +2571,8 @@ def _dispatch_lane_task(
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds)
     if claimed is None:
         return False
+    if assignment is not None:
+        _kbslots.apply_assignment(conn, claimed, assignment, slot_counts)
     try:
         resolved_branch_name = None
         if claimed.workspace_kind == "worktree":
@@ -2796,7 +2816,7 @@ def _tick_spawn_budget(
 def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
     """Unclaimed rows of one lane in dispatch order."""
     return conn.execute(
-        "SELECT id, assignee, created_by FROM tasks "
+        "SELECT id, assignee, created_by, provider_override, model_override FROM tasks "
         f"WHERE status = '{status}' AND claim_lock IS NULL "
         "ORDER BY priority DESC, created_at ASC"
     ).fetchall()
@@ -2947,6 +2967,8 @@ def _dispatch_once_locked(
         isinstance(max_in_progress_per_profile, int)
         and max_in_progress_per_profile > 0
     ) else None
+    # One assignment table per tick: ready and review lanes share the capacity.
+    slot_cfg, slot_counts = _kbslots.tick_state(conn, board)
     per_profile_running: dict[str, int] = {}
     if per_profile_cap is not None:
         for prow in conn.execute(
@@ -2969,7 +2991,7 @@ def _dispatch_once_locked(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
-        keypool_exempt=keypool_exempt,
+        keypool_exempt=keypool_exempt, slot_cfg=slot_cfg, slot_counts=slot_counts,
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0

@@ -50,7 +50,15 @@ def build_kanban_policy(connection, params, config):
         raise RuntimeStoreError('invalid_kanban_claim') from exc
     cwd = task.workspace_path
     params_policy = {'source': 'cli', 'cwd': cwd}
-    for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
+    # The human's pin (``provider_override``/``model_override``) wins; otherwise the
+    # dispatcher's shared-queue hand-out (``assigned_provider``/``assigned_model``) is
+    # the card's route for this run. Both empty = the profile's own route.
+    route = (
+        ('model', task.model_override or task.assigned_model),
+        ('provider', task.provider_override or task.assigned_provider),
+        ('reasoning', task.reasoning_effort),
+    )
+    for name, value in route:
         if value:
             params_policy[name] = value
     private = {}

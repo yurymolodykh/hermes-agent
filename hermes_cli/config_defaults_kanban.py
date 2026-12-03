@@ -40,3 +40,29 @@ def owner_delivery_policy_default() -> dict:
         "platforms": ["telegram"],
         "artifact_extensions": list(OWNER_DELIVERY_ARTIFACT_EXTENSIONS),
     }
+
+
+def provider_slots_defaults() -> dict:
+    """``kanban.provider_order`` and friends: the shared provider queue.
+
+    A card owns no provider in advance; the dispatcher hands it one when a slot
+    frees up (``hermes_cli.kanban_db_provider_slots``). Every key here is ``None``
+    by default, and ``None`` means "no queue at all": the single global key-pool
+    gate behaves exactly as it did before these keys existed.
+
+    ``provider_order``      the queue, front to back - the first provider with a free
+                            slot takes the card. A card's ``provider_override`` is its
+                            PIN: it is tried alone first and the queue never moves it
+                            (its own limit is still enforced).
+    ``provider_slots``      per-provider concurrency: an int, or ``{day: n, night: n}``
+                            for a provider with a narrower lane inside ``provider_day_window``.
+                            A provider the table does not name is uncapped.
+    ``provider_models``     optional model per provider; falls back to ``providers.<name>.model``.
+    ``provider_day_window`` ["HH:MM", "HH:MM"] for the day/night split (default 08:00-20:00 MSK).
+    """
+    return {
+        "provider_order": None,
+        "provider_slots": None,
+        "provider_models": None,
+        "provider_day_window": None,
+    }

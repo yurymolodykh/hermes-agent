@@ -149,6 +149,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             ],
             "rate_limited": res.rate_limited,
             "skipped_keypool_capped": res.skipped_keypool_capped,
+            "skipped_no_capacity": res.skipped_no_capacity,
             "keypool_reaped": res.keypool_reaped,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
@@ -196,6 +197,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
     if res.skipped_keypool_capped:
         print(f"Deferred (no free card API key in the key pool): {', '.join(res.skipped_keypool_capped)}")
+    if res.skipped_no_capacity:
+        print(f"Deferred (no free provider slot): {', '.join(res.skipped_no_capacity)}")
     if res.skipped_locked:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
