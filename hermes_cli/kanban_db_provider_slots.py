@@ -195,17 +195,23 @@ def _pool_provider() -> Optional[str]:
 
 
 def running_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """Cards in ``running`` per assigned provider on THIS board (fail-open)."""
+    """Cards in ``running`` per provider on THIS board (fail-open).
+
+    A card started before the queue existed has no ``assigned_provider`` but may
+    already hold a provider through ``provider_override``; counting only the
+    assignment let those cards occupy keys invisibly and the table over-subscribe
+    on the very first tick after the feature was switched on.
+    """
     try:
         rows = conn.execute(
-            "SELECT assigned_provider, COUNT(*) FROM tasks "
-            "WHERE status = 'running' AND assigned_provider IS NOT NULL "
-            "AND assigned_provider != '' GROUP BY assigned_provider"
+            "SELECT COALESCE(NULLIF(assigned_provider, ''), "
+            "NULLIF(provider_override, '')) AS prov, COUNT(*) FROM tasks "
+            "WHERE status = 'running' GROUP BY prov"
         ).fetchall()
     except sqlite3.Error:
         log.warning("provider slots: cannot count running cards by provider", exc_info=True)
         return {}
-    return {str(row[0]): int(row[1]) for row in rows}
+    return {_provider_name(row[0]): int(row[1]) for row in rows if row[0]}
 
 
 def running_counts_other_boards(board: Optional[str] = None) -> dict[str, int]:
@@ -326,7 +332,7 @@ def choose_for_row(row: Any, cfg: SlotConfig, counts: dict[str, int],
     ``ready`` and costs nothing.
     """
     try:
-        pinned = _text(row["provider_override"]) or None
+        pinned = _provider_name(row["provider_override"]) or None
         assignment = choose(cfg, counts, pinned=pinned, now=now, reserved=reserved)
         if assignment is None:
             return None
@@ -341,6 +347,14 @@ def choose_for_row(row: Any, cfg: SlotConfig, counts: dict[str, int],
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _provider_name(value: Any) -> str:
+    """Cards pin providers as ``custom:letovo``; the slot table speaks bare names."""
+    name = _text(value)
+    if name.startswith("custom:"):
+        name = name[len("custom:"):].strip()
+    return name
 
 
 def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional[dict[str, int]],
