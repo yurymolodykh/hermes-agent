@@ -491,6 +491,10 @@ _DENIAL_MARKERS = (
 )
 #: The offending path inside a denial line: after a quote, or the first absolute token.
 _DENIED_PATH_RE = re.compile(r"['\"`](/[^'\"`\n]+)['\"`]|(?<![\w/])(/[^\s:'\"]+)")
+#: ``<program>: rest`` — the leading token is the program that hit the wall, not the wall.
+_PROGRAM_PREFIX_RE = re.compile(r"^\s*(?P<prog>[^\s:]+):\s+")
+#: A bare executable name/path with no other absolute token: naming it would blame the tool.
+_EXECUTABLE_RE = re.compile(r"^(?:[\w.+-]+/)*[\w.+-]+$")
 
 #: Login-shell startup files. ``bash -lic`` sources them before running the command; when the
 #: boundary hides them bash prints one warning per file and then runs the command anyway. Naming
