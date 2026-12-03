@@ -80,3 +80,22 @@ ninja: Entering directory `build'
 [79/344] Generate common TL source files
 [80/344] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/utf8.cpp.o
 [81/344] Building CXX object td/tdactor/CMakeFiles/tdactor.dir/td/actor/ConcurrentScheduler.cpp.o
+[82/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatManager.cpp.o
+[83/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageContent.cpp.o
+[84/344] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Client.cpp.o
+[85/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationManager.cpp.o
+[86/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageQueryManager.cpp.o
+[87/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationType.cpp.o
+[88/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OnlineManager.cpp.o
+[89/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OrderedMessage.cpp.o
+[90/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OrderInfo.cpp.o
+[91/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OptionManager.cpp.o
+[92/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Outline.cpp.o
+[93/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Passkey.cpp.o
+[94/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PaidReactionType.cpp.o
+[95/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PasswordManager.cpp.o
+[96/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Payments.cpp.o
+[97/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeerColor.cpp.o
+[98/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeerColorCollectible.cpp.o
+[99/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeopleNearbyManager.cpp.o
+[100/344] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PhoneNumberManager.cpp.o

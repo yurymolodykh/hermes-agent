@@ -422,3 +422,5 @@ compilation terminated.
 [286/624] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Client.cpp.o
 [287/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationManager.cpp.o
 [288/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatManager.cpp.o
+[289/624] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageContent.cpp.o
+ninja: build stopped: subcommand failed.
