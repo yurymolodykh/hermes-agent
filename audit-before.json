@@ -1,0 +1,2730 @@
+{
+ "card": "t_a32c8142",
+ "generated_at": "2026-12-04T14:19:50+03:00",
+ "mode": "dry-run (ничего не изменено)",
+ "registry": "/home/hermes/.hermes/durable/disk-hygiene/registry.json",
+ "rules_doc": "/home/hermes/.hermes/durable/disk-hygiene/RULES.md",
+ "roots": [
+  "/home/hermes",
+  "/home/hermes/.hermes"
+ ],
+ "coverage": {
+  "live_dirs": 163,
+  "registry_entries": 103,
+  "live_dirs_without_record": [
+   "/home/hermes/.android",
+   "/home/hermes/.camoufox",
+   "/home/hermes/.gradle",
+   "/home/hermes/.hermes/.archive",
+   "/home/hermes/.hermes/.hermes",
+   "/home/hermes/.hermes/artifacts",
+   "/home/hermes/.hermes/audio_cache",
+   "/home/hermes/.hermes/hermes-test-home",
+   "/home/hermes/.hermes/image_cache",
+   "/home/hermes/.hermes/pending_messages",
+   "/home/hermes/.hermes/rev-scratch-t765",
+   "/home/hermes/.pytest_cache",
+   "/home/hermes/Downloads",
+   "/home/hermes/build",
+   "/home/hermes/camoufox",
+   "/home/hermes/deliverables",
+   "/home/hermes/deliveries",
+   "/home/hermes/durable-results",
+   "/home/hermes/echo-bridge",
+   "/home/hermes/local-tts",
+   "/home/hermes/opt",
+   "/home/hermes/r2-home",
+   "/home/hermes/r2a-18402",
+   "/home/hermes/r2a-23014",
+   "/home/hermes/r2a-5149",
+   "/home/hermes/r2a-6309",
+   "/home/hermes/r2b-18265",
+   "/home/hermes/r2b-3518",
+   "/home/hermes/r2bt-10180",
+   "/home/hermes/r2bt-14911",
+   "/home/hermes/r2bt-17172",
+   "/home/hermes/r2bt-6022",
+   "/home/hermes/r2c-14496",
+   "/home/hermes/r2i-30108",
+   "/home/hermes/r2lc-11866",
+   "/home/hermes/r2lc-32181",
+   "/home/hermes/r2m-11767",
+   "/home/hermes/r2m-1737",
+   "/home/hermes/r2m-25025",
+   "/home/hermes/r2m-3939",
+   "/home/hermes/r2old-13063",
+   "/home/hermes/r2old-25935",
+   "/home/hermes/r2p-21975",
+   "/home/hermes/r2p-23541",
+   "/home/hermes/r2p-25960",
+   "/home/hermes/r2p-2934",
+   "/home/hermes/r2p-30291",
+   "/home/hermes/r2p-9337",
+   "/home/hermes/r2r-12368",
+   "/home/hermes/r2s-11154",
+   "/home/hermes/r2s-1666",
+   "/home/hermes/r2sp-2812",
+   "/home/hermes/stt-gigaam",
+   "/home/hermes/t5b0ee0f9-home",
+   "/home/hermes/t8_rv_venv",
+   "/home/hermes/t_c608971e-base",
+   "/home/hermes/t_c608971e-branch",
+   "/home/hermes/vc-base",
+   "/home/hermes/vc-int1",
+   "/home/hermes/vc-int2",
+   "/home/hermes/vc-wake",
+   "/home/hermes/voice-gateway"
+  ],
+  "live_dirs_without_record_count": 62,
+  "coverage_ok": false,
+  "scanned_total": 163,
+  "managed_total": 101,
+  "unmanaged_total": 62,
+  "classification": "101 managed + 62 unmanaged = 163 scanned",
+  "classification_total": true,
+  "math": "live 163 = записей с живым каталогом 101 + без записи 62",
+  "math_ok": false,
+  "registry_math_ok": false,
+  "orphan_registry_entries": [
+   "/home/hermes/.hermes/profiles/02-hermes-platform/cache/image-gen-config-backup",
+   "/home/hermes/sre-qa-rollout"
+  ]
+ },
+ "managed": [
+  {
+   "path": "/home/hermes/.cache",
+   "name": ".cache",
+   "size": 8346169344,
+   "mtime": 1796311551,
+   "age_days": 0.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.camofox",
+   "name": ".camofox",
+   "size": 1228800,
+   "mtime": 1795198295,
+   "age_days": 13.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.claude",
+   "name": ".claude",
+   "size": 4096,
+   "mtime": 1795040905,
+   "age_days": 15.5,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.config",
+   "name": ".config",
+   "size": 112304128,
+   "mtime": 1795883912,
+   "age_days": 5.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.cua-driver",
+   "name": ".cua-driver",
+   "size": 28672,
+   "mtime": 1795250271,
+   "age_days": 13.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.git-backup-archeo",
+   "name": ".git-backup-archeo",
+   "size": 115453952,
+   "mtime": 1794742026,
+   "age_days": 19.0,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.git-backup-emt",
+   "name": ".git-backup-emt",
+   "size": 1351680,
+   "mtime": 1794742026,
+   "age_days": 19.0,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes",
+   "name": ".hermes",
+   "size": 67288031232,
+   "mtime": 1796383164,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.local",
+   "name": ".local",
+   "size": 2549977088,
+   "mtime": 1796062153,
+   "age_days": 3.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.npm",
+   "name": ".npm",
+   "size": 370503680,
+   "mtime": 1795894200,
+   "age_days": 5.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.pki",
+   "name": ".pki",
+   "size": 77824,
+   "mtime": 1794753508,
+   "age_days": 18.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.ssh",
+   "name": ".ssh",
+   "size": 57344,
+   "mtime": 1795449238,
+   "age_days": 10.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "ключи доступа: удаляются только владельцем при ротации; автоочистка запрещена",
+   "cleaner": "none (секрет)"
+  },
+  {
+   "path": "/home/hermes/HERMES-YADISK-PWA-backup",
+   "name": "HERMES-YADISK-PWA-backup",
+   "size": 6258688,
+   "mtime": 1794774678,
+   "age_days": 18.6,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/artifacts",
+   "name": "artifacts",
+   "size": 3956736,
+   "mtime": 1795675379,
+   "age_days": 8.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/backups",
+   "name": "backups",
+   "size": 52342784,
+   "mtime": 1795339256,
+   "age_days": 12.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/bin",
+   "name": "bin",
+   "size": 12288,
+   "mtime": 1795249004,
+   "age_days": 13.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/cg-rv-live",
+   "name": "cg-rv-live",
+   "size": 65536,
+   "mtime": 1795300779,
+   "age_days": 12.5,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "cron:probe-junk-cleanup"
+  },
+  {
+   "path": "/home/hermes/hermes-upgreat",
+   "name": "hermes-upgreat",
+   "size": 2619138048,
+   "mtime": 1796380788,
+   "age_days": 0.0,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "клон репозитория контура Up Great: чистится вручную владельцем (git gc + снятие старых веток)",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/hermes_home_default_archive_20261117",
+   "name": "hermes_home_default_archive_20261117",
+   "size": 88514560,
+   "mtime": 1794915883,
+   "age_days": 17.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/nextcloud-sync",
+   "name": "nextcloud-sync",
+   "size": 19716833280,
+   "mtime": 1795100818,
+   "age_days": 14.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "данные владельца (облако cld.nti.fund): автоочистка запрещена, снятие - только владельцем",
+   "cleaner": "none (данные владельца), ЗАПРЕЩЕНО трогать"
+  },
+  {
+   "path": "/home/hermes/work",
+   "name": "work",
+   "size": 708608,
+   "mtime": 1795951715,
+   "age_days": 5.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/workspaces",
+   "name": "workspaces",
+   "size": 5151051776,
+   "mtime": 1796370017,
+   "age_days": 0.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Видео",
+   "name": "Видео",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Документы",
+   "name": "Документы",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Загрузки",
+   "name": "Загрузки",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Изображения",
+   "name": "Изображения",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Музыка",
+   "name": "Музыка",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Общедоступные",
+   "name": "Общедоступные",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Рабочий стол",
+   "name": "Рабочий стол",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/Шаблоны",
+   "name": "Шаблоны",
+   "size": 4096,
+   "mtime": 1794681216,
+   "age_days": 19.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "owner (XDG)",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/.curator_backups",
+   "name": ".curator_backups",
+   "size": 6975488,
+   "mtime": 1795102246,
+   "age_days": 14.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "10-skill-librarian",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/.pytest_cache",
+   "name": ".pytest_cache",
+   "size": 40960,
+   "mtime": 1795944156,
+   "age_days": 5.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "overdue",
+   "ttl_note": "возраст 5.1 сут > TTL 2",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/acl",
+   "name": "acl",
+   "size": 192512,
+   "mtime": 1796147686,
+   "age_days": 2.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/assets",
+   "name": "assets",
+   "size": 8192,
+   "mtime": 1794751581,
+   "age_days": 18.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/attachments",
+   "name": "attachments",
+   "size": 8683520,
+   "mtime": 1796039290,
+   "age_days": 4.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/backups",
+   "name": "backups",
+   "size": 435408896,
+   "mtime": 1796369985,
+   "age_days": 0.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/backups-managed",
+   "name": "backups-managed",
+   "size": 6916829184,
+   "mtime": 1796380137,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/bot_relay",
+   "name": "bot_relay",
+   "size": 20480,
+   "mtime": 1796381815,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 7",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/cache",
+   "name": "cache",
+   "size": 2560778240,
+   "mtime": 1796383071,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/checkpoints",
+   "name": "checkpoints",
+   "size": 188416,
+   "mtime": 1795867871,
+   "age_days": 6.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 7",
+   "cleaner": "cron:checkpoints-prune-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/chromium-1208",
+   "name": "chromium-1208",
+   "size": 380882944,
+   "mtime": 1795397177,
+   "age_days": 11.4,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/composer-pastes",
+   "name": "composer-pastes",
+   "size": 4096,
+   "mtime": 1795608555,
+   "age_days": 9.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "overdue",
+   "ttl_note": "возраст 9.0 сут > TTL 7",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/cron",
+   "name": "cron",
+   "size": 53248,
+   "mtime": 1796383176,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "внутренние поколения чистит ротация cron (MAX_RELEASE_GB); сам каталог - состояние планировщика, снимается только с Hermes",
+   "cleaner": "rotation (output/, admissions) + none (состояние)"
+  },
+  {
+   "path": "/home/hermes/.hermes/cron-backup-20261115T204717Z",
+   "name": "cron-backup-20261115T204717Z",
+   "size": 2236416,
+   "mtime": 1794764837,
+   "age_days": 18.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "incomplete",
+   "ttl_note": "ttl.kind='keep'",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/cua-driver-0.21.0-linux-x64",
+   "name": "cua-driver-0.21.0-linux-x64",
+   "size": 90652672,
+   "mtime": 1795397197,
+   "age_days": 11.4,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/delivery",
+   "name": "delivery",
+   "size": 5230592,
+   "mtime": 1796024575,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 7",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/desktop-plugins",
+   "name": "desktop-plugins",
+   "size": 184320,
+   "mtime": 1795460109,
+   "age_days": 10.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/durable",
+   "name": "durable",
+   "size": 5840916480,
+   "mtime": 1796371878,
+   "age_days": 0.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/durable-results",
+   "name": "durable-results",
+   "size": 301850624,
+   "mtime": 1796114230,
+   "age_days": 3.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 90",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/ffmpeg-9.0.1-linux-x64",
+   "name": "ffmpeg-9.0.1-linux-x64",
+   "size": 458813440,
+   "mtime": 1795092139,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/gateway",
+   "name": "gateway",
+   "size": 8192,
+   "mtime": 1794918778,
+   "age_days": 16.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/git-backup-work",
+   "name": "git-backup-work",
+   "size": 1372160,
+   "mtime": 1795073256,
+   "age_days": 15.2,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/hermes-agent",
+   "name": "hermes-agent",
+   "size": 10872762368,
+   "mtime": 1796376312,
+   "age_days": 0.1,
+   "git_shape": "clone",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "git-дерево кода; удаление = потеря источника worktree, только через переустановку Hermes",
+   "cleaner": "cron:disk-reclaim-every-4h -> disk_reclaim_cron.py class=git-packs (git gc --prune=now при > git_packs_max_packs паков или объёме паков > git_packs_max_bytes и приросте с прошлой упаковки > git_packs_regrow_ratio; не чаще раза в сутки)"
+  },
+  {
+   "path": "/home/hermes/.hermes/hooks",
+   "name": "hooks",
+   "size": 4096,
+   "mtime": 1794739875,
+   "age_days": 19.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/images",
+   "name": "images",
+   "size": 4096,
+   "mtime": 1795608555,
+   "age_days": 9.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/installs",
+   "name": "installs",
+   "size": 2368016384,
+   "mtime": 1796374469,
+   "age_days": 0.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "хранить только живое поколение + симлинки на него",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/just-1.59.0-linux-x64",
+   "name": "just-1.59.0-linux-x64",
+   "size": 6770688,
+   "mtime": 1795092358,
+   "age_days": 14.9,
+   "git_shape": "tree_copy",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/kanban",
+   "name": "kanban",
+   "size": 4110553088,
+   "mtime": 1796164572,
+   "age_days": 2.5,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "доска: kanban.db + workspaces; workspaces/logs/backups режутся своими кронами, база - место истины",
+   "cleaner": "none (внутри: workspaces/, logs/, backups/)"
+  },
+  {
+   "path": "/home/hermes/.hermes/library",
+   "name": "library",
+   "size": 573460480,
+   "mtime": 1796182584,
+   "age_days": 2.3,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "копилка библиотек, защищена library_guard (П11): чистится только рукой при превышении лимита",
+   "cleaner": "none (защищено library_guard)"
+  },
+  {
+   "path": "/home/hermes/.hermes/local-ingest",
+   "name": "local-ingest",
+   "size": 13291520,
+   "mtime": 1795884625,
+   "age_days": 5.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "05-rag-knowledge-engineer",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/local-tts",
+   "name": "local-tts",
+   "size": 1510653952,
+   "mtime": 1795856984,
+   "age_days": 6.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "живой сервис/данные: снимается рукой владельца только вместе с сервисом; TTL по возрасту не применяется - обоснование в evidence",
+   "cleaner": "none (живой сервис: silero-tts.service)"
+  },
+  {
+   "path": "/home/hermes/.hermes/locks",
+   "name": "locks",
+   "size": 4096,
+   "mtime": 1795901043,
+   "age_days": 5.6,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "overdue",
+   "ttl_note": "возраст 5.6 сут > TTL 3",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/logs",
+   "name": "logs",
+   "size": 59170816,
+   "mtime": 1796375821,
+   "age_days": 0.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/lsp",
+   "name": "lsp",
+   "size": 66494464,
+   "mtime": 1795867741,
+   "age_days": 6.0,
+   "git_shape": "tree_copy",
+   "class": "managed",
+   "owner": "03-software-engineer",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/memories",
+   "name": "memories",
+   "size": 131072,
+   "mtime": 1795519714,
+   "age_days": 10.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/node-26.12.1-linux-x64",
+   "name": "node-26.12.1-linux-x64",
+   "size": 240328704,
+   "mtime": 1795092188,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/npm-12.0.2-linux-x64",
+   "name": "npm-12.0.2-linux-x64",
+   "size": 19251200,
+   "mtime": 1795092202,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/openwebui",
+   "name": "openwebui",
+   "size": 724955136,
+   "mtime": 1795675538,
+   "age_days": 8.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "class owui-backups в 4-часовом disk_reclaim_cron.py: снимок удаляется при возрасте > owui_backup_max_age_days=14 И вне owui_backup_min_keep=2 новейших по mtime; живая webui.db > 0 байт — иначе ни одного удаления"
+  },
+  {
+   "path": "/home/hermes/.hermes/ops",
+   "name": "ops",
+   "size": 282624,
+   "mtime": 1796232430,
+   "age_days": 1.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 90",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/ops-hooks",
+   "name": "ops-hooks",
+   "size": 8192,
+   "mtime": 1796297810,
+   "age_days": 1.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/pairing",
+   "name": "pairing",
+   "size": 4096,
+   "mtime": 1794739875,
+   "age_days": 19.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/platforms",
+   "name": "platforms",
+   "size": 8192,
+   "mtime": 1794740040,
+   "age_days": 19.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/plugin-data",
+   "name": "plugin-data",
+   "size": 282624,
+   "mtime": 1795019582,
+   "age_days": 15.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/plugin-update-checks",
+   "name": "plugin-update-checks",
+   "size": 12288,
+   "mtime": 1796382315,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  },
+  {
+   "path": "/home/hermes/.hermes/plugins",
+   "name": "plugins",
+   "size": 6508544,
+   "mtime": 1796380092,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/pnpm-12.15.0-linux-x64",
+   "name": "pnpm-12.15.0-linux-x64",
+   "size": 63070208,
+   "mtime": 1795092225,
+   "age_days": 14.9,
+   "git_shape": "tree_copy",
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/profiles",
+   "name": "profiles",
+   "size": 18128674816,
+   "mtime": 1796147696,
+   "age_days": 2.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "state.db и config профилей - место истины; cache/scratch внутри режутся классом profile-cache (TTL 48 ч, предел 2 ГиБ)",
+   "cleaner": "none (внутри: cron:disk-reclaim-every-4h -> profile-cache)"
+  },
+  {
+   "path": "/home/hermes/.hermes/python-3.14.9+20261021-linux-x64",
+   "name": "python-3.14.9+20261021-linux-x64",
+   "size": 270098432,
+   "mtime": 1795092340,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/quarantine",
+   "name": "quarantine",
+   "size": 6545408,
+   "mtime": 1795186712,
+   "age_days": 13.8,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "10-skill-librarian",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 14",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/quarantine-2026-11-15",
+   "name": "quarantine-2026-11-15",
+   "size": 294912,
+   "mtime": 1794765920,
+   "age_days": 18.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "incomplete",
+   "ttl_note": "ttl.kind='keep'",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/rag-deployments",
+   "name": "rag-deployments",
+   "size": 40136704,
+   "mtime": 1796372798,
+   "age_days": 0.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "05-rag-knowledge-engineer",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "disk_reclaim_cron.py → class rag-history (keep_rag_history=2 на вид, rag_history_min_age_hours=48)"
+  },
+  {
+   "path": "/home/hermes/.hermes/reports",
+   "name": "reports",
+   "size": 85950464,
+   "mtime": 1795973354,
+   "age_days": 4.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 180",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/ripgrep-15.2.0-linux-x64",
+   "name": "ripgrep-15.2.0-linux-x64",
+   "size": 5828608,
+   "mtime": 1795092352,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/runtime",
+   "name": "runtime",
+   "size": 12288,
+   "mtime": 1796114442,
+   "age_days": 3.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/sci-ingest",
+   "name": "sci-ingest",
+   "size": 147456,
+   "mtime": 1795261627,
+   "age_days": 13.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "04-web-researcher",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/scripts",
+   "name": "scripts",
+   "size": 704512,
+   "mtime": 1796326961,
+   "age_days": 0.7,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/secrets",
+   "name": "secrets",
+   "size": 24576,
+   "mtime": 1796382996,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "секреты: не удаляются автоматикой ни при каких условиях; снятие - только ротация владельцем",
+   "cleaner": "none (секрет)"
+  },
+  {
+   "path": "/home/hermes/.hermes/sessions",
+   "name": "sessions",
+   "size": 3379200,
+   "mtime": 1796381459,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 90",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/shared-skills",
+   "name": "shared-skills",
+   "size": 69009408,
+   "mtime": 1796260418,
+   "age_days": 1.4,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "10-skill-librarian",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/skill-library",
+   "name": "skill-library",
+   "size": 12288,
+   "mtime": 1795327500,
+   "age_days": 12.2,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "10-skill-librarian",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/skills",
+   "name": "skills",
+   "size": 10972082176,
+   "mtime": 1796375185,
+   "age_days": 0.1,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "none (RAG-базы protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/skills.default-orphan",
+   "name": "skills.default-orphan",
+   "size": 24576,
+   "mtime": 1794915221,
+   "age_days": 17.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "10-skill-librarian",
+   "ttl_state": "ok",
+   "ttl_note": "удалить после сверки с shared-skills",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/source-checks",
+   "name": "source-checks",
+   "size": 20480,
+   "mtime": 1796380087,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "09-independent-reviewer",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/state",
+   "name": "state",
+   "size": 12288,
+   "mtime": 1796383172,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/telemetry",
+   "name": "telemetry",
+   "size": 8192,
+   "mtime": 1794739942,
+   "age_days": 19.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/tools",
+   "name": "tools",
+   "size": 2093367296,
+   "mtime": 1796247522,
+   "age_days": 1.6,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/upgreat-memory",
+   "name": "upgreat-memory",
+   "size": 69632,
+   "mtime": 1796135493,
+   "age_days": 2.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "05-rag-knowledge-engineer",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/uploads",
+   "name": "uploads",
+   "size": 8683520,
+   "mtime": 1796039290,
+   "age_days": 4.0,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "manual (решение владельца)"
+  },
+  {
+   "path": "/home/hermes/.hermes/uv-0.13.5-linux-x64",
+   "name": "uv-0.13.5-linux-x64",
+   "size": 37937152,
+   "mtime": 1795092379,
+   "age_days": 14.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/webapp",
+   "name": "webapp",
+   "size": 8192,
+   "mtime": 1794746799,
+   "age_days": 18.9,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "постоянный",
+   "cleaner": "нет (protected)"
+  },
+  {
+   "path": "/home/hermes/.hermes/worker-outboxes",
+   "name": "worker-outboxes",
+   "size": 61440,
+   "mtime": 1795127105,
+   "age_days": 14.5,
+   "git_shape": null,
+   "class": "managed",
+   "owner": "02-hermes-platform",
+   "ttl_state": "ok",
+   "ttl_note": "TTL 30",
+   "cleaner": "cron:disk-reclaim-every-4h"
+  }
+ ],
+ "unmanaged": [
+  {
+   "path": "/home/hermes/.android",
+   "name": ".android",
+   "size": 3772416,
+   "mtime": 1796133495,
+   "age_days": 2.9,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.camoufox",
+   "name": ".camoufox",
+   "size": 4096,
+   "mtime": 1796147302,
+   "age_days": 2.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.gradle",
+   "name": ".gradle",
+   "size": 1912061952,
+   "mtime": 1796132435,
+   "age_days": 2.9,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.pytest_cache",
+   "name": ".pytest_cache",
+   "size": 143360,
+   "mtime": 1796067418,
+   "age_days": 3.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/Downloads",
+   "name": "Downloads",
+   "size": 3772416,
+   "mtime": 1796014204,
+   "age_days": 4.3,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/build",
+   "name": "build",
+   "size": 928317440,
+   "mtime": 1796134532,
+   "age_days": 2.9,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/camoufox",
+   "name": "camoufox",
+   "size": 4096,
+   "mtime": 1796147302,
+   "age_days": 2.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/deliverables",
+   "name": "deliverables",
+   "size": 32768,
+   "mtime": 1796014657,
+   "age_days": 4.3,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/deliveries",
+   "name": "deliveries",
+   "size": 49152,
+   "mtime": 1796215975,
+   "age_days": 1.9,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/durable-results",
+   "name": "durable-results",
+   "size": 16384,
+   "mtime": 1796064745,
+   "age_days": 3.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/echo-bridge",
+   "name": "echo-bridge",
+   "size": 40960,
+   "mtime": 1796232641,
+   "age_days": 1.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/local-tts",
+   "name": "local-tts",
+   "size": 20480,
+   "mtime": 1796140117,
+   "age_days": 2.8,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/opt",
+   "name": "opt",
+   "size": 967266304,
+   "mtime": 1796132077,
+   "age_days": 2.9,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2-home",
+   "name": "r2-home",
+   "size": 8192,
+   "mtime": 1796017564,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2a-18402",
+   "name": "r2a-18402",
+   "size": 1470464,
+   "mtime": 1796018556,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2a-23014",
+   "name": "r2a-23014",
+   "size": 1466368,
+   "mtime": 1796018235,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2a-5149",
+   "name": "r2a-5149",
+   "size": 1470464,
+   "mtime": 1796018233,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2a-6309",
+   "name": "r2a-6309",
+   "size": 1470464,
+   "mtime": 1796018247,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2b-18265",
+   "name": "r2b-18265",
+   "size": 21667840,
+   "mtime": 1796017588,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2b-3518",
+   "name": "r2b-3518",
+   "size": 21647360,
+   "mtime": 1796017629,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2bt-10180",
+   "name": "r2bt-10180",
+   "size": 1470464,
+   "mtime": 1796017910,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2bt-14911",
+   "name": "r2bt-14911",
+   "size": 1466368,
+   "mtime": 1796017908,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2bt-17172",
+   "name": "r2bt-17172",
+   "size": 1470464,
+   "mtime": 1796017901,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2bt-6022",
+   "name": "r2bt-6022",
+   "size": 57344,
+   "mtime": 1796017903,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2c-14496",
+   "name": "r2c-14496",
+   "size": 94195712,
+   "mtime": 1796018262,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2i-30108",
+   "name": "r2i-30108",
+   "size": 53248,
+   "mtime": 1796017987,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2lc-11866",
+   "name": "r2lc-11866",
+   "size": 53248,
+   "mtime": 1796018195,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2lc-32181",
+   "name": "r2lc-32181",
+   "size": 65536,
+   "mtime": 1796018199,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2m-11767",
+   "name": "r2m-11767",
+   "size": 53248,
+   "mtime": 1796018503,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2m-1737",
+   "name": "r2m-1737",
+   "size": 8192,
+   "mtime": 1796018503,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2m-25025",
+   "name": "r2m-25025",
+   "size": 53248,
+   "mtime": 1796018502,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2m-3939",
+   "name": "r2m-3939",
+   "size": 53248,
+   "mtime": 1796018501,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2old-13063",
+   "name": "r2old-13063",
+   "size": 1515520,
+   "mtime": 1796018366,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2old-25935",
+   "name": "r2old-25935",
+   "size": 1515520,
+   "mtime": 1796018364,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-21975",
+   "name": "r2p-21975",
+   "size": 1470464,
+   "mtime": 1796017673,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-23541",
+   "name": "r2p-23541",
+   "size": 1466368,
+   "mtime": 1796017652,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-25960",
+   "name": "r2p-25960",
+   "size": 1470464,
+   "mtime": 1796017691,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-2934",
+   "name": "r2p-2934",
+   "size": 1470464,
+   "mtime": 1796017671,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-30291",
+   "name": "r2p-30291",
+   "size": 1466368,
+   "mtime": 1796017650,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2p-9337",
+   "name": "r2p-9337",
+   "size": 1470464,
+   "mtime": 1796017693,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2r-12368",
+   "name": "r2r-12368",
+   "size": 104665088,
+   "mtime": 1796017844,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2s-11154",
+   "name": "r2s-11154",
+   "size": 53248,
+   "mtime": 1796017939,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2s-1666",
+   "name": "r2s-1666",
+   "size": 53248,
+   "mtime": 1796017946,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/r2sp-2812",
+   "name": "r2sp-2812",
+   "size": 65536,
+   "mtime": 1796018261,
+   "age_days": 4.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/stt-gigaam",
+   "name": "stt-gigaam",
+   "size": 1139531776,
+   "mtime": 1795965212,
+   "age_days": 4.8,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/t5b0ee0f9-home",
+   "name": "t5b0ee0f9-home",
+   "size": 16384,
+   "mtime": 1796114039,
+   "age_days": 3.1,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/t8_rv_venv",
+   "name": "t8_rv_venv",
+   "size": 86016,
+   "mtime": 1796013459,
+   "age_days": 4.3,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/t_c608971e-base",
+   "name": "t_c608971e-base",
+   "size": 366936064,
+   "mtime": 1796185519,
+   "age_days": 2.3,
+   "git_shape": "tree_copy",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/t_c608971e-branch",
+   "name": "t_c608971e-branch",
+   "size": 429637632,
+   "mtime": 1796185596,
+   "age_days": 2.3,
+   "git_shape": "tree_copy",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/vc-base",
+   "name": "vc-base",
+   "size": 318820352,
+   "mtime": 1796068859,
+   "age_days": 3.6,
+   "git_shape": "clone",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/vc-int1",
+   "name": "vc-int1",
+   "size": 316928000,
+   "mtime": 1796342611,
+   "age_days": 0.5,
+   "git_shape": "clone",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/vc-int2",
+   "name": "vc-int2",
+   "size": 317034496,
+   "mtime": 1796358938,
+   "age_days": 0.3,
+   "git_shape": "clone",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/vc-wake",
+   "name": "vc-wake",
+   "size": 318423040,
+   "mtime": 1796180774,
+   "age_days": 2.3,
+   "git_shape": "clone",
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/voice-gateway",
+   "name": "voice-gateway",
+   "size": 28672,
+   "mtime": 1796191675,
+   "age_days": 2.2,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/.archive",
+   "name": ".archive",
+   "size": 63135744,
+   "mtime": 1796326295,
+   "age_days": 0.7,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/.hermes",
+   "name": ".hermes",
+   "size": 8192,
+   "mtime": 1796382474,
+   "age_days": 0.0,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/artifacts",
+   "name": "artifacts",
+   "size": 3641344,
+   "mtime": 1796039453,
+   "age_days": 4.0,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/audio_cache",
+   "name": "audio_cache",
+   "size": 4096,
+   "mtime": 1795953478,
+   "age_days": 5.0,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/hermes-test-home",
+   "name": "hermes-test-home",
+   "size": 208896,
+   "mtime": 1795981740,
+   "age_days": 4.6,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/image_cache",
+   "name": "image_cache",
+   "size": 4096,
+   "mtime": 1795953478,
+   "age_days": 5.0,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/pending_messages",
+   "name": "pending_messages",
+   "size": 4096,
+   "mtime": 1795969205,
+   "age_days": 4.8,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  },
+  {
+   "path": "/home/hermes/.hermes/rev-scratch-t765",
+   "name": "rev-scratch-t765",
+   "size": 4096,
+   "mtime": 1795984411,
+   "age_days": 4.6,
+   "git_shape": null,
+   "class": "unmanaged",
+   "owner": "unmanaged: needs_owner",
+   "ttl_state": "n/a"
+  }
+ ],
+ "checks": {
+  "rules_doc": {
+   "ok": true,
+   "rules": [
+    {
+     "rule": "П1. Размещение: прогон пишет только в своё объявленное место",
+     "how_checked_chars": 386,
+     "non_empty": true
+    },
+    {
+     "rule": "П2. Клонирование: worktree, а не копия",
+     "how_checked_chars": 565,
+     "non_empty": true
+    },
+    {
+     "rule": "П3. Владелец и TTL у каждого каталога верхнего уровня",
+     "how_checked_chars": 1164,
+     "non_empty": true
+    },
+    {
+     "rule": "П4. Очистка не выключается молча",
+     "how_checked_chars": 1076,
+     "non_empty": true
+    },
+    {
+     "rule": "П5. Новый лог рождается с ротацией",
+     "how_checked_chars": 672,
+     "non_empty": true
+    },
+    {
+     "rule": "П6. Артефакт для владельца — не временный файл",
+     "how_checked_chars": 376,
+     "non_empty": true
+    },
+    {
+     "rule": "П7. Пауза очистителя допустима только при работающем заменителе",
+     "how_checked_chars": 413,
+     "non_empty": true
+    },
+    {
+     "rule": "П8. Регулярно рождаемые поколения ограничиваются количеством, а не возрастом",
+     "how_checked_chars": 1109,
+     "non_empty": true
+    },
+    {
+     "rule": "П9. Защитный список `$HOME` не хранит разовые каталоги переноса",
+     "how_checked_chars": 384,
+     "non_empty": true
+    },
+    {
+     "rule": "П10. Ложный карантин copy-guard снимается, а не копится",
+     "how_checked_chars": 119,
+     "non_empty": true
+    },
+    {
+     "rule": "П11. Библиотеки переживают уборку: копилка вместо кэша под нож",
+     "how_checked_chars": 339,
+     "non_empty": true
+    },
+    {
+     "rule": "П12. Кэши профилей и `scratch-ops` ограничены TTL **и** пределом размера",
+     "how_checked_chars": 627,
+     "non_empty": true
+    },
+    {
+     "rule": "П13. `.build` убирается по возрасту, а не держится вечно",
+     "how_checked_chars": 444,
+     "non_empty": true
+    },
+    {
+     "rule": "П14. Окружения установки и поколения испытаний: живые маркеры + удержание по количеству",
+     "how_checked_chars": 644,
+     "non_empty": true
+    },
+    {
+     "rule": "П15. Более свежий снимок отменяет прежний — но только если он валиден",
+     "how_checked_chars": 625,
+     "non_empty": true
+    },
+    {
+     "rule": "П16. Уплотнение вместо хранения: раздутый `.git` и устаревшие копии установки",
+     "how_checked_chars": 788,
+     "non_empty": true
+    },
+    {
+     "rule": "П17. История сессий и снимки Open WebUI чистятся регулярным прогоном, а не отдельным недельным кроном",
+     "how_checked_chars": 1204,
+     "non_empty": true
+    },
+    {
+     "rule": "П18. Каталоги сборки корпуса `history-*` чистятся по количеству и по виду",
+     "how_checked_chars": 1155,
+     "non_empty": true
+    },
+    {
+     "rule": "П19. Явный защищённый каталог: копия вне TTL не удаляется ни одним классом",
+     "how_checked_chars": 527,
+     "non_empty": true
+    },
+    {
+     "rule": "П20. Паки `.git` сливаются по числу и объёму, а не копятся при `gc.auto=0`",
+     "how_checked_chars": 1586,
+     "non_empty": true
+    }
+   ],
+   "empty": [],
+   "rule_count": 20
+  },
+  "clone_shapes": {
+   "ok": false,
+   "rows": [
+    {
+     "path": "/home/hermes/.git-backup-archeo",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "отдельный backup-remote без общего .git с живым деревом — worktree невозможен",
+     "size_human": "110.1 МБ"
+    },
+    {
+     "path": "/home/hermes/.git-backup-emt",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "отдельный backup-remote — worktree невозможен",
+     "size_human": "1.3 МБ"
+    },
+    {
+     "path": "/home/hermes/HERMES-YADISK-PWA-backup",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "отдельный backup-remote (Яндекс.Диск) — worktree невозможен",
+     "size_human": "6.0 МБ"
+    },
+    {
+     "path": "/home/hermes/hermes-upgreat",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "клон объявлен рабочим деревом контура Up Great, worktree невозможен без единого базового репо",
+     "size_human": "2.4 ГБ"
+    },
+    {
+     "path": "/home/hermes/t_c608971e-base",
+     "shape": "tree_copy",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "349.9 МБ"
+    },
+    {
+     "path": "/home/hermes/t_c608971e-branch",
+     "shape": "tree_copy",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "409.7 МБ"
+    },
+    {
+     "path": "/home/hermes/vc-base",
+     "shape": "clone",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "304.1 МБ"
+    },
+    {
+     "path": "/home/hermes/vc-int1",
+     "shape": "clone",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "302.2 МБ"
+    },
+    {
+     "path": "/home/hermes/vc-int2",
+     "shape": "clone",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "302.3 МБ"
+    },
+    {
+     "path": "/home/hermes/vc-wake",
+     "shape": "clone",
+     "ok": false,
+     "clone_exception": null,
+     "size_human": "303.7 МБ"
+    },
+    {
+     "path": "/home/hermes/.hermes/git-backup-work",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "backup-remote вне основного дерева — worktree невозможен",
+     "size_human": "1.3 МБ"
+    },
+    {
+     "path": "/home/hermes/.hermes/hermes-agent",
+     "shape": "clone",
+     "ok": true,
+     "clone_exception": "первичный клон: база для всех worktree, не копия",
+     "size_human": "10.1 ГБ"
+    }
+   ]
+  },
+  "log_rotation": {
+   "ok": true,
+   "threshold_bytes": 5242880,
+   "rotation_extensions": [
+    ".gz",
+    ".jsonl",
+    ".log",
+    ".pack"
+   ],
+   "big_logs": [
+    {
+     "path": "/home/hermes/.hermes/logs/card-tree-guard.log",
+     "size": 5419154,
+     "size_human": "5.2 МБ",
+     "mtime_days": 0.0,
+     "covered_by": ".log"
+    },
+    {
+     "path": "/home/hermes/.hermes/logs/copy-guard.jsonl",
+     "size": 9474167,
+     "size_human": "9.0 МБ",
+     "mtime_days": 0.0,
+     "covered_by": ".jsonl"
+    },
+    {
+     "path": "/home/hermes/.hermes/logs/worker-call-speed.jsonl",
+     "size": 18354480,
+     "size_human": "17.5 МБ",
+     "mtime_days": 0.0,
+     "covered_by": ".jsonl"
+    },
+    {
+     "path": "/home/hermes/.hermes/profiles/02-hermes-platform/logs/agent.log.2",
+     "size": 5243057,
+     "size_human": "5.0 МБ",
+     "mtime_days": 4.4,
+     "covered_by": ".log*"
+    }
+   ],
+   "uncovered": []
+  },
+  "cleanup_crons": {
+   "ok": true,
+   "jobs": [
+    {
+     "profile": "01-orchestrator",
+     "id": "a93c4641134e",
+     "name": "daily-disk-space-alert",
+     "script": "disk_space_alert.py",
+     "state": "scheduled",
+     "paused_at": null,
+     "paused_reason": null,
+     "last_run_at": "2026-12-04T09:00:22.318289+03:00",
+     "paused_age_h": null,
+     "last_run_age_h": 5.3,
+     "schedule": "0 9 * * *"
+    },
+    {
+     "profile": "01-orchestrator",
+     "id": "d8168e686764",
+     "name": "probe-junk-cleanup",
+     "script": "probe_junk_cron.py",
+     "state": "scheduled",
+     "paused_at": null,
+     "paused_reason": null,
+     "last_run_at": "2026-12-04T14:02:13.391096+03:00",
+     "paused_age_h": null,
+     "last_run_age_h": 0.3,
+     "schedule": "0 2-23/4 * * *"
+    },
+    {
+     "profile": "01-orchestrator",
+     "id": "4c6be16c021f",
+     "name": "disk-reclaim-every-4h",
+     "script": "disk_reclaim_cron_wrapper.py",
+     "state": "scheduled",
+     "paused_at": null,
+     "paused_reason": null,
+     "last_run_at": "2026-12-04T12:17:23.514610+03:00",
+     "paused_age_h": null,
+     "last_run_age_h": 2.0,
+     "schedule": "0 */4 * * *"
+    },
+    {
+     "profile": "01-orchestrator",
+     "id": "1006b5dce7b1",
+     "name": "checkpoints-prune-every-4h",
+     "script": "checkpoints_prune_all.sh",
+     "state": "scheduled",
+     "paused_at": null,
+     "paused_reason": null,
+     "last_run_at": "2026-12-04T13:17:51.132344+03:00",
+     "paused_age_h": null,
+     "last_run_age_h": 1.0,
+     "schedule": "0 1-23/4 * * *"
+    }
+   ],
+   "paused": [],
+   "stale": []
+  },
+  "artifact_placement": {
+   "ok": false,
+   "rules": "артефакт в ~/.hermes/durable*, ~/artifacts; deliver*/out*/results* в $HOME — нарушение"
+  },
+  "tmp": null
+ },
+ "violations": {
+  "placement": [
+   {
+    "path": "/home/hermes/.android",
+    "size_human": "3.6 МБ"
+   },
+   {
+    "path": "/home/hermes/.camoufox",
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.gradle",
+    "size_human": "1.8 ГБ"
+   },
+   {
+    "path": "/home/hermes/.pytest_cache",
+    "size_human": "140.0 КБ"
+   },
+   {
+    "path": "/home/hermes/Downloads",
+    "size_human": "3.6 МБ"
+   },
+   {
+    "path": "/home/hermes/build",
+    "size_human": "885.3 МБ"
+   },
+   {
+    "path": "/home/hermes/camoufox",
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/deliverables",
+    "size_human": "32.0 КБ"
+   },
+   {
+    "path": "/home/hermes/deliveries",
+    "size_human": "48.0 КБ"
+   },
+   {
+    "path": "/home/hermes/durable-results",
+    "size_human": "16.0 КБ"
+   },
+   {
+    "path": "/home/hermes/echo-bridge",
+    "size_human": "40.0 КБ"
+   },
+   {
+    "path": "/home/hermes/local-tts",
+    "size_human": "20.0 КБ"
+   },
+   {
+    "path": "/home/hermes/opt",
+    "size_human": "922.5 МБ"
+   },
+   {
+    "path": "/home/hermes/r2-home",
+    "size_human": "8.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2a-18402",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2a-23014",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2a-5149",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2a-6309",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2b-18265",
+    "size_human": "20.7 МБ"
+   },
+   {
+    "path": "/home/hermes/r2b-3518",
+    "size_human": "20.6 МБ"
+   },
+   {
+    "path": "/home/hermes/r2bt-10180",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2bt-14911",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2bt-17172",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2bt-6022",
+    "size_human": "56.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2c-14496",
+    "size_human": "89.8 МБ"
+   },
+   {
+    "path": "/home/hermes/r2i-30108",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2lc-11866",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2lc-32181",
+    "size_human": "64.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2m-11767",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2m-1737",
+    "size_human": "8.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2m-25025",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2m-3939",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2old-13063",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2old-25935",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-21975",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-23541",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-25960",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-2934",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-30291",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2p-9337",
+    "size_human": "1.4 МБ"
+   },
+   {
+    "path": "/home/hermes/r2r-12368",
+    "size_human": "99.8 МБ"
+   },
+   {
+    "path": "/home/hermes/r2s-11154",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2s-1666",
+    "size_human": "52.0 КБ"
+   },
+   {
+    "path": "/home/hermes/r2sp-2812",
+    "size_human": "64.0 КБ"
+   },
+   {
+    "path": "/home/hermes/stt-gigaam",
+    "size_human": "1.1 ГБ"
+   },
+   {
+    "path": "/home/hermes/t5b0ee0f9-home",
+    "size_human": "16.0 КБ"
+   },
+   {
+    "path": "/home/hermes/t8_rv_venv",
+    "size_human": "84.0 КБ"
+   },
+   {
+    "path": "/home/hermes/t_c608971e-base",
+    "size_human": "349.9 МБ"
+   },
+   {
+    "path": "/home/hermes/t_c608971e-branch",
+    "size_human": "409.7 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-base",
+    "size_human": "304.1 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-int1",
+    "size_human": "302.2 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-int2",
+    "size_human": "302.3 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-wake",
+    "size_human": "303.7 МБ"
+   },
+   {
+    "path": "/home/hermes/voice-gateway",
+    "size_human": "28.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/.archive",
+    "size_human": "60.2 МБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/.hermes",
+    "size_human": "8.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/artifacts",
+    "size_human": "3.5 МБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/audio_cache",
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/hermes-test-home",
+    "size_human": "204.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/image_cache",
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/pending_messages",
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/rev-scratch-t765",
+    "size_human": "4.0 КБ"
+   }
+  ],
+  "ttl_overdue": [
+   {
+    "path": "/home/hermes/.hermes/.pytest_cache",
+    "ttl_note": "возраст 5.1 сут > TTL 2",
+    "age_days": 5.1,
+    "size_human": "40.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/composer-pastes",
+    "ttl_note": "возраст 9.0 сут > TTL 7",
+    "age_days": 9.0,
+    "size_human": "4.0 КБ"
+   },
+   {
+    "path": "/home/hermes/.hermes/locks",
+    "ttl_note": "возраст 5.6 сут > TTL 3",
+    "age_days": 5.6,
+    "size_human": "4.0 КБ"
+   }
+  ],
+  "registry_incomplete": [],
+  "registry_orphans": [
+   "/home/hermes/.hermes/profiles/02-hermes-platform/cache/image-gen-config-backup",
+   "/home/hermes/sre-qa-rollout"
+  ],
+  "clone_bad": [
+   {
+    "path": "/home/hermes/t_c608971e-base",
+    "shape": "tree_copy",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "349.9 МБ"
+   },
+   {
+    "path": "/home/hermes/t_c608971e-branch",
+    "shape": "tree_copy",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "409.7 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-base",
+    "shape": "clone",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "304.1 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-int1",
+    "shape": "clone",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "302.2 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-int2",
+    "shape": "clone",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "302.3 МБ"
+   },
+   {
+    "path": "/home/hermes/vc-wake",
+    "shape": "clone",
+    "ok": false,
+    "clone_exception": null,
+    "size_human": "303.7 МБ"
+   }
+  ],
+  "log_without_rotation": [],
+  "cleanup_paused": [],
+  "cleanup_stale": [],
+  "artifact_in_home": [
+   {
+    "path": "/home/hermes/deliverables",
+    "size_human": "32.0 КБ"
+   },
+   {
+    "path": "/home/hermes/deliveries",
+    "size_human": "48.0 КБ"
+   }
+  ]
+ },
+ "ok": false
+}
