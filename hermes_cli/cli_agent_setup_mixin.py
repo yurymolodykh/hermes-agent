@@ -264,6 +264,8 @@ class CLIAgentSetupMixin:
         _model_at_entry = self.model
         self._credentials_rate_limited = False
         self._credentials_terminal = False
+        # A card that found every per-card key taken did NOT hit a quota wall: it never ran.
+        self._credentials_key_slot_wait = False
         # The gateway session runs the turn and mints its own short-lived OAuth token (Vertex); this
         # process only routes, so it must not run a second JWT exchange per launch.
         with deferred_token_mint():
@@ -290,20 +292,22 @@ class CLIAgentSetupMixin:
             # Per-card key pool (mission key-pool-per-card): a kanban worker that could not
             # reserve a free card key is NOT a task failure — the pool is momentarily full
             # and the card must wait for a key instead of spending its retry budget until it
-            # blocks. Reuse the EXISTING transient-provider contract (the same flag a
-            # provider rate-limit sets -> ``KANBAN_RATE_LIMIT_EXIT_CODE``, EX_TEMPFAIL 75),
-            # which the dispatcher already requeues without counting a failure. No second
-            # exit contract, and a no-op unless the pool is configured.
+            # blocks. It is not a provider quota wall either, and it used to borrow that exit
+            # code (75), so a full pool read as an exhausted quota on the board and in the
+            # alerts. It now has its own flag and exit code (``key_slot_wait``); the
+            # dispatcher still requeues without counting a failure. Only the exhaustion
+            # subclass qualifies: a pool that is not in force, or a key the provider rejected,
+            # cannot be healed by waiting and stays a crash.
             if not self._credentials_rate_limited:
                 try:
-                    from agent.kanban_key_pool import KeyPoolError
+                    from agent.kanban_key_pool import KeyPoolSlotBusy
                     from agent.kanban_turn_recovery import kanban_task_id
 
-                    if isinstance(_primary_exc, KeyPoolError) and kanban_task_id() is not None:
-                        self._credentials_rate_limited = True
+                    if isinstance(_primary_exc, KeyPoolSlotBusy) and kanban_task_id() is not None:
+                        self._credentials_key_slot_wait = True
                         logger.warning(
-                            "key pool has no free card slot for this worker; the card is "
-                            "requeued (EX_TEMPFAIL) instead of spending a retry")
+                            "key pool has no free card key for this worker; the card waits "
+                            "for a slot (no attempt counted) instead of spending a retry")
                 except Exception:  # pragma: no cover - pool/worker helpers unavailable
                     pass
             message = format_runtime_provider_error(_primary_exc) if _primary_exc else t("cli.startup.provider_resolution_failed")
