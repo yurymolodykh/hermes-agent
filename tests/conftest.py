@@ -1805,6 +1805,119 @@ def _forbid_real_hermes_home_io(monkeypatch, request):
     HomeIOGuard(lambda: _REAL_HERMES_ROOT_CANDIDATES, lambda: _REAL_INSTALLED_GUI_APPS).install(monkeypatch)
 
 
+# ── PM payload probes must stay inside the test isolation ────────────────────
+# ``pm`` decides "is this tree a sealed payload?" by reading ``<tree>/manifest.json``
+# and ``<tree parent>/manifest.json`` (``pm.environments._payload_manifest``,
+# reached from ``store_root``/``writable_store_root``/``is_runtime``). When the
+# checkout under test lives INSIDE the real Hermes home — every card tree is
+# ``<HERMES_HOME>/…/<checkout>`` — the parent probe names a path inside the
+# guarded production root, and the home-I/O guard fails tests that merely asked
+# PM where its store is (file-ops and interrupt-cleanup suites, 84 files).
+#
+# The probe is a READ of a file that may not exist: it is not Hermes state the
+# test wants, it is PM asking about its own installation. Redirect exactly those
+# three probes, and only for a candidate that falls in the guarded real root
+# OUTSIDE the checkout — a test that deliberately plants a manifest in its own
+# tree still exercises the real reader.
+def _guarded_real_roots_outside_checkout() -> tuple[Path, ...]:
+    """Guarded roots that CONTAIN the checkout — the layouts whose parent probe escapes."""
+    checkout = os.path.normcase(os.path.abspath(str(PROJECT_ROOT)))
+    roots = []
+    for root in _REAL_HERMES_ROOT_CANDIDATES:
+        resolved = os.path.normcase(os.path.abspath(str(root)))
+        if checkout == resolved or checkout.startswith(resolved + os.sep):
+            roots.append(Path(root))
+    return tuple(roots)
+
+
+def _lexically_inside_guarded(value, guarded: tuple[Path, ...]) -> bool:
+    """Lexical containment in a guarded root, minus the checkout itself.
+
+    No stat/realpath: those are exactly the guarded calls. The checkout's own
+    contents are exempt in the guard (``_INTERPRETER_PREFIXES`` carries
+    ``PROJECT_ROOT``), so a test that plants a manifest or a stamp in its own
+    tree must keep reaching the real reader — only paths that escape into the
+    surrounding home are redirected.
+    """
+    candidate = os.path.normcase(os.path.abspath(os.fspath(value)))
+    checkout = os.path.normcase(os.path.abspath(str(PROJECT_ROOT)))
+    if candidate == checkout or candidate.startswith(checkout + os.sep):
+        return False
+    for root in guarded:
+        spelled = os.path.normcase(os.path.abspath(str(root)))
+        if candidate == spelled or candidate.startswith(spelled + os.sep):
+            return True
+    return False
+
+
+@pytest.fixture(autouse=True)
+def _pm_probes_stay_inside_the_test_isolation(monkeypatch):
+    """Keep PM's installation probes out of the real Hermes home.
+
+    A checkout inside the real home makes PM's "sealed payload?" probe read
+    ``<checkout parent>/manifest.json``, which the home-I/O guard (rightly)
+    refuses. The probe answers "not a payload" for a tree that carries no
+    manifest; a path inside the guarded root is such a tree by construction,
+    so answering ``None``/``False`` there is the same answer the reader would
+    give — without touching production.
+    """
+    guarded = _guarded_real_roots_outside_checkout()
+    if not guarded:
+        yield
+        return
+
+    def _inside_guarded(value) -> bool:
+        try:
+            return _lexically_inside_guarded(value, guarded)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    import pm.environments as _env
+    import pm.paths as _paths
+    import pm.runtime as _runtime
+
+    real_payload_manifest = _env._payload_manifest
+    real_writable_store_root = _paths.writable_store_root
+    real_resident_runtime = _runtime._resident_runtime
+    real_install_stamp_path = _paths.install_stamp_path
+    # A stamp path that names nothing: PM reads it as "this tree is not installed".
+    absent_stamp = Path(tempfile.gettempdir()) / "hermes-test-not-installed" / "install-stamp.json"
+
+    def payload_manifest(root):
+        if _inside_guarded(Path(root).parent / "manifest.json") or _inside_guarded(Path(root) / "manifest.json"):
+            return None
+        return real_payload_manifest(root)
+
+    def writable_store_root():
+        candidate = Path(_paths.store_root()).parent / "manifest.json"
+        if _inside_guarded(candidate):
+            return _paths.store_root()
+        return real_writable_store_root()
+
+    def resident_runtime():
+        project = Path(_paths.repo_root())
+        if _inside_guarded(project.parent / "manifest.json"):
+            return None
+        return real_resident_runtime()
+
+    def install_stamp_path(project_root):
+        """``store_root`` stats each ancestor's stamp.
+
+        A stamp inside the checkout (where checkouts carry one) is the real one:
+        reading it is what the code under test is about. Only a stamp that lands
+        in the surrounding home — the escaping ancestor walk — is answered with
+        a path that names nothing, i.e. "this tree is not an install".
+        """
+        stamp = real_install_stamp_path(project_root)
+        return absent_stamp if _inside_guarded(stamp) else stamp
+
+    monkeypatch.setattr(_env, "_payload_manifest", payload_manifest)
+    monkeypatch.setattr(_paths, "writable_store_root", writable_store_root)
+    monkeypatch.setattr(_runtime, "_resident_runtime", resident_runtime)
+    monkeypatch.setattr(_paths, "install_stamp_path", install_stamp_path)
+    yield
+
+
 @pytest.fixture
 def real_bash() -> str:
     """A bash that runs shell scripts: on the Windows runners PATH resolves ``bash`` to
