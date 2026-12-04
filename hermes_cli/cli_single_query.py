@@ -146,7 +146,8 @@ from hermes_cli.turn_exit import TERMINAL_PROVIDER_REASONS as _TERMINAL_PROVIDER
 
 
 def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
-                            credentials_terminal: bool = False) -> int:
+                            credentials_terminal: bool = False,
+                            credentials_key_slot_wait: bool = False) -> int:
     """Map a one-shot turn result onto a process exit code, for both `-q` and `-Q`.
 
     0 only when the turn completed; 130 when it was interrupted; 1 when it failed, stopped
@@ -160,7 +161,9 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     error (credential revoked, model gone) exits ``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``
     (EX_CONFIG): the dispatcher blocks the card at once. The same code applies
     before a turn when credential resolution explicitly requires re-authentication;
-    unknown startup failures retain exit 1.
+    unknown startup failures retain exit 1. A worker that found every per-card key taken
+    exits ``KANBAN_KEY_SLOT_WAIT_EXIT_CODE`` — a capacity wait, not a quota wall — so the
+    dispatcher requeues it with no failure counted under its own ``key_slot_wait`` outcome.
 
     The worker predicate is the STRIPPED ``kanban_task_id()`` (from
     ``agent.kanban_turn_recovery``) so a whitespace-only value is not a worker here
@@ -175,6 +178,7 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
         result, kanban_worker=kanban_task_id() is not None,
         credentials_rate_limited=credentials_rate_limited,
         credentials_terminal=credentials_terminal,
+        credentials_key_slot_wait=credentials_key_slot_wait,
         transient_reasons=transient_reasons,
         terminal_reasons=terminal_reasons,
     )
@@ -536,7 +540,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
 
             fail_code = _single_query_exit_code(
                 None, credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
-                credentials_terminal=getattr(cli, "_credentials_terminal", False))
+                credentials_terminal=getattr(cli, "_credentials_terminal", False),
+                credentials_key_slot_wait=getattr(cli, "_credentials_key_slot_wait", False))
             if emitter is not None:
                 emitter.emit_result({"failed": True, "error": "credentials or agent init failed"},
                                     session_id=cli.session_id or "", exit_code=fail_code)
@@ -589,6 +594,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         exit_single_query(_single_query_exit_code(
             cli._last_turn_result,
             credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
-            credentials_terminal=getattr(cli, "_credentials_terminal", False)))
+            credentials_terminal=getattr(cli, "_credentials_terminal", False),
+            credentials_key_slot_wait=getattr(cli, "_credentials_key_slot_wait", False)))
     finally:
         _finalize_single_query(cli)

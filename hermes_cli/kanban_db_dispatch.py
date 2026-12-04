@@ -85,7 +85,7 @@ _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 # run ends in one of these the leftover text is stale context: it must not park
 # the card in ``blocker_auth`` forever (#119070).
 _RESPAWN_BLOCKER_SUPERSEDED_OUTCOMES = frozenset(
-    {"completed", "review_requested", "changes_requested", "crashed", "code_skew"}
+    {"completed", "review_requested", "changes_requested", "crashed", "code_skew", "key_slot_wait"}
 )
 
 # Newest-run ordering. ``ended_at`` has one-second resolution, so two runs that
@@ -219,6 +219,11 @@ class DispatchResult:
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    key_slot_wait: list[str] = field(default_factory=list)
+    """Task ids whose workers found every per-card key taken and were released to
+    ``ready`` WITHOUT counting a failure. Deliberately NOT ``rate_limited``: the
+    provider quota was intact, the per-card key pool was full. Kept apart so the run
+    history, the board and the alerts name capacity instead of an exhausted quota."""
     keypool_reaped: list[dict] = field(default_factory=list)
     """Reservations this tick's sweep dropped: their owner process was gone."""
     closed_orphaned_runs: list[int] = field(default_factory=list)
@@ -293,6 +298,11 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
     for res in results:
         if res is None:
             continue
+        if res.key_slot_wait:
+            # A card that waited for a free per-card key is the same saturation as
+            # ``skipped_keypool_capped``: the pool is full, the host is healthy. It is
+            # read on the same tick as any other bucket, so no early ``continue``.
+            saw_capacity = True
         if res.respawn_guarded or res.rate_limited or res.skipped_env_unready:
             return False
         if res.skipped_locked or res.memory_pressure:
@@ -359,7 +369,9 @@ def _record_worker_exit(pid: int, raw_status: int) -> None:
 def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
     """``(kind, code)`` for a reaped worker PID: ``clean_exit`` (rc 0 while
     still ``running`` = protocol violation), ``rate_limited``
-    (``KANBAN_RATE_LIMIT_EXIT_CODE``, never counts as a failure),
+    (``KANBAN_RATE_LIMIT_EXIT_CODE``, a provider quota wall, never counts as a
+    failure), ``key_slot_wait`` (``KANBAN_KEY_SLOT_WAIT_EXIT_CODE``, a full
+    per-card key pool — also never a failure, but NOT a quota wall),
     ``nonzero_exit``, ``signaled`` (``code`` is the signal), ``unknown`` (pid
     not in the reap registry; ``code`` None)."""
     entry = _recent_worker_exits.get(int(pid))
@@ -393,6 +405,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("worker_lost", code)
     if code == _kb.KANBAN_CODE_SKEW_EXIT_CODE:
         return ("code_skew", code)
+    if code == _kb.KANBAN_KEY_SLOT_WAIT_EXIT_CODE:
+        return ("key_slot_wait", code)
     return ("nonzero_exit", code)
 
 
@@ -1331,6 +1345,11 @@ class _DeadWorker:
     speaks a different ``worker.persist`` contract than the running owner (26.11.2026). Nothing of
     the card ran and no retry can change the tree, so it is requeued WITHOUT counting a failure and
     the respawn guard spaces it until the gateway is restarted onto this checkout."""
+    key_slot_wait: bool = False
+    """``KANBAN_KEY_SLOT_WAIT_EXIT_CODE``: every per-card key was taken, so the worker reserved
+    none and no turn ran. A CAPACITY wait, not a provider quota wall — the card is requeued without
+    counting a failure and the run outcome says ``key_slot_wait`` (04.12.2026: these were booked
+    ``rate_limited`` and read as an exhausted quota whose provider answered HTTP 200)."""
 
     @property
     def run_outcome(self) -> str:
@@ -1338,6 +1357,10 @@ class _DeadWorker:
         # doesn't show a phantom crash for a quota wall.
         if self.rate_limited:
             return "rate_limited"
+        # A full key pool is capacity, not a quota wall: giving it the quota outcome is exactly
+        # the masking this code fixes.
+        if self.key_slot_wait:
+            return "key_slot_wait"
         # An absent owner is an infrastructure requeue, not a card failure.
         if self.owner_lost:
             return "owner_lost"
@@ -1443,6 +1466,20 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_code": code},
             rate_limited=True,
         )
+    if kind == "key_slot_wait":
+        # Every per-card key was taken. The card never started, so this is a WAIT for capacity,
+        # not a failure and not a quota wall: no attempt is charged, and the text names the pool
+        # (the word "quota" must stay out of it — ``_RESPAWN_BLOCKER_RE`` would park the card in
+        # ``blocker_auth`` on the strength of a capacity wait).
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} waited for a free card key (the per-card key pool was full) — "
+            "no free card key slot; requeued without counting a failure",
+            "key_slot_wait",
+            {"pid": pid, "claimer": claimer, "exit_code": code, "key_slot_wait": True,
+             "reason": "no_free_card_key_slot"},
+            key_slot_wait=True,
+        )
     if kind == "terminal_provider":
         # The worker classified its own provider failure as unhealable (credential
         # revoked, model gone): every further spawn would hit the same wall, so
@@ -1514,6 +1551,7 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
+    key_slot_wait: list[str] = field(default_factory=list)
     # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
     # ``_record_task_failure`` (needs its own write_txn).
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
@@ -1587,7 +1625,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "retry_status": retry_status,
             })
             if dead.rate_limited or dead.protocol_violation or dead.host_interrupted or dead.owner_lost \
-                    or dead.worker_lost or dead.code_skew:
+                    or dead.worker_lost or dead.code_skew or dead.key_slot_wait:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
                 # a rate-limited requeue must show ``check_respawn_guard`` a quota
                 # blocker; a below-budget protocol violation never reaches
@@ -1601,6 +1639,10 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 )
             if dead.rate_limited:
                 sweep.rate_limited.append(row["id"])
+            elif dead.key_slot_wait:
+                # Capacity wait: released to ``ready`` like a quota wall, but under its own
+                # bucket so the tick log and the board say "no free card key", not "quota".
+                sweep.key_slot_wait.append(row["id"])
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
@@ -1723,7 +1765,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     ``_last_rate_limited`` attribute (the return stays crashed-only).
     """
     sweep = _reclaim_dead_workers(conn, board=board)
-    for tid in (*sweep.crashed, *sweep.rate_limited):  # dead: no exit release
+    for tid in (*sweep.crashed, *sweep.rate_limited, *sweep.key_slot_wait):  # dead: no exit release
         _release_dead_card_key(tid)
     # Outside the main txn: account each crash and maybe trip the breaker.
     auto_blocked = (
@@ -1735,6 +1777,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     # requeues did NOT count a failure and are NOT crashes.
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
+    detect_crashed_workers._last_key_slot_wait = sweep.key_slot_wait  # type: ignore[attr-defined]
     # Fired only now, after the reclaim txn AND breaker accounting have
     # committed, so subscribers always observe fully durable board state.
     if sweep.exited_hook_payloads and _kb._kanban_observer_consumed("on_kanban_worker_exited"):
@@ -1937,6 +1980,32 @@ def adopt_worker_pid(conn: sqlite3.Connection, task_id: str, run_id: int, pid: i
     return True
 
 
+# A held card stays ``ready`` for hours; re-stamping ``capacity_wait`` on every tick (30 s)
+# would bury the journal. One line per window is enough to answer "why is this card stuck".
+_CAPACITY_WAIT_EVENT_INTERVAL_SECONDS = 600
+
+
+def _note_capacity_wait(conn: sqlite3.Connection, task_id: str, bucket: str) -> None:
+    """Journal one ``capacity_wait`` line per window for a card the gate held back.
+
+    The tick summary is not the card's own history: ``hermes kanban tail <task>`` is where an
+    operator looks, and a card that sat in ``ready`` for an hour must say why. Throttled so a
+    full pool does not write an event per card per tick.
+    """
+    last = conn.execute(
+        "SELECT created_at FROM task_events WHERE task_id = ? AND kind = 'capacity_wait' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if last is not None and int(time.time()) - int(last["created_at"] or 0) < _CAPACITY_WAIT_EVENT_INTERVAL_SECONDS:
+        return
+    if bucket == "skipped_keypool_capped":
+        reason = "no free card key slot (the key pool is full; the card waits for capacity)"
+    else:
+        reason = "no free provider slot (every configured provider is at its limit)"
+    with _kb.write_txn(conn):
+        _kb._append_event(conn, task_id, "capacity_wait", {"reason": reason, "bucket": bucket})
+
+
 def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
     """Reset the unified consecutive-failures counter.
 
@@ -2006,6 +2075,12 @@ def check_respawn_guard(
         ended_at = _kb._to_epoch(latest_run["ended_at"])
         if ended_at is not None and (now - ended_at) < DEFAULT_CODE_SKEW_COOLDOWN_SECONDS:
             return "code_skew_cooldown"
+    if latest_run is not None and latest_run["outcome"] == "key_slot_wait":
+        # The card waited for a free per-card key; the pool is the blocker and a key frees the
+        # moment a sibling run ends. No cooldown and no failure: the very next tick may hand it a
+        # key. It must also skip the blocker_auth check below — that one reads free text, and the
+        # word "key" in a capacity wait is not an auth failure.
+        return None
     if latest_run is not None and latest_run["outcome"] == "rate_limited":
         if rl_cooldown <= 0:
             # Cooldown disabled — respawn immediately, skipping blocker_auth so
@@ -2579,9 +2654,16 @@ def _dispatch_lane_task(
         spawned_this_tick=spawned_this_tick, keypool_exempt=keypool_exempt,
         keypool_free=_keypool_has_free_slot,
         pool_reserved=(pool_tally or {}).get("n", 0),
+        keypool_free_slots=_kbkp.keypool_free_slots,
     )
     if denied is not None:
         getattr(result, denied).append(task_id)
+        # Name the wait in the card's own journal, not only in the tick summary: a card that
+        # stays ``ready`` for hours must say WHY on ``hermes kanban tail``. The pool bucket is
+        # the one the card body calls "нет свободного ключа"; the provider bucket is a slot
+        # limit. Neither is a quota wall.
+        if not dry_run and denied in ("skipped_keypool_capped", "skipped_no_capacity"):
+            _note_capacity_wait(conn, task_id, denied)
         return False
 
     def _count_spawn(name: str) -> None:
@@ -2747,6 +2829,7 @@ def _run_reclaim_phase(
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
+    result.key_slot_wait.extend(getattr(detect_crashed_workers, "_last_key_slot_wait", []))
     result.timed_out = enforce_max_runtime(conn, failure_limit=failure_limit)
     # Last: every other sweep above only looks at tasks in ``running``. A run left
     # open on a card that already left ``running`` is invisible to all of them and

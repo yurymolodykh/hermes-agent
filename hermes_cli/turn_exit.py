@@ -32,10 +32,14 @@ TERMINAL_PROVIDER_REASONS = frozenset({
 def turn_exit_code(
     result, *, kanban_worker: bool, credentials_rate_limited: bool = False,
     credentials_terminal: bool = False,
+    credentials_key_slot_wait: bool = False,
     transient_reasons=TRANSIENT_PROVIDER_REASONS, terminal_reasons=TERMINAL_PROVIDER_REASONS,
 ) -> int:
     """Preserve completion, interruption and retryable/terminal provider outcomes."""
     if not isinstance(result, dict):
+        if credentials_key_slot_wait and kanban_worker:
+            from hermes_cli.kanban_db import KANBAN_KEY_SLOT_WAIT_EXIT_CODE
+            return KANBAN_KEY_SLOT_WAIT_EXIT_CODE
         if credentials_rate_limited and kanban_worker:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
@@ -89,17 +93,20 @@ def credential_failure_flags(exc) -> dict:
     ``AuthError`` is transient, only an explicit re-authentication requirement is terminal. The
     cause chain is walked because agent construction wraps the resolver's error.
 
-    ``KeyPoolSlotBusy`` (every per-card key occupied) is transient for the same reason a quota
-    wall is: the card never started, and its work is still owed. It maps to the CONFIGURATION
-    exit (75, EX_TEMPFAIL) so the dispatcher requeues it with no failure counted; a plain
-    ``KeyPoolError`` (pool not in force, key rejected mid-run) stays a crash, since a retry
-    cannot heal it."""
+    ``KeyPoolSlotBusy`` (every per-card key occupied) is a capacity WAIT: the card never started,
+    no turn ran, and its work is still owed. It gets its OWN flag and exit code
+    (``credentials_key_slot_wait`` → ``KANBAN_KEY_SLOT_WAIT_EXIT_CODE``) so the dispatcher requeues
+    it without counting a failure while the run history, the board and the alerts say "no free card
+    key", not "provider quota". Sharing 75 with a real quota wall is what made 44 capacity waits in
+    three hours read as an exhausted quota whose provider answered HTTP 200 (04.12.2026). A plain
+    ``KeyPoolError`` (pool not in force, key rejected mid-run) stays a crash, since a retry cannot
+    heal it."""
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
         if _is_key_pool_slot_busy(exc):
-            return {"credentials_rate_limited": True, "credentials_terminal": False}
+            return {"credentials_key_slot_wait": True, "credentials_terminal": False}
         if isinstance(exc, AuthError):
             return {"credentials_rate_limited": is_rate_limited_auth_error(exc),
                     "credentials_terminal": bool(exc.relogin_required)}

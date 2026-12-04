@@ -235,7 +235,7 @@ def notify_task_updated(
 # DispatchResult counters whose non-zero value means the tick did something.
 _TICK_ACTIVITY_FIELDS = (
     "spawned", "reclaimed", "promoted", "reconciled_orphans", "reaped_terminal_workers", "crashed", "stale",
-    "timed_out", "auto_blocked", "rate_limited", "auto_assigned_default",
+    "timed_out", "auto_blocked", "rate_limited", "key_slot_wait", "auto_assigned_default",
     "respawn_guarded", "skipped_per_profile_capped", "skipped_unassigned",
     "skipped_nonspawnable", "skipped_keypool_capped", "skipped_anonymous", "skipped_no_capacity",
 )
@@ -341,6 +341,17 @@ KANBAN_WORKER_LOST_EXIT_CODE = 71
 # spaces the retries until the gateway is restarted onto this checkout. 76 == BSD EX_PROTOCOL:
 # the two sides speak different protocols.
 KANBAN_CODE_SKEW_EXIT_CODE = 76
+
+# Worker exit "waits for a free card key" (04.12.2026): the per-card key pool had every card key
+# taken, so the worker never reserved one and no turn ran. It was booked as
+# ``KANBAN_RATE_LIMIT_EXIT_CODE``, which made a CAPACITY wait read as a provider QUOTA wall in the
+# run history and the operator's alerts (44 runs in three hours "rate_limited (quota wall)" while
+# the provider answered HTTP 200 — the pool was full). The card's work is still owed and no attempt
+# was made, so it is requeued WITHOUT counting a failure, but under its own outcome
+# ``key_slot_wait``, so the reason names the pool rather than the provider. 79 carries no BSD
+# ``sysexits`` meaning: the closest one, EX_TEMPFAIL (75), is exactly the quota contract this code
+# must stay distinguishable from.
+KANBAN_KEY_SLOT_WAIT_EXIT_CODE = 79
 
 
 def _resolve_crash_grace_seconds() -> int:
