@@ -101,7 +101,8 @@ from hermes_cli.update_cmd_git import (
     _has_upstream_remote, _is_fork, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
+    _prune_orphan_rescue_refs, _push_synced_fork, _release_diverts_live_branch,
+    _should_skip_upstream_prompt, _sync_fork_with_upstream,
     _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
@@ -173,6 +174,13 @@ def _updates_config() -> dict:
     from hermes_cli.config import load_config
     section = (load_config() or {}).get("updates", {})
     return section if isinstance(section, dict) else {}
+
+
+def _release_detach_configured() -> bool:
+    """``updates.release_update_strategy: detach`` — this host tracks releases, not a branch."""
+    with _best_effort("Could not read updates.release_update_strategy: %s"):
+        return _updates_config().get("release_update_strategy", "keep_branch") == "detach"
+    return False
 
 
 def _map_ssl_cert_file_for_git(git_cmd) -> None:
@@ -984,53 +992,6 @@ def _landed_off_target(git_cmd, target_sha: str, *, merged: bool = True) -> str 
     return landed or "an unreadable HEAD"
 
 
-def _refuse_detached_off_branch(git_cmd, branch, *, pre_pull_sha, pre_branch, release_tag) -> None:
-    """``code update SKIPPED`` + restore when the move left the live tree DETACHED off its branch.
-
-    A release moves the tree onto its tag's exact commit and stays detached there by design, so a
-    release update is exempt. Everything else must end ON ``branch`` or at a commit inside its
-    history: a checkout left detached on a commit no branch contains is how one host came to serve
-    ``8fc03744473`` to workers while its gateway booted ``da0f60614069`` (26.11.2026 03:19) — the
-    two sides then disagreed on ``usage.main`` and every laned turn died ~60 s in. The tree is put
-    back on the branch it came from before the refusal, never left parked on foreign history.
-    """
-    if release_tag or (_current_branch_name(git_cmd) or "").strip() != "HEAD":
-        return  # a release pin, or a named branch: the wrong-branch gate judges that case
-    head = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
-    if not head:
-        return
-    inside_branch = _git_run(git_cmd, ["merge-base", "--is-ancestor", head, f"refs/heads/{branch}"])
-    if inside_branch.returncode == 0:
-        return  # detached inside the branch's own history: nothing foreign is being served
-    restore = (branch if pre_branch in (None, "", "HEAD") else pre_branch)
-    bar = "=" * 68
-    print(f"\n{bar}")
-    print(f"⚠ CODE UPDATE SKIPPED — the checkout was left detached at {head[:10]}, "
-          f"which is not in the history of '{branch}'.")
-    print("  A live tree on foreign history makes the running gateway and any new worker speak "
-          "different code (its persistence RPCs are rejected and each turn dies ~60 s in), so the "
-          "update is not accepted.")
-    restored = _git_run(git_cmd, ["checkout", "--no-guess", restore])
-    if restored.returncode != 0:
-        # A refused checkout leaves files of the foreign commit behind as untracked/modified, so
-        # the plain return can abort ("would be overwritten"). Serving foreign code to workers is
-        # the P0 harm here, so force the return and SAY that the leftovers were discarded.
-        restored = _git_run(git_cmd, ["checkout", "--no-guess", "-f", restore])
-        if restored.returncode == 0:
-            print("  (forced: files from the refused checkout were discarded)")
-    if restored.returncode != 0 and pre_pull_sha:
-        restored = _git_run(git_cmd, ["checkout", "--detach", "-f", pre_pull_sha])
-    if restored.returncode == 0:
-        landed = restore
-        print(f"  ✓ Tree returned to {landed if landed != pre_pull_sha else pre_pull_sha[:10]}.")
-    else:
-        print(f"  ✗ Could not return the tree; recover with: git -C {_m().PROJECT_ROOT} checkout {restore}")
-    print(f"  Inspect with: git -C {_m().PROJECT_ROOT} log --oneline -3 && git -C {_m().PROJECT_ROOT} status")
-    print(bar)
-    _record_stop("detached_off_branch")
-    sys.exit(1)
-
-
 def _refuse_unselected_head(git_cmd, target_sha: str, unmoved: str | None) -> None:
     """``sys.exit(1)`` (the caller settles it as a failed move, its marker still on disk) when git
     landed on a commit other than the armed one (review O2/O3). A HEAD still on ``unmoved`` is
@@ -1118,8 +1079,6 @@ def _pull_updates(
     pull_marker = interrupted_pull_marker(_m().PROJECT_ROOT)
     # A release update moves the tree to its tag, not the branch tip: the marker names what git writes.
     merge_ref = target_ref if target_ref is not None else f"origin/{branch}"
-    # The branch the live tree was on before this move: the detached-off-branch refusal returns it there.
-    pre_branch = _current_branch_name(git_cmd)
     # Every refusal below runs inside the try: its finally names the autostash this run took.
     try:
         target_sha = (_git_run(git_cmd, ["rev-parse", "-q", "--verify", f"{merge_ref}^{{commit}}"]).stdout
@@ -1149,11 +1108,6 @@ def _pull_updates(
             with _checkout_move(_windows_gateway_resume, target_sha):
                 _move_checkout_to(git_cmd, branch, merge_ref, target_sha, pre_pull_sha)
             _refuse_unselected_head(git_cmd, target_sha, pre_pull_sha)  # before the marker goes
-            # 26.11.2026: a move that left the live tree detached on foreign history must not stand —
-            # that is the shape that split the gateway's code from its workers' code.
-            _refuse_detached_off_branch(
-                git_cmd, branch, pre_pull_sha=pre_pull_sha, pre_branch=pre_branch,
-                release_tag=merge_ref != f"origin/{branch}")
         except KeyboardInterrupt:
             raise  # Ctrl-C reached git too (same process group): the tree may be torn, keep the marker
         except BaseException:
@@ -1964,6 +1918,22 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 target_ref = held
                 held_message = f"✓ Holding at this build until a newer {channel} release ships."
         _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume)
+        # A release channel lands the tree detached; on a checkout parked on a maintained branch the
+        # release does not contain, that detaches the live code from its branch and hands new
+        # workers a different history than the running gateway (26.11.2026). Refuse before any move.
+        # Only a detached landing is checked: a branch-channel update of a parked branch is already
+        # governed by the parked-branch guard (switch / update_in_place).
+        if release_sha and not target_is_head:
+            _diverted = _release_diverts_live_branch(
+                git_cmd, _m().PROJECT_ROOT, _current_branch_name(git_cmd), target_ref,
+                allow_detach=bool(getattr(args, "allow_release_detach", False))
+                or _release_detach_configured())
+            if _diverted:
+                print(_diverted)
+                print("  No update was applied; your install is unchanged.")
+                _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+                _record_stop("release_diverts_branch")
+                sys.exit(1)
         _plan = _prepare_checkout_for_update(
             git_cmd, branch, current_branch, is_fork=is_fork, assume_yes=assume_yes,
             gateway_mode=gateway_mode, gw_input_fn=gw_input_fn, switch_branch=opts.switch_branch,
