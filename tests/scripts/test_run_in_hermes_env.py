@@ -178,3 +178,84 @@ def test_no_command_is_a_usage_error(checkout: Path):
     run = _run_in(checkout, sentinel=None)
     assert run.returncode == 2
     assert "usage" in run.stderr
+
+
+def _activation_shell(root: Path, script: str, env_extra: dict[str, str] | None = None):
+    """Source the real ``scripts/_activation.sh`` and run *script* (bash) with *root* as cwd."""
+    env = {**os.environ, **(env_extra or {})}
+    env.pop("__HERMES_ACTIVATED", None)
+    return subprocess.run(
+        [bash(), "-c", f'. "$0/scripts/_activation.sh"; {script}', posix(REPO_ROOT)],
+        capture_output=True, text=True, cwd=posix(root), env=env, timeout=60, check=False,
+    )
+
+
+def test_data_root_ignores_a_profile_home(tmp_path: Path):
+    """A worker runs with HERMES_HOME=<root>/profiles/<name>; the tool store lives in
+    <root>/tools, as hermes_constants._hermes_root_of says. Asking HERMES_HOME directly
+    made every card worktree search a directory that cannot exist."""
+    root = tmp_path / "root"
+    (root / "tools").mkdir(parents=True)
+    profile = root / "profiles" / "02-hermes-platform"
+    profile.mkdir(parents=True)
+    run = _activation_shell(root, 'hermes_data_root', {"HOME": posix(tmp_path), "HERMES_HOME": posix(profile)})
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == posix(root)
+
+
+def test_data_root_honours_a_custom_root(tmp_path: Path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    run = _activation_shell(tmp_path, 'hermes_data_root', {"HOME": posix(tmp_path), "HERMES_HOME": posix(custom)})
+    assert run.stdout.strip() == posix(custom)
+
+
+def test_worktree_parent_reads_the_gitdir_pointer(tmp_path: Path):
+    parent = tmp_path / "repo"
+    (parent / ".git" / "worktrees" / "task").mkdir(parents=True)
+    tree = parent / ".worktrees" / "task"
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {posix(parent / '.git' / 'worktrees' / 'task')}\n", encoding="utf-8")
+    run = _activation_shell(tree, 'hermes_worktree_parent "$PWD"')
+    assert run.stdout.strip() == posix(parent)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert _activation_shell(plain, 'hermes_worktree_parent "$PWD"').returncode == 1
+
+
+def test_own_install_current_accepts_a_matching_install(tmp_path: Path):
+    """A checkout that was installed but never activated must not re-run setup: pm's own
+    input stamps already say the environment matches; only the announcement is missing."""
+    root = tmp_path / "checkout"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "scripts" / "_activation.sh", root / "scripts" / "_activation.sh")
+    state = root / "state"
+    state.mkdir()
+    for name in ACTIVATION_INPUTS:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).touch()
+        _set_mtime(root / name, LONG_AGO)
+    _record_at = root / "state" / "facts.json"
+    _record_at.touch()
+    record_activation_inputs(state / "inputs", activation_input_mtimes(root), root, test_environment=True)
+    # A compiled-in store interpreter, reached through HERMES_RUNTIME_DIR: a shell
+    # shebang shim cannot be exec'd on every host (noexec tmp, ACL sandboxes).
+    # The stub pm reports the facts path this test just recorded.
+    (root / "pm").mkdir(exist_ok=True)
+    (root / "pm" / "environments.py").write_text(
+        "import sys\n"
+        f"def runtime_facts_path(_root):\n    return __import__('pathlib').Path({posix(_record_at)!r})\n",
+        encoding="utf-8",
+    )
+    # A store holding a real interpreter at python-*/bin/python3: a shell-script shim
+    # cannot be exec'd everywhere (noexec /tmp, ACL sandboxes). os.symlink to the
+    # interpreter this test process runs on keeps it exec-able.
+    store_root = tmp_path / "tools"
+    (store_root / "python-3.14" / "bin").mkdir(parents=True)
+    os.symlink(Path(sys.executable).resolve(), store_root / "python-3.14" / "bin" / "python3")
+    store = {"HERMES_RUNTIME_DIR": posix(store_root)}
+    ok = _activation_shell(root, 'hermes_own_install_current "$PWD"', store)
+    assert ok.returncode == 0, ok.stderr
+    _set_mtime(root / "uv.lock", JUST_AFTER)
+    stale = _activation_shell(root, 'hermes_own_install_current "$PWD"', store)
+    assert stale.returncode != 0
