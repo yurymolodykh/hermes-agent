@@ -160,6 +160,33 @@ def test_desktop_card_delivers_the_file_to_the_owner_telegram(home, monkeypatch,
                and r["reason"].startswith("owner-mirror:delivered") for r in notify)
 
 
+def test_a_desktop_local_session_adapter_still_mirrors_its_html_to_the_owner_telegram(home, monkeypatch):
+    """DEFECT D1, the real transport: a ``platform=local`` subscription served by the ACTUAL
+    ``LocalSessionAdapter`` reports a text notice as ``success=True``. ``adapter_can_attach_files``
+    used to answer by method override, so the notifier recorded ``delivered`` and the mirror
+    returned ``None`` silently — the owner never saw the file. A notice-only channel must report
+    ``unconfirmed`` so the mirror fires ``send_document`` on the Telegram adapter."""
+    from gateway.session_local import LocalSessionAdapter
+
+    artifact = home / "card.html"
+    artifact.write_text("<html>СНО</html>", encoding="utf-8")
+    task_id = _card("local", "local-f80f324f", artifact)
+
+    _patch_owner(monkeypatch)
+
+    desktop = LocalSessionAdapter(type("_Authority", (), {"sessions": {}})())
+    telegram = TelegramAdapter()
+
+    _tick(_runner(desktop=desktop, telegram=telegram))
+
+    assert [d["path"] for d in telegram.documents] == [str(artifact)], (
+        "a desktop (local) subscription must mirror its artifact to the owner's Telegram, not go "
+        "silent via a text notice that reports success")
+    assert telegram.documents[0]["chat_id"] == "125805788"
+    assert any(r["task_id"] == task_id and r["reason"].startswith("owner-mirror:delivered")
+              for r in _rows(home / "logs" / "delivery-journal.log"))
+
+
 def test_a_telegram_card_gets_exactly_one_copy(home, monkeypatch):
     artifact = home / "card.html"
     artifact.write_text("<html>x</html>", encoding="utf-8")

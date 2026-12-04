@@ -472,6 +472,16 @@ def test_adapter_capability_detection_follows_the_transport_not_the_name():
     assert mirror.adapter_can_attach_files(AttachingAdapter()) is True
 
 
+def test_the_desktop_local_adapter_is_not_a_file_transport():
+    """DEFECT D1: LocalSessionAdapter overrides send_document to publish a TEXT notice
+    (``failure_notice_sent=True``) yet ``adapter_can_attach_files`` used to answer by method
+    override, so the mirror assumed the file was attached and went silent. The transport's
+    contract says a notice-only channel cannot attach files."""
+    from gateway.session_local import LocalSessionAdapter
+
+    assert mirror.adapter_can_attach_files(LocalSessionAdapter(type("_A", (), {"sessions": {}})())) is False
+
+
 # --- multiplex: the bot lives on a SERVED profile, not on the launch profile ----------
 #
 # Live shape of the host this bug was reported on: the gateway process is launched with the
