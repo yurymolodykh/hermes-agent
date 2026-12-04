@@ -301,23 +301,71 @@ def _start_agent_build(sid: str, session: dict) -> None:
     build_thread.start()
 
 
+def _stored_session_row_exists(stored_id: str, profile_home) -> bool:
+    """True when ``stored_id`` names a session row in ``profile_home``'s ``state.db``.
+
+    Read-only intent but the shared launch store opens via ``acquire`` (a writer handle); the probe only
+    runs on a session-scoped RPC whose runtime id is ALREADY out of memory, so it is rare. Fail closed:
+    a locked / unavailable store must not turn into a wrong answer — scarcity on the miss side keeps 4001.
+    """
+    if not stored_id:
+        return False
+    db = None
+    try:
+        db = _open_profile_session_db(profile_home)
+        return bool(db.get_session(stored_id))
+    except Exception:
+        return False
+    finally:
+        if db is not None:
+            from hermes_state_registry import release_or_close
+            release_or_close(db)
+
+
+def _resolve_stale_session_refused(params, rid, sid):
+    """Structured outcome + log for a runtime id no longer in memory.
+
+    Distinguish a runtime that a STORED row still backs (resumable via ``session.resume`` on the stored
+    id) from a truly unknown id. The former answers 4129 ``session_stale`` with ``stored_session_id`` so a
+    client (notably the mobile one, which has no local resume heuristics) gets a typed signal instead of a
+    silent 4001; ``session_stale`` deliberately ≠ 4001 / ``not_found``, which stay reserved for "no row".
+    """
+    stored_id = str(params.get("stored_session_id") or "") or sid
+    profile_name = str(params.get("profile") or "").strip() or None
+    try:
+        profile_home = _profile_home(profile_name)
+    except Exception:
+        profile_home = None
+    home = profile_home if profile_home is not None else Path(_hermes_home)
+    runtime_owner = "?"
+    try:
+        from gateway.runtime_ownership import live_runtime_owner
+        owner = live_runtime_owner(home)
+        runtime_owner = str(owner) if owner is not None else "?"
+    except Exception:
+        runtime_owner = "?"
+    if _stored_session_row_exists(stored_id, home):
+        logger.warning("session-scoped RPC rejected: method=%s session_id=%r stored_session_id=%r "
+                       "profile=%r runtime_owner=%s reason=session_stale "
+                       "(detached/reaped runtime but a stored row exists; client should resume the "
+                       "stored session), rid=%r",
+                       _current_rpc_method.get() or "?", sid, stored_id, profile_name, runtime_owner, rid)
+        return (None, _err(rid, 4129, "session_stale", {"stored_session_id": stored_id}))
+    # No stored row either: the id is simply unknown on this runtime — keep the established 4001
+    # contract the clients recover from (``session.resume`` on the stored id), and log why (see #90428).
+    logger.warning("session-scoped RPC rejected: method=%s session_id=%r stored_session_id=%r "
+                   "profile=%r runtime_owner=%s reason=not_found "
+                   "(no stored row; nothing to resume), rid=%r",
+                   _current_rpc_method.get() or "?", sid, stored_id, profile_name, runtime_owner, rid)
+    return (None, _err(rid, 4001, "session not found"))
+
+
 def _sess_nowait(params, rid):
     sid = params.get("session_id") or ""
     s = _sessions.get(sid)
     if s:
         return (s, None)
-    # Stale runtime id (reaped/evicted/TTL): the client should session.resume the STORED id. Logged so
-    # "message vanished" reads as "arrived and was rejected".
-    logger.warning("session-scoped RPC rejected: method=%s session_id=%r not in memory "
-                   # A session-scoped RPC hit a runtime id the gateway no longer holds (detached on WS
-                   # disconnect and orphan-reaped, LRU-evicted, or torn down after an idle TTL). The client
-                   # is expected to recover via session.resume on the STORED session id, but a plain
-                   # stale-id send leaves no trace anywhere when the resume never fires — every RPC in this
-                   # class returned a silent 4001. Log it so a "message vanished" report is diagnosable as
-                   # "request arrived and was rejected" instead of "request never arrived" (see #90428).
-                   "(detached/reaped runtime; client should resume the stored session), rid=%r",
-                   _current_rpc_method.get() or "?", sid, rid)
-    return (None, _err(rid, 4001, "session not found"))
+    return _resolve_stale_session_refused(params, rid, sid)
 
 
 def _sess(params, rid):
