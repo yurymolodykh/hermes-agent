@@ -30,7 +30,7 @@ except ImportError:
     except ImportError:
         msvcrt = None
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Union
 
 # Must precede repo-level imports: standalone invocations (e.g. module reload after
 # `hermes update`) otherwise fail with ModuleNotFoundError for hermes_time et al.
@@ -3066,6 +3066,17 @@ class _RunDelivery:
     side_effect_ownership_lost: bool = False
 
 
+def _is_routine_digest_job(job: Mapping[str, Any]) -> bool:
+    """True for the periodic duty/monitor jobs the message-class rule governs.
+
+    Those jobs exist to report *state*, so an unchanged state is noise. A job the owner
+    created to report a run is not in scope: its text is the answer they asked for.
+    """
+    if job.get("monitor_script") or job.get("digest") or job.get("report_only"):
+        return True
+    return str(job.get("job_kind") or "").strip().lower() == "monitor"
+
+
 def _save_compose_deliver(
     d: _RunDelivery, fence: _FireOwnership, final_response: str, output: str, *,
     adapters, loop, verbose: bool, execution_token,
@@ -3122,6 +3133,52 @@ def _save_compose_deliver(
         d.should_deliver = False
         logger.warning("Job '%s': skipping delivery after fire claim ownership loss", job["id"])
 
+    # Message classes (owner rule 2026-11-28): a *routine digest* — an unchanged duty-monitor
+    # report, or a report that admits it took no action — stays in cron/output/ instead of
+    # reaching the chat. The run's own [SILENT] contract is above; this gate does not depend on
+    # the model remembering to emit it.
+    #
+    # Scope is deliberate: only monitor/digest jobs (``monitor_script``, ``digest``,
+    # ``report_only``, ``job_kind == monitor``) are filtered. An ordinary cron job was created by
+    # the owner to report every run, so its success text is the owner's own request and must not
+    # be reclassified as "chatter" (test_cron_failure_deliver, test_run_one_job, ...). Failures
+    # are never filtered here: a failed run IS the alert.
+    if d.should_deliver and d.success and _is_routine_digest_job(job):
+        try:
+            from gateway.owner_delivery_policy import (
+                classify_message, digest_key_for, digest_was_delivered, mark_digest_delivered,
+                record_suppressed,
+            )
+            digest_key = digest_key_for(job.get("id", "?"), deliver_content)
+            category, reason = classify_message(
+                source="cron",
+                text=deliver_content,
+                is_digest=bool(job.get("digest") or job.get("report_only")),
+                digest_key=digest_key,
+                already_delivered=digest_was_delivered(digest_key),
+            )
+        except Exception:  # policy must never break delivery
+            logger.debug("Job '%s': message-class gate unavailable", job.get("id"), exc_info=True)
+            category, reason, digest_key = "final_artifact", "policy_unavailable", ""
+        if category is None:
+            logger.info("Job '%s': suppressed as %s — staying in cron/output/", job["id"], reason)
+            # Journal the CONVERSATION the report would have landed in, not the raw ``deliver``
+            # spec: ``suppressed --hours 24`` groups by platform:chat, and "telegram:125805788"
+            # in the platform column would make that grouping a lie.
+            targets = _resolve_delivery_targets(job, for_failure=not d.success) or []
+            record_suppressed(
+                task_id=str(job.get("id") or ""),
+                event_kind="cron_report",
+                platform=str((targets[0] if targets else {}).get("platform") or job.get("deliver") or ""),
+                chat_id=str((targets[0] if targets else {}).get("chat_id") or ""),
+                reason=reason,
+            )
+            d.should_deliver = False
+        elif digest_key:
+            # Booked only now that the message is really going out; a failed send leaves the key
+            # absent so the next run can still deliver the same content.
+            job["_digest_key_pending"] = digest_key
+
     if not d.should_deliver:
         return
     d.unresolved_origin = (
@@ -3146,6 +3203,16 @@ def _save_compose_deliver(
             queued = enqueue(execution_id, queued_job, deliver_content, for_failure=not d.success)
             # The queue owns this send even if subsequent bookkeeping fails.
             d.delivery_attempted = True
+        # Book the digest key here too: on this branch ``return`` skips the synchronous
+        # ``finally`` below, and the queued row IS the send — without this a repeated digest
+        # would be enqueued and delivered on every run.
+        pending = job.pop("_digest_key_pending", "")
+        if pending:
+            try:
+                from gateway.owner_delivery_policy import mark_digest_delivered
+                mark_digest_delivered(pending)
+            except Exception:
+                logger.debug("Job '%s': cannot book digest key", job.get("id"), exc_info=True)
         job['last_delivery_queued'] = {'canonical': {'status': queued['status'], 'execution_id': execution_id}}
         return
     try:
@@ -3167,6 +3234,16 @@ def _save_compose_deliver(
             raise
         d.delivery_error = str(de)
         logger.error("Delivery failed for job %s: %s", job["id"], de)
+    finally:
+        # A successful send books its digest key so the same report cannot go out twice
+        # (rule 5 of the message-class contract); a failed one leaves it unbooked.
+        pending = job.pop("_digest_key_pending", "")
+        if pending and d.delivery_attempted and not d.delivery_error:
+            try:
+                from gateway.owner_delivery_policy import mark_digest_delivered
+                mark_digest_delivered(pending)
+            except Exception:
+                logger.debug("Job '%s': cannot book digest key", job.get("id"), exc_info=True)
 
 
 def _deliver_crash_failure(
