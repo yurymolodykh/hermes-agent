@@ -1880,8 +1880,12 @@ def _pm_probes_stay_inside_the_test_isolation(monkeypatch):
     real_writable_store_root = _paths.writable_store_root
     real_resident_runtime = _runtime._resident_runtime
     real_install_stamp_path = _paths.install_stamp_path
+    real_owning_home_root = _env.owning_home_root
+    real_install_state_dir = _env.install_state_dir
     # A stamp path that names nothing: PM reads it as "this tree is not installed".
     absent_stamp = Path(tempfile.gettempdir()) / "hermes-test-not-installed" / "install-stamp.json"
+    # An install-state dir that names nothing: this tree is not installed there.
+    absent_state = Path(tempfile.gettempdir()) / "hermes-test-not-installed" / "install-state"
 
     def payload_manifest(root):
         if _inside_guarded(Path(root).parent / "manifest.json") or _inside_guarded(Path(root) / "manifest.json"):
