@@ -504,3 +504,141 @@ def test_dispatch_still_spawns_when_the_gate_allows(
 
     assert spawns == [task]
     assert res.load_deferred is None
+
+
+# ---------------------------------------------------------------------------
+# the explicit bypass: --ignore-load, and the CLI surfacing the fuse verdict
+# ---------------------------------------------------------------------------
+
+
+def _dispatch_parser(monkeypatch):
+    """Return the ``dispatch`` argparse namespace builder for the CLI-path tests."""
+    import argparse
+
+    _root = argparse.ArgumentParser()
+    from hermes_cli import kanban_parser
+
+    parser = kanban_parser.build_parser(_root.add_subparsers())
+    return parser
+
+
+@pytest.mark.real_load_gate
+def test_tick_budget_ignores_gate_only_with_explicit_flag(kanban_home, monkeypatch):
+    """``ignore_load=True`` must not even call ``spawn_gate``, and must mark the result."""
+    called = []
+
+    def spy_gate(**_kw):
+        called.append(True)
+        return False, "load 12.40 > ceiling 8.00 (8 cores x 1.00)"
+
+    monkeypatch.setattr(gate, "spawn_gate", spy_gate)
+    import sqlite3 as _sqlite3
+
+    res = kbd.DispatchResult()
+    may_spawn, _ = kbd._tick_spawn_budget(
+        conn=_sqlite3.connect(":memory:"), result=res, max_spawn=None,
+        max_in_progress=None, board=None, ignore_load=True,
+    )
+    assert may_spawn is True
+    assert called == []          # the fuse was NOT consulted
+    assert res.load_ignored is True
+    assert res.load_deferred is None
+
+    # Without the flag the fuse is consulted and defers.
+    res2 = kbd.DispatchResult()
+    may_spawn2, _ = kbd._tick_spawn_budget(
+        conn=_sqlite3.connect(":memory:"), result=res2, max_spawn=None,
+        max_in_progress=None, board=None, ignore_load=False,
+    )
+    assert may_spawn2 is False
+    assert not res2.load_ignored
+    assert res2.load_deferred and "ceiling" in res2.load_deferred
+
+
+@pytest.mark.real_load_gate
+def test_dispatch_bypasses_load_fuse_with_ignore_load(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
+):
+    """The bypass flag is the only way past the fuse; the result reports it."""
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="a", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn, ignore_load=True)
+
+    assert res.load_ignored is True
+    assert res.load_deferred is None
+    assert spawns == [task]
+
+
+@pytest.mark.real_load_gate
+def test_cli_dispatch_prints_load_deferral_reason(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch, capsys,
+):
+    """The CLI path must surface the fuse verdict with numbers, not defer silently."""
+    from hermes_cli import kanban_ops
+
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 12.40 > ceiling 8.00 (8 cores x 1.00)"))
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="a", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+
+    # Drive the real CLI handler over a patched dispatch_once so we assert the
+    # handler's own printing, not just the result fields.
+    def fake_dispatch_once(conn, **kwargs):
+        return res
+
+    monkeypatch.setattr(kanban_ops.kbd, "dispatch_once", fake_dispatch_once)
+    parser = _dispatch_parser(monkeypatch)
+    ns = parser.parse_args(["dispatch"])
+    rc = kanban_ops._cmd_dispatch(ns)
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "Load deferred: load 12.40 > ceiling 8.00 (8 cores x 1.00)" in err
+    assert "12.40" in err  # the numbers are present, not a bare "no spawn"
+
+    # The plain path must NOT claim a bypass.
+    assert "BYPASSED" not in err
+
+
+@pytest.mark.real_load_gate
+def test_cli_dispatch_ignore_load_prints_bypass(
+    kanban_home, all_assignees_spawnable, gate_seam, monkeypatch, capsys,
+):
+    """A bypass must be visible: the flag spawns past the fuse and says so."""
+    from hermes_cli import kanban_ops
+
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="a", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn, ignore_load=True)
+
+    def fake_dispatch_once(conn, **kwargs):
+        return res
+
+    monkeypatch.setattr(kanban_ops.kbd, "dispatch_once", fake_dispatch_once)
+    parser = _dispatch_parser(monkeypatch)
+    ns = parser.parse_args(["dispatch", "--ignore-load"])
+    assert ns.ignore_load is True
+    rc = kanban_ops._cmd_dispatch(ns)
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "BYPASSED" in err
+    assert res.load_ignored is True

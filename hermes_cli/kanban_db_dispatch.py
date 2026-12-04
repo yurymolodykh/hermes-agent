@@ -251,6 +251,11 @@ class DispatchResult:
     ``ready`` — the host is the blocker, not the card, and a later tick retries
     without spending a failure. The same string goes to the journal, so a
     deferred tick explains itself instead of looking idle."""
+    load_ignored: bool = False
+    """True when this dispatch deliberately ran with the host-load fuse bypassed
+    (``--ignore-load`` or the equivalent gateway option). A bypass must be
+    visible in the output — an operator is trading host headroom for a spawn —
+    so the CLI prints it rather than letting the spawn look like a normal one."""
     auto_split: list[str] = field(default_factory=list)
     """Cards this tick split into child cards after burning their retry counter
     twice in one generation (``kanban.auto_continue``)."""
@@ -2481,6 +2486,7 @@ def dispatch_once(
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
     keypool_exempt: bool = False,
+    ignore_load: bool = False,
 ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
@@ -2505,6 +2511,7 @@ def dispatch_once(
         stale_timeout_seconds=stale_timeout_seconds, default_assignee=default_assignee,
         max_in_progress_per_profile=max_in_progress_per_profile,
         reconcile_orphans=reconcile_orphans, keypool_exempt=keypool_exempt,
+        ignore_load=ignore_load,
     )
     _kb._fire_dispatch_tick_hook(result, board=board, dry_run=dry_run)
     return result
@@ -2894,6 +2901,7 @@ def _tick_spawn_budget(
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     board: Optional[str],
+    ignore_load: bool = False,
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
@@ -2968,11 +2976,18 @@ def _tick_spawn_budget(
     # longer answer its own workers' internal requests — a turn died "при живом шлюзе"
     # with ``NRestarts=0``. Deferring the spawn here keeps the owner responsive; the
     # card stays ``ready`` and the reason is logged so the tick explains itself.
-    allowed, gate_reason = _kbgate.spawn_gate()
-    if not allowed:
-        result.load_deferred = gate_reason
-        _kb._log.warning("kanban dispatch: spawn deferred: %s", gate_reason)
-        return False, None
+    # ``ignore_load`` is the ONLY way around the fuse: an explicit operator opt-in
+    # (``hermes kanban dispatch --ignore-load``) that trades host headroom for the
+    # spawn. It is recorded on the result so the CLI prints that the fuse was bypassed
+    # rather than letting the spawn look like a normal one.
+    if ignore_load:
+        result.load_ignored = True
+    else:
+        allowed, gate_reason = _kbgate.spawn_gate()
+        if not allowed:
+            result.load_deferred = gate_reason
+            _kb._log.warning("kanban dispatch: spawn deferred: %s", gate_reason)
+            return False, None
 
     return True, spawn_budget
 
@@ -3085,6 +3100,7 @@ def _dispatch_once_locked(
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
     keypool_exempt: bool = False,
+    ignore_load: bool = False,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
     todo -> ready, then atomically claim each spawnable ready/review row and
@@ -3111,6 +3127,7 @@ def _dispatch_once_locked(
     # lock, under its own non-blocking ``.split.lock``.
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
+        ignore_load=ignore_load,
     )
     if not may_spawn:
         return result

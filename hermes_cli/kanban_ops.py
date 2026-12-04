@@ -126,7 +126,13 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             failure_limit=failure_limit,
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
+            ignore_load=bool(getattr(args, "ignore_load", False)),
         )
+    if res.load_ignored:
+        print("Load fuse BYPASSED (--ignore-load): workers may spawn despite host load",
+              file=sys.stderr)
+    if res.load_deferred:
+        print(f"Load deferred: {res.load_deferred}", file=sys.stderr)
     if getattr(args, "json", False):
         _print_json({
             **{k: getattr(res, k)
@@ -154,6 +160,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "keypool_reaped": res.keypool_reaped,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
+            "load_deferred": res.load_deferred,
+            "load_ignored": res.load_ignored,
         }, ascii=True)
         return 0
     print(f"Reclaimed:    {res.reclaimed}")

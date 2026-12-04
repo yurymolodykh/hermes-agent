@@ -385,6 +385,9 @@ _SPECS = [
     _cmd("dispatch", [
         _arg("--dry-run", action="store_true", help="Don't actually spawn processes; just print what would happen"),
         _arg("--max", type=int, help="Cap number of spawns this pass"),
+        _arg("--ignore-load", action="store_true",
+             help="Explicitly bypass the host-load fuse: spawn workers even when host "
+                  "load is above the ceiling. Prints a visible line noting the bypass."),
         _arg("--failure-limit", type=int, default=None,
              help=f"Auto-block a task after this many consecutive non-success attempts "
                   f"(spawn_failed, timed_out, or crashed). Omit to use kanban.failure_limit "
