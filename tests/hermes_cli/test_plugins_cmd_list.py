@@ -183,3 +183,29 @@ def test_unreadable_plugin_dir_is_skipped_by_every_manifest_scan(monkeypatch, tm
     assert loader_names == ["good"]
     assert listed_names == ["good"]
     assert caplog.text.count("Skipping unreadable plugin directory") == 2
+
+
+def test_backup_stale_plugin_dirs_are_skipped_by_discovery(tmp_path):
+    """A stale/backup plugin copy (``*.bak*``/``*.old``/``*.disabled``/``*-stale-*``) carries a
+    ``plugin.yaml`` whose ``name`` duplicates the live plugin, so every discovery pass loads it
+    as a second, identical plugin. Such dirs must never reach the loader manifest — a dir named
+    ``x.bak-1`` with a real manifest must not appear, while a genuine live plugin still does."""
+    from hermes_cli.plugins_discovery import is_skipped_plugin_dir, scan_directory
+
+    for stale in ("x.bak-1", "plugin.old", "plugin.disabled", "my-stale-plugin"):
+        assert is_skipped_plugin_dir(stale), stale
+    # Backup copies that duplicate a live plugin's own name.
+    assert is_skipped_plugin_dir("upgreat-rag.bak-20261120T120552")
+    # Sanity: genuinely live plugin names are still discoverable.
+    assert not is_skipped_plugin_dir("upgreat-rag")
+    assert not is_skipped_plugin_dir("archeo-rag")
+
+    user_dir = tmp_path / "plugins"
+    for name in ("x.bak-1", "plugin.old", "plugin.disabled", "my-stale-plugin", "live"):
+        (user_dir / name).mkdir(parents=True)
+        (user_dir / name / "plugin.yaml").write_text(
+            f"name: {name}\nversion: 1.0.0\n", encoding="utf-8"
+        )
+
+    loader_names = [m.name for m in scan_directory(user_dir, "user")]
+    assert loader_names == ["live"]
