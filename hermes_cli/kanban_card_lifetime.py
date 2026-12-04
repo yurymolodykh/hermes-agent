@@ -174,15 +174,22 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # model call was made, and the same refusal will repeat the next tick. Counting it
     # would send a perfectly shaped card to ``triage`` for a broken host. A ``blocked``
     # row is the same kind of non-attempt — it is the record of a wait (a dependency,
-    # an input), and three waits in a row say nothing about the card's shape.
+    # an input), and three waits in a row say nothing about the card's shape. A
+    # ``rate_limited`` row is the same again on the provider axis: the worker died on a
+    # quota wall within a second or two, before its first step, so the card's shape is
+    # unmeasured. ``t_b90416f0`` was routed to a разбор by three such deaths in one
+    # night, and the разбор could only answer "external blocker" — a whole round spent
+    # on a form-of-the-card verdict the evidence never supported. The wave is still
+    # visible: ``rate_limited`` is counted separately below and travels in the event.
     row = conn.execute(
         "SELECT "
-        "SUM(CASE WHEN outcome = 'spawn_failed' OR outcome = 'blocked' "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
         "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns, "
+        "SUM(CASE WHEN outcome = 'rate_limited' THEN 1 ELSE 0 END) AS rate_limited, "
         "SUM(CASE WHEN ended_at IS NOT NULL AND ended_at > started_at "
         "THEN ended_at - started_at ELSE 0 END) AS machine_seconds, "
         "COUNT(*) AS analysis_rounds "
@@ -195,6 +202,9 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
         "reclaimed": int(row["reclaimed"] or 0),
         "budget_stops": int(row["budget_stops"] or 0),
         "review_returns": int(row["review_returns"] or 0),
+        # Telemetry only, never an escalation axis: a quota wall measures the provider,
+        # not the card. The quota axis has its own supervisor (the dispatch cooldown).
+        "rate_limited": int(row["rate_limited"] or 0),
         "machine_seconds": int(row["machine_seconds"] or 0),
     }
     # Analysis rounds are counted from the event log, not from runs: a round happens
@@ -307,6 +317,7 @@ def analysis_body(
         f"- остановов по бюджету итераций: **{stats['budget_stops']}** (порог {BUDGET_STOPS_LIMIT})",
         f"- возвратов из ревью: **{stats['review_returns']}** (порог {REVIEW_RETURNS_LIMIT})",
         f"- снятий оператором: {stats['reclaimed']}",
+        f"- смертей по квоте провайдера (не попытки): {int(stats.get('rate_limited') or 0)}",
         f"- машинных часов (сумма длительностей прогонов): "
         f"**{int(stats.get('machine_seconds') or 0) / 3600.0:.1f}** "
         f"(порог {analysis_settings().card_max_machine_hours:g})",
@@ -449,6 +460,7 @@ def _record_analysis(
         {"analysis_of": task_id, "reason": reason,
          "runs": stats["runs"], "budget_stops": stats["budget_stops"],
          "review_returns": stats["review_returns"],
+         "rate_limited": int(stats.get("rate_limited") or 0),
          "machine_seconds": int(stats.get("machine_seconds") or 0)},
     )
     return analysis_card
