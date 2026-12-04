@@ -229,6 +229,115 @@ def test_the_dispatcher_routes_the_incident_card_and_spawns_no_fourth_run(
         assert spawns.count(tid) == 0
 
 
+def _quota_deaths(conn, task_id: str, *, count: int = 3, outcome: str = "rate_limited") -> None:
+    """Write ``count`` runs that died almost instantly with *outcome*."""
+    now = int(time.time())
+    for i in range(count):
+        error = (
+            "pid 4242 exited rate-limited (quota wall) — requeued without counting a failure"
+            if outcome == "rate_limited" else "Iteration budget exhausted (240/240)"
+        )
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+            " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (task_id, "03-software-engineer", "rate_limited" if outcome == "rate_limited" else "failed",
+             outcome, now - 5_000 + i * 10, now - 5_000 + i * 10 + 1, error),
+        )
+    conn.commit()
+
+
+def test_a_quota_wave_is_not_an_attempt(kanban_home: Path) -> None:
+    """Three provider-quota deaths mean nothing about the card's shape.
+
+    Incident replay (``t_b90416f0``): three runs died with ``exit 75`` inside two
+    seconds, no model call, no file — and the gate routed the card to a разбор with
+    ``runs=3``. The разбор spent its whole run answering "external blocker".
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="throttled", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _quota_deaths(conn, tid)
+
+        stats = kbl.lifetime_stats(conn, tid)
+
+        assert stats["runs"] == 0, "a quota wall before the first step is not an attempt"
+        assert stats["rate_limited"] == 3, "the wave must stay visible in telemetry"
+        assert kbl.escalation_reason(stats) is None
+        assert kbl.escalate_if_stuck(conn, tid) is None, "no разбор for a quota wave"
+        card = kb.get_task(conn, tid)
+        assert card is not None and card.status == "ready"
+        assert _events(conn, tid, "routed_to_analysis") == []
+
+
+def test_the_same_three_deaths_as_timeouts_still_trip_the_gate(kanban_home: Path) -> None:
+    """The exemption is the outcome, not the count: real work that timed out trips."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="really stuck", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _quota_deaths(conn, tid, outcome="timed_out")
+
+        assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
+        escalation = kbl.escalate_if_stuck(conn, tid)
+
+        assert escalation is not None and escalation.kind == "analysis", escalation
+
+
+def test_the_quota_count_travels_with_the_route_event(kanban_home: Path) -> None:
+    """A tripped card still reports how many quota deaths it survived."""
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="mixed history", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _incident(conn, tid)  # 3 real attempts
+        _quota_deaths(conn, tid, count=2)
+
+        stats = kbl.lifetime_stats(conn, tid)
+        assert stats["runs"] == kbl.RUNS_LIMIT, "quota deaths must not inflate the count"
+        assert stats["rate_limited"] == 2
+
+        escalation = kbl.escalate_if_stuck(conn, tid)
+        assert escalation is not None and escalation.analysis_card
+
+        routed = _events(conn, tid, "routed_to_analysis")
+        assert len(routed) == 1
+        payload = json.loads(routed[0]["payload"])
+        assert payload["stats"]["rate_limited"] == 2
+        assert payload["stats"]["runs"] == kbl.RUNS_LIMIT
+        analysis_of = _events(conn, escalation.analysis_card, "analysis_of")
+        assert json.loads(analysis_of[0]["payload"])["rate_limited"] == 2
+
+
+def test_a_quota_wall_on_the_analysis_card_does_not_spawn_a_second_analysis(
+    kanban_home: Path,
+) -> None:
+    """The quota axis stays separate: the разбор itself is throttled, not re-analysed."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="stuck once", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _incident(conn, tid)
+        first = kbl.escalate_if_stuck(conn, tid)
+        assert first is not None and first.analysis_card
+
+        # The разбор card dies three times on the provider quota without starting.
+        _quota_deaths(conn, first.analysis_card)
+        assert kbl.lifetime_stats(conn, first.analysis_card)["runs"] == 0
+        assert kbl.escalate_if_stuck(conn, first.analysis_card) is None
+        assert _events(conn, first.analysis_card, "routed_to_analysis") == []
+
+        # And the stuck card still has exactly one analysis card gating it.
+        second = kbl.escalate_if_stuck(conn, tid)
+        assert second is None, "a card already behind an open разбор is not routed again"
+        parents = [
+            pid for pid in kb.parent_ids(conn, tid)
+        ]
+        assert parents == [first.analysis_card], parents
+
+
 def test_the_gate_reads_its_four_knobs_from_the_kanban_section(
     kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
