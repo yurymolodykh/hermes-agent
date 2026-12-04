@@ -85,7 +85,8 @@ _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 # run ends in one of these the leftover text is stale context: it must not park
 # the card in ``blocker_auth`` forever (#119070).
 _RESPAWN_BLOCKER_SUPERSEDED_OUTCOMES = frozenset(
-    {"completed", "review_requested", "changes_requested", "crashed", "code_skew", "key_slot_wait"}
+    {"completed", "review_requested", "changes_requested", "crashed", "code_skew", "key_slot_wait",
+     "persisted_without_ack"}
 )
 
 # Newest-run ordering. ``ended_at`` has one-second resolution, so two runs that
@@ -403,6 +404,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("owner_lost", code)
     if code == _kb.KANBAN_WORKER_LOST_EXIT_CODE:
         return ("worker_lost", code)
+    if code == _kb.KANBAN_PERSIST_UNACKED_EXIT_CODE:
+        return ("persist_unacked", code)
     if code == _kb.KANBAN_CODE_SKEW_EXIT_CODE:
         return ("code_skew", code)
     if code == _kb.KANBAN_KEY_SLOT_WAIT_EXIT_CODE:
@@ -1351,6 +1354,12 @@ class _DeadWorker:
     counting a failure and the run outcome says ``key_slot_wait`` (04.12.2026: these were booked
     ``rate_limited`` and read as an exhausted quota whose provider answered HTTP 200)."""
 
+    persist_unacked: bool = False
+    """``KANBAN_PERSIST_UNACKED_EXIT_CODE``: the turn's result is saved but its ack was lost — the
+    persistence RPC could not reach the gateway owner (`owner_unavailable`) inside the
+    handshake/receipt budget. A transport break, not an un-saved write, so it is requeued WITHOUT
+    counting a failure and the run outcome reads ``persisted_without_ack`` (04.12.2026 waves)."""
+
     @property
     def run_outcome(self) -> str:
         # A rate-limited requeue is recorded as ``rate_limited`` so board history
@@ -1368,6 +1377,11 @@ class _DeadWorker:
         # cannot read it as the card having failed.
         if self.code_skew:
             return "code_skew"
+        # A turn whose result is saved but whose ack to the owner was lost is not a card failure:
+        # the work landed, only the acknowledgement is missing, so the board reads
+        # ``persisted_without_ack`` instead of ``crashed``.
+        if self.persist_unacked:
+            return "persisted_without_ack"
         # A restart/shutdown interruption is an infrastructure requeue, not a card failure.
         # So is a lost execution: the platform dropped the attempt, the card did nothing wrong —
         # the same ``interrupted`` a gateway restart books, so the card is not read as broken.
@@ -1532,6 +1546,20 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "code_skew": True},
             code_skew=True,
         )
+    if kind == "persist_unacked":
+        # The turn's result is saved but the ack to the owner was lost (04.12.2026 waves): the
+        # persistence RPC could not reach the gateway owner inside the handshake/receipt budget.
+        # A transport break, not an un-saved write, so requeue WITHOUT counting a failure and book
+        # the run ``persisted_without_ack`` — it is not a card crash.
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} closed its turn with the result saved but no ack from the owner (exit {code}) "
+            "— the gateway was unreachable for the persistence ack; requeued without counting a "
+            "failure",
+            "persist_unacked",
+            {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "persist_unacked": True},
+            persist_unacked=True,
+        )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
@@ -1625,7 +1653,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "retry_status": retry_status,
             })
             if dead.rate_limited or dead.protocol_violation or dead.host_interrupted or dead.owner_lost \
-                    or dead.worker_lost or dead.code_skew or dead.key_slot_wait:
+                    or dead.worker_lost or dead.code_skew or dead.key_slot_wait or dead.persist_unacked:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
                 # a rate-limited requeue must show ``check_respawn_guard`` a quota
                 # blocker; a below-budget protocol violation never reaches
@@ -1643,6 +1671,12 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 # Capacity wait: released to ``ready`` like a quota wall, but under its own
                 # bucket so the tick log and the board say "no free card key", not "quota".
                 sweep.key_slot_wait.append(row["id"])
+            elif dead.persist_unacked:
+                # The result is saved but its ack was lost (04.12.2026 waves): a transport break, not
+                # a card crash. Requeued with no failure counted and released like a rate-limited key;
+                # ``_account_crashes`` never sees it (its ``persist_unacked`` early-continue), so the
+                # run stays ``persisted_without_ack`` instead of ``crashed``.
+                sweep.rate_limited.append(row["id"])
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
@@ -1663,7 +1697,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list, *,
     auto_blocked: list[str] = []
     fp_counts: dict[str, int] = {}
     for _, _, _, dead in crash_details:
-        if dead.host_interrupted or dead.owner_lost or dead.worker_lost or dead.code_skew:
+        if dead.host_interrupted or dead.owner_lost or dead.worker_lost or dead.code_skew or dead.persist_unacked:
             continue  # a host-caused requeue is not evidence of a systemic card fault
         fp = _error_fingerprint(dead.error_text)
         fp_counts[fp] = fp_counts.get(fp, 0) + 1
@@ -1687,6 +1721,11 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list, *,
             # The gate refused before anything ran (26.11.2026): the tree cannot change by retrying,
             # so a failure counter here would only block five cards for one host condition. Already
             # requeued with no failure counted; ``check_respawn_guard`` spaces the attempts.
+            continue
+        if dead.persist_unacked:
+            # The result is saved, only the ack was lost (04.12.2026 waves): a transport break, not
+            # a card fault. Already requeued with no failure counted; a failure counter here would
+            # only block many cards for one gateway stall.
             continue
         if dead.protocol_violation:
             streak = _protocol_violation_streak(conn, tid)

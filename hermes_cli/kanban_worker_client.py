@@ -346,7 +346,26 @@ def _exit_code(receipt, params, board_db):
                  '. Cause unknown: neither the board nor the worker log could explain this attempt'),
               file=sys.stderr)
         return WORKER_LOST_EXIT_CODE
-    return result.get('exit_code', 1)
+    code = result.get('exit_code', 1)
+    # A session-persist failure whose cause is the OWNER's absence, not an un-saved write: the
+    # result is saved (the durable journal replays it on next adoption) and only the ack was lost
+    # (04.12.2026 waves — gateway loop starvation). Translate the recorded exit 1 to the
+    # persisted-without-ack code so the crash sweep requeues without booking the run `crashed`.
+    # Other persist causes (locked/disk/corrupt) are real write failures and keep their exit 1.
+    # The stored ``worker_result`` carries the category in ``failure_kind`` (``_record_worker_result``)
+    # and the cause in ``failure_reason``; the recomputing ``failure_kind()`` needs the original
+    # turn dict, which is not on the board, so read the stored category directly.
+    from hermes_cli.turn_exit import FAILURE_KIND_SESSION_PERSIST, PERSIST_UNACKED_EXIT_CODE
+    if code != 0 and result.get("failure_kind") == FAILURE_KIND_SESSION_PERSIST:
+        reason = result.get("failure_reason")
+        if isinstance(reason, str) and reason.startswith("session_persistence_failed:"):
+            from hermes_cli.turn_exit import _PERSIST_UNACKED_CAUSES
+            if reason.partition(":")[2] in _PERSIST_UNACKED_CAUSES:
+                print("Kanban execution: result already saved; the gateway was unreachable for the "
+                      "persistence ack — requeued without counting a failure (persisted_without_ack)",
+                      file=sys.stderr)
+                return PERSIST_UNACKED_EXIT_CODE
+    return code
 
 
 async def _receipt(client, claim):

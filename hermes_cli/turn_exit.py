@@ -19,6 +19,22 @@ _TOOL_DENIED_REASONS = frozenset({"approval_denied", "tool_denied", "permission_
                                   "guardrail_halt", "data_policy_denied"})
 
 
+# A session-persist failure whose cause is the OWNER's absence rather than the write itself
+# (`owner_unavailable`: the worker's persistence RPC could not reach its gateway owner inside the
+# handshake/receipt budget — a loopback/event-loop break, not a card fault). The turn's result is
+# already saved (the durable outbox journal holds it; the next adoption replays it) and only the
+# ack is lost, so it must NOT be booked `crashed` or spend the card's failure budget. The board
+# reader maps it to the `persisted_without_ack` outcome. Every other persist cause (locked, disk,
+# corrupt, session_row_missing, ...) is a real write failure and stays an ordinary crash (04.12.2026
+# waves: gateway loop starvation at load spikes made every finishing worker hit this at once).
+PERSIST_UNACKED_EXIT_CODE = 77
+
+#: Persist failure causes that mean the OWNER was unreachable (transport) rather than the write
+#: failed. Conservative: only add a cause here when the worker's durable journal already holds the
+#: turn so a requeue replays it instead of re-running it.
+_PERSIST_UNACKED_CAUSES = frozenset({"owner_unavailable", "owner_handshake_unavailable",
+                                    "synchronous_self_rpc"})
+
 # Provider walls do not spend a Kanban task's retry budget.
 TRANSIENT_PROVIDER_REASONS = frozenset({
     "rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout",
@@ -59,6 +75,13 @@ def turn_exit_code(
         if reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        if isinstance(reason, str) and reason.startswith("session_persistence_failed:"):
+            # Transport-owner persist break (the gateway owner was unreachable while the worker
+            # closed its turn; the durable journal replays the saved result on next adoption).
+            # Not the card's fault and NOT an un-saved write — do not book it `crashed`.
+            # (04.12.2026: gateway loop starvation at load spikes hit every finishing worker at once.)
+            if reason.partition(":")[2] in _PERSIST_UNACKED_CAUSES:
+                return PERSIST_UNACKED_EXIT_CODE
     return 1
 
 

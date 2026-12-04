@@ -353,6 +353,15 @@ KANBAN_CODE_SKEW_EXIT_CODE = 76
 # must stay distinguishable from.
 KANBAN_KEY_SLOT_WAIT_EXIT_CODE = 79
 
+# Worker exit "the turn's result is saved but its ack was lost" (04.12.2026 waves): the persistence
+# RPC could not reach the gateway owner inside the handshake/receipt budget (`owner_unavailable` —
+# the owner's event loop starved under load, so every finishing worker failed its close-time persist
+# at once). The durable outbox journal already holds the turn and replays it on next adoption, so
+# this is a transport break, not an un-saved write: the sweep requeues WITHOUT counting a failure
+# and books the run outcome ``persisted_without_ack`` instead of ``crashed``. 77 == BSD EX_NOPERM,
+# the worker could not complete a required permission/acknowledgement.
+KANBAN_PERSIST_UNACKED_EXIT_CODE = 77
+
 
 def _resolve_crash_grace_seconds() -> int:
     """``HERMES_KANBAN_CRASH_GRACE_SECONDS`` (0 = immediate, for tests) else default."""
