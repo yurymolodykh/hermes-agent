@@ -1880,8 +1880,12 @@ def _pm_probes_stay_inside_the_test_isolation(monkeypatch):
     real_writable_store_root = _paths.writable_store_root
     real_resident_runtime = _runtime._resident_runtime
     real_install_stamp_path = _paths.install_stamp_path
+    real_owning_home_root = _env.owning_home_root
+    real_install_state_dir = _env.install_state_dir
     # A stamp path that names nothing: PM reads it as "this tree is not installed".
     absent_stamp = Path(tempfile.gettempdir()) / "hermes-test-not-installed" / "install-stamp.json"
+    # An install-state dir that names nothing: this tree is not installed there.
+    absent_state = Path(tempfile.gettempdir()) / "hermes-test-not-installed" / "install-state"
 
     def payload_manifest(root):
         if _inside_guarded(Path(root).parent / "manifest.json") or _inside_guarded(Path(root) / "manifest.json"):
@@ -1911,10 +1915,38 @@ def _pm_probes_stay_inside_the_test_isolation(monkeypatch):
         stamp = real_install_stamp_path(project_root)
         return absent_stamp if _inside_guarded(stamp) else stamp
 
+    def owning_home_root(project_root):
+        """``_unstamped_store`` asks who owns this checkout by probing
+        ``<candidate>/installs/<key>/facts.json`` in the surrounding home. When
+        that candidate lands in a guarded real root outside the checkout it names
+        real installed state, which the guard must not read. Answer ``None`` (no
+        owner) there — the same value the reader gives when the facts file does
+        not exist — so ``_unstamped_store`` falls back to the isolated default
+        root instead of resolving inside the real home.
+        """
+        from hermes_constants import _get_platform_default_hermes_home
+
+        root = Path(project_root)
+        key = _env.install_key(root)
+        candidates = dict.fromkeys((root.parent, _get_platform_default_hermes_home()))
+        if any(_inside_guarded(candidate / "installs" / key) for candidate in candidates):
+            return None
+        return real_owning_home_root(project_root)
+
+    def install_state_dir(project_root):
+        """The checkout's own install-state dir; when it would land in a guarded
+        root outside the checkout, answer an absent dir that holds nothing (this
+        tree is not installed there) instead of naming real state.
+        """
+        state = real_install_state_dir(project_root)
+        return absent_state if _inside_guarded(state) else state
+
     monkeypatch.setattr(_env, "_payload_manifest", payload_manifest)
     monkeypatch.setattr(_paths, "writable_store_root", writable_store_root)
     monkeypatch.setattr(_runtime, "_resident_runtime", resident_runtime)
     monkeypatch.setattr(_paths, "install_stamp_path", install_stamp_path)
+    monkeypatch.setattr(_env, "owning_home_root", owning_home_root)
+    monkeypatch.setattr(_env, "install_state_dir", install_state_dir)
     yield
 
 
