@@ -591,8 +591,15 @@ def activate_dependencies(project_root: Path) -> None:
         os.environ["PATH"] = os.pathsep.join([*prefix, os.environ.get("PATH", "")])
 
 
-def activation_environment(project_root: Path) -> dict[str, str]:
-    """Read the installed PM environment; do not provision or switch imports."""
+def activation_environment(project_root: Path, *, import_root: Path | None = None) -> dict[str, str]:
+    """Read the installed PM environment; do not provision or switch imports.
+
+    *import_root* is the tree whose source comes first on ``PYTHONPATH`` when it is
+    not the tree the install belongs to: a linked worktree runs the parent checkout's
+    committed dependencies but must import its OWN branch's code (`scripts/_activation.sh`
+    hermes_worktree_env). Its sentinel and mtimes stay the parent's, because the install
+    is the parent's.
+    """
     from pm.install import env_for
     from pm.registry import all_packages
 
@@ -600,9 +607,10 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     environment = committed_venv(project_root)
     env.pop("PYTHONHOME", None)
     env.pop("VIRTUAL_ENV", None)
+    source = Path(import_root) if import_root is not None else Path(project_root)
     # Nothing committed: the child's own hermes_bootstrap decides (a bare store Python refuses),
     # rather than inheriting the pre-PM in-tree venv from here.
-    env["PYTHONPATH"] = os.pathsep.join([str(project_root.resolve()),
+    env["PYTHONPATH"] = os.pathsep.join([str(source.resolve()),
                                          *([str(site_packages(environment))] if environment else [])])
     # The child-process sentinel. Its VALUE is the installed-state file this
     # environment was composed against, so a consumer learns that it inherited
@@ -656,8 +664,16 @@ def shell_exports(env: dict[str, str], dialect: str) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Print the composed activation environment.")
     parser.add_argument("--format", choices=["json", *_SHELL_DIALECTS], default="json")
+    # A linked worktree composes its PARENT's install (:func:`activate_dependencies`'s
+    # mirror for the shell side): --project-root names the tree the install belongs to,
+    # --import-root the tree whose code comes first on PYTHONPATH.
+    parser.add_argument("--project-root", type=Path, default=None,
+                        help="tree whose committed install to read (default: this checkout)")
+    parser.add_argument("--import-root", type=Path, default=None,
+                        help="tree whose source leads PYTHONPATH (default: --project-root)")
     options = parser.parse_args(argv)
-    env = activation_environment(Path(__file__).resolve().parents[1])
+    root = options.project_root or Path(__file__).resolve().parents[1]
+    env = activation_environment(root, import_root=options.import_root)
     print(json.dumps(env) if options.format == "json" else shell_exports(env, options.format))
 
 
