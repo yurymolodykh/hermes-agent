@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,16 +34,42 @@ _DECISION_BLOCK_KINDS = frozenset({"needs_input", "capability"})
 _SUPPRESSION_LOG_NAME = "delivery-policy-suppressed.log"
 _DELIVERY_LOG_NAME = "delivery-journal.log"
 
+_DIGEST_LEDGER_NAME = "cron-digest-seen.json"
+
+#: Class names of the shared message-class contract. The kanban lane keeps its historical
+#: spellings (``final`` / ``decision``) because the notifier's wake bookkeeping and
+#: ``kanban_owner_mirror`` already compare against them; the aliases let the cron lane name
+#: the same two classes without renaming a live contract.
+CLASS_SESSION_REPLY = "session_reply"
+CLASS_FINAL_ARTIFACT = "final"
+CLASS_NEEDS_ATTENTION = "decision"
+CLASS_SUPPRESSED = "suppressed"
+
+#: Machine-readable suppression reasons the owner's observability contract names.
+REASON_ROUTINE_DIGEST = "routine_digest"
+REASON_NO_ARTIFACT_COMPLETION = "no_artifact_completion"
+REASON_DUPLICATE = "duplicate"
+REASON_FOREIGN_USER = "foreign_user"
+
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class OwnerDeliveryConfig:
-    """``kanban.owner_delivery_policy`` — enabled by default, Telegram only."""
+    """``kanban.owner_delivery_policy`` — applies to every covered chat, owner or not.
+
+    ``platforms`` is the whole scoping rule: the policy is not tied to one chat id,
+    so every Telegram user gets the same three classes and nobody's events leak into
+    another chat. A card that finishes with a text handoff and no file is a real
+    ``final_artifact`` (that is what its summary IS, and losing it would be the safety
+    failure rule 6 forbids); ``suppress_summary_only_completion`` is the explicit opt-out
+    for an operator who wants file-only delivery.
+    """
 
     enabled: bool = True
     platforms: tuple[str, ...] = ("telegram",)
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
+    suppress_summary_only_completion: bool = False
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -54,7 +81,14 @@ class OwnerDeliveryConfig:
         enabled = bool(enabled) if isinstance(enabled, bool) else True
         platforms = _string_tuple(raw.get("platforms"), cls.platforms)
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
-        return cls(enabled=enabled, platforms=platforms, artifact_extensions=extensions)
+        suppress_summary = raw.get("suppress_summary_only_completion", False)
+        return cls(
+            enabled=enabled,
+            platforms=platforms,
+            artifact_extensions=extensions,
+            suppress_summary_only_completion=(
+                suppress_summary if isinstance(suppress_summary, bool) else False),
+        )
 
     def covers(self, platform: str) -> bool:
         """Whether this policy governs ``platform`` (case-insensitive)."""
@@ -233,8 +267,12 @@ def classify_kanban_event(
     has_open_ancestor: bool = False,
     artifacts: Optional[Iterable[Any]] = None,
     extensions: Optional[Sequence[str]] = None,
+    suppress_summary_only: bool = False,
 ) -> tuple[Optional[str], str]:
     """``(category, reason)`` for one kanban event; category ∈ ``decision|final|None``.
+
+    ``suppress_summary_only`` is the explicit opt-out of a summary-only completion (a card
+    that finished with text and no file); by default that text handoff IS the card's result.
 
     ``reason`` is the machine-readable why, written to the suppression journal for every
     event that returns ``None`` so nothing disappears silently.
@@ -293,8 +331,11 @@ def classify_kanban_event(
             if suppressed:
                 reason = f"{reason}:suppressed={len(suppressed)}"
             return "final", reason
-        if summary:
+        if summary and not suppress_summary_only:
             return "final", "final:summary"
+        if summary:
+            return None, f"{REASON_NO_ARTIFACT_COMPLETION}:summary_only"
+        # HEAD's spelling stays untouched: the suppression journal is already written with it.
         return None, "service:empty_completed"
     if kind in {"review_requested", "changes_requested", "commented", "archived", "unblocked"}:
         return None, f"service:{kind}"
@@ -388,3 +429,321 @@ def record_suppressed(
     except OSError as exc:  # journal unavailable is a logging problem, not a delivery one
         logger.debug("kanban owner policy: cannot append suppression journal: %s", exc)
         return False
+
+# --- cron-report classification -------------------------------------------------------
+
+#: A report that announces its own failure/alert is ``needs_attention`` regardless of shape.
+_CRON_ALERT_MARKERS = (
+    "[cron_failure]",
+    "⚠",
+    "failed",
+    "failure",
+    "провал",
+    "ошибка",
+    "не удалось",
+    "alert",
+    "требует внимания",
+)
+
+#: Phrases a monitor writes when it found something a HUMAN must act on. Matched before the
+#: digest heuristics: a duty report that asks a question or announces a decision is not a digest
+#: just because it also says ``changed: false``.
+_CRON_QUESTION_MARKERS = (
+    "нужно решение",
+    "требуется решение",
+    "нужен ответ",
+    "нужна помощь",
+    "нужно подтверждение",
+    "подтверди",
+    "решите",
+    "решение за вами",
+    "не решается без",
+    "без вас",
+    "needs_input",
+    "needs input",
+    "blocked",
+    "заблокирован",
+    "manual_review",
+    "прошу выбрать",
+    "какой вариант",
+)
+
+#: A ``hard`` list that is NOT empty is a real failure, whatever else the report says.
+_CRON_HARD_FAILURE_RE = re.compile(r"""hard["']?\s*[:=]\s*\[\s*[^\]\s]""", re.IGNORECASE)
+
+#: A report ending in a question is asking the reader something.
+_CRON_TRAILING_QUESTION_RE = re.compile(r"\?\s*$", re.MULTILINE)
+
+#: Phrases a duty monitor writes when it looked and found nothing needing a human.
+_CRON_NOACTION_MARKERS = (
+    "changed: false",
+    '"changed": false',
+    "hard: []",
+    '"hard": []',
+    "ничего не изменил",
+    "ничего не делал",
+    "без действий",
+    "no change",
+    "ничего не найдено",
+)
+
+#: Machine extension list — a cron report that is only a file path with these suffixes is a
+#: deliverable, and the whitelist gate must not be able to call it a digest.
+_CRON_ARTIFACT_SUFFIXES = DEFAULT_ARTIFACT_EXTENSIONS
+
+
+def _text_has_any(text: str, markers: Iterable[str]) -> bool:
+    low = (text or "").lower()
+    return any(marker in low for marker in markers)
+
+
+def _report_names_artifact(text: str) -> bool:
+    """True when the report itself is (or explicitly hands over) a deliverable file."""
+    low = (text or "").lower()
+    return any(f".{ext.lstrip('.')}" in low for ext in _CRON_ARTIFACT_SUFFIXES)
+
+
+def _classify_cron_message(
+    *, text: str, is_digest: bool, digest_key: Optional[str],
+    already_delivered: Optional[bool],
+) -> tuple[Optional[str], str]:
+    """Cron half of :func:`classify_message`.
+
+    A finished job's report reaches the chat only when it (a) asks for a decision or
+    announces a failure — ``needs_attention`` — or (b) hands over a final artifact.
+    A digest of an unchanged state, or a report that says in its own words that it took
+    no action, is a routine digest: it stays in ``cron/output/``. A digest key that was
+    already delivered is a duplicate.
+    """
+    body = (text or "").strip()
+    if not body:
+        return None, f"{REASON_ROUTINE_DIGEST}:empty"
+
+    # (a) An alert always wins, digest flag or not.
+    if _text_has_any(body, _CRON_ALERT_MARKERS):
+        return CLASS_NEEDS_ATTENTION, "cron:alert"
+
+    # (a2) A non-empty ``hard`` list is a real failure: the monitor found something broken.
+    # Checked before every digest/no-action marker, because the same report may also print
+    # ``soft: []`` and look routine in every other line.
+    if _CRON_HARD_FAILURE_RE.search(body):
+        return CLASS_NEEDS_ATTENTION, "cron:hard_failure"
+
+    # (a3) A question or a pending decision is attention even in a monitor's digest.
+    if _text_has_any(body, _CRON_QUESTION_MARKERS) or _CRON_TRAILING_QUESTION_RE.search(body):
+        return CLASS_NEEDS_ATTENTION, "cron:question"
+
+    # (b) Dedupe BEFORE the artifact class: a byte-identical report that already went out is a
+    # duplicate even when it names a file — the same file, delivered twice, is exactly the noise
+    # this rule removes. Real alarms (a) still repeat: they were matched above, before this gate.
+    if digest_key and already_delivered:
+        return None, f"{REASON_DUPLICATE}:{digest_key}"
+
+    # (c) A deliverable handed over by the report itself.
+    if _report_names_artifact(body):
+        return CLASS_FINAL_ARTIFACT, "cron:artifact"
+
+    # (d) Everything else that is a digest, or admits it changed nothing, is routine.
+    if is_digest or _text_has_any(body, _CRON_NOACTION_MARKERS):
+        return None, REASON_ROUTINE_DIGEST
+
+    # (e) A short, substantive report with no artifact and no alert is still the
+    # "here is what I looked at" class the owner removed — suppress and name it.
+    return None, f"{REASON_ROUTINE_DIGEST}:report_without_artifact"
+
+
+def digest_key_for(job_id: str, text: str) -> str:
+    """Stable key of one cron report's *content* — dedupe by digest, not by run.
+
+    The key is the job id plus the normalized-digest hash of the report, so a rerun that
+    produces a byte-identical report collides (``duplicate``) while a materially changed
+    report does not. Caller passes the stored ``digest_key`` back in as
+    ``already_delivered`` once it has actually sent it.
+    """
+    import hashlib
+    import re
+    norm = re.sub(r"\s+", " ", (text or "").strip())
+    return f"{job_id}:{hashlib.sha256(norm.encode('utf-8', 'replace')).hexdigest()[:16]}"
+
+
+def digest_ledger_path() -> Path:
+    """``<HERMES_HOME>/cron/cron-digest-seen.json`` — what was already delivered, per job."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "cron" / _DIGEST_LEDGER_NAME
+
+
+
+
+# --- one seam for both producers ------------------------------------------------------
+
+def classify_message(
+    *,
+    source: str,
+    kind: str = "",
+    payload: Optional[Mapping[str, Any]] = None,
+    task: Any = None,
+    has_open_ancestor: bool = False,
+    artifacts: Optional[Iterable[Any]] = None,
+    extensions: Optional[Sequence[str]] = None,
+    text: str = "",
+    is_digest: bool = False,
+    digest_key: Optional[str] = None,
+    already_delivered: Optional[bool] = None,
+) -> tuple[Optional[str], str]:
+    """``(class, reason)`` for one message on its way to a chat — cron or kanban.
+
+    ``source="cron"`` classifies a finished job's report; any other source is a card event
+    and delegates to :func:`classify_kanban_event`, so the two lanes cannot drift apart.
+    """
+    if (source or "").strip().lower() == "cron":
+        return _classify_cron_message(
+            text=text, is_digest=is_digest, digest_key=digest_key,
+            already_delivered=already_delivered,
+        )
+    return classify_kanban_event(
+        kind=kind, payload=payload, task=task, has_open_ancestor=has_open_ancestor,
+        artifacts=artifacts, extensions=extensions,
+    )
+
+# --- per-recipient scoping ------------------------------------------------------------
+
+def foreign_recipient(
+    *,
+    origin_platform: str,
+    origin_chat_id: str,
+    target_platform: str,
+    target_chat_id: str,
+) -> bool:
+    """True when ``target`` is a DIFFERENT conversation of the same messaging platform.
+
+    The rule is narrow on purpose. A card created from a desktop/CLI session has no
+    messaging origin at all, and its subscriber chat is the person who asked for the work —
+    suppressing there would hide exactly the artifacts rule 2 protects. A different platform
+    is likewise legitimate (a desktop session's card delivered to the owner's Telegram). Only
+    "same platform, another chat" is a leak: that is one user's session traffic landing in
+    somebody else's chat.
+
+    Note this is *chat* scope, not "is this the owner": the policy has no owner concept, so
+    every Telegram user is judged by the same rule.
+    """
+    op = (origin_platform or "").strip().lower()
+    tp = (target_platform or "").strip().lower()
+    if not op or not tp or op != tp:
+        return False
+    return str(origin_chat_id or "").strip() != str(target_chat_id or "").strip()
+
+
+# --- digest ledger: one digest cannot go out twice ------------------------------------
+
+def _read_digest_ledger(path: Optional[Path] = None) -> dict:
+    target = Path(path) if path is not None else digest_ledger_path()
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def digest_was_delivered(digest_key: str, *, path: Optional[Path] = None) -> bool:
+    """Whether this exact report content was already sent to a chat."""
+    return bool(digest_key) and digest_key in _read_digest_ledger(path)
+
+
+def mark_digest_delivered(digest_key: str, *, path: Optional[Path] = None, now: Optional[float] = None,
+                          keep: int = 500) -> bool:
+    """Record ``digest_key`` after a successful send; never raises.
+
+    Bounded on purpose: the ledger keeps the newest ``keep`` keys so it cannot grow without
+    limit on a chatty job. Dedupe only needs to span a reboot or two, not a quarter.
+    """
+    if not digest_key:
+        return False
+    target = Path(path) if path is not None else digest_ledger_path()
+    ledger = _read_digest_ledger(target)
+    ledger[digest_key] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time()))
+    if len(ledger) > keep:
+        ordered = sorted(ledger.items(), key=lambda kv: kv[1])
+        ledger = dict(ordered[-keep:])
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(ledger, fh, ensure_ascii=False)
+        tmp.replace(target)
+        return True
+    except OSError as exc:
+        logger.debug("kanban owner policy: cannot write digest ledger: %s", exc)
+        return False
+
+
+# --- observability: what was suppressed, by reason ------------------------------------
+
+def summarize_suppressed(*, hours: int = 24, path: Optional[Path] = None,
+                        now: Optional[float] = None) -> dict:
+    """Counts of suppressed messages in the last ``hours``, grouped by reason class + chat.
+
+    This is the "is the filter eating real messages?" answer the task asks for: one call,
+    one table, no log archaeology. ``by_reason`` keys are the reason prefix before the first
+    ``:`` (``routine_digest``, ``no_artifact_completion``, ``duplicate``, ``foreign_user``,
+    ``service``); ``by_chat`` shows who stopped being spammed.
+    """
+    target = Path(path) if path is not None else suppression_log_path()
+    cutoff = (now if now is not None else time.time()) - hours * 3600
+    by_reason: dict[str, int] = {}
+    by_chat: dict[str, int] = {}
+    total = 0
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                ts = row.get("ts") or ""
+                try:
+                    stamp = time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+                except ValueError:
+                    continue
+                if stamp < cutoff:
+                    continue
+                reason = str(row.get("reason") or "unknown").split(":", 1)[0]
+                by_reason[reason] = by_reason.get(reason, 0) + 1
+                chat = f"{row.get('platform', '?')}:{row.get('chat_id', '?')}"
+                by_chat[chat] = by_chat.get(chat, 0) + 1
+                total += 1
+    except OSError:
+        return {"window_hours": hours, "total": 0, "by_reason": {}, "by_chat": {},
+                "journal": str(target), "note": "journal not found or unreadable"}
+    return {"window_hours": hours, "total": total, "by_reason": by_reason,
+            "by_chat": by_chat, "journal": str(target)}
+
+
+def _main(argv: Optional[Sequence[str]] = None) -> int:
+    """``python -m gateway.owner_delivery_policy suppressed [--hours N]`` — one-command view."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="gateway.owner_delivery_policy")
+    sub = parser.add_subparsers(dest="cmd")
+    p_sup = sub.add_parser("suppressed", help="what the policy suppressed in the recent window")
+    p_sup.add_argument("--hours", type=int, default=24)
+    p_cls = sub.add_parser("classify", help="classify one synthetic cron report (debug)")
+    p_cls.add_argument("text")
+    p_cls.add_argument("--digest", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.cmd == "suppressed":
+        print(json.dumps(summarize_suppressed(hours=args.hours), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "classify":
+        print(json.dumps(classify_message(source="cron", text=args.text, is_digest=args.digest),
+                         ensure_ascii=False))
+        return 0
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI
+    raise SystemExit(_main())
