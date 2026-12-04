@@ -23,6 +23,34 @@ def _pm_generation_dirs(prefixes) -> set[Path]:
     return found
 
 
+def _linked_worktree_install_paths() -> set[Path]:
+    """Install/plumbing paths a LINKED WORKTREE's checkout root cannot cover, when it has one.
+
+    A worktree's ``.git`` is a FILE naming ``<main>/.git/worktrees/<id>``, so boot-time checkout
+    probes run from the worktree root land outside it: ``hermes_bootstrap`` stats
+    ``<git-dir>/hermes-update-pull`` (VCS state) and ``pm.environments._payload_manifest`` reads
+    ``<root>/../manifest.json`` (the install's own payload metadata). Both belong to the checkout,
+    not to Hermes state — and the root exemption below does not reach them. Sibling WORKTREES stay
+    guarded: only these exact paths are exempted, never their parent directory.
+    """
+    root = Path(__file__).resolve().parent.parent
+    dot_git = root / ".git"
+    try:
+        if dot_git.is_dir():
+            return set()
+        text = dot_git.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return set()
+    if not text.startswith("gitdir:"):
+        return set()
+    paths = {root.parent / "manifest.json"}
+    try:
+        paths.add((root / text[len("gitdir:"):].strip()).resolve())
+    except OSError:
+        pass
+    return paths
+
+
 _INTERPRETER_PREFIXES = tuple({
     Path(p).resolve() for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
 } | {
@@ -42,7 +70,7 @@ _INTERPRETER_PREFIXES = tuple({
     # checkout's own .venv is not Hermes state; without this every run from a default install
     # trips on its first traceback.
     Path(__file__).resolve().parent.parent,
-})
+} | _linked_worktree_install_paths())
 # The same prefixes as plain strings for the check() fast path. PurePath comparison folds case on
 # Windows; ``os.path.normcase`` (identity on POSIX) reproduces that for string compares. Prefixes
 # resolve once at import, as before: they are fixed for the process lifetime.
