@@ -175,6 +175,8 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # would send a perfectly shaped card to ``triage`` for a broken host. A ``blocked``
     # row is the same kind of non-attempt — it is the record of a wait (a dependency,
     # an input), and three waits in a row say nothing about the card's shape. A
+    # ``key_slot_wait`` row is the capacity axis of the same rule: the worker never even
+    # reserved a key, so nothing about the card was measured.
     # ``rate_limited`` row is the same again on the provider axis: the worker died on a
     # quota wall within a second or two, before its first step, so the card's shape is
     # unmeasured. ``t_b90416f0`` was routed to a разбор by three such deaths in one
@@ -183,7 +185,7 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # visible: ``rate_limited`` is counted separately below and travels in the event.
     row = conn.execute(
         "SELECT "
-        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited') "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "

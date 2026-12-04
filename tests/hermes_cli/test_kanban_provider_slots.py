@@ -282,7 +282,13 @@ def test_pool_gate_does_not_apply_to_a_kts_card(conn, monkeypatch, home):
 
 
 def test_letovo_card_is_deferred_when_the_pool_is_exhausted(conn, monkeypatch, home):
-    """The pool ceiling still bounds the provider it actually owns."""
+    """The pool ceiling still bounds the provider it actually owns — and is NAMED.
+
+    The refusal used to be filed under ``skipped_no_capacity`` ("no free provider
+    slot") even when the ceiling was the KEY pool: six cards held six keys while the
+    tick log blamed the provider (04.12.2026). The bucket must say which resource ran
+    out.
+    """
     cfg = slot_cfg(order=("letovo",))
     _install(monkeypatch, cfg, pool_free=0)
     card = _ready(conn, "letovo-card")
@@ -291,7 +297,8 @@ def test_letovo_card_is_deferred_when_the_pool_is_exhausted(conn, monkeypatch, h
         conn, spawn_fn=lambda task, ws, board=None: spawned.append(task.id) or 1,
     )
     assert spawned == []
-    assert card in res.skipped_no_capacity
+    assert card in res.skipped_keypool_capped, "a full key pool is not a provider limit"
+    assert card not in res.skipped_no_capacity
 
 
 def test_no_slot_config_keeps_the_global_key_pool_gate(conn, monkeypatch, home):

@@ -85,7 +85,7 @@ _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 # run ends in one of these the leftover text is stale context: it must not park
 # the card in ``blocker_auth`` forever (#119070).
 _RESPAWN_BLOCKER_SUPERSEDED_OUTCOMES = frozenset(
-    {"completed", "review_requested", "changes_requested", "crashed", "code_skew"}
+    {"completed", "review_requested", "changes_requested", "crashed", "code_skew", "key_slot_wait"}
 )
 
 # Newest-run ordering. ``ended_at`` has one-second resolution, so two runs that
@@ -2654,6 +2654,7 @@ def _dispatch_lane_task(
         spawned_this_tick=spawned_this_tick, keypool_exempt=keypool_exempt,
         keypool_free=_keypool_has_free_slot,
         pool_reserved=(pool_tally or {}).get("n", 0),
+        keypool_free_slots=_kbkp.keypool_free_slots,
     )
     if denied is not None:
         getattr(result, denied).append(task_id)

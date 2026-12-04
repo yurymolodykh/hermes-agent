@@ -363,10 +363,40 @@ def _provider_name(value: Any) -> str:
     return name
 
 
+def pool_is_the_blocker(row: Any, cfg: SlotConfig, *, reserved: int = 0,
+                        free_slots=None) -> bool:
+    """True when a deferred card was held by the KEY POOL, not by a provider limit.
+
+    With a queue configured, every refusal used to be reported as
+    ``skipped_no_capacity`` ("no free provider slot"). When the queue's pooled
+    provider is the one with nothing left, the truth is the key pool: six cards
+    held a six-key pool full while the dispatch log said "deferred (no free
+    provider slot)" — the same masking as the ``rate_limited`` exit code, one
+    layer up (04.12.2026). The pool is named only when it is actually the
+    ceiling: the card could be queued onto it, and its keys (net of what this
+    tick already handed out) are gone.
+    """
+    pool = cfg.pool_provider
+    if not pool:
+        return False
+    pinned = _provider_name(row["provider_override"]) or None
+    # A pin to another provider is never held by the pool.
+    candidates = (pinned,) if (pinned and pinned in cfg.slots) else tuple(cfg.order)
+    if pool not in candidates:
+        return False
+    if free_slots is None:
+        from hermes_cli.kanban_db_keypool import keypool_free_slots as free_slots
+    try:
+        return int(free_slots() or 0) - int(reserved or 0) <= 0
+    except Exception:  # health: allow BLE001 -- a broken pool must never stop a tick
+        return False
+
+
 def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional[dict[str, int]],
               spawned_this_tick: int, keypool_exempt: bool,
               keypool_free=lambda reserve=0: True,
-              pool_reserved: int = 0) -> tuple[Optional[Assignment], Optional[str]]:
+              pool_reserved: int = 0,
+              keypool_free_slots=None) -> tuple[Optional[Assignment], Optional[str]]:
     """Hand one lane row a provider, or name the ``DispatchResult`` bucket it waits in.
 
     One branch for the dispatcher: with the queue configured the card is handed a
@@ -380,7 +410,14 @@ def lane_gate(row: Any, *, slot_cfg: Optional[SlotConfig], slot_counts: Optional
         # and must not shrink the pool (D6).
         assignment = choose_for_row(row, slot_cfg, slot_counts or {},
                                     reserved=pool_reserved)
-        return assignment, None if assignment is not None else "skipped_no_capacity"
+        if assignment is not None:
+            return assignment, None
+        # A full key pool is capacity on the POOL axis, and it must be named as such: the
+        # board's own words are "no free card key", not "no free provider slot".
+        if pool_is_the_blocker(row, slot_cfg, reserved=pool_reserved,
+                               free_slots=keypool_free_slots):
+            return None, "skipped_keypool_capped"
+        return None, "skipped_no_capacity"
     if not keypool_exempt and not keypool_free(reserve=spawned_this_tick):
         return None, "skipped_keypool_capped"
     return None, None

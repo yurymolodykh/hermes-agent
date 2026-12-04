@@ -200,7 +200,10 @@ failed); `130` it was interrupted. A Kanban dispatcher-spawned worker
 rate-limited, overloaded, returning 5xx, timing out, or the account hit a
 billing/quota wall, exits
 `75` (`EX_TEMPFAIL`) so the dispatcher requeues the task without counting a
-failure. With `--format stream-json` the terminal `result` record carries the
+failure. One that could not reserve a per-card key because the key pool was
+full exits `79` instead: the card's work is still owed and no attempt was made,
+but the run is recorded as `key_slot_wait` rather than `rate_limited`, so a
+capacity wait never reads as an exhausted provider quota. With `--format stream-json` the terminal `result` record carries the
 same `exit_code`.
 
 #### Delegation in finite chat runs

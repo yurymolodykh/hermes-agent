@@ -7,10 +7,11 @@ things only THIS tree's shape can break:
 * the dispatch lane defers a card when every card key is taken instead of
   spawning a worker that dies at key resolution — and does nothing at all when
   no pool is configured;
-* a card worker whose key resolution raised ``KeyPoolError`` exits with the
-  EXISTING transient-provider sentinel (``KANBAN_RATE_LIMIT_EXIT_CODE``, 75) so
-  the dispatcher requeues the card without spending its retry budget — and a
-  non-worker keeps the untouched exit-1 contract.
+* a card worker whose key resolution raised ``KeyPoolSlotBusy`` exits with its
+  OWN capacity sentinel (``KANBAN_KEY_SLOT_WAIT_EXIT_CODE``) so the dispatcher
+  requeues the card without spending its retry budget AND the run history says
+  "no free card key", not "quota wall" — and a non-worker keeps the untouched
+  exit-1 contract.
 """
 from __future__ import annotations
 
@@ -279,10 +280,11 @@ def test_reserve_raises_the_slot_busy_subclass_when_every_key_is_taken(
 ):
     """The exhaustion branch must raise ``KeyPoolSlotBusy``, not a bare ``KeyPoolError``.
 
-    That subclass is the whole contract: ``gateway.session_kanban`` maps it to the transient
-    exit (75) so the dispatcher requeues the card without charging ``consecutive_failures``
-    (22.11.2026: a worker that never started still blocked the card). A plain
-    ``KeyPoolError`` — a pool that is not in force, a key rejected mid-run — deliberately
+    That subclass is the whole contract: it maps to the capacity sentinel
+    (``KANBAN_KEY_SLOT_WAIT_EXIT_CODE``, its own number since 04.12.2026) so the dispatcher
+    requeues the card without charging ``consecutive_failures`` AND without calling a full pool
+    a provider quota wall (22.11.2026: a worker that never started still blocked the card).
+    A plain ``KeyPoolError`` — a pool that is not in force, a key rejected mid-run — deliberately
     stays a crash, so the two must not collapse into one class.
     """
     kp = _pool(monkeypatch, tmp_path, card_keys=1)
@@ -314,26 +316,29 @@ def _shell():
 
 
 @pytest.mark.parametrize("worker", [True, False])
-def test_keypool_exhaustion_exits_tempfail_for_a_worker_only(monkeypatch, worker):
+def test_keypool_exhaustion_exits_its_own_sentinel_for_a_worker_only(monkeypatch, worker):
+    """Exhaustion is a capacity WAIT: its own exit, distinct from the quota sentinel 75."""
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     if worker:
         monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fixture")
-    from agent.kanban_key_pool import KeyPoolError
+    from agent.kanban_key_pool import KeyPoolSlotBusy
 
     def resolve(**kwargs):
-        raise KeyPoolError("no free card key")
+        raise KeyPoolSlotBusy("no free card key slot: every card key is full")
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
 
     shell = _shell()
     assert shell._ensure_runtime_credentials() is False
-    assert shell._credentials_rate_limited is worker
+    assert shell._credentials_key_slot_wait is worker
+    assert shell._credentials_rate_limited is False, "a full pool is not a provider quota wall"
     code = cli._single_query_exit_code(
         None, credentials_rate_limited=shell._credentials_rate_limited,
-        credentials_terminal=shell._credentials_terminal)
-    from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
+        credentials_terminal=shell._credentials_terminal,
+        credentials_key_slot_wait=shell._credentials_key_slot_wait)
+    from hermes_cli.kanban_db import KANBAN_KEY_SLOT_WAIT_EXIT_CODE
 
-    assert code == (KANBAN_RATE_LIMIT_EXIT_CODE if worker else 1)
+    assert code == (KANBAN_KEY_SLOT_WAIT_EXIT_CODE if worker else 1)
 
 
 def test_a_plain_resolution_failure_keeps_exit_1_for_a_worker(monkeypatch):
@@ -348,5 +353,6 @@ def test_a_plain_resolution_failure_keeps_exit_1_for_a_worker(monkeypatch):
     shell = _shell()
     assert shell._ensure_runtime_credentials() is False
     assert shell._credentials_rate_limited is False
+    assert shell._credentials_key_slot_wait is False
     assert cli._single_query_exit_code(
         None, credentials_rate_limited=False, credentials_terminal=False) == 1
