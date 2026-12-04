@@ -16,6 +16,7 @@ class _TickResult(Protocol):
 
     respawn_guarded: list
     rate_limited: list
+    key_slot_wait: list
     skipped_keypool_capped: list
     skipped_no_capacity: Optional[list]
     skipped_env_unready: list
@@ -47,6 +48,9 @@ def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        wait_for_key = getattr(res, "key_slot_wait", None) or []
+        if wait_for_key:  # capacity, named apart from a provider quota wall
+            counts["key_slot_wait"] = counts.get("key_slot_wait", 0) + len(wait_for_key)
         if res.skipped_keypool_capped:  # a key hold reads as "stuck" otherwise
             counts["keypool_capped"] = counts.get("keypool_capped", 0) + len(res.skipped_keypool_capped)
         no_capacity = getattr(res, "skipped_no_capacity", None) or []

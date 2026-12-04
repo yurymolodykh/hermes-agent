@@ -298,7 +298,12 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
     for res in results:
         if res is None:
             continue
-        if res.respawn_guarded or res.rate_limited or res.key_slot_wait or res.skipped_env_unready:
+        if res.key_slot_wait:
+            # A card that waited for a free per-card key is the same saturation as
+            # ``skipped_keypool_capped``: the pool is full, the host is healthy. It is
+            # read on the same tick as any other bucket, so no early ``continue``.
+            saw_capacity = True
+        if res.respawn_guarded or res.rate_limited or res.skipped_env_unready:
             return False
         if res.skipped_locked or res.memory_pressure:
             return False
@@ -1975,6 +1980,32 @@ def adopt_worker_pid(conn: sqlite3.Connection, task_id: str, run_id: int, pid: i
     return True
 
 
+# A held card stays ``ready`` for hours; re-stamping ``capacity_wait`` on every tick (30 s)
+# would bury the journal. One line per window is enough to answer "why is this card stuck".
+_CAPACITY_WAIT_EVENT_INTERVAL_SECONDS = 600
+
+
+def _note_capacity_wait(conn: sqlite3.Connection, task_id: str, bucket: str) -> None:
+    """Journal one ``capacity_wait`` line per window for a card the gate held back.
+
+    The tick summary is not the card's own history: ``hermes kanban tail <task>`` is where an
+    operator looks, and a card that sat in ``ready`` for an hour must say why. Throttled so a
+    full pool does not write an event per card per tick.
+    """
+    last = conn.execute(
+        "SELECT created_at FROM task_events WHERE task_id = ? AND kind = 'capacity_wait' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if last is not None and int(time.time()) - int(last["created_at"] or 0) < _CAPACITY_WAIT_EVENT_INTERVAL_SECONDS:
+        return
+    if bucket == "skipped_keypool_capped":
+        reason = "no free card key slot (the key pool is full; the card waits for capacity)"
+    else:
+        reason = "no free provider slot (every configured provider is at its limit)"
+    with _kb.write_txn(conn):
+        _kb._append_event(conn, task_id, "capacity_wait", {"reason": reason, "bucket": bucket})
+
+
 def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
     """Reset the unified consecutive-failures counter.
 
@@ -2044,6 +2075,12 @@ def check_respawn_guard(
         ended_at = _kb._to_epoch(latest_run["ended_at"])
         if ended_at is not None and (now - ended_at) < DEFAULT_CODE_SKEW_COOLDOWN_SECONDS:
             return "code_skew_cooldown"
+    if latest_run is not None and latest_run["outcome"] == "key_slot_wait":
+        # The card waited for a free per-card key; the pool is the blocker and a key frees the
+        # moment a sibling run ends. No cooldown and no failure: the very next tick may hand it a
+        # key. It must also skip the blocker_auth check below — that one reads free text, and the
+        # word "key" in a capacity wait is not an auth failure.
+        return None
     if latest_run is not None and latest_run["outcome"] == "rate_limited":
         if rl_cooldown <= 0:
             # Cooldown disabled — respawn immediately, skipping blocker_auth so
@@ -2620,6 +2657,12 @@ def _dispatch_lane_task(
     )
     if denied is not None:
         getattr(result, denied).append(task_id)
+        # Name the wait in the card's own journal, not only in the tick summary: a card that
+        # stays ``ready`` for hours must say WHY on ``hermes kanban tail``. The pool bucket is
+        # the one the card body calls "нет свободного ключа"; the provider bucket is a slot
+        # limit. Neither is a quota wall.
+        if not dry_run and denied in ("skipped_keypool_capped", "skipped_no_capacity"):
+            _note_capacity_wait(conn, task_id, denied)
         return False
 
     def _count_spawn(name: str) -> None:
