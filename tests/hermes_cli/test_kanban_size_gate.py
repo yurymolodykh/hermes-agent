@@ -211,7 +211,7 @@ def test_a_human_needs_input_block_is_never_released_by_an_edit(kanban_home: Pat
         assert card.block_kind == "needs_input"
 
 
-def test_a_card_that_used_its_lifetime_budget_goes_to_triage(kanban_home: Path) -> None:
+def test_a_card_that_used_its_lifetime_budget_is_routed_to_analysis(kanban_home: Path) -> None:
     """Three runs on the same card is a misshapen card, not a stuck worker."""
     with kbc.connect() as conn:
         tid = kb.create_task(
@@ -229,10 +229,14 @@ def test_a_card_that_used_its_lifetime_budget_goes_to_triage(kanban_home: Path) 
         conn.commit()
         assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
 
-        reason = kbl.escalate_if_stuck(conn, tid)
+        escalation = kbl.escalate_if_stuck(conn, tid)
 
-        assert reason, "the lifetime rule must fire on the third run"
-        assert kb.get_task(conn, tid).status == "triage"
+        assert escalation is not None, "the lifetime rule must fire on the third run"
+        # The action is a разбор card, not a park: the routing itself is pinned in
+        # test_kanban_card_lifetime_analysis.py.
+        assert escalation.kind == "analysis"
+        assert kb.get_task(conn, tid).status == "todo"
+        assert escalation.analysis_card in kb.parent_ids(conn, tid)
         assert kbl.escalate_if_stuck(conn, tid) is None, "escalation happens once"
 
 

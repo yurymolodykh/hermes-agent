@@ -1961,6 +1961,23 @@ DEFAULT_CONFIG = {
         # Assignee when the orchestrator can't match one to an installed profile; "" = default
         # profile. A task never ends up with assignee=None.
         "default_assignee": "",
+        # Lifetime gate routing (``hermes_cli.kanban_card_lifetime``). When a card spends
+        # its attempt budget (3 runs / 2 budget stops / 2 review returns), or its total
+        # machine time reaches ``card_max_machine_hours``, the gate does NOT park it in
+        # ``triage`` — that lane is not served by the dispatcher, so parking waits for a
+        # human. It creates an analysis card for ``analysis_profile`` and makes it the
+        # stuck card's PARENT: closing the analysis promotes the stuck card back to
+        # ``ready`` with no human touch.
+        "analysis_profile": "01-orchestrator",
+        # Analysis rounds per card (counted from ``routed_to_analysis`` events since the
+        # card's last rebuild). When the limit is spent the NEXT trip is a real ``triage``
+        # — the loop "analysis → same error → analysis" is bounded here.
+        "analysis_max_rounds": 2,
+        # Hard wall (seconds) of one analysis card's run.
+        "analysis_max_runtime_seconds": 1800,
+        # Total wall clock (hours) a card may burn across its runs. A card over it is
+        # bigger than one round, so the analysis card carries a split instruction.
+        "card_max_machine_hours": 4,
         # Global concurrency cap (#33488): when set to a positive int, the HOST never has more than N tasks
         # in 'running' at once — counted across every active board and across both the ready and review
         # dispatch lanes (workers are OS processes sharing one machine's memory, so the cap bounds the

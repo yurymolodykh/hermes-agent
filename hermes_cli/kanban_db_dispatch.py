@@ -141,9 +141,14 @@ class DispatchResult:
     """``running`` cards requeued by :func:`reconcile_orphaned_running` (broken
     claim bookkeeping, dead/gone worker)."""
     sent_to_triage: list[tuple[str, str]] = field(default_factory=list)
-    """Cards refused a spawn because they already used their lifetime budget and were
-    handed to ``triage`` for a rebuild (``hermes_cli.kanban_card_lifetime``). Each entry
-    is ``(task_id, reason)``. Operator-actionable: the card is not stuck, it is misshapen."""
+    """Cards refused a spawn because they already used their lifetime budget and the
+    ANALYSIS BUDGET was spent too — handed to ``triage`` for a human
+    (``hermes_cli.kanban_card_lifetime``). Each entry is ``(task_id, reason)``.
+    Operator-actionable: the card is not stuck, it is misshapen."""
+    routed_to_analysis: list[tuple[str, str]] = field(default_factory=list)
+    """Cards refused a spawn because they used their lifetime budget and were routed to a
+    разбор card instead of ``triage`` (``hermes_cli.kanban_card_lifetime``). Each entry is
+    ``(task_id, analysis_card_id)``. NOT operator-actionable: the analysis card decides."""
     reaped_terminal_workers: list[str] = field(default_factory=list)
     """Task ids whose closed-run worker evidence :func:`reap_terminal_workers`
     retired this tick. A worker that is still running is never signalled, so
@@ -2506,11 +2511,18 @@ def _dispatch_lane_task(
     task_id = row["id"]
     if not dry_run:
         # Lifetime gate: the per-run caps bound one attempt; nothing bounded the card.
-        # A card over three runs (or two budget stops, or two review returns) since its
-        # last rebuild is sent to `triage` instead of being spawned again.
-        stuck = _kblife.escalate_if_stuck(conn, task_id)
-        if stuck is not None:
-            result.sent_to_triage.append((task_id, stuck))
+        # A card over three runs (or two budget stops, two review returns, or its machine
+        # hour ceiling) since its last rebuild is NOT spawned again. The gate routes it to
+        # a разбор card (default profile ``01-orchestrator``) which becomes its parent, so
+        # the card comes back to life when the analysis closes — no human in the loop while
+        # a machine decision is possible. Only when the analysis budget itself is spent
+        # does the card land in ``triage``.
+        escalation = _kblife.escalate_if_stuck(conn, task_id, assignee=assignee)
+        if escalation is not None:
+            if escalation.kind == "analysis":
+                result.routed_to_analysis.append((task_id, escalation.analysis_card or ""))
+            else:
+                result.sent_to_triage.append((task_id, escalation.reason))
             return False
     if _refuse_anonymous_card(conn, row, result, dry_run=dry_run):
         return False
