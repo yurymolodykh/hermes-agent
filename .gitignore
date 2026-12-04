@@ -387,3 +387,8 @@ apps/desktop/.dist-build*
 /t_*.patch
 /VERDICT-t_*.md
 /.probe/
+
+# Корневые сводки и отчёты подкаталога reports/ — вложения доски, не файлы ветки
+/REPORT.md
+/reports/REPORT-*.md
+/reports/REPORT-*.md.bak
