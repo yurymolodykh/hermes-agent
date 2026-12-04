@@ -131,11 +131,33 @@ def _get_enabled_plugins() -> Optional[set]:
         return None
 
 
+def _is_backup_or_stale_dir(name: str) -> bool:
+    """True for directory names that are clearly a stale/backup copy, never a live plugin.
+
+    Backup tooling (and plugin syncing) writes copies named ``<name>.bak<something>``,
+    ``<name>.old``, ``<name>.disabled`` or ``*-stale-*`` into the plugins dir; these carry a
+    real ``plugin.yaml`` whose ``name`` duplicates the live plugin, so every discovery pass
+    loads the stale copy as a second, identical plugin (double ``pre_llm_call`` hooks, doubled
+    work). ``.bak`` matches anywhere (``*.bak*``), the suffix forms match at the end, and
+    ``-stale-`` between words matches the quarantine-naming convention."""
+    return (
+        ".bak" in name
+        or name.endswith(".old")
+        or name.endswith(".disabled")
+        or "-stale-" in name
+    )
+
+
 def is_skipped_plugin_dir(name: str) -> bool:
     """True for directory names discovery never treats as plugins. Cache/dunder dirs (__pycache__,
     __MACOSX__, …) can raise PermissionError when walked and take down every later tool call
-    (#86996); foreign-harness dirs hold another tool's manifest convention."""
-    return (name.startswith("__") and name.endswith("__")) or name in _FOREIGN_HARNESS_MANIFEST_DIRS
+    (#86996); foreign-harness dirs hold another tool's manifest convention; backup/stale copies
+    (``*.bak*``/``*.old``/``*.disabled``/``*-stale-*``) duplicate a live plugin's ``name``."""
+    return (
+        (name.startswith("__") and name.endswith("__"))
+        or name in _FOREIGN_HARNESS_MANIFEST_DIRS
+        or _is_backup_or_stale_dir(name)
+    )
 
 
 def scan_directory(
