@@ -147,7 +147,8 @@ def _runner_draining(adapter: Any) -> bool:
 
 async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source: Any = None,
                        notification_category: str = "result", profile: Optional[str] = None,
-                       metadata: Optional[dict] = None) -> None:
+                       metadata: Optional[dict] = None,
+                       event_key: Optional[str] = None) -> None:
     """Deliver a wake turn to the session behind ``adapter``. ``session_id`` is the RAW session id
     (``X-Hermes-Session-Id`` / state.db key) — required for non-push adapters. ``source`` is the
     ``SessionSource`` for the synthetic event — required for push-capable adapters. ``profile``
@@ -156,7 +157,9 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
     ``metadata`` is the producer's structured reference to what it is waking about (a Kanban wake
     stamps ``kanban_card_id`` / ``kanban_event_kinds`` there, so the closed-card gate never has to
     read the rendered text).
-    Raises on failure so the caller can rewind/retry."""
+    ``event_key`` names the producing event (``"<task_id>:<highest event id>"`` for a card wake):
+    it makes the admission identity reproducible, so re-delivering the same event does not admit
+    a duplicate. Raises on failure so the caller can rewind/retry."""
     # The card may have closed while this wake was in flight; every route out of here re-reads the
     # board first, so a wake for a closed card is journalled and dropped instead of delivered.
     from gateway.session_automation import closed_card_wake_reason, note_closed_card_wake
@@ -181,7 +184,8 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
             if metadata:
                 category.update(metadata)
             try:
-                if await admit_route_wake(runner, adapter, source, text, "kanban-wake", category):
+                if await admit_route_wake(runner, adapter, source, text, "kanban-wake", category,
+                                          event_key=event_key):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except RuntimeStoreError as exc:
                 raise WakeNotAccepted(str(exc), reason=exc.reason, field=exc.field, detail=exc.detail) from exc
