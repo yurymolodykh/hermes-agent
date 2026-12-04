@@ -298,8 +298,9 @@ def count_acceptance_items(body: Optional[str]) -> int:
     if not match:
         return 0
     section = text[match.end():]
-    # Stop at the next heading: criteria of the NEXT section are not this card's work.
-    nxt = re.search(r"(?m)^\s*#{1,6}\s+\S", section)
+    # Stop at the next heading OR a bold section label (**Out of scope**): criteria of the
+    # NEXT section are not this card's work, and counting them produced false SPLITs.
+    nxt = re.search(r"(?m)^\s*(?:#{1,6}\s+\S|\*\*[^*\n]{2,60}\*\*\s*$)", section)
     if nxt:
         section = section[:nxt.start()]
     return sum(1 for line in section.splitlines() if _ITEM.match(line))

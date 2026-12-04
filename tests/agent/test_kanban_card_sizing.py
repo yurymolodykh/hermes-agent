@@ -304,3 +304,22 @@ def test_a_fuse_below_the_notice_point_is_the_defect_this_guards(monkeypatch):
             assert 0.8 * budget < kb.DEFAULT_MAX_RUNTIME_SECONDS, (
                 "the 10800 s budget's notice would land past a 7200 s fuse"
             )
+
+
+def test_bold_section_label_ends_the_acceptance_section():
+    """`**Out of scope**` after the criteria is a boundary, not more criteria.
+
+    Regression: the counter ran to the end of the body, so the four out-of-scope
+    bullets were added to the four acceptance items and a sound card was refused
+    with verdict=split (t_162f766e, 04.12.2026).
+    """
+    from agent.kanban_card_sizing import count_acceptance_items
+
+    body = (
+        "**Acceptance criteria**\n"
+        "- [ ] первое\n- [ ] второе\n- [ ] третье\n- [ ] четвёртое\n"
+        "\n**Out of scope**\n"
+        "- [ ] не считается первым\n- [ ] не считается вторым\n"
+        "- [ ] не считается третьим\n- [ ] не считается четвёртым\n"
+    )
+    assert count_acceptance_items(body) == 4
