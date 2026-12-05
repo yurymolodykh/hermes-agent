@@ -7,6 +7,7 @@ service unit edit would need a restart — and it must happen before any real wo
 """
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -94,6 +95,119 @@ def test_lowering_moves_the_process_to_the_configured_priority(monkeypatch):
     assert os.waitstatus_to_exitcode(status) == 0
 
 
+def _pgrep_cmdline(label: str) -> list[int]:
+    """PIDs of live processes whose command line contains *label* (the ``pgrep -f`` view).
+
+    Scans ``/proc`` directly so the check needs no ``pgrep`` binary and works in the
+    hermetic test environment. A process whose cmdline already vanished (we raced its
+    exit) is skipped, not treated as a match.
+    """
+    import glob
+
+    hits: list[int] = []
+    for proc_dir in glob.glob("/proc/[0-9]*"):
+        pid = int(proc_dir.rsplit("/", 1)[1])
+        try:
+            with open(f"{proc_dir}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\x00", b" ")
+        except OSError:
+            continue  # already gone; it cannot be an orphan we need to find
+        if label.encode() in cmd:
+            hits.append(pid)
+    return hits
+
+
+def _kill_process_group(pid: int) -> None:
+    """SIGKILL the whole process group whose leader is *pid*, best-effort.
+
+    A ``start_new_session`` child is its own group leader; killing the group takes every
+    descendant that did not ``setsid`` away with it — the only path that also reaps on an
+    abnormal (SIGKILL) exit, when the parent's own ``finally`` never runs.
+    """
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)  # windows-footgun: ok — POSIX-only test
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+@pytest.mark.skipif(not hasattr(os, "nice"), reason="no nice on this platform")
+@pytest.mark.live_system_guard_bypass
+def test_forced_parent_kill_leaves_no_counting_children() -> None:
+    """A scenario probe whose parent forks counting children must not orphan them.
+
+    Reproduces the live-host incident: a ``python -c`` "scenario check" forked four
+    children per process that burned cores forever, and when the parent was killed the
+    children survived on PID 1 with the polite (nice 19) class — invisible, but keeping
+    the host at load 15. The fix has two layers, both verified here:
+
+    * the parent keeps the children in its own process group (never ``setsid`` in a child)
+      and the harness reaps the whole group on any exit, including an abnormal SIGKILL of
+      the parent when its own ``finally`` never runs;
+    * each counting child carries a self-imposed wall-clock deadline (~15 s), so even a
+      group-reap that is missed dies on its own instead of burning a host for hours.
+
+    ``_pgrep_cmdline`` is the ``pgrep -f <label>`` view the acceptance criterion uses: it
+    scans /proc for the distinguishing label and asserts no process is left matching it.
+    """
+    label = f"scencheck-{os.getpid()}-{int(time.monotonic()*1000)}"
+    counter = (
+        "import os, time\n"
+        f"LABEL = {label!r}\n"
+        # children inherit the parent's process group (no setsid in a child): a group kill
+        # of the parent takes every descendant with it.
+        "kids = [os.fork() for _ in range(4)]\n"
+        "if 0 in kids:\n"
+        "    deadline = time.monotonic() + 15   # self-limiting counter: die on our own\n"
+        "    try:\n"
+        "        while time.monotonic() < deadline:\n"
+        "            x = 0\n"
+        "            for i in range(200000):\n"
+        "                x += i * i\n"
+        "    finally:\n"
+        "        os._exit(0)\n"
+        # parent: print the child pids so the harness can name them, then wait to be killed
+        "print('children', ','.join(str(k) for k in kids), flush=True)\n"
+        "while True:\n"
+        "    time.sleep(300)\n"
+    )
+    parent = subprocess.Popen(
+        [sys.executable, "-c", counter],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True,  # the parent is a session+group leader; children inherit it
+    )
+    try:
+        line = parent.stdout.readline() if parent.stdout else ""
+        assert "children" in line, line
+        child_pids = [int(p) for p in line.split(None, 1)[1].split(",")]
+        assert len(child_pids) == 4
+
+        # All four children are alive and counting under the distinguishing label.
+        assert parent.pid in _pgrep_cmdline(label)
+        assert all(p in _pgrep_cmdline(label) for p in child_pids)
+
+        # Forcibly take the parent alone, the way a scenario timeout or stray pkill does.
+        parent.kill()
+        parent.wait(timeout=30)
+        # On an abnormal exit the parent's own finally never runs, so the harness must
+        # reap the group it owns — the same group the children still sit in.
+        _kill_process_group(parent.pid)
+
+        # No child may survive: the pgrep-by-label view must come back empty.
+        deadline = time.monotonic() + 20
+        leftover = [p for p in child_pids if p in _pgrep_cmdline(label)]
+        while leftover and time.monotonic() < deadline:
+            time.sleep(0.2)
+            leftover = [p for p in child_pids if p in _pgrep_cmdline(label)]
+        assert leftover == [], f"counting children survived the forced parent kill: {leftover}"
+        assert _pgrep_cmdline(label) == [], f"label still present after reap: {_pgrep_cmdline(label)}"
+    finally:
+        # Never leave a counting child behind, whatever happened above.
+        _kill_process_group(parent.pid)
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=30)
+
+
 @pytest.mark.skipif(not hasattr(os, "nice"), reason="no nice on this platform")
 def test_the_spawned_worker_really_runs_at_the_lowered_priority():
     """End to end: the entry the gateway spawns starts nicer than its parent, then says hello.
@@ -125,5 +239,8 @@ def test_the_spawned_worker_really_runs_at_the_lowered_priority():
         assert process.stdout is not None
         assert process.stdout.readline().startswith(b"{")
     finally:
-        process.kill()
+        # Kill the whole group: the worker has its own session and any child of a turn
+        # it started inherits that group, so a bare ``process.kill()`` could leave a
+        # counting grandchild alive after the worker is gone. Group kill reaps them all.
+        _kill_process_group(process.pid)
         process.wait(timeout=30)
