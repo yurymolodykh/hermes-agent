@@ -3609,6 +3609,8 @@ def _wait_for_external_cron_worker_body(
     *,
     execution_id: str,
     stderr_path: Optional[Path] = None,
+    late_ack_path: Optional[Path] = None,
+    handoff_started: Optional[float] = None,
 ) -> bool:
     """Preserve ``run_one_job``'s synchronous contract after handoff.
 
@@ -3627,6 +3629,19 @@ def _wait_for_external_cron_worker_body(
     # schema init; polling it at 50ms for an hours-long agent run is ~72k
     # opens/hour of pure contention with the worker's own writes.
     while True:
+        if late_ack_path is not None and late_ack_path.exists():
+            # The acknowledgement arrived after the diagnostic window closed. The run is fine —
+            # report how late it was, then stop watching (the file is unlinked in the finally).
+            late_s = (
+                time.monotonic() - handoff_started if handoff_started is not None else -1.0
+            )
+            logger.warning(
+                "Cron external worker for execution %s acknowledged late: handoff_ack_s=%.2f",
+                execution_id,
+                late_s,
+            )
+            late_ack_path.unlink(missing_ok=True)
+            late_ack_path = None
         try:
             returncode = process.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
@@ -3688,10 +3703,16 @@ def _wait_for_external_cron_worker(
     job_id: Optional[str] = None,
     handoff_files: tuple[Path, ...] = (),
     stderr_path: Optional[Path] = None,
+    late_ack_path: Optional[Path] = None,
+    handoff_started: Optional[float] = None,
 ) -> bool:
     try:
         return _wait_for_external_cron_worker_body(
-            process, execution_id=execution_id, stderr_path=stderr_path
+            process,
+            execution_id=execution_id,
+            stderr_path=stderr_path,
+            late_ack_path=late_ack_path,
+            handoff_started=handoff_started,
         )
     except Exception as wait_error:
         raise _ExternalWorkerPostHandoffError(str(wait_error)) from wait_error
@@ -3856,6 +3877,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
     # a dispatch deadline shorter than the adoption grace made the two guards
     # around one handoff disagree.
     deadline = time.monotonic() + HANDOFF_ADOPTION_GRACE_SECONDS
+    handoff_started = time.monotonic()
     while time.monotonic() < deadline:
         if ack_path.exists():
             try:
@@ -3891,12 +3913,17 @@ def _launch_external_cron_worker(job: dict) -> bool:
                     handoff_files=(payload_path, stderr_path),
                     stderr_path=stderr_path,
                 )
+            ack_latency_s = time.monotonic() - handoff_started
+            # The number the operator needs: how long the handoff actually took. Without it a
+            # "late" handoff and a stuck one are indistinguishable in the journal.
             logger.info(
-                "Cron job '%s' handed to restart-safe worker pid=%s execution=%s dispatch=%s",
+                "Cron job '%s' handed to restart-safe worker pid=%s execution=%s dispatch=%s "
+                "handoff_ack_s=%.2f",
                 job_id,
                 acknowledgement.get("pid"),
                 execution_id,
                 dispatch.mode,
+                ack_latency_s,
             )
             _record_external_cron_worker(
                 job_id,
@@ -3949,6 +3976,8 @@ def _launch_external_cron_worker(job: dict) -> bool:
         job_id=job_id,
         handoff_files=(payload_path, ack_path, stderr_path),
         stderr_path=stderr_path,
+        late_ack_path=ack_path,
+        handoff_started=handoff_started,
     )
 
 
@@ -4030,7 +4059,16 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
                 fd = os.open(ack_tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as ack_file:
-                        json.dump({"pid": os.getpid(), "execution_id": execution_id}, ack_file)
+                        json.dump(
+                            {
+                                "pid": os.getpid(),
+                                "execution_id": execution_id,
+                                # Wall-clock stamp so a late handoff can be dated in the journal
+                                # without trusting the scheduler's own stopwatch.
+                                "ack_at": time.time(),
+                            },
+                            ack_file,
+                        )
                         ack_file.flush()
                         os.fsync(ack_file.fileno())
                     os.replace(ack_tmp_path, ack_path)
