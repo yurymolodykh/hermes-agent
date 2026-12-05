@@ -3,6 +3,15 @@ import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from 
 import type { HermesApiRequest } from '@/global'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
 import { classifyGatewayResponse } from '@/lib/gateway-response-verdict'
+import {
+  beginTranscriptRead,
+  cachedConditionalList,
+  isConditionalList,
+  rememberConditionalList,
+  requestCacheKey,
+  reuseTranscriptRead,
+  transcriptKey
+} from '@/lib/browser-fetch-conditioning'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -230,6 +239,26 @@ export async function browserFetch(
 
 export async function browserApi<T>(bootstrap: BrowserBootstrap, request: HermesApiRequest): Promise<T> {
   const headers = new Headers()
+
+  // Transcript GETs: share an in-flight read for the same (profile, path) and
+  // reuse a window read that already completed within the coalescing window, so
+  // an open chat never opens a second `/messages` request for the same window in
+  // quick succession.
+  const txnKey = transcriptKey(request)
+  const reuse = txnKey === null ? undefined : reuseTranscriptRead<T>(txnKey)
+  if (reuse !== undefined) {
+    return reuse
+  }
+
+  // Conditional lists: send the validator we cached last time so an unchanged
+  // list answers 304 instead of re-transferring its body.
+  if (isConditionalList(request)) {
+    const cached = cachedConditionalList<T>(requestCacheKey(request))
+    if (cached && !headers.has('If-None-Match')) {
+      headers.set('If-None-Match', cached.etag)
+    }
+  }
+
   let body: BodyInit | undefined
 
   if (request.upload) {
@@ -246,26 +275,56 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
     body = JSON.stringify(request.body)
   }
 
-  const { response, text } = await browserFetch(bootstrap, {
-    body,
-    headers,
-    method: request.method,
-    path: request.path,
-    profile: request.profile,
-    timeoutMs: request.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  })
+  const run = async (): Promise<T> => {
+    const { response, text } = await browserFetch(bootstrap, {
+      body,
+      headers,
+      method: request.method,
+      path: request.path,
+      profile: request.profile,
+      timeoutMs: request.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    })
 
-  if (!response.ok) {
-    throw new Error(`${response.status}: ${text || response.statusText}`)
+    if (!response.ok) {
+      // A 304 means the server validated our If-None-Match and the cached list
+      // body is still current. Serve it; never fall into the error path (304 is
+      // not 2xx) or parse the empty 304 body.
+      if (response.status === 304) {
+        const cached = cachedConditionalList<T>(requestCacheKey(request))
+        if (cached) {
+          return cached.body
+        }
+      }
+      throw new Error(`${response.status}: ${text || response.statusText}`)
+    }
+
+    if (!text) {return null as T}
+
+    if (/^\s*<(?:!doctype|html)/i.test(text)) {
+      throw new Error(`Hermes API returned HTML for ${request.path}`)
+    }
+
+    const parsed: T = JSON.parse(text) as T
+
+    // Cache the validator + body for the next conditional poll of this list.
+    if (isConditionalList(request)) {
+      const etag = response.headers.get('etag')
+      if (etag) {
+        rememberConditionalList(requestCacheKey(request), etag, parsed)
+      }
+    }
+
+    return parsed
   }
 
-  if (!text) {return null as T}
-
-  if (/^\s*<(?:!doctype|html)/i.test(text)) {
-    throw new Error(`Hermes API returned HTML for ${request.path}`)
+  // A transcript GET that passed the reuse check becomes the shared in-flight
+  // promise for this (profile, path) until it settles; concurrent callers return
+  // it instead of opening another request.
+  const promise = run()
+  if (txnKey !== null) {
+    beginTranscriptRead(txnKey, promise)
   }
-
-  return JSON.parse(text) as T
+  return promise
 }
 
 export interface FileEndpointQuery {
