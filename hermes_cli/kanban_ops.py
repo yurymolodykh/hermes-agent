@@ -86,6 +86,46 @@ def _cmd_tail(args: argparse.Namespace) -> int:
     return _poll_loop(args.interval, tick)
 
 
+def _dispatch_hold() -> str | None:
+    """Why NEW claims must be held right now, or ``None``.
+
+    The same predicate the gateway's embedded dispatcher asks
+    (``gateway.kanban_watchers_common._kanban_dispatch_allowed`` →
+    ``cron.maintenance_window.effective_hold``): a planned restart's maintenance
+    window, an update's own fence, a gateway drain request, or the global pause.
+
+    Without this, the CLI was a second road into the board during a drain: a
+    planned restart held the gateway's dispatcher, while ``hermes kanban dispatch``
+    (by hand, or from the ``kanban-dispatch-backstop`` cron job) kept claiming
+    cards. Live runs never reached zero, so the restart waited out its whole
+    window on a board that could not empty — a pseudo-drain that only ever held
+    the chat path.
+
+    The gateway's own in-process restart gate is not read here: it is a flag in
+    the gateway process and is always false in a fresh CLI process. Fails open
+    when a probe is unimportable, exactly like the gateway predicate — a partial
+    tree must not wedge the board.
+    """
+    try:
+        from cron.maintenance_window import effective_hold
+
+        reason = effective_hold()
+        if reason:
+            return str(reason)
+    except Exception:
+        pass
+    try:
+        import logging
+
+        from agent.estop import check_paused
+
+        if check_paused("kanban", logging.getLogger(__name__)):
+            return "estop_paused"
+    except Exception:
+        pass
+    return None
+
+
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Honour kanban.default_assignee, kanban.max_in_progress,
     # kanban.max_in_progress_per_profile, kanban.max_spawn and
@@ -93,6 +133,18 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     # ``--failure-limit`` stays an explicit opt-in: its parser default (None
     # below) must not mask the config the way a hardcoded DEFAULT_FAILURE_LIMIT
     # did — that silently ran this path at 2 while config.yaml said 3.
+    hold = _dispatch_hold()
+    if hold and not getattr(args, "ignore_hold", False):
+        print(f"dispatch held: {hold} — new cards are not claimed while the install "
+              f"is being taken out of service (planned restart / update / drain / pause). "
+              f"One pass would refill the drain and the restart could never finish; "
+              f"use --ignore-hold to claim anyway.", file=sys.stderr)
+        if getattr(args, "json", False):
+            _print_json({"held": [hold], "spawned": []}, ascii=True)
+        return 2
+    if hold:
+        print(f"Hold BYPASSED (--ignore-hold): {hold} — claiming new cards anyway",
+              file=sys.stderr)
     try:
         from hermes_cli.config import load_config
         _cfg = load_config()

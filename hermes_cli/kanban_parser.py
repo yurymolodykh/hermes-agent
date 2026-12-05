@@ -388,6 +388,11 @@ _SPECS = [
         _arg("--ignore-load", action="store_true",
              help="Explicitly bypass the host-load fuse: spawn workers even when host "
                   "load is above the ceiling. Prints a visible line noting the bypass."),
+        _arg("--ignore-hold", action="store_true",
+             help="Explicitly claim cards during a planned-restart maintenance window, "
+                  "an update fence or a gateway drain. Refilling a live drain keeps the "
+                  "restart from ever finishing, so this is a deliberate override that "
+                  "prints a visible line."),
         _arg("--failure-limit", type=int, default=None,
              help=f"Auto-block a task after this many consecutive non-success attempts "
                   f"(spawn_failed, timed_out, or crashed). Omit to use kanban.failure_limit "
