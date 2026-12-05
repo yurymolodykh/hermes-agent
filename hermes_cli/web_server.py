@@ -224,6 +224,13 @@ from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 # Register first (innermost): auth gates run before this, JSON parsing after it.
 app.add_middleware(AuthBodyLimitMiddleware)
 
+# Compress JSON/CSS/JS/SVG bodies for every client that asks for it (direct tailnet and
+# loopback paths bypass nginx, whose gzip settings cover only the public entry).
+from starlette.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
 
 # Memory-provider OAuth connect routes live in the memory layer, not here.
 from hermes_cli.memory_oauth import router as _memory_oauth_router
