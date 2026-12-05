@@ -1321,6 +1321,17 @@ class GatewayStartupMixin:
         with _log_suppressed(logging.WARNING, "Could not restore async delegation completions: %s"):
             from tools.async_delegation import restore_undelivered_completions
             restore_undelivered_completions(process_registry.completion_queue)
+        # Re-offer watch notifications deferred during the previous run's shutdown/drain window. The
+        # drain requeues them only in-memory, which dies with the process; a restarted gateway must
+        # re-inject them (or keep the outstanding record) instead of silently losing a watchdog alert.
+        with _log_suppressed(logging.WARNING, "Could not replay pending watch notifications: %s"):
+            from gateway.run_notifications import _replay_pending_watch_notifications
+            replayed = _replay_pending_watch_notifications(process_registry.completion_queue)
+            if replayed:
+                logger.info(
+                    "Requeued %d watch notification(s) deferred during the previous run's drain",
+                    replayed,
+                )
         # Recover the turns the last process left marked (in flight, or reply not yet ledgered).
         # SKIP after a clean exit — the previous process already drained.
         _clean_marker = _hermes_home / ".clean_shutdown"
