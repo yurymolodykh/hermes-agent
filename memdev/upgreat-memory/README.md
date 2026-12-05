@@ -1,0 +1,74 @@
+# UpGreat Memory 0.2.4
+
+Локальный `MemoryProvider` для долговременных предпочтений, терминологии, фактов среды и устойчивых рабочих правил Hermes.
+
+## Гарантии
+
+- SQLite и модель находятся под активным `hermes_home`; пользовательские данные не передаются наружу.
+- Общая область профиля и область конкретного пользователя фильтруются до retrieval.
+- Состояния: `candidate`, `confirmed`, `superseded`, `rejected`, `expired`.
+- Модельный API может только предложить запись, найти её или получить по ID. Подтверждение, отклонение, исправление, экспорт и восстановление не публикуются как memory tool и доступны через локальный `operator.py`.
+- По умолчанию предложения остаются `candidate` и требуют подтверждения оператором. Только явный boolean `memory.upgreat_memory.auto_confirm: true` автоматически переводит прошедшие policy-проверку записи с provenance в `confirmed`; строковые значения и отсутствие ключа не включают режим. Автоподтверждение фиксируется в audit log с reviewer `auto_confirm`; отклонение, замена, экспорт и восстановление остаются операторскими.
+- Для подтверждённых записей обязательны provenance и локатор источника.
+- Модель не задаёт provenance-локатор: provider формирует его из доверенного turn number и SHA-256 фактического пользовательского сообщения.
+- Все временные метки нормализуются в UTC; schema v4 мигрирует прежние naive SQLite timestamps как UTC.
+- Алиасы и provenance проходят ту же secret-policy, а модельный search/get получают безопасный DTO без внутреннего `payload_json`.
+- Проверка доступности и runtime-инициализация выбирают одну и ту же пару ONNX/tokenizer из одного snapshot-каталога.
+- Импортированные core-memory записи становятся недоступны, если изменился исходный файл или его SHA-256.
+- Автоматический сбор разговоров отключён; cron/subagent-контексты не записывают память.
+- Инъекция экранируется, помечается как данные и ограничивается целиком (`prefetch_max_chars`, production: 1200).
+- Ошибка retrieval работает fail-open и не блокирует ответ Hermes.
+- Экспорт JSONL и restore проверяются SHA-256; SQLite backup выполняется online-backup API.
+
+## Локальный embedding
+
+Используется прямой ONNX inference через уже установленные в Hermes `onnxruntime`, `tokenizers` и `numpy`. FastEmbed и его сетевой загрузчик не входят в production-плагин. Модель должна заранее присутствовать в `<hermes_home>/upgreat-memory/models`; при её отсутствии провайдер не скачивает ничего и завершается с диагностируемой ошибкой и откатом Hermes к штатной памяти.
+
+Модель: `qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q`, Apache-2.0. Хеши находятся в `SUPPLY_CHAIN.md`.
+
+## Операторская консоль
+
+```bash
+python operator.py --db <hermes_home>/upgreat-memory/memory.db status
+python operator.py --db <db> list-review --scope profile:default:global
+python operator.py --db <db> confirm <id> --reviewer operator
+python operator.py --db <db> reject <id> --reviewer operator --reason "..."
+python operator.py --db <db> supersede <old-id> <new-id> --actor operator --reason "..."
+python operator.py --db <db> export <backup.jsonl>
+python operator.py --db <db> backup <backup.db>
+python operator.py --db <db> restore <backup.jsonl> --sha256 <digest> --target-db <clean.db>
+python operator.py --db <db> validate <profile-global.jsonl> --profile-identity <profile>
+python operator.py --db <db> diff <profile-global.jsonl> --profile-identity <profile>
+python operator.py --db <db> sync-global <profile-global.jsonl> --profile-identity <profile>
+```
+
+### Управляемая profile-global memory
+
+`profile-global` предназначена только для проверяемых общих фактов, терминологии, среды и рабочих правил (`fact`, `terminology`, `environment`, `working_rule`). Она никогда не является источником персональных предпочтений, идентификаторов пользователей, секретов или транскриптов сессий.
+
+Оператор формирует локальный UTF-8 JSONL-манифест (не через модель). Первая строка — ровно:
+
+```json
+{"type":"upgreat-memory-profile-global-manifest","schema_version":1,"profile_identity":"<profile>"}
+```
+
+Каждая следующая строка содержит ровно `text`, `kind`, `source_locator`, `source_sha256`, `valid_to`. `source_locator` — абсолютный путь к локальному исходному файлу с `#`-фрагментом; `source_sha256` — SHA-256 этого файла в нижнем регистре; текст обязан буквально присутствовать в исходнике. `valid_to` — ISO-8601 с timezone либо `null`.
+
+Готовый человекочитаемый шаблон: `templates/profile-global.example.jsonl`; скопируйте его, подставьте локальный source и его вычисленный SHA-256. Операторская последовательность: подготовить draft → `validate` → `diff` (preview create/unchanged/supersede) → `sync-global` → `export` для независимой проверки audit/backup. Rollback выполняйте в чистую DB через `restore` из заранее созданного JSONL export; модель может подготовить только draft и не применяет его.
+
+Сначала запускайте `validate`, затем `diff` и только после review — `sync-global` с тем же `--profile-identity`. Повторный sync неизменного манифеста идемпотентен; изменённая запись с тем же `source_locator` создаёт новую подтверждённую запись и supersede-ит прежнюю. Синхронизация пишется в audit log как `sync_global`; сами import-записи получают `write_origin=core_import` и при изменении исходного файла автоматически исключаются из retrieval.
+
+`auto_confirm` не может подтверждать scope, оканчивающийся на `:global`: profile-global записи создаются только операторским sync после валидации.
+
+Restore отказывается писать поверх непустой БД.
+
+`operator.py` — граница интерфейса, а не отдельная OS-песочница: процесс с доступом к терминалу и файлам текущего пользователя технически может вызвать CLI или открыть SQLite. Поэтому подтверждение считается операторским только в модели полномочий Hermes, где запуск terminal-команд контролируется тем же доверенным пользователем.
+
+JSONL export создаётся в одной SQLite read transaction, содержит `schema_version` и восстанавливается только в пустую БД после проверки SHA-256, типов записей и ссылок audit → memory item.
+
+## Границы
+
+- Не хранить содержимое документов и временный прогресс задач.
+- История разговоров остаётся в `session_search`.
+- Документные доказательства остаются в локальном RAG/графе.
+- Процедуры оформляются как skills, а не как memory items.
