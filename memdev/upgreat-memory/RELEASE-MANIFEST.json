@@ -40,7 +40,7 @@
       "size": 15609
     },
     {
-      "path": "operator.py",
+      "path": "memory_operator.py",
       "sha256": "a6271eb4f5c83eef2fa983f3f25641244cec20321877071add5cd82da499a100",
       "size": 11844
     },
