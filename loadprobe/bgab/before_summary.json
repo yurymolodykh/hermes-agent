@@ -1,0 +1,1 @@
+{"label": "BEFORE", "window_s": 120, "rows": 12, "gate_cpu_s_median": 5.5111, "gate_cpu_s_p99": 6.4149, "gate_cpu_s_max": 6.9658, "shortlive_frac_median": 0.0707, "shortlive_frac_max": 0.8135, "shortlive_frac_p99": 0.1661}
