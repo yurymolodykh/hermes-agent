@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,12 @@ _NGRAM_RANGE = (3, 5)
 # single-record incremental save 231 ms @10k. See report (criterion 3 table).
 _MAX_FEATURES = 10000
 _SUBLINEAR_TF = True
+
+# Owner rule (05.12.2026): the semantic index is rebuilt at most once per day by the
+# cron reindex command; the hot path never builds. A ready generation is used by
+# prefetch/search only while it is younger than this window; older generations are
+# ignored and search degrades to lexical (+ one journal line) until the next reindex.
+MAX_GENERATION_AGE_SECONDS = 86400  # 1 day
 
 
 def _log2(x: float) -> float:
@@ -87,10 +94,61 @@ class LocalLsaSemantic:
     def _pointer_path(self) -> Path:
         return self._cache_dir / "current_index.sig"
 
+    # ------------------------------------------------ read-only helpers (hot path)
+    @property
+    def cache_dir(self) -> Path:
+        return self._cache_dir
+
+    def current_signature(self) -> str | None:
+        """Signature of the ready generation, or None when no pointer/fresh set exists.
+
+        Read-only: never builds, never writes. The hot path uses this to decide whether
+        a ready generation is usable.
+        """
+        try:
+            ptr = self._pointer_path()
+            if not ptr.is_file():
+                return None
+            value = ptr.read_text("utf-8").strip()
+            return value or None
+        except OSError:
+            return None
+
+    def generation_age(self, sig: str | None) -> float | None:
+        """Age in seconds of the ready generation, or None when it is absent/incomplete."""
+        if not sig:
+            return None
+        stamps = []
+        for path in self.cache_paths(sig):
+            try:
+                stamps.append(path.stat().st_mtime)
+            except OSError:
+                return None  # generation is incomplete on disk
+        return time.time() - max(stamps)
+
+    def load_current(self) -> bool:
+        """Read the ready generation (pointer -> set) into memory. Pure read path.
+
+        Scales to the hot path rule: loads whatever ``current_index.sig`` points at
+        if all three files exist, never building or writing. Raises nothing the caller
+        cannot treat as \"unusable\".
+        """
+        if self._ensure_imp(check_only=True):
+            self._np = __import__("numpy")
+        sig = self.current_signature()
+        if not sig:
+            return False
+        npz, meta, pkl = self.cache_paths(sig)
+        return self._try_load(npz, meta, pkl, sig)
+
     # ---------------------------------------------------------- sklearn lazy
-    def _ensure_imp(self):
+    def _ensure_imp(self, check_only=False):
         if self._idf is None:
             self._np = __import__("numpy")
+            if check_only:
+                # Hot-path read only needs numpy to load a ready generation; do not
+                # pull sklearn here (the building commands do that on their own).
+                return
             self._vectorizer = True
             from sklearn.decomposition import TruncatedSVD
             from sklearn.feature_extraction.text import TfidfVectorizer

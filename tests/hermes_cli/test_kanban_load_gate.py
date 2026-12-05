@@ -47,66 +47,109 @@ def gate_seam(monkeypatch):
     """Give the gate deterministic inputs: no config file, no real control socket."""
     monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 1.0)
+    monkeypatch.setattr(gate, "configured_gateway_cpu_ceiling", lambda: 4.0)
+    monkeypatch.setattr(gate, "configured_max_live_runs", lambda: 12)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 1.5)
 
 
 # ---------------------------------------------------------------------------
-# spawn_gate: the load ceiling
+# spawn_gate: the admission observables (gateway CPU + live runs), not load
 # ---------------------------------------------------------------------------
+# The gate defers on the GATEWAY's own CPU (cgroup, 30-60s window) or on the live
+# worker-run count — never on the 1-minute load, which punishes foreign work. The
+# two gates FAIL OPEN (Nothing to measure -> Nothing imposed).
 
 
-def test_gate_defers_when_load_exceeds_ceiling(gate_seam):
+def test_gate_defers_when_gateway_cpu_exceeds_ceiling(gate_seam):
     allowed, reason = gate.spawn_gate(
-        sample=gate.LoadSample(load1=12.4, cores=8), probe=lambda _t: 0.001
+        sample=gate.LoadSample(load1=12.4, cores=8),
+        reading=gate.GateReading(gateway_cpu=5.2, live_runs=3, load1=12.4),
+        probe=lambda _t: 0.001,
     )
     assert allowed is False
     assert reason is not None
-    assert "load 12.40 > ceiling 8.00" in reason
-    assert "8 cores x 1.00" in reason
+    assert "gateway cpu 5.20 cores > ceiling 4.00" in reason
+    assert "30-60s loadprobe window" in reason
 
 
-def test_gate_allows_when_load_is_under_ceiling(gate_seam):
+def test_gate_allows_when_gateway_cpu_is_under_ceiling_and_load_is_high(gate_seam):
+    # The card's core case: load far above the old ceiling (12.4 > 8.0) must NOT defer —
+    # foreign load punished our work. Only the gateway's own CPU and live runs matter.
     allowed, reason = gate.spawn_gate(
-        sample=gate.LoadSample(load1=5.2, cores=8), probe=lambda _t: 0.001
+        sample=gate.LoadSample(load1=12.4, cores=8),
+        reading=gate.GateReading(gateway_cpu=2.1, live_runs=3, load1=12.4),
+        probe=lambda _t: 0.001,
     )
     assert allowed is True
     assert reason is None
 
 
-def test_gate_ceiling_is_exactly_at_the_boundary(gate_seam):
-    # Ceiling 8.0: 8.0 itself is not "above" it, so the spawn goes ahead.
+def test_gate_ceiling_is_exactly_at_the_gateway_cpu_boundary(gate_seam):
+    # Ceiling 4.0: 4.0 itself is not "above" it, so the spawn goes ahead.
     allowed, _ = gate.spawn_gate(
-        sample=gate.LoadSample(load1=8.0, cores=8), probe=lambda _t: 0.001
+        reading=gate.GateReading(gateway_cpu=4.0, live_runs=1, load1=1.0),
+        probe=lambda _t: 0.001,
     )
     assert allowed is True
     allowed, _ = gate.spawn_gate(
-        sample=gate.LoadSample(load1=8.01, cores=8), probe=lambda _t: 0.001
+        reading=gate.GateReading(gateway_cpu=4.01, live_runs=1, load1=1.0),
+        probe=lambda _t: 0.001,
     )
     assert allowed is False
 
 
-def test_gate_scales_with_core_count(gate_seam):
-    # Same load, twice the cores: runnable instead of starved.
-    sample = gate.LoadSample(load1=12.0, cores=8)
-    assert gate.spawn_gate(sample=sample, probe=lambda _t: 0.0)[0] is False
-    wide = gate.LoadSample(load1=12.0, cores=16)
-    assert gate.spawn_gate(sample=wide, probe=lambda _t: 0.0)[0] is True
+def test_gate_defers_when_live_runs_exceed_max(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=1.0, live_runs=14, load1=1.0),
+        probe=lambda _t: 0.0,
+    )
+    assert allowed is False
+    assert reason is not None and "live runs 14 > max 12" in reason
 
 
-def test_gate_disabled_ceiling_imposes_no_load_restriction(monkeypatch):
-    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
-    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
-    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
-    allowed, reason = gate.spawn_gate(sample=gate.LoadSample(load1=99.0, cores=2))
+def test_gate_allows_when_live_runs_are_within_max(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=1.0, live_runs=8, load1=1.0),
+        probe=lambda _t: 0.0,
+    )
     assert allowed is True
     assert reason is None
 
 
-def test_gate_fails_open_when_load_is_unknowable(gate_seam, monkeypatch):
-    """No loadavg (macOS/Windows/odd container): nothing to measure, so nothing is imposed."""
+def test_gate_disabled_ceiling_imposes_no_gateway_cpu_restriction(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_gateway_cpu_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_max_live_runs", lambda: None)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=99.0, live_runs=99, load1=99.0),
+    )
+    assert allowed is True
+    assert reason is None
+
+
+def test_gate_fails_open_when_reading_is_unavailable(gate_seam, monkeypatch):
+    """No loadprobe reading (collector down / unreadable): nothing to measure, nothing imposed."""
+    monkeypatch.setattr(gate, "read_gate_reading", lambda: gate.GateReading(None, None, None))
     monkeypatch.setattr(gate, "sample_load", lambda: None)
     allowed, reason = gate.spawn_gate(probe=lambda _t: 0.0)
     assert (allowed, reason) == (True, None)
+
+
+def test_gate_reference_load_warns_but_never_refuses(gate_seam, caplog):
+    """spawn_load_ceiling is a REFERENCE safeguard: load above it warns (-> morning report)
+    and still allows, because load includes foreign work the gateway did not create."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        allowed, reason = gate.spawn_gate(
+            reading=gate.GateReading(gateway_cpu=1.0, live_runs=1, load1=12.4),
+            probe=lambda _t: 0.0,
+        )
+    assert allowed is True
+    assert reason is None
+    assert any("REFERENCE load" in r.message and "spawn_load_ceiling" in r.message for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -388,7 +431,7 @@ def test_probe_owner_against_a_real_full_backlog(private_home):
 # ---------------------------------------------------------------------------
 
 
-def _deferring_gate(_reason="load 12.40 > ceiling 8.00 (8 cores x 1.00)"):
+def _deferring_gate(_reason="gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)"):
     def _gate(**_kw):
         return False, _reason
 
@@ -428,7 +471,7 @@ def test_dispatch_spawns_again_once_the_host_clears(
     verdict = {"allow": False}
 
     def flaky_gate(**_kw):
-        return (verdict["allow"], None if verdict["allow"] else "load 14.00 > ceiling 8.00")
+        return (verdict["allow"], None if verdict["allow"] else "load 14.00 > ceiling 8.00 (reference, non-blocking)")
 
     monkeypatch.setattr(gate, "spawn_gate", flaky_gate)
     spawns = []
@@ -456,7 +499,7 @@ def test_deferred_tick_reads_as_saturation_not_a_stall(
 ):
     """A load-deferred tick must not trigger the 'dispatcher stuck' warning."""
     monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
-    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00 (reference, non-blocking)"))
 
     with kbc.connect() as conn:
         kb.create_task(conn, title="a", assignee="alice")
@@ -464,7 +507,7 @@ def test_deferred_tick_reads_as_saturation_not_a_stall(
 
     assert kbd.capacity_bound([res]) is True
     summary = kbsupp.describe_suppression([res])
-    assert "load_deferred[load 14.00 > ceiling 8.00]" in summary
+    assert "load_deferred[load 14.00 > ceiling 8.00 (reference, non-blocking)]" in summary
 
 
 @pytest.mark.real_load_gate
@@ -529,7 +572,7 @@ def test_tick_budget_ignores_gate_only_with_explicit_flag(kanban_home, monkeypat
 
     def spy_gate(**_kw):
         called.append(True)
-        return False, "load 12.40 > ceiling 8.00 (8 cores x 1.00)"
+        return False, "gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)"
 
     monkeypatch.setattr(gate, "spawn_gate", spy_gate)
     import sqlite3 as _sqlite3
@@ -560,7 +603,7 @@ def test_dispatch_bypasses_load_fuse_with_ignore_load(
     kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
 ):
     """The bypass flag is the only way past the fuse; the result reports it."""
-    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00 (reference, non-blocking)"))
     spawns = []
 
     def fake_spawn(task, workspace, board=None):
@@ -583,7 +626,7 @@ def test_cli_dispatch_prints_load_deferral_reason(
     """The CLI path must surface the fuse verdict with numbers, not defer silently."""
     from hermes_cli import kanban_ops
 
-    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 12.40 > ceiling 8.00 (8 cores x 1.00)"))
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)"))
     spawns = []
 
     def fake_spawn(task, workspace, board=None):
@@ -605,8 +648,11 @@ def test_cli_dispatch_prints_load_deferral_reason(
     rc = kanban_ops._cmd_dispatch(ns)
     err = capsys.readouterr().err
     assert rc == 0
-    assert "Load deferred: load 12.40 > ceiling 8.00 (8 cores x 1.00)" in err
-    assert "12.40" in err  # the numbers are present, not a bare "no spawn"
+    assert "Load deferred: gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)" in err
+    # Numbers, not a bare "no spawn". Load itself is a reference safeguard now, so the
+    # deferred line names the two values that actually decide admission — the gateway's own
+    # CPU and the live-run count — and the ceiling it crossed (asserted above).
+    assert "gateway cpu 5.20 cores" in err and "ceiling 4.00" in err
 
     # The plain path must NOT claim a bypass.
     assert "BYPASSED" not in err
@@ -619,7 +665,7 @@ def test_cli_dispatch_ignore_load_prints_bypass(
     """A bypass must be visible: the flag spawns past the fuse and says so."""
     from hermes_cli import kanban_ops
 
-    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00"))
+    monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00 (reference, non-blocking)"))
     spawns = []
 
     def fake_spawn(task, workspace, board=None):

@@ -1,5 +1,5 @@
 name: upgreat-memory
-version: "0.2.4"
+version: "0.2.5"
 description: "Local governed memory with provenance, review states and Russian semantic recall."
 author: "Up Great / local Hermes development"
 kind: standalone

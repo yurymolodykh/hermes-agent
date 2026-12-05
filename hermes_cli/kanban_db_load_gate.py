@@ -30,7 +30,7 @@ import errno
 import logging
 import os
 import time
-from typing import NamedTuple, Optional
+from typing import List, NamedTuple, Optional
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,25 @@ log = logging.getLogger(__name__)
 #     only trips on a genuinely wedged event loop.
 DEFAULT_SPAWN_LOAD_CEILING = 0.80
 DEFAULT_SPAWN_PROBE_TIMEOUT_S = 1.5
+# Admission thresholds chosen from the operator's continuous 30 s loadprobe sampling
+# (06.12.2026; profile durable/loadprobe). Healthy gateway is 1.0-2.5 cores and each
+# worker 0.3-0.5 cores; the 28.11 starvation incident was the gateway at ~77 % of 8 cores
+# with a wedged event loop. See the same justification in config_defaults.py.
+DEFAULT_GATEWAY_CPU_CEILING = 4.0
+DEFAULT_MAX_LIVE_RUNS = 12
+
+
+class GateReading(NamedTuple):
+    """The two admission observables plus the reference load, at decision time.
+
+    ``gateway_cpu`` is the gateway cgroup's CPU in CORES over a 30-60 s window, ``live_runs``
+    the number of live worker runs, ``load1`` the 1-minute load (kept only as a reference).
+    Any field may be ``None`` where the source is unavailable -> that gate fails OPEN.
+    """
+
+    gateway_cpu: Optional[float]
+    live_runs: Optional[int]
+    load1: Optional[float]
 
 
 class LoadSample(NamedTuple):
@@ -143,6 +162,132 @@ def configured_probe_timeout() -> Optional[float]:
     return value if value > 0 else None
 
 
+def configured_gateway_cpu_ceiling() -> Optional[float]:
+    """``kanban.spawn_gateway_cpu_ceiling`` in cores, or None to disable the gateway-CPU gate."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("spawn_gateway_cpu_ceiling")
+    except Exception:
+        return DEFAULT_GATEWAY_CPU_CEILING
+    if raw is None:
+        return DEFAULT_GATEWAY_CPU_CEILING
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_GATEWAY_CPU_CEILING
+    return value if value > 0 else None
+
+
+def configured_max_live_runs() -> Optional[int]:
+    """``kanban.spawn_max_live_runs`` as a positive int, or None to disable the live-runs gate."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("spawn_max_live_runs")
+    except Exception:
+        return DEFAULT_MAX_LIVE_RUNS
+    if raw is None:
+        return DEFAULT_MAX_LIVE_RUNS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_LIVE_RUNS
+    return value if value > 0 else None
+
+
+# Loadprobe CSV lives under the active home's durable/loadprobe, written by the resident
+# loadprobe-collect.service every 30 s with a fixed header; ``cpu_gate_s`` is CPU-seconds
+# per 30-60 s window (cores = cpu_gate_s / 30) and ``live_runs`` the live worker-run count.
+_LOADPROBE_REL = ("durable", "loadprobe", "data")
+_STALE_AFTER_S = 120.0  # a reading older than this means the collector is not driving the gate
+
+
+def _loadprobe_candidate_dirs() -> list[str]:
+    """All places a loadprobe CSV series can live for this install.
+
+    The collector runs from a profile-styled home (``profiles/<name>/durable/loadprobe``)
+    and is installed once, while the spawn gate may run under the base home or under any
+    profile home. Looking only at ``get_hermes_home()/durable`` made the gate read nothing
+    at all and fail open silently — every spawn decision lost its real measurement.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+    except Exception:
+        return []
+    out: list[str] = []
+    out.append(os.path.join(home, *_LOADPROBE_REL))
+    for root in (home, os.path.dirname(home), os.path.dirname(os.path.dirname(home))):
+        prof = os.path.join(root, "profiles")
+        try:
+            names = sorted(os.listdir(prof))
+        except OSError:
+            continue
+        out.extend(os.path.join(prof, n, *_LOADPROBE_REL) for n in names)
+    return [d for d in dict.fromkeys(out) if os.path.isdir(d)]
+
+
+def _loadprobe_data_dir() -> Optional[str]:
+    """The candidate directory holding the freshest ``loadprobe-*.csv`` series."""
+    best: Optional[str] = None
+    best_mtime = -1.0
+    for d in _loadprobe_candidate_dirs():
+        try:
+            newest = sorted(f for f in os.listdir(d) if f.startswith("loadprobe-") and f.endswith(".csv"))
+        except OSError:
+            continue
+        if not newest:
+            continue
+        try:
+            mtime = os.path.getmtime(os.path.join(d, newest[-1]))
+        except OSError:
+            continue
+        if mtime > best_mtime:
+            best, best_mtime = d, mtime
+    return best
+
+
+def read_gate_reading() -> GateReading:
+    """Fresh ``cpu_gate_s``/``live_runs``/``load1`` from the loadprobe collector, or a fully
+    ``None`` reading when the source is absent or stale.
+
+    Fails OPEN: an unreadable/stale loadprobe CSV imposes no restriction on the spawn. Only a
+    fresh reading can defer one.
+    """
+    data_dir = _loadprobe_data_dir()
+    if not data_dir:
+        return GateReading(None, None, None)
+    try:
+        # The collector writes one CSV per calendar day plus a header; pick the newest.
+        csvs = [f for f in os.listdir(data_dir) if f.startswith("loadprobe-") and f.endswith(".csv")]
+        if not csvs:
+            return GateReading(None, None, None)
+        newest = sorted(csvs)[-1]
+        with open(os.path.join(data_dir, newest), "r", encoding="ascii") as fh:
+            lines = fh.read().splitlines()
+        if len(lines) < 2:
+            return GateReading(None, None, None)
+        last = lines[-1].split(";")
+        if len(last) < 11:
+            return GateReading(None, None, None)
+        try:
+            import datetime as _dt
+            stamp = float(time.mktime(_dt.datetime.fromisoformat(last[0]).timetuple()))
+        except (TypeError, ValueError, OverflowError):
+            stamp = None
+        if stamp is not None and (time.time() - stamp) > _STALE_AFTER_S:
+            return GateReading(None, None, None)
+        cpu_s = float(last[1])  # cpu_gate_s over the ~30 s window
+        cores = cpu_s / 30.0 if cpu_s >= 0 else None
+        live = int(last[9])
+        load1 = float(last[4])
+        return GateReading(cores, live, load1)
+    except (OSError, ValueError, IndexError):
+        return GateReading(None, None, None)
+
+
 class OwnerUnavailable(RuntimeError):
     """The control socket exists but did not serve the probe: the owner is too busy.
 
@@ -235,16 +380,21 @@ def spawn_gate(
     probe_timeout: Optional[float] = None,
     sample: Optional[LoadSample] = None,
     probe=None,
+    reading: Optional[GateReading] = None,
 ) -> tuple[bool, Optional[str]]:
     """``(allowed, reason)`` for one spawn attempt on this host.
 
     ``reason`` is a short, log-friendly string naming the measured value and the limit,
-    so a deferred tick explains itself in the journal instead of looking idle:
+    so a deferred tick explains itself in the journal instead of looking idle. Two
+    admission gates decide, both FAILING OPEN when their observable is unavailable:
 
-        ``load 12.40 > ceiling 6.40 (8 cores x 0.80)``
-        ``owner probe timed out after 1.50 s (load 3.10)``
-        ``owner probe refused after 1.50 s (load 3.10)``
-        ``owner probe backlog full (EAGAIN) after 1.50 s (load 3.10)``
+        ``gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)``
+        ``live runs 14 > max 12``
+
+    ``load1`` (``spawn_load_ceiling``) is now a REFERENCE safeguard only: an over-ceiling
+    load writes a journal warning (and thus reaches the operator morning report) but does
+    NOT refuse the spawn — load punishes foreign work (own load tests, /proc polling), while
+    the gateway's own CPU and the live-run count are what actually starve it.
 
     ``allowed=False`` means "defer this tick", never "fail the card": the caller leaves
     the card in ``ready`` and a later tick tries again.
@@ -255,7 +405,7 @@ def spawn_gate(
     """
     active_ceiling = configured_load_ceiling() if ceiling is None else ceiling
     active_timeout = configured_probe_timeout() if probe_timeout is None else probe_timeout
-    reading = sample_load() if sample is None else sample
+    reading = read_gate_reading() if reading is None else reading
 
     # Test/CI escape hatch. A DISABLED env var rather than a monkeypatched function
     # because test modules that purge ``sys.modules`` re-import this module and would
@@ -265,16 +415,39 @@ def spawn_gate(
     if os.environ.get("HERMES_KANBAN_LOAD_GATE_DISABLED", "").strip() not in ("", "0", "false", "False"):
         return True, None
 
-    if active_ceiling is not None and reading is not None:
-        limit = reading.cores * active_ceiling
-        if reading.load1 > limit:
+    # REFERENCE load safeguard: warn, never refuse. Foreign load must not defer our own work.
+    if active_ceiling is not None and reading is not None and reading.load1 is not None:
+        log.warning(
+            "kanban dispatch: REFERENCE load %.2f exceeds spawn_load_ceiling %.2f; "
+            "admission decided by gateway cpu + live runs, not load (load is not a refusal)",
+            reading.load1, active_ceiling,
+        )
+
+    # ADMISSION GATE #1: gateway cgroup CPU over the 30-60 s window (its OWN key, not load).
+    cpu_ceiling = configured_gateway_cpu_ceiling()
+    if cpu_ceiling is not None and reading is not None and reading.gateway_cpu is not None:
+        if reading.gateway_cpu > cpu_ceiling:
             return False, (
-                f"load {reading.load1:.2f} > ceiling {limit:.2f} "
-                f"({reading.cores} cores x {active_ceiling:.2f})"
+                f"gateway cpu {reading.gateway_cpu:.2f} cores > ceiling {cpu_ceiling:.2f} "
+                f"(30-60s loadprobe window)"
             )
+
+    # ADMISSION GATE #2: live worker runs already present.
+    max_live = configured_max_live_runs()
+    if max_live is not None and reading is not None and reading.live_runs is not None:
+        if reading.live_runs > max_live:
+            return False, f"live runs {reading.live_runs} > max {max_live}"
 
     if active_timeout is not None:
         probe_fn = probe if probe is not None else probe_owner
+        # Report whichever load measurement is actually in hand: the fresh loadprobe reading,
+        # else the sampled /proc/loadavg of this tick (tests and probe-less callers pass one).
+        if reading is not None and reading.load1 is not None:
+            load_text = f"load {reading.load1:.2f}"
+        elif sample is not None and sample.load1 is not None:
+            load_text = f"load {sample.load1:.2f}"
+        else:
+            load_text = "load unknown"
         try:
             probe_fn(active_timeout)
         except Exception as exc:
@@ -282,24 +455,28 @@ def spawn_gate(
             if busy is None:  # genuinely unmeasurable, not evidence of starvation
                 log.debug("kanban dispatch: owner probe unusable, ignoring", exc_info=True)
             elif busy == "timed out":
-                load_text = f"load {reading.load1:.2f}" if reading is not None else "load unknown"
                 return False, f"owner probe timed out after {active_timeout:.2f} s ({load_text})"
             else:
-                load_text = f"load {reading.load1:.2f}" if reading is not None else "load unknown"
                 return False, f"owner probe {busy} after {active_timeout:.2f} s ({load_text})"
 
     return True, None
 
 
 __all__ = [
+    "DEFAULT_GATEWAY_CPU_CEILING",
+    "DEFAULT_MAX_LIVE_RUNS",
     "DEFAULT_SPAWN_LOAD_CEILING",
     "DEFAULT_SPAWN_PROBE_TIMEOUT_S",
+    "GateReading",
     "LoadSample",
     "OwnerUnavailable",
+    "configured_gateway_cpu_ceiling",
     "configured_load_ceiling",
+    "configured_max_live_runs",
     "configured_probe_timeout",
     "cpu_count",
     "probe_owner",
+    "read_gate_reading",
     "read_load1",
     "sample_load",
     "spawn_gate",

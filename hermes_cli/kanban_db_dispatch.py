@@ -256,6 +256,17 @@ class DispatchResult:
     (``--ignore-load`` or the equivalent gateway option). A bypass must be
     visible in the output — an operator is trading host headroom for a spawn —
     so the CLI prints it rather than letting the spawn look like a normal one."""
+    spawn_gateway_cpu: Optional[float] = None
+    """Gateway cgroup CPU in cores (30-60 s loadprobe window) at decision time.
+    The decision line shows it so a tick (and the operator) can see that admission
+    was judged on the gateway's own CPU and the live-run count, not on load."""
+    spawn_live_runs: Optional[int] = None
+    """Live worker runs at decision time; shown alongside ``spawn_gateway_cpu`` in the
+    dispatcher's decision line. ``None`` when the loadprobe source was unavailable."""
+    load_warning: Optional[str] = None
+    """Reference-load safeguard text when ``spawn_load_ceiling`` was exceeded at
+    decision time. Load never defers a spawn; it only warns and reaches the morning
+    report through the journal."""
     auto_split: list[str] = field(default_factory=list)
     """Cards this tick split into child cards after burning their retry counter
     twice in one generation (``kanban.auto_continue``)."""
@@ -2983,7 +2994,23 @@ def _tick_spawn_budget(
     if ignore_load:
         result.load_ignored = True
     else:
-        allowed, gate_reason = _kbgate.spawn_gate()
+        reading = _kbgate.read_gate_reading()
+        result.spawn_gateway_cpu = reading.gateway_cpu
+        result.spawn_live_runs = reading.live_runs
+        # Reference-load safeguard: load never defers, but the decision line records it so
+        # the operator's morning report can see when load crossed spawn_load_ceiling.
+        if reading.load1 is not None:
+            ceil = _kbgate.configured_load_ceiling()
+            if ceil is not None and reading.load1 > ceil:
+                result.load_warning = (
+                    f"load {reading.load1:.2f} > spawn_load_ceiling {ceil:.2f} (reference, non-blocking)"
+                )
+        _kb._log.info(
+            "kanban dispatch: spawn decision: gateway cpu %s cores, live runs %s",
+            f"{reading.gateway_cpu:.2f}" if reading.gateway_cpu is not None else "n/a",
+            reading.live_runs if reading.live_runs is not None else "n/a",
+        )
+        allowed, gate_reason = _kbgate.spawn_gate(reading=reading)
         if not allowed:
             result.load_deferred = gate_reason
             _kb._log.warning("kanban dispatch: spawn deferred: %s", gate_reason)

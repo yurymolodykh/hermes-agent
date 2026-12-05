@@ -22,10 +22,11 @@ import { Button } from "@nous-research/ui/ui/components/button";
 import { ListItem } from "@nous-research/ui/ui/components/list-item";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { AlertCircle, MessageSquarePlus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import { ChatWorkspacePicker } from "@/components/ChatWorkspacePicker";
+import { usePollingInterval } from "@/hooks/usePollingInterval";
 import { useI18n } from "@/i18n";
 import { api, type SessionInfo } from "@/lib/api";
 import { cn, timeAgo } from "@/lib/utils";
@@ -82,8 +83,6 @@ export function ChatSessionList({
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Bumped to force a refetch (after switching, on Refresh, on mount).
-  const [reloadNonce, setReloadNonce] = useState(0);
 
   // `profile` is read inside the fetch; it's part of the scope key so a
   // profile switch refetches. The empty-string fallback keeps the dep
@@ -114,30 +113,21 @@ export function ChatSessionList({
       });
   }, [scopeKey]);
 
-  const reload = useCallback(() => setReloadNonce((n) => n + 1), []);
+  // Force a refetch (Refresh button). Runs `load` directly so there is a single
+  // load path; `load`'s `reqRef` token drops any stale response a newer request
+  // superseded, so a fast re-arm never replays an old page out of order.
+  const reload = useCallback(() => {
+    if (isActive) load();
+  }, [isActive, load]);
 
-  useEffect(() => {
-    if (!isActive) return;
-    // Dashboard data surfaces fetch from an effect on mount + scope change;
-    // keep this local and explicit until the shared lint profile is updated
-    // for async loaders (matches FilesPage).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
-    // `reloadNonce` is a manual refetch trigger (Refresh button / row pick).
-  }, [isActive, load, reloadNonce]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    const interval = window.setInterval(reload, SESSION_REFRESH_MS);
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") reload();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [isActive, reload]);
+  // The open-chat sidebar list is loaded immediately by usePollingInterval's
+  // first tick and then refreshed on its cadence while the chat is actively
+  // viewed. usePollingInterval stops firing while the tab is hidden OR the
+  // window is out of focus (polls neither update visible UI nor are free in
+  // the background) and catches up on return.
+  usePollingInterval(() => {
+    if (isActive) load();
+  }, isActive ? SESSION_REFRESH_MS : null);
 
   // Picking a row sets `/chat?resume=<id>`. Re-picking the row already in
   // the terminal is a no-op (avoids a needless PTY teardown).

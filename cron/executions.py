@@ -44,7 +44,14 @@ DEFAULT_EXECUTIONS_MAX_DB_BYTES = 200 * 1024 * 1024
 # Legacy row cap. ``None`` in production (time-based retention rules); kept as a test seam — tests
 # monkeypatch it to a small number to exercise the row-bound behavior deterministically.
 MAX_TERMINAL_EXECUTIONS: Optional[int] = None
-HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
+# Diagnostic window for the ownership handoff, not a safety bound: this loop never falls back to
+# in-process execution when it expires, it only logs and keeps waiting for the same worker, so a
+# larger value cannot duplicate side effects. Measured cold start (imports + secret hydration) is
+# ~0.3-12 s, but a burst of simultaneous fires on a loaded host pushed real acknowledgements past
+# 30 s in the field (5 Dec 2026: 21 "did not acknowledge within 30s" warnings in 24 h across 14
+# jobs, every one of which then ran). 120 s keeps the warning meaning "the worker is stuck", and
+# the actual latency is logged either way (`handoff_ack_s`).
+HANDOFF_ADOPTION_GRACE_SECONDS = 120.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).

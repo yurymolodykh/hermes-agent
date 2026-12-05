@@ -1990,16 +1990,31 @@ DEFAULT_CONFIG = {
         # global caps allow; blocked tasks defer to the next tick. Unset (None) means "no per-profile
         # cap" — backward-compatible; use it when fan-out would saturate one profile's quota. #21582
         "max_in_progress_per_profile": None,
-        # Host-load gate: before spawning a worker the dispatcher reads the 1-minute load average and
-        # defers the spawn when it exceeds `cores * spawn_load_ceiling`. The concurrency caps bound how
-        # MANY workers exist, which says nothing about whether the host can run them: on 28.11 six
-        # workers plus their heavy children (tsc, compileall, RAG indexing) pushed load to 14.4 on 8
-        # cores, the gateway sat at 77 % CPU, and its event loop stopped answering its own workers'
-        # internal requests — a turn died with `NRestarts=0` and a live port, i.e. CPU starvation, not
-        # a restart. 0.80 keeps a fifth of the host for the owner and for interactive work. The deferred
-        # card stays `ready` and costs no failure; the reason is logged as `spawn deferred: load ...`.
-        # 0 disables the gate; unset keeps the shipped 0.80 (K=1.0 is the documented upper bound).
+        # REFERENCE safeguard (no longer a refusal): `spawn_load_ceiling` used to defer a spawn when
+        # the 1-minute load exceeded `cores * spawn_load_ceiling`. Evidence (12.06.2026, high-water
+        # review of loadprobe + dispatch journal) showed load punishes work it did not create: in one
+        # 24 h window the threshold fired 3 times, twice from foreign/own-probe load — a load test of
+        # another card (8 spin threads, 6+ cores) and a /proc polling run — while the gateway was only
+        # 1.0-2.5 cores. Load is now kept ONLY as a journal warning (and thus the operator morning
+        # report); admission is decided by the two keys below. 0 disables even the warning.
         "spawn_load_ceiling": 0.80,
+        # ADMISSION gate #1: gateway CPU budget to admit a new spawn, in CORES, measured as the
+        # gateway cgroup (hermes-gateway.service cpu.stat usage_usec) rising over a 30-60 s window from
+        # the loadprobe collector. Source of the threshold: continuous 30 s loadprobe sampling on
+        # 06.12.2026 — healthy gateway is 1.0-2.5 cores; the 28.11 starvation incident was the gateway
+        # at ~77 % of 8 cores > 6 cores with a wedged event loop answering no worker. 4.0 keeps the
+        # event loop answerable (1 core of the gateway's own loop + 3 cores headroom) while never
+        # punishing foreign load. Null/unreadable/stale measurement fails OPEN (no restriction).
+        # 0 disables this gate. Unset keeps 4.0.
+        "spawn_gateway_cpu_ceiling": 4.0,
+        # ADMISSION gate #2: max live worker runs the host may already have before a new spawn defers.
+        # Counted the same way the gateway counts running tasks (worker scopes with a live pid). Source:
+        # loadprobe 30 s sampling on 06.12.2026 showed 6-9 live runs while each worker uses only
+        # 0.3-0.5 cores — the memory-derived max_in_progress already caps concurrency (~MemTotal/512 MiB,
+        # clamp [2,8]); this key bounds the RUN count the gateway itself drives. 12 is above any observed
+        # healthy burst and far below the >40 runs that would contend for the gateway. 0 disables this
+        # gate. Unset keeps 12.
+        "spawn_max_live_runs": 12,
         # Owner-liveness probe run by the same gate: one `identify` round-trip on the home's gateway
         # control socket must answer within this many seconds. Measured healthy latency is ~1.5 ms, so
         # 1.5 s only trips on a genuinely wedged event loop — exactly the starvation that kills workers.

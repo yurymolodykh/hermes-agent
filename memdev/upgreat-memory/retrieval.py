@@ -231,11 +231,18 @@ class HybridRetriever:
         top_k: int = 5,
         max_chars: int = 2500,
         document_vectors: dict[str, list[float]] | None = None,
+        semantic_enabled: bool = True,
     ) -> list[dict]:
         if not query.strip() or not items:
             return []
-        qvec = self.embedder.embed_query(query) if self.embedder else None
-        if self.embedder:
+        if not semantic_enabled:
+            # Hot-path owner rule: on a stale/missing generation search degrades to
+            # lexical, exactly like an absent sklearn embedder (self.embedder is not
+            # consulted at all, so nothing is built or embedded).
+            qvec = None
+        else:
+            qvec = self.embedder.embed_query(query) if self.embedder else None
+        if self.embedder and semantic_enabled:
             document_vectors = document_vectors or {}
             missing = [i for i in items if i["id"] not in document_vectors]
             generated = self.embedder.embed_documents([i.get("search_text", i["canonical_text"]) for i in missing]) if missing else []
