@@ -1,0 +1,20 @@
+[Unit]
+Description=loadprobe: суточная сводка нагрузки (04:40)
+Documentation=file:/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe/README.md
+OnFailure=ops-alert@%n
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe/loadprobe_daily.py --day auto
+Nice=19
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe
+Environment=LOADPROBE_DIR=/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe
+StandardOutput=journal
+StandardError=journal
