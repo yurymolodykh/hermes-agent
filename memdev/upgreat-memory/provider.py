@@ -167,6 +167,9 @@ class UpGreatMemoryProvider(MemoryProvider):
         self._current_source_locator = ""
         self._last_issued_ids: list[str] = []
         self._last_search_mode = ""
+        self._turn_number = 0
+        self._turn_digest = ""
+        self._locator_missing_logged = False
         self._index_signature = None
         self._cached_items: list[dict] = []
         self._cached_vectors: dict[str, list[float]] = {}
@@ -175,13 +178,39 @@ class UpGreatMemoryProvider(MemoryProvider):
     def name(self) -> str:
         return "upgreat-memory"
 
-    def is_available(self) -> bool:
-        if self._embedder is not None or self.config.get("disable_embeddings", False):
-            return True
+    def _uses_onnx_embedder(self) -> bool:
+        """True only when the selected embedding scheme is the pinned ONNX model.
+
+        ``initialize()`` builds the local LSA index (``lsa_semantic.LocalLsaSemantic``)
+        unless an ``embedder`` instance was injected or embeddings are disabled; the
+        ONNX readiness gate (artifacts + SHA-256) must therefore apply only to a config
+        that explicitly names an ONNX model. Any other embedded scheme answers LSA-style.
+        """
+        return "onnx" in str(self.config.get("embedding_model", "") or "").lower()
+
+    @staticmethod
+    def _lsa_deps_missing() -> list[str]:
+        """Names of the local-LSA (and lexical-only) runtime deps that are not importable."""
+        missing: list[str] = []
+        for name, importer in (
+            ("numpy", lambda: __import__("numpy")),
+            ("sklearn", lambda: __import__("sklearn")
+             and __import__("sklearn.decomposition", fromlist=["TruncatedSVD"])
+             and __import__("sklearn.feature_extraction.text", fromlist=["TfidfVectorizer"])
+             and __import__("sklearn.preprocessing", fromlist=["normalize"])),
+            ("lsa_semantic", lambda: __import__("lsa_semantic")),
+        ):
+            try:
+                importer()
+            except (ImportError, OSError):
+                missing.append(name)
+        return missing
+
+    def _onnx_artifacts_ok(self) -> bool:
         try:
-            import numpy
-            import onnxruntime
-            import tokenizers
+            import numpy  # noqa: F401
+            import onnxruntime  # noqa: F401
+            import tokenizers  # noqa: F401
             from hermes_constants import get_hermes_home
             model_root = Path(get_hermes_home()) / "upgreat-memory" / "models"
             artifacts = _local_artifact_pair(model_root)
@@ -195,8 +224,37 @@ class UpGreatMemoryProvider(MemoryProvider):
         except (ImportError, OSError):
             return False
 
+    def is_available(self) -> bool:
+        if self._embedder is not None or self.config.get("disable_embeddings", False):
+            # An injected embedder (or explicit lexical-only mode) needs nothing extra.
+            return True
+        if self._uses_onnx_embedder():
+            # Legacy pinned ONNX embedding: require the SHA-verified local artifacts.
+            return self._onnx_artifacts_ok()
+        # Local char-ngram TF-IDF + LSA semantic index (sklearn, offline). If sklearn is
+        # missing, initialize() degrades to lexical-only but the index cannot be built,
+        # so availability is False (never silently promising semantic recall).
+        return not self._lsa_deps_missing()
+
     def unavailable_reason(self) -> str:
-        return "local ONNX model/tokenizer or numpy, onnxruntime, tokenizers is missing under <hermes_home>/upgreat-memory/models"
+        if self._embedder is not None or self.config.get("disable_embeddings", False):
+            return ""
+        if self._uses_onnx_embedder():
+            try:
+                import numpy  # noqa: F401
+                import onnxruntime  # noqa: F401
+                import tokenizers  # noqa: F401
+                deps_ok = True
+            except (ImportError, OSError) as exc:
+                deps_ok = False
+                dep_missing = str(exc)
+            if not deps_ok:
+                return f"ONNX embedding dependencies missing ({dep_missing}); need numpy, onnxruntime, tokenizers and the SHA-verified artifacts under <hermes_home>/upgreat-memory/models"
+            return "local ONNX model/tokenizer (SHA-256 verified) is missing under <hermes_home>/upgreat-memory/models"
+        missing = self._lsa_deps_missing()
+        if missing:
+            return "local LSA semantic index unavailable: " + ", ".join(missing) + " not importable (char-ngram TF-IDF + TruncatedSVD; requires numpy and sklearn)"
+        return ""
 
     def initialize(self, session_id: str, **kwargs) -> None:
         home = Path(kwargs["hermes_home"])
@@ -395,14 +453,27 @@ class UpGreatMemoryProvider(MemoryProvider):
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = str(new_session_id or "")
-        self._current_source_locator = ""
+        if kwargs.get("reason") == "compression" and self._turn_digest:
+            # Context compression mid-turn (agent/conversation_compression.py passes
+            # reason="compression"): the current turn is still in progress, so rebuild
+            # this turn's locator from the stored (turn_number, message-digest) pair
+            # instead of dropping provenance for the remaining tool calls of the turn.
+            self._current_source_locator = f"turn:{self._turn_number}:sha256:{self._turn_digest}"
+        else:
+            # A real session switch to a new conversation: drop the locator AND the
+            # stored turn state so provenance is never reused across sessions.
+            self._current_source_locator = ""
+            self._turn_number = 0
+            self._turn_digest = ""
+            self._locator_missing_logged = False
         # Feedback is scoped to the ids issued in THIS session; a new session drops them.
         self._last_issued_ids = []
         self._last_search_mode = ""
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        digest = hashlib.sha256(str(message).encode("utf-8")).hexdigest()
-        self._current_source_locator = f"turn:{int(turn_number)}:sha256:{digest}"
+        self._turn_number = int(turn_number)
+        self._turn_digest = hashlib.sha256(str(message).encode("utf-8")).hexdigest()
+        self._current_source_locator = f"turn:{self._turn_number}:sha256:{self._turn_digest}"
 
     @staticmethod
     def _public_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -430,7 +501,16 @@ class UpGreatMemoryProvider(MemoryProvider):
                 text = self._policy.validate(args.get("content", ""), kind=str(args.get("kind") or "fact"))
                 locator = self._current_source_locator
                 if not locator:
-                    raise ValueError("trusted runtime source context is unavailable")
+                    # Provenance must never be fabricated; a propose outside any turn is
+                    # rejected, but the reason must be readable and logged once per turn.
+                    if not getattr(self, "_locator_missing_logged", False):
+                        logging.getLogger(__name__).warning(
+                            "UpGreat Memory rejected a 'propose' with no source locator: "
+                            "no turn started yet (on_turn_start not called for this turn). "
+                            "The write is dropped so provenance is never forged."
+                        )
+                        self._locator_missing_logged = True
+                    raise ValueError("memory write rejected: no trusted turn source is available (on_turn_start has not initialized a source locator for this turn)")
                 aliases = [self._policy.validate(alias, kind="terminology") for alias in (args.get("aliases") or [])]
                 requested_valid_to = args.get("valid_to")
                 if requested_valid_to is not None:

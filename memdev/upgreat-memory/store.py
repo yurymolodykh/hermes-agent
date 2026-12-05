@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone, UTC
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,17 +23,17 @@ _ABSTAINED_ID = "__abstained__"
 
 
 def _utcnow() -> str:
-    return datetime.now(UTC).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _parse_timestamp(value: str, *, field: str) -> datetime:
     try:
-        parsed = datetime.fromisoformat(str(value))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
         raise ValueError(f"{field} must include a timezone")
-    return parsed.astimezone(UTC)
+    return parsed.astimezone(timezone.utc)
 
 
 def _normalize_timestamp(value: str, *, field: str) -> str:
@@ -41,10 +41,10 @@ def _normalize_timestamp(value: str, *, field: str) -> str:
 
 
 def _normalize_legacy_timestamp(value: str) -> str:
-    parsed = datetime.fromisoformat(str(value))
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC).isoformat()
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _validate_string_tree(value: Any, *, field: str) -> None:
@@ -273,7 +273,7 @@ class MemoryStore:
                 raise ValueError("confirmed memory requires provenance locator")
             if row["scope"].endswith(":global") and reviewer == "auto_confirm":
                 raise ValueError("auto_confirm cannot confirm profile-global memory")
-            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(UTC):
+            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(timezone.utc):
                 raise ValueError("candidate expired before confirmation")
             now = _utcnow()
             try:
@@ -284,7 +284,7 @@ class MemoryStore:
             if requested_valid_to is not None:
                 requested_valid_to = _normalize_timestamp(requested_valid_to, field="requested_valid_to")
                 requested_dt = _parse_timestamp(requested_valid_to, field="requested_valid_to")
-                if requested_dt <= datetime.now(UTC):
+                if requested_dt <= datetime.now(timezone.utc):
                     raise ValueError("requested_valid_to must be in the future")
                 if requested_dt <= _parse_timestamp(row["valid_from"], field="valid_from"):
                     raise ValueError("requested_valid_to must be after valid_from")
