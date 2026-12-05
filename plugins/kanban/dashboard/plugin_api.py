@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from hermes_cli import kanban_db
 from hermes_cli import kanban_workflow
 from hermes_cli.web_read_coalescing import coalesced_read
+from hermes_cli.web_routers._conditional import canonical_etag, conditional_json_response
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_customer
@@ -435,6 +436,7 @@ _read_board = coalesced_read(get_board)
 
 @router.get("/board")
 async def get_board_endpoint(
+    request: Request,
     tenant: Optional[str] = Query(None, description="Filter to a single tenant"),
     include_archived: bool = Query(False),
     board: Optional[str] = _BOARD_Q,
@@ -442,13 +444,24 @@ async def get_board_endpoint(
     current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key"),
 ):
     # Resolve selection before keying so a board switch cannot join an older read.
-    return await _read_board(
+    body = await _read_board(
         tenant=tenant,
         include_archived=include_archived,
         board=board or kanban_db.get_current_board(),
         workflow_template_id=workflow_template_id,
         current_step_key=current_step_key,
     )
+    # The payload carries a ``now`` clock that ticks every call, which would turn
+    # a body-hash ETag into a permanent miss. Tag on the board's real change
+    # signal — the event id and row counts — so an unchanged board answers 304
+    # and a revalidating client skips the ~1 MB body transfer.
+    stable_signal = {
+        "event": body.get("latest_event_id"),
+        "cards": sum(len(col["tasks"]) for col in body.get("columns", [])),
+        "tenants": body.get("tenants"),
+        "assignees": body.get("assignees"),
+    }
+    return conditional_json_response(request, body, etag=canonical_etag(stable_signal))
 
 
 # --- GET /tasks/:id ---------------------------------------------------------
@@ -745,7 +758,7 @@ def _set_priority(conn, task_id: str, priority: int, board: Optional[str]) -> No
 def _refusal_text(exc: sqlite3.IntegrityError) -> str:
     """The trigger's own words without the ``kanban: `` prefix the CLI layer adds back."""
     message = str(exc).strip() or "constraint refused"
-    return message[len("kanban: "):] if message.startswith("kanban: ") else message
+    return message.removeprefix("kanban: ")
 
 
 def _apply_model_override(conn, task_id: str, p) -> bool:

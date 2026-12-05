@@ -38,6 +38,7 @@ from hermes_cli.web_server_config import (
 )
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, config_scoped_to_thread
+from hermes_cli.web_routers._conditional import conditional_json_response
 from hermes_cli.web_routers._session_acl import foreign_profile_redirect, row_scope, strip_foreign_previews
 from hermes_cli.web_routers.handler_offload import off_loop
 from hermes_cli.web_server_profiles import (
@@ -604,11 +605,14 @@ def get_profiles_sessions_sidebar(
     visible = acl_profiles.scope_for(request, [name for name, _home in _profile_targets("sidebar")])
     # The cache below keys on its ARGUMENTS, so the caller's visible profile set is one of them:
     # two people sharing a process must never be answered from each other's cached payload.
-    return _sidebar_payload(
-        recents_profile=recents_profile, recents_limit=recents_limit,
-        recents_exclude=recents_exclude, cron_limit=cron_limit,
-        messaging_limit=messaging_limit, messaging_exclude=messaging_exclude,
-        visible=None if visible is None else tuple(visible), owner_scope=_request_scope(request))
+    return conditional_json_response(
+        request,
+        _sidebar_payload(
+            recents_profile=recents_profile, recents_limit=recents_limit,
+            recents_exclude=recents_exclude, cron_limit=cron_limit,
+            messaging_limit=messaging_limit, messaging_exclude=messaging_exclude,
+            visible=None if visible is None else tuple(visible), owner_scope=_request_scope(request)),
+    )
 
 
 def _request_scope(request: Optional[Request]) -> Optional[tuple[str, ...]]:
