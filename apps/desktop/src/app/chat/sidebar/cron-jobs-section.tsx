@@ -439,7 +439,7 @@ function CronJobSidebarRuns({
 
     const intervalId = window.setInterval(
       () => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' && document.hasFocus()) {
           void load()
         }
       },

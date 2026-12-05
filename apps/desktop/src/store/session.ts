@@ -982,14 +982,14 @@ export const $cronSessions = atom<SessionInfo[]>([])
 // the fetch returns exactly this many rows we know more exist, so the section
 // badge renders "N+". Lives here so the controller (fetch) and sidebar (badge)
 // share one source of truth without a circular import.
-export const CRON_SECTION_LIMIT = 50
+export const CRON_SECTION_LIMIT = 30
 // Messaging-platform sessions (telegram/discord/...) are fetched as their own
 // slice — separate from local recents — so each platform renders a
 // self-managed sidebar section and never interleaves with (or buries) local
 // chats in the recents page. One combined fetch seeds every platform; a
 // platform that exceeds this cap gets its own per-platform "load more".
 export const $messagingSessions = atom<SessionInfo[]>([])
-export const MESSAGING_SECTION_LIMIT = 100
+export const MESSAGING_SECTION_LIMIT = 30
 
 /** The backend that served the current messaging list. Null until a list
  *  publish records it. `connectionId` is null for the primary pool; a

@@ -6,6 +6,7 @@ import {
   graftRefreshedTailOntoBackfill,
   olderPageReader
 } from '@/app/chat/transcript-backfill'
+import { grantPoll } from '@/app/refresh-gate'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs
@@ -1437,8 +1438,25 @@ export function useBackgroundSync({
 
     const run = () => {
       lastRunAt = Date.now()
-      void refreshSessions()
-      void refreshMessagingSessions()
+
+      // Backgrounded (tab hidden or window unfocused) list reads are pure load:
+      // nothing visible needs them and the live event stream covers the on-disk
+      // writes. Skip the whole coalesced pass while the window is not actively
+      // viewed; on returning, `onViewedReturn` below lands one catch-up pass.
+      if (!windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
+        return
+      }
+
+      // Per-address poll floor: the trailing coalescer and any legacy visible
+      // poll are separate timers, so this single-pass run() floors each address
+      // to at most one read per POLL_MIN_GAP_MS regardless of what else asked.
+      if (grantPoll('sidebar')) {
+        void refreshSessions()
+      }
+
+      if (grantPoll('messaging')) {
+        void refreshMessagingSessions()
+      }
 
       // Archived sessions use their own capped query. Reload it only while the
       // sidebar is showing that view, matching the on-demand fetch contract.
@@ -1523,9 +1541,28 @@ export function useBackgroundSync({
       runWhenKeyboardQuiet()
     })
 
+    // One catch-up pass on returning to a visible, focused window: for the time
+    // it was hidden/unfocused `run()` skipped every pass and the trailing timer
+    // only re-arms off a tick, so without this the sidebar could sit stale until
+    // the next sessions.changed. Fires on both signals (they arrive independently
+    // on a cmd-tab / app-switch); the per-address poll floor plus the tray-region
+    // coalescer collapse the pair to a single pass.
+    const onViewedReturn = () => {
+      if (!windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
+        return
+      }
+
+      run()
+    }
+
+    document.addEventListener('visibilitychange', onViewedReturn)
+    window.addEventListener('focus', onViewedReturn)
+
     return () => {
       unsubscribe()
       unsubscribeBusy()
+      document.removeEventListener('visibilitychange', onViewedReturn)
+      window.removeEventListener('focus', onViewedReturn)
 
       if (timer !== null) {
         window.clearTimeout(timer)
@@ -1565,13 +1602,19 @@ export function useBackgroundSync({
       return
     }
 
-    if (cronChangeTick > 0) {
+    // Stop while the window is not actively viewed (same rule as the visible
+    // poll): a background jobs.json tick is pure load when nobody is looking.
+    if (cronChangeTick > 0 && grantPoll('cron') && windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
       void refreshCronJobs()
     }
 
     return visiblePoll(
       changeEventsAvailable ? CRON_BACKSTOP_INTERVAL_MS : CRON_POLL_INTERVAL_MS,
-      () => void refreshCronJobs()
+      () => {
+        if (grantPoll('cron')) {
+          void refreshCronJobs()
+        }
+      }
     )
   }, [changeEventsAvailable, cronChangeTick, gatewayState, refreshCronJobs])
 
@@ -1632,7 +1675,11 @@ export function useBackgroundSync({
       return
     }
 
-    return visiblePoll(MESSAGING_POLL_INTERVAL_MS, () => void refreshMessagingSessions())
+    return visiblePoll(MESSAGING_POLL_INTERVAL_MS, () => {
+      if (grantPoll('messaging')) {
+        void refreshMessagingSessions()
+      }
+    })
   }, [changeEventsAvailable, gatewayState, refreshMessagingSessions])
 
   // A fresh new-session draft (gateway open, no active session) re-pulls the
