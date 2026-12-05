@@ -1,8 +1,6 @@
 import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
-import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
-import { classifyGatewayResponse } from '@/lib/gateway-response-verdict'
 import {
   beginTranscriptRead,
   cachedConditionalList,
@@ -12,6 +10,8 @@ import {
   reuseTranscriptRead,
   transcriptKey
 } from '@/lib/browser-fetch-conditioning'
+import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { classifyGatewayResponse } from '@/lib/gateway-response-verdict'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -246,6 +246,7 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
   // quick succession.
   const txnKey = transcriptKey(request)
   const reuse = txnKey === null ? undefined : reuseTranscriptRead<T>(txnKey)
+
   if (reuse !== undefined) {
     return reuse
   }
@@ -254,6 +255,7 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
   // list answers 304 instead of re-transferring its body.
   if (isConditionalList(request)) {
     const cached = cachedConditionalList<T>(requestCacheKey(request))
+
     if (cached && !headers.has('If-None-Match')) {
       headers.set('If-None-Match', cached.etag)
     }
@@ -291,10 +293,12 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
       // not 2xx) or parse the empty 304 body.
       if (response.status === 304) {
         const cached = cachedConditionalList<T>(requestCacheKey(request))
+
         if (cached) {
           return cached.body
         }
       }
+
       throw new Error(`${response.status}: ${text || response.statusText}`)
     }
 
@@ -309,6 +313,7 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
     // Cache the validator + body for the next conditional poll of this list.
     if (isConditionalList(request)) {
       const etag = response.headers.get('etag')
+
       if (etag) {
         rememberConditionalList(requestCacheKey(request), etag, parsed)
       }
@@ -321,9 +326,11 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
   // promise for this (profile, path) until it settles; concurrent callers return
   // it instead of opening another request.
   const promise = run()
+
   if (txnKey !== null) {
     beginTranscriptRead(txnKey, promise)
   }
+
   return promise
 }
 

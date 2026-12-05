@@ -75,6 +75,7 @@ describe('transcript coalescing', () => {
 
   it('shares an in-flight transcript read across concurrent callers', async () => {
     const key = transcriptKey(txn())!
+
     let resolve: (v: unknown) => void = () => {}
 
     const first = new Promise(resolveFn => {
