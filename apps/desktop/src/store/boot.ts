@@ -21,6 +21,10 @@ export interface BackendProbe {
   state: string
   /** When the last probe finished (ms epoch), 0 when never. */
   at: number
+  /** True when the backend is up but rate-limited this client (429) — "занят" vs "недоступен". */
+  busy: boolean
+  /** True once MAX_PROBE_ATTEMPTS consecutive probes failed — the owner is alerted and the client stops pacing itself. */
+  exhausted: boolean
 }
 
 export interface DesktopBootState extends DesktopBootProgress {
@@ -85,7 +89,7 @@ export function setBackendProbe(
 
 /** A window that never touched the boot screen still gets a probe for the overlay. */
 export function backendProbeOf(boot: DesktopBootState): BackendProbe {
-  return boot.backendProbe ?? { at: 0, seconds: 0, state: '', status: 'unknown' }
+  return boot.backendProbe ?? { at: 0, busy: false, exhausted: false, seconds: 0, state: '', status: 'unknown' }
 }
 
 /** The blocked-update screen's hold alone, outside the boot steps (R8 M6). */

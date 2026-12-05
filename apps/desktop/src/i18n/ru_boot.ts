@@ -6,7 +6,13 @@ export const ruBoot = {
     ready: 'Hermes Desktop готов',
     backend: {
       starting: 'Сервер Hermes поднимается…',
-      startingFor: seconds => `Сервер Hermes поднимается — ${seconds} с`
+      startingFor: seconds => `Сервер Hermes поднимается — ${seconds} с`,
+      busy: 'Сервис Hermes занят и просит подождать. Пробуем снова через паузу…',
+      unavailable: 'Сервис Hermes пока недоступен.',
+      ownerAlert: reason =>
+        reason === 'busy'
+          ? 'Hermes долго занят и попросил сбавить частоту. Проверки приостановлены — повторите позже или перезагрузите страницу.'
+          : 'Hermes не удалось достичь после нескольких попыток. Проверьте подключение и перезагрузитесь.'
     },
     desktopBootFailedWithMessage: message => `Не удалось запустить приложение: ${message}`,
     steps: {

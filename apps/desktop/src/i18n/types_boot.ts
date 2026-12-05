@@ -5,6 +5,15 @@ export interface BootTranslations {
   backend: {
     starting: string
     startingFor: (seconds: number) => string
+    /**
+     * The gateway/entry node is up but rate-limited this client (429) — "занят" (busy).
+     * Shown only after MAX_PROBE_ATTEMPTS consecutive 429s, alongside the owner alert.
+     */
+    busy: string
+    /** The gateway is genuinely unreachable or still starting — "недоступен" (unavailable). */
+    unavailable: string
+    /** Owner alert after the readiness probe exhausted its attempts; `reason` is `busy` or `unavailable`. */
+    ownerAlert: (reason: string) => string
   }
   desktopBootFailedWithMessage: (message: string) => string
   steps: {

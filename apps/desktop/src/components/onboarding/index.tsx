@@ -8,9 +8,9 @@ import { Codicon } from '@/components/ui/codicon'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
+import { useBackendProbe } from '@/hooks/use-backend-probe'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
-import { useBackendProbe } from '@/hooks/use-backend-probe'
 import { isSubmitEnter } from '@/lib/ime'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
@@ -560,13 +560,19 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
   // A backend that answers "still starting" is waiting, not failing: say what it is doing and for
   // how long, so a slow cold boot never reads as a hung spinner.
   const waitingOnBackend = !hasError && probe?.status === 'stale'
-  const statusLine = waitingOnBackend
-    ? probe.seconds >= 3
-      ? t.boot.backend.startingFor(probe.seconds)
-      : t.boot.backend.starting
-    : installing
-      ? t.onboarding.preparingInstall
-      : t.onboarding.starting
+  const probeExhausted = waitingOnBackend && probe?.exhausted === true
+
+  const statusLine = probeExhausted
+    ? t.boot.backend.ownerAlert(probe?.busy ? 'busy' : 'unavailable')
+    : waitingOnBackend
+      ? probe?.busy
+        ? t.boot.backend.busy
+        : probe.seconds >= 3
+          ? t.boot.backend.startingFor(probe.seconds)
+          : t.boot.backend.starting
+      : installing
+        ? t.onboarding.preparingInstall
+        : t.onboarding.starting
 
   return (
     <div className="grid gap-3" role="status">

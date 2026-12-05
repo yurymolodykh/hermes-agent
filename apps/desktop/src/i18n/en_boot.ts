@@ -6,7 +6,13 @@ export const enBoot = {
     ready: 'Hermes Desktop is ready',
     backend: {
       starting: 'The Hermes backend is starting…',
-      startingFor: seconds => `The Hermes backend is starting — ${seconds}s`
+      startingFor: seconds => `The Hermes backend is starting — ${seconds}s`,
+      busy: 'The Hermes service is busy and asked to slow down. Trying again in a moment…',
+      unavailable: 'The Hermes service is not reachable yet.',
+      ownerAlert: reason =>
+        reason === 'busy'
+          ? 'Hermes has been busy for a while. It paused its checks — you can retry from here or wait and reload.'
+          : 'Hermes could not be reached after several tries. Check your connection, then reload.'
     },
     desktopBootFailedWithMessage: message => `Desktop boot failed: ${message}`,
     steps: {

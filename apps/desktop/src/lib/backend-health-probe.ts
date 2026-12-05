@@ -18,10 +18,37 @@ export interface HealthProbeResult {
   state: string
   /** Short human detail for diagnostics; never shown raw to the user. */
   detail: string
+  /**
+   * True when the backend is UP but rate-limited this client (an HTTP 429 —
+   * "занят" / busy), as opposed to genuinely unreachable or still starting
+   * ("недоступен" / unavailable). The probe must draw that line separately so
+   * the UI says "busy" instead of "unavailable" and so it knows not to hammer
+   * the entry node: a 429 is the node telling us to slow down.
+   */
+  busy: boolean
 }
 
-/** How often the overlay asks while the backend is not ready. */
-export const HEALTH_PROBE_INTERVAL_MS = 2_000
+/**
+ * Growing pause between probes while the backend is not answering, ms:
+ * 1→2→4→8→16→30 (capped at 30 s). The old fixed 2 s loop hammered the entry
+ * node — measured 36 005 "too often" answers in one minute at a 1200/min cap.
+ * `attempt` is the number of consecutive unsuccessful probes already done, so
+ * the FIRST retry waits 1 s, the second 2 s, and so on.
+ */
+export function probeDelayMs(attempt: number): number {
+  if (!Number.isInteger(attempt) || attempt <= 0) {
+    return 1_000
+  }
+
+  return Math.min(1_000 * 2 ** attempt, 30_000)
+}
+
+/**
+ * Hard ceiling on consecutive unsuccessful probes before the readiness check
+ * gives up and surfaces "занят"/"недоступен" + the owner alert. After this
+ * many failures the client stops re-probing on its own (no pause-less loop).
+ */
+export const MAX_PROBE_ATTEMPTS = 3
 
 /** Health endpoint on this origin, honouring a base path (a gateway behind a prefix). */
 export function healthUrl(basePath = ''): string {
@@ -49,24 +76,35 @@ export async function probeBackendHealth(
       credentials: 'same-origin',
       signal: controller?.signal
     })
+
     const text = await response.text()
     const verdict = classifyGatewayResponse({ status: response.status, text })
 
     if (verdict.kind === 'ready') {
-      return { detail: '', state: '', status: 'ok' }
+      return { busy: false, detail: '', state: '', status: 'ok' }
+    }
+
+    // A 429 is the entry node saying "slow down — I am busy with you" (the
+    // rate-limit the client was hammering). It is NOT an outage and NOT
+    // "still starting": it is the one signal that must pace us down and be
+    // shown as "занят" (busy), never as "недоступен" (unavailable).
+    if (response.status === 429) {
+      return { busy: true, detail: '429', state: '', status: 'stale' }
     }
 
     if (verdict.kind === 'starting') {
-      return { detail: GATEWAY_NOT_READY, state: verdict.state, status: 'stale' }
+      return { busy: false, detail: GATEWAY_NOT_READY, state: verdict.state, status: 'stale' }
     }
 
     return {
+      busy: false,
       detail: verdict.kind === 'outage' ? `${verdict.status}${verdict.code ? ` ${verdict.code}` : ''}` : `${response.status}`,
       state: '',
       status: 'stale'
     }
   } catch (error) {
     return {
+      busy: false,
       detail: error instanceof Error ? error.message : 'probe failed',
       state: '',
       status: 'stale'
