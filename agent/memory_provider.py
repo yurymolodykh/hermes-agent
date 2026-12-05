@@ -72,13 +72,41 @@ TRIVIAL_PROMPT_RE = re.compile(
 )
 
 
+# Short SERVICE/CHECK phrases whose only intent is a round-trip test (greeting with a name,
+# connectivity/voice probing) also skip recall. Distinct from TRIVIAL_PROMPT_RE (single short
+# tokens): these are short phrases — «проверка связи», «тестирую голосовой режим. Ты слышишь
+# меня?», «привет, Имя» — that carry no info to retrieve, so querying memory for them is pure
+# waste. Anchored, keyword-anchored and confined to a short shape so an informational question
+# («какой статус по задачам миссии») is never misclassified. Applied symmetrically with
+# TRIVIAL_PROMPT_RE: the core prefetch gate, the end-of-turn queue and the provider-side
+# classifier all call :func:`is_trivial_prompt`.
+SERVICE_CHECK_PROMPT_RE = re.compile(
+    r'^(?:'
+    # Greeting or acknowledgement, optionally followed by a short Cyrillic address/handle.
+    r'(?:привет|здравствуй\w*|здорово|спасибо\w*|благодарю|спс)'
+    r'[\s!?.:;,\"' + "'" + r'~\u2018\u2019\u201c\u201d\u2014\u2013\u2026()\[\]{}<>*&^%$#@!+=`\u00a0]*'
+    r'(?:[а-яё][а-яё0-9_.-]*)?'
+    r'|'
+    # Connectivity / voice / microphone / sound test phrase (RU + EN).
+    r'(?:проверк\w*|проверяю|тест\w*|тестирую|пробую|check(?:ing)?|test(?:ing)?)\s+'
+    r'(?:связ\w*|голос(?:овой\s+режим|\w*)?|микрофон\w*|звук\w*|voice|connection|mic|sound|audio)'
+    r'(?:[\s!?.:;,\"' + "'" + r'~\u2018\u2019\u201c\u201d\u2014\u2013\u2026\[\]{}<>*&^%$#@!+=`\u00a0]*'
+    r'(?:ты|вы|you)?\s*слыш\w*(?:\s+меня)?)?[\s!?.:;,\"' + "'" + r'~\u2018\u2019\u201c\u201d\u2014\u2013\u2026()\[\]{}<>*&^%$#@!+=`\u00a0]*'
+    r'|'
+    # Bare "can you hear me?" round-trip check.
+    r'(?:ты|вы|you)?\s*слыш\w*(?:\s+меня)?[\s!?.:;,\"' + "'" + r'~\u2018\u2019\u201c\u201d\u2014\u2013\u2026()\[\]{}<>*&^%$#@!+=`\u00a0]*'
+    r')$',
+    re.IGNORECASE,
+)
+
+
 def is_trivial_prompt(text: Optional[str]) -> bool:
-    """True for empty input, slash commands and bare greetings/acknowledgements (skipping
-    recall saves a round-trip and keeps stale context from derailing one-word replies)."""
+    """True for empty input, slash commands, bare greetings/acknowledgements and short service/check
+    phrases (skipping recall saves a round-trip and keeps stale context from derailing short replies)."""
     stripped = (text or "").strip()
     if not stripped or stripped.startswith("/"):
         return True
-    return bool(TRIVIAL_PROMPT_RE.match(stripped))
+    return bool(TRIVIAL_PROMPT_RE.match(stripped) or SERVICE_CHECK_PROMPT_RE.match(stripped))
 
 
 class MemoryProvider(ABC):

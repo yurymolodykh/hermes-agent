@@ -1353,6 +1353,23 @@ class TestTrivialPromptClassifier:
                   "done???", "ok", "yes.", "k", "", "   ", "/help", "lgtm"):
             assert is_trivial_prompt(t), f"expected trivial: {t!r}"
 
+    def test_service_and_check_phrases_are_trivial(self):
+        # Short service/check and greeting-with-address phrases must NOT hit recall (t_faf4d1a0).
+        from agent.memory_provider import is_trivial_prompt
+
+        for t in ("привет", "привет, Максим", "здравствуйте", "спасибо",
+                  "проверка связи", "проверка голоса", "тест голоса",
+                  "тестирую голосовой режим", "Тестирую голосовой режим. Ты слышишь меня?",
+                  "Слышишь меня?", "Ты слышишь меня?"):
+            assert is_trivial_prompt(t), f"expected trivial (no recall): {t!r}"
+
+    def test_service_check_does_not_snatch_informational_questions(self):
+        # A real informational question must still recall — the check rule is narrowly shaped.
+        from agent.memory_provider import is_trivial_prompt
+
+        for t in ("какой статус по задачам миссии", "проверка связи не работает", "привет, какой статус"):
+            assert not is_trivial_prompt(t), f"expected non-trivial: {t!r}"
+
     def test_substantive_and_prefix_collisions_pass_through(self):
         from agent.memory_provider import is_trivial_prompt
 

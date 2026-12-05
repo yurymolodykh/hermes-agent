@@ -36,10 +36,16 @@ logger = logging.getLogger(__name__)
 # Providers that predate the checkpoint-API attribute are on the best-effort v1 contract.
 _LEGACY_PRE_COMPRESS_API_VERSION = 1
 
-# shutdown_all() drain bound; workers are daemon threads so a wedged provider never
-# blocks interpreter exit.
+# Shutdown drain bound (sec) for background provider workers; daemon threads mean a wedged
+# provider never blocks interpreter exit.
 _SYNC_DRAIN_TIMEOUT_S = 5.0
-_EXTERNAL_PREFETCH_TIMEOUT_S = 8.0
+# Default external-prefetch wait (sec) at the top of a turn. Configurable per profile via
+# ``memory.external_prefetch_timeout`` (agent_init passes it to MemoryManager); this constant is
+# the code default that the config value overrides.
+_EXTERNAL_PREFETCH_TIMEOUT_S = 10.0
+# HARD ceiling for the external-prefetch wait: never wait longer than this no matter what
+# ``memory.external_prefetch_timeout`` is set to, so a misconfiguration cannot hold a turn hostage.
+_EXTERNAL_PREFETCH_TIMEOUT_MAX_S = 30.0
 # A background provider call (sync_turn / queue_prefetch) running longer than this is treated as
 # stuck. Well above the shutdown drain bound and the prefetch timeout so a slow-but-healthy backend
 # is never counted.
@@ -218,7 +224,9 @@ class MemoryManager:
         timeout = _EXTERNAL_PREFETCH_TIMEOUT_S if timeout is None else float(timeout)
         if timeout <= 0:
             raise ValueError("external_prefetch_timeout must be positive")
-        self._external_prefetch_timeout = timeout
+        # The config value wins over the code default, but never above the hard ceiling: a
+        # misconfigured ``memory.external_prefetch_timeout`` must not hold a turn hostage.
+        self._external_prefetch_timeout = min(timeout, _EXTERNAL_PREFETCH_TIMEOUT_MAX_S)
         # Captured at build time, inside the profile scope the agent is built for.
         self._home_key = hermes_home_key()
         # Single-worker background executor for end-of-turn sync/prefetch, created lazily so

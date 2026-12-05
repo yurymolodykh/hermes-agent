@@ -1212,7 +1212,10 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
             if not is_core_memory_provider(_mem_provider_name):
                 from agent.memory_manager import MemoryManager as _MemoryManager
-                agent._memory_manager = _MemoryManager()
+                # Per-profile prefetch wait bound from ``memory.external_prefetch_timeout``; the
+                # manager's own default (10.0s) and its 30s hard ceiling still apply.
+                _prefetch_timeout = mem_config.get("external_prefetch_timeout") if mem_config else None
+                agent._memory_manager = _MemoryManager(external_prefetch_timeout=_prefetch_timeout)
                 _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)
