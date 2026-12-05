@@ -25,6 +25,7 @@ from hermes_cli.web_server_cron import (
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
+from hermes_cli.web_routers._conditional import conditional_json_response
 from hermes_cli.web_routers._session_acl import (
     narrow_listing_profile, require_request_profile, require_request_profile_write,
 )
@@ -749,7 +750,14 @@ async def list_cron_jobs(request: Request = None, profile: str = "all"):
     # all): a named foreign profile answers the 404 a bad name gets, and a person's
     # ``all`` fans out over THEIR visible stores only (hermes_acl_profiles).
     profile, visible = narrow_listing_profile(request, profile)
-    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile, visible)
+    body = await _run_cron_dashboard_io(_list_cron_jobs_sync, profile, visible)
+    # When invoked over HTTP FastAPI injects a real ``Request`` and we serve the
+    # conditional (ETag/304) wrapper. Programmatic callers (mutation helpers and
+    # tests that re-list a profile's jobs) call this route directly with
+    # ``request=None`` and expect the raw collection back, so keep that contract.
+    if request is None:
+        return body
+    return conditional_json_response(request, body)
 
 
 @router.get("/api/cron/jobs/{job_id}")

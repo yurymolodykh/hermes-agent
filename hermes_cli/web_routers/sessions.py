@@ -27,6 +27,7 @@ from hermes_cli.web_models import (
 from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, log as _log, destructive_profile, http_failure,
 )
+from hermes_cli.web_routers._conditional import conditional_json_response
 from hermes_cli.web_routers._session_acl import (
     NOT_FOUND as _ACL_NOT_FOUND, refuse_writes, require_row, require_transcript, row_outside,
     row_scope, scoped_ids, session_profile, session_scope, strip_foreign_previews,
@@ -254,8 +255,11 @@ def get_sessions(
             # ``storage`` tells an empty page apart from an unreadable store (#72046); same
             # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
             storage = {row_profile: STORAGE_CORRUPT} if storage_state(db.db_path) == STORAGE_CORRUPT else {}
-            return {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
-                    "storage": storage}
+            return conditional_json_response(
+                request,
+                {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
+                 "storage": storage},
+            )
         finally:
             db.close()
     except HTTPException:

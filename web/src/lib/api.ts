@@ -108,6 +108,36 @@ export function setManagementProfile(name: string): void {
   _managementProfile = (name || "").trim();
 }
 
+// Per-session in-flight transcript fetches, keyed by `${profile}\u0000${id}`. An
+// open chat must never issue two identical full-transcript GETs in the same
+// instant (measured: same-second duplicate `/messages?limit=500` requests from
+// one tab). When a second caller asks for a transcript that is already being
+// fetched, it shares the in-flight promise instead of opening a new request;
+// the winner is evicted as soon as it settles, so a later refresh still refetches.
+const _messagesInFlight = new Map<string, Promise<SessionMessagesResponse>>();
+
+// Conditional-revalidation cache for list endpoints that serve an ETag (see
+// hermes_cli/web_routers/_conditional.py: /api/sessions, cron/jobs, the sidebar
+// lists and the kanban board). Keyed by the fully-scoped URL. Background widget
+// polls refetch a list every few seconds; an unchanged list answers
+// ``If-None-Match`` with a 304 and an empty body, and we serve our cached JSON
+// instead of re-parsing (and, for the ~1 MB board, re-transferring) the same
+// payload. The entry is replaced on 200 and dropped on any 5xx so a broken
+// intermediate never wedges the cache at a stale body.
+const _conditionalCache = new Map<string, { etag: string; body: unknown }>();
+
+function isConditionalGet(url: string, init?: RequestInit): boolean {
+  if ((init?.method ?? "GET").toUpperCase() !== "GET") return false;
+  return (
+    url.startsWith("/api/sessions?") ||
+    url.startsWith("/api/cron/jobs") ||
+    url.startsWith("/api/profiles/sessions/sidebar") ||
+    url.startsWith("/api/plugins/kanban/board") ||
+    url.startsWith("/api/status")
+  );
+}
+
+
 /**
  * The profile every management call targets: the switcher's selection, or —
  * before it has resolved / on a host with no switcher interaction — the profile
@@ -206,6 +236,13 @@ export async function fetchJSON<T>(
   if (token) {
     setSessionHeader(headers, token);
   }
+  // Conditional revalidation: for the ETag-served list endpoints, send the
+  // validator we cached last time so an unchanged list answers 304 instead of
+  // re-transferring its body, and serve the cached JSON for that 304.
+  const cached = isConditionalGet(url, init) ? _conditionalCache.get(url) : undefined;
+  if (cached && !headers.has("If-None-Match")) {
+    headers.set("If-None-Match", cached.etag);
+  }
   let res: Response;
   try {
     res = await fetch(`${BASE}${url}`, {
@@ -225,6 +262,12 @@ export async function fetchJSON<T>(
     // The toast shows only the sentence; keep status/path/body in the console for bug reports.
     console.warn("[api]", err.details);
     throw err;
+  }
+  // A 304 means the server validated our If-None-Match and the cached body is
+  // still current. Serve it; never fall through to the error path (304 is not
+  // 2xx) or try to parse the empty body.
+  if (res.status === 304 && cached) {
+    return cached.body as T;
   }
   if (res.status === 401) {
     // Phase 6: the gated middleware emits a structured envelope so the
@@ -287,7 +330,13 @@ export async function fetchJSON<T>(
     console.warn("[api]", err.details);
     throw err;
   }
-  return res.json();
+  const body: T = await res.json();
+  // Cache the validator + body for the next conditional poll of this list.
+  if (isConditionalGet(url, init)) {
+    const etag = res.headers.get("etag");
+    if (etag) _conditionalCache.set(url, { etag, body });
+  }
+  return body;
 }
 
 /** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
@@ -488,13 +537,27 @@ export const api = {
       ),
     );
   },
-  getSessionMessages: (id: string, profile = getManagementProfile()) =>
-    fetchJSON<SessionMessagesResponse>(
+  getSessionMessages: (id: string, profile = getManagementProfile()) => {
+    // Dedupe concurrent full-transcript reads per session: an open chat (or an
+    // expand plus an overlapping change-signal poll) must not issue two
+    // identical `/messages` GETs in the same second. Sharing the in-flight
+    // promise collapses them into one request; settled entries are dropped so
+    // a later refresh still refetches fresh data.
+    const key = `${profile ?? ""}\u0000${id}`;
+    const inFlight = _messagesInFlight.get(key);
+    if (inFlight) return inFlight;
+    const promise = fetchJSON<SessionMessagesResponse>(
       appendProfileParam(
         `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest`,
         profile,
       ),
-    ),
+    );
+    _messagesInFlight.set(key, promise);
+    void promise.finally(() => {
+      if (_messagesInFlight.get(key) === promise) _messagesInFlight.delete(key);
+    });
+    return promise;
+  },
   getSessionDetail: (id: string, profile = getManagementProfile()) =>
     fetchJSON<SessionInfo>(
       appendProfileParam(`/api/sessions/${encodeURIComponent(id)}`, profile),

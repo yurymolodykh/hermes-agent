@@ -29,6 +29,10 @@ const LEVELS = ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"] as const;
 const COMPONENTS = ["all", "gateway", "agent", "tools", "cli", "cron"] as const;
 const LINE_COUNTS = [50, 100, 200, 500] as const;
 
+// Auto-refresh cadence — a sedate interval, and it never fires while the tab is
+// hidden (nothing visible updates in the background, so polling is pure load).
+const LOG_REFRESH_MS = 15_000;
+
 const LINE_COLORS: Record<string, string> = {
   error: "text-destructive",
   warning: "text-warning",
@@ -65,6 +69,18 @@ export default function LogsPage() {
     useState<(typeof COMPONENTS)[number]>("all");
   const [lineCount, setLineCount] = useState<(typeof LINE_COUNTS)[number]>(100);
   const [autoRefresh, setAutoRefresh] = useState(false);
+  // True while the document is visible. The auto-refresh timer only runs in
+  // the foreground; going hidden stops the poll, coming back restarts it
+  // (and the fresh effect re-arms immediately).
+  const [visibilityVisible, setVisibilityVisible] = useState(
+    typeof document === "undefined" ? true : document.visibilityState !== "hidden",
+  );
+  useEffect(() => {
+    const onVisibility = () =>
+      setVisibilityVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
   const [lines, setLines] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -153,9 +169,9 @@ export default function LogsPage() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(fetchLogs, 5000);
+    const interval = setInterval(fetchLogs, LOG_REFRESH_MS);
     return () => clearInterval(interval);
-  }, [autoRefresh, fetchLogs]);
+  }, [autoRefresh, fetchLogs, visibilityVisible]);
 
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-4">

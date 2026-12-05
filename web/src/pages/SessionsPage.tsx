@@ -30,6 +30,7 @@ import {
   Archive,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { usePollingInterval } from "@/hooks/usePollingInterval";
 import { formatSessionPruneResult } from "@/lib/session-prune";
 import { shouldRefreshSessions } from "@/lib/session-refresh";
 import {
@@ -1037,6 +1038,8 @@ export default function SessionsPage() {
   const newestSeenRef = useRef<string | null>(null);
   const pageRef = useRef(page);
 
+  const overviewCancelled = useRef(false);
+
   useEffect(() => {
     pageRef.current = page;
   }, [page]);
@@ -1053,42 +1056,46 @@ export default function SessionsPage() {
     };
   }, [loadSessions, page, refreshEmptyCount]);
 
+  // The overview poll is a background change-signal (detect new sessions /
+  // status), not something the user interacts with second-by-second, so it
+  // ticks at a sedate interval and is gated on Page Visibility — a hidden tab
+  // stops asking for /api/status + the 50-newest list until it is seen again.
+  const loadOverview = useCallback(() => {
+    api
+      .getStatus()
+      .then((nextStatus) => {
+        if (overviewCancelled.current) return;
+        setStatus(nextStatus);
+      })
+      .catch(() => {});
+    api
+      .getSessions(50, 0, sessionQueryOptions)
+      .then((r) => {
+        if (overviewCancelled.current) return;
+        setOverviewSessions(r.sessions);
+        // The dashboard server and a terminal CLI are separate
+        // processes sharing one session DB — there is no push channel,
+        // so we detect sessions created in another process here. The
+        // overview poll already fetches the 50 newest sessions, so we
+        // reuse its head id as a cheap change signal: when it changes,
+        // silently refresh the paginated list so the new session shows
+        // up in real time without a visible loading flicker.
+        const newest = r.sessions[0]?.id ?? null;
+        if (shouldRefreshSessions(newestSeenRef.current, newest)) {
+          loadSessions(pageRef.current, true);
+        }
+        newestSeenRef.current = newest;
+      })
+      .catch(() => {});
+  }, [sessionQueryOptions, loadSessions]);
   useEffect(() => {
-    let cancelled = false;
-    const loadOverview = () => {
-      api
-        .getStatus()
-        .then((nextStatus) => {
-          if (!cancelled) setStatus(nextStatus);
-        })
-        .catch(() => {});
-      api
-        .getSessions(50, 0, sessionQueryOptions)
-        .then((r) => {
-          if (cancelled) return;
-          setOverviewSessions(r.sessions);
-          // The dashboard server and a terminal CLI are separate
-          // processes sharing one session DB — there is no push channel,
-          // so we detect sessions created in another process here. The
-          // overview poll already fetches the 50 newest sessions, so we
-          // reuse its head id as a cheap change signal: when it changes,
-          // silently refresh the paginated list so the new session shows
-          // up in real time without a visible loading flicker.
-          const newest = r.sessions[0]?.id ?? null;
-          if (shouldRefreshSessions(newestSeenRef.current, newest)) {
-            loadSessions(pageRef.current, true);
-          }
-          newestSeenRef.current = newest;
-        })
-        .catch(() => {});
-    };
     loadOverview();
-    const id = setInterval(loadOverview, 5000);
     return () => {
-      cancelled = true;
-      clearInterval(id);
+      overviewCancelled.current = true;
     };
-  }, [loadSessions, sessionQueryOptions]);
+  }, [loadOverview]);
+
+  usePollingInterval(loadOverview, 15_000);
 
   useEffect(() => {
     const el = logScrollRef.current;
