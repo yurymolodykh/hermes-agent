@@ -906,19 +906,16 @@ class TestStatusEndpointTopology:
             },
         )
         _publish_collector(_web_server_gateway)
+        # monkeypatch undoes this one attribute; restoring it a second time by hand made the
+        # undo delete an attribute twice (Starlette State raises KeyError on the second del).
         monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
-        try:
-            resp = self.client.get("/api/status")
-            assert resp.status_code == 200
-            data = resp.json()
-            assert data["profiles"] == ["default", "coder"]
-            assert data["gateway_mode"] == "multiplex"
-            # But the per-gateway detail (host ports = recon) stays gated,
-            # alongside hermes_home / gateway_pid.
-            assert "gateways" not in data
-            assert "hermes_home" not in data
-            assert "gateway_pid" not in data
-        finally:
-            monkeypatch.setattr(
-                web_server.app.state, "auth_required", False, raising=False
-            )
+        resp = self.client.get("/api/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["profiles"] == ["default", "coder"]
+        assert data["gateway_mode"] == "multiplex"
+        # But the per-gateway detail (host ports = recon) stays gated,
+        # alongside hermes_home / gateway_pid.
+        assert "gateways" not in data
+        assert "hermes_home" not in data
+        assert "gateway_pid" not in data
