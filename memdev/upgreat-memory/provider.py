@@ -349,7 +349,7 @@ class UpGreatMemoryProvider(MemoryProvider):
             return "assistant"
         return default
 
-    def _search(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
+    def _search(self, query: str, *, top_k: int = 3) -> list[dict[str, Any]]:
         store, retriever = self._require_init()
         # Build the semantic index over the WHOLE profile (any scope) so the asking
         # identity never changes the signature. Content-addressed + incremental:
@@ -381,6 +381,13 @@ class UpGreatMemoryProvider(MemoryProvider):
         # Scope filtering happens on the READY index, at search time only.
         allowed = {self._scope, self._global_scope}
         items = [r for r in self._cached_items if r.get("scope") in allowed]
+        if bool(self.config.get("retrieval_v2", True)):
+            return retriever.search_v2(
+                query, items, top_k=top_k,
+                max_chars=int(self.config.get("prefetch_max_chars", 1200)),
+                document_vectors=self._cached_vectors,
+                sig=signature,
+            )
         return retriever.search(
             query, items, top_k=top_k,
             max_chars=int(self.config.get("prefetch_max_chars", 1200)),
