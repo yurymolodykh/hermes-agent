@@ -240,6 +240,18 @@ def _write_marker_atomic(path: Path, body: dict[str, Any]) -> None:
         pass
 
 
+def _join_live_marker(existing: dict[str, Any], deadline: datetime) -> dict[str, Any]:
+    """Keep the live window's owner, extend only its deadline.
+
+    Deliberately does not re-read or re-validate liveness: the caller already knows the
+    marker is unexpired, and asking ``_owner_alive`` here would let a joiner silently
+    bury a window whose owner is mid-restart but momentarily unreadable.
+    """
+    body = dict(existing)
+    body["deadline_at"] = deadline.isoformat()
+    return body
+
+
 def write_window(
     *,
     reason: str,
@@ -252,13 +264,16 @@ def write_window(
     """Open (or widen) the window and return the stamped body.
 
     Idempotent by design: a second caller joins the window already open instead of shortening it,
-    but a longer request widens the deadline. ``principal`` names WHO is restarting, so a status
+    and a longer request widens the deadline. ``principal`` names WHO is restarting, so a status
     read can say why cron is quiet.
 
-    ``survives_owner`` belongs to the LAST writer: every write re-stamps ``pid``/``started_at``,
-    so the marker is always owned by whoever stamped it. A joiner that dies with its process
-    (an out-of-process announcer) makes the window die with it; the gateway's own restart keeps
-    the default True, because its window has to cover the gap its own process leaves.
+    Ownership belongs to the FIRST announcer, not the last writer: a joiner keeps the existing
+    ``reason``/``principal``/``pid``/``started_at``/``survives_owner`` and may only extend
+    ``deadline_at``. Re-stamping on join looked harmless and was not (t480s, 05.12.2026): a
+    short-lived process that joined a live restart window took ownership, died a second later,
+    and the window — written with ``survives_owner=False`` — stopped holding cron and kanban
+    while the restart it announced was still draining. The restart then reported
+    ``window: снимать было нечего``.
     """
     seconds = float(timeout_s if timeout_s is not None else DEFAULT_WINDOW_SECONDS)
     seconds = max(1.0, min(seconds, MAX_WINDOW_SECONDS))
@@ -267,20 +282,24 @@ def write_window(
 
     existing = read_marker(home) or {}
     existing_deadline = _parse_instant(existing.get("deadline_at"))
-    if existing_deadline is not None and existing_deadline > deadline:
-        deadline = existing_deadline  # never shorten a window another principal opened
-
-    body = {
-        "reason": str(reason or "maintenance_window"),
-        "principal": str(principal or "cli"),
-        "pid": os.getpid(),
-        "started_at": started.isoformat(),
-        "deadline_at": deadline.isoformat(),
-        # False = the window dies with the process that opened it (out-of-process
-        # announcer). A gateway restart keeps the default: its window must outlive
-        # the process it is replacing.
-        "survives_owner": bool(survives_owner),
-    }
+    existing_live = existing_deadline is not None and existing_deadline > started
+    if existing_live:
+        # Никогда не укорачиваем чужое окно: join только продлевает.
+        if existing_deadline > deadline:
+            deadline = existing_deadline
+        body = _join_live_marker(existing, deadline)
+    else:
+        body = {
+            "reason": str(reason or "maintenance_window"),
+            "principal": str(principal or "cli"),
+            "pid": os.getpid(),
+            "started_at": started.isoformat(),
+            "deadline_at": deadline.isoformat(),
+            # False = the window dies with the process that opened it (out-of-process
+            # announcer). A gateway restart keeps the default: its window must outlive
+            # the process it is replacing.
+            "survives_owner": bool(survives_owner),
+        }
     path = window_path(home)
     try:
         _write_marker_atomic(path, body)
