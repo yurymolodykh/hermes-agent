@@ -7,7 +7,7 @@
 - SQLite и модель находятся под активным `hermes_home`; пользовательские данные не передаются наружу.
 - Общая область профиля и область конкретного пользователя фильтруются до retrieval.
 - Состояния: `candidate`, `confirmed`, `superseded`, `rejected`, `expired`.
-- Модельный API может только предложить запись, найти её или получить по ID. Подтверждение, отклонение, исправление, экспорт и восстановление не публикуются как memory tool и доступны через локальный `operator.py`.
+- Модельный API может только предложить запись, найти её или получить по ID. Подтверждение, отклонение, исправление, экспорт и восстановление не публикуются как memory tool и доступны через локальный `memory_operator.py`.
 - По умолчанию предложения остаются `candidate` и требуют подтверждения оператором. Только явный boolean `memory.upgreat_memory.auto_confirm: true` автоматически переводит прошедшие policy-проверку записи с provenance в `confirmed`; строковые значения и отсутствие ключа не включают режим. Автоподтверждение фиксируется в audit log с reviewer `auto_confirm`; отклонение, замена, экспорт и восстановление остаются операторскими.
 - Для подтверждённых записей обязательны provenance и локатор источника.
 - Модель не задаёт provenance-локатор: provider формирует его из доверенного turn number и SHA-256 фактического пользовательского сообщения.
@@ -19,6 +19,7 @@
 - Инъекция экранируется, помечается как данные и ограничивается целиком (`prefetch_max_chars`, production: 1200).
 - Ошибка retrieval работает fail-open и не блокирует ответ Hermes.
 - Экспорт JSONL и restore проверяются SHA-256; SQLite backup выполняется online-backup API.
+- В каталоге плагина нет `.py`-файла с именем стандартного модуля Python (пути называют `memory_operator.py`, а не `operator.py`), чтобы запуск интерпретатора из каталога плагина не перекрывал stdlib.
 
 ## Локальный embedding
 
@@ -29,17 +30,17 @@
 ## Операторская консоль
 
 ```bash
-python operator.py --db <hermes_home>/upgreat-memory/memory.db status
-python operator.py --db <db> list-review --scope profile:default:global
-python operator.py --db <db> confirm <id> --reviewer operator
-python operator.py --db <db> reject <id> --reviewer operator --reason "..."
-python operator.py --db <db> supersede <old-id> <new-id> --actor operator --reason "..."
-python operator.py --db <db> export <backup.jsonl>
-python operator.py --db <db> backup <backup.db>
-python operator.py --db <db> restore <backup.jsonl> --sha256 <digest> --target-db <clean.db>
-python operator.py --db <db> validate <profile-global.jsonl> --profile-identity <profile>
-python operator.py --db <db> diff <profile-global.jsonl> --profile-identity <profile>
-python operator.py --db <db> sync-global <profile-global.jsonl> --profile-identity <profile>
+python memory_operator.py --db <hermes_home>/upgreat-memory/memory.db status
+python memory_operator.py --db <db> list-review --scope profile:default:global
+python memory_operator.py --db <db> confirm <id> --reviewer operator
+python memory_operator.py --db <db> reject <id> --reviewer operator --reason "..."
+python memory_operator.py --db <db> supersede <old-id> <new-id> --actor operator --reason "..."
+python memory_operator.py --db <db> export <backup.jsonl>
+python memory_operator.py --db <db> backup <backup.db>
+python memory_operator.py --db <db> restore <backup.jsonl> --sha256 <digest> --target-db <clean.db>
+python memory_operator.py --db <db> validate <profile-global.jsonl> --profile-identity <profile>
+python memory_operator.py --db <db> diff <profile-global.jsonl> --profile-identity <profile>
+python memory_operator.py --db <db> sync-global <profile-global.jsonl> --profile-identity <profile>
 ```
 
 ### Управляемая profile-global memory
@@ -62,7 +63,7 @@ python operator.py --db <db> sync-global <profile-global.jsonl> --profile-identi
 
 Restore отказывается писать поверх непустой БД.
 
-`operator.py` — граница интерфейса, а не отдельная OS-песочница: процесс с доступом к терминалу и файлам текущего пользователя технически может вызвать CLI или открыть SQLite. Поэтому подтверждение считается операторским только в модели полномочий Hermes, где запуск terminal-команд контролируется тем же доверенным пользователем.
+`memory_operator.py` — граница интерфейса, а не отдельная OS-песочница: процесс с доступом к терминалу и файлам текущего пользователя технически может вызвать CLI или открыть SQLite. Поэтому подтверждение считается операторским только в модели полномочий Hermes, где запуск terminal-команд контролируется тем же доверенным пользователем.
 
 JSONL export создаётся в одной SQLite read transaction, содержит `schema_version` и восстанавливается только в пустую БД после проверки SHA-256, типов записей и ссылок audit → memory item.
 
