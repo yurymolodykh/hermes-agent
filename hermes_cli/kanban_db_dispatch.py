@@ -3648,6 +3648,7 @@ def run_daemon(
     failure_limit: int = DEFAULT_FAILURE_LIMIT,
     stop_event=None,
     on_tick=None,
+    should_hold=None,
 ) -> None:
     """Run the dispatcher in a loop until interrupted.
 
@@ -3656,6 +3657,12 @@ def run_daemon(
     are test hooks. Each tick resolves ``kanban.max_in_progress`` exactly like
     the gateway dispatcher and ``hermes kanban dispatch`` — the standalone
     daemon must not be the one uncapped entry point.
+
+    ``should_hold`` is the same hold predicate the CLI pass and the gateway ask
+    (maintenance window / update fence / drain request / pause). Without it this
+    loop was a fourth door into the board during a planned restart: it kept
+    claiming cards, so the drain it was supposed to be excluded from could never
+    empty. A held tick claims nothing and does not advance ``on_tick``.
     """
     import threading
 
@@ -3676,6 +3683,13 @@ def run_daemon(
 
     while not stop_event.is_set():
         try:
+            held = False
+            if should_hold is not None:
+                with contextlib.suppress(Exception):
+                    held = bool(should_hold())
+            if held:
+                stop_event.wait(timeout=interval)
+                continue
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.
             max_in_progress = resolve_max_in_progress(configured_max_in_progress())

@@ -378,10 +378,28 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
                 flush=True,
             )
 
+    # DAEMON_HOLD_SKIP: тот же hold, что спрашивает CLI-проход и шлюз. Без него
+    # standalone-цикл --force оставался ещё одной дверью в доску во время окна
+    # обслуживания/дрейна: карточки клеймились, и окно не наступало никогда.
+    held_ticks = {"n": 0}
+
+    def _tick_guard() -> bool:
+        hold = _dispatch_hold()
+        if not hold:
+            return False
+        held_ticks["n"] += 1
+        n = held_ticks["n"]
+        if n in (1, 10) or n % 120 == 0:
+            print(f"dispatcher held: {hold} - tick skipped (no claims while the install "
+                  f"is out of service); {n} held tick(s) so far",
+                  file=sys.stderr, flush=True)
+        return True
+
     try:
         kbd.run_daemon(
             interval=args.interval,
             max_spawn=args.max,
+            should_hold=_tick_guard,
             failure_limit=_resolve_failure_limit(
                 getattr(args, "failure_limit", None), _kanban_failure_limit_setting(),
             ),
