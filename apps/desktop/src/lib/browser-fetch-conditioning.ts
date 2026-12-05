@@ -42,7 +42,10 @@ const _conditionalCache = new Map<string, { etag: string; body: unknown }>()
  * profile + path (the exact URL, so different pagination windows stay distinct).
  */
 function conditionalKey(request: HermesApiRequest): string | null {
-  if ((request.method ?? 'GET').toUpperCase() !== 'GET') return null
+  if ((request.method ?? 'GET').toUpperCase() !== 'GET') {
+    return null
+  }
+
   return request.profile && request.profile.length ? `${request.profile}\u0000${request.path}` : request.path
 }
 
@@ -53,7 +56,10 @@ export function requestCacheKey(request: HermesApiRequest): string | null {
 }
 
 export function isConditionalList(request: HermesApiRequest): boolean {
-  if ((request.method ?? 'GET').toUpperCase() !== 'GET') return false
+  if ((request.method ?? 'GET').toUpperCase() !== 'GET') {
+    return false
+  }
+
   return CONDITIONAL_LIST_PREFIXES.some(prefix => request.path.startsWith(prefix))
 }
 
@@ -70,8 +76,14 @@ const _transcriptRecent = new Map<string, { at: number; body: unknown }>()
 
 /** The key for a transcript GET, else null. */
 export function transcriptKey(request: HermesApiRequest): string | null {
-  if ((request.method ?? 'GET').toUpperCase() !== 'GET') return null
-  if (!TRANSCRIPT_PATH_RE.test(request.path)) return null
+  if ((request.method ?? 'GET').toUpperCase() !== 'GET') {
+    return null
+  }
+
+  if (!TRANSCRIPT_PATH_RE.test(request.path)) {
+    return null
+  }
+
   return conditionalKey(request)
 }
 
@@ -80,7 +92,10 @@ export function transcriptKey(request: HermesApiRequest): string | null {
  *  request and resolves with this instead. `undefined` means "go fetch". */
 export function reuseTranscriptRead<T>(key: string): Promise<T> | T | undefined {
   const inflight = _transcriptInflight.get(key)
-  if (inflight) return inflight as Promise<T>
+
+  if (inflight) {
+    return inflight as Promise<T>
+  }
 
   const recent = _transcriptRecent.get(key)
   if (recent && Date.now() - recent.at < TRANSCRIPT_COALESCE_MS) {
@@ -112,14 +127,20 @@ export function beginTranscriptRead<T>(key: string, promise: Promise<T>): void {
 
 /** The cached {etag, body} for a conditional-list GET, else null. */
 export function cachedConditionalList<T>(key: string | null): { etag: string; body: T } | null {
-  if (key === null) return null
+  if (key === null) {
+    return null
+  }
+
   const entry = _conditionalCache.get(key)
   return entry ? { etag: entry.etag, body: entry.body as T } : null
 }
 
 /** Store a freshly-fetched conditional-list body + its ETag for the next poll. */
 export function rememberConditionalList<T>(key: string | null, etag: string, body: T): void {
-  if (key === null) return
+  if (key === null) {
+    return
+  }
+
   _conditionalCache.set(key, { etag, body })
 }
 
