@@ -99,6 +99,10 @@ describe('ChatSessionList', () => {
       configurable: true,
       value: 'visible'
     })
+    // usePollingInterval also gates on window focus; keep it on by default so
+    // cadence-based tests observe the interval, and flip it off only in the
+    // hidden/unfocused cases.
+    document.hasFocus = () => true
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -194,5 +198,63 @@ describe('ChatSessionList', () => {
 
     expect(getSessions).toHaveBeenCalledTimes(2)
     expect(container.textContent).toContain('Newly created session')
+  })
+
+  it('drops a stale response when a newer request supersedes it', async () => {
+    let resolveFirst!: (r: { sessions: Array<Record<string, unknown>>; total: number; limit: number; offset: number }) => void
+    getSessions
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce(response('newer', 'Newer session'))
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ChatSessionList activeSessionId={null} />
+        </MemoryRouter>
+      )
+    })
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    // Advance a full poll cadence so a SECOND (newer) request fires while the
+    // first is still in flight.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+    expect(getSessions).toHaveBeenCalledTimes(2)
+
+    // The newer request resolves and its row lands.
+    await act(async () => {
+      resolveFirst(response('stale', 'Stale session'))
+    })
+    expect(container.textContent).toContain('Newer session')
+    expect(container.textContent).not.toContain('Stale session')
+  })
+
+  it('does not poll while the window is out of focus, and catches up on return', async () => {
+    document.hasFocus = () => false;
+    getSessions
+      .mockResolvedValueOnce(response('first', 'First session'))
+      .mockResolvedValueOnce(response('second', 'After focus returns'))
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ChatSessionList activeSessionId={null} />
+        </MemoryRouter>
+      )
+    })
+    // Out of focus: nothing fires on the cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getSessions).not.toHaveBeenCalled()
+
+    // Focus returns: usePollingInterval catches up immediately.
+    document.hasFocus = () => true;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('First session')
   })
 })
