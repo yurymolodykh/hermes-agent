@@ -7,8 +7,8 @@ import {
   rememberConditionalList,
   resetBrowserFetchConditioning,
   reuseTranscriptRead,
-  transcriptKey,
-  TRANSCRIPT_COALESCE_MS
+  TRANSCRIPT_COALESCE_MS,
+  transcriptKey
 } from './browser-fetch-conditioning'
 
 afterEach(() => {
@@ -75,7 +75,9 @@ describe('transcript coalescing', () => {
 
   it('shares an in-flight transcript read across concurrent callers', async () => {
     const key = transcriptKey(txn())!
+
     let resolve: (v: unknown) => void = () => {}
+
     const first = new Promise(resolveFn => {
       resolve = resolveFn
     })
