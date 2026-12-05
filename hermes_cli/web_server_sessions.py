@@ -358,6 +358,101 @@ def _session_db_read_probe_statements() -> tuple:
     return schema_read_probe_statements()
 
 
+# Realpath resolution of the read-pool key, memoized once per path spelling so a warm pool HIT does
+# not pay a realpath(3) syscall on every dashboard request. Correctness is unaffected: the pool's
+# acquire still compares a FRESH per-request file identity (``stat_db_file_identity``), so a
+# replaced/retargeted file is still never answered from a stale inode even if the resolved spelling
+# is cached. Bounded by the number of distinct paths a dashboard actually polls (a handful).
+class _PathResolveMemo:
+    """Size-bounded last-N realpath memo plus counters for the "no deref on hot path" criterion."""
+
+    __slots__ = ("_cache", "_capacity", "_counter_deref", "_counter_hit")
+
+    def __init__(self, capacity: int = 256) -> None:
+        self._cache: dict[str, str] = {}
+        self._capacity = capacity
+        self._counter_deref = 0
+        self._counter_hit = 0
+
+    def resolve(self, raw: str) -> str:
+        """``realpath(raw)`` or ``raw`` on OSError, computed once per raw spelling."""
+        hit = self._cache.get(raw)
+        if hit is not None:
+            self._counter_hit += 1
+            return hit
+        self._counter_deref += 1
+        from pathlib import Path as _Path
+
+        try:
+            resolved = str(_Path(raw).resolve())
+        except OSError:
+            resolved = raw
+        if len(self._cache) >= self._capacity:
+            # Drop a stale entry when at capacity; never fail the request.
+            try:
+                self._cache.pop(next(iter(self._cache)))
+            except StopIteration:  # pragma: no cover - capacity >= 1
+                pass
+        self._cache[raw] = resolved
+        return resolved
+
+    # --- observable counters (single-threaded dashboard worker pool reads) ---
+    @property
+    def deref_calls(self) -> int:
+        """Number of realpath invocations actually performed (misses)."""
+        return self._counter_deref
+
+    @property
+    def hits(self) -> int:
+        return self._counter_hit
+
+    def reset_counters(self) -> None:
+        self._counter_deref = 0
+        self._counter_hit = 0
+
+
+_PATH_RESOLVE_MEMO = _PathResolveMemo()
+
+
+def _resolved_pool_key(db_path: Path) -> str:
+    """Resolved read-pool key for ``db_path`` (one realpath per path spelling, not per request)."""
+    return _PATH_RESOLVE_MEMO.resolve(str(db_path))
+
+
+# --- Schema-verify once per (path, file identity), not on every newly-opened connection ---------
+# The read-only schema probe (``_session_db_read_probe_statements``) is a handful of
+# ``SELECT ... LIMIT 0`` statements that detect a store behind SCHEMA_SQL. A connection is only
+# (re)opened on a read-pool MISS; on a warm pool the handle is reused and no probe runs at all.
+# This memo skips that probe even on a re-open of an ALREADY-VERIFIED file at the current
+# schema version, keyed by (resolved path, inode identity) so a replaced/older store is always
+# probed. Guards: same inode + same path = same file the read already validated; an in-place
+# migration under a read is not a real SQLite transition, and a genuinely stale store never has
+# the same identity/version pair we memoized. Falls back to the full probe on every miss.
+class _SchemaVerifyMemo:
+    __slots__ = ("_counter_probes", "_verified")
+
+    def __init__(self) -> None:
+        self._verified: dict[str, str] = {}  # pool_key -> identity string that was verified
+        self._counter_probes = 0
+
+    def already_verified(self, pool_key: str, identity) -> bool:
+        return self._verified.get(pool_key) == (repr(identity) if identity is not None else "")
+
+    def mark_verified(self, pool_key: str, identity) -> None:
+        self._verified[pool_key] = repr(identity) if identity is not None else ""
+
+    def reset(self) -> None:
+        self._verified = {}
+        self._counter_probes = 0
+
+    @property
+    def probe_count(self) -> int:
+        return self._counter_probes
+
+
+_SCHEMA_VERIFY_MEMO = _SchemaVerifyMemo()
+
+
 def _open_session_db_at_path(db_path: Path, *, read_only: bool):
     """Browsing never initializes or repairs the owner's session store.
 
@@ -394,9 +489,14 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
         db = SessionDB(db_path=db_path, read_only=True)
         try:
             conn = getattr(db, "_conn", None)
-            if conn is not None:
+            # Skip the multi-statement schema probe on re-open of an already-verified file: the
+            # (pool_key, identity) pair records which file was verified, and a replaced/older store
+            # (new inode) or a never-seen path falls back to the full probe.
+            if conn is not None and not _SCHEMA_VERIFY_MEMO.already_verified(pool_key, identity):
+                _SCHEMA_VERIFY_MEMO._counter_probes += 1
                 for statement in _session_db_read_probe_statements():
                     conn.execute(statement).fetchone()
+                _SCHEMA_VERIFY_MEMO.mark_verified(pool_key, identity)
             return db
         except BaseException:
             db.close()
@@ -413,12 +513,7 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
 
     pool = get_pool()
     # Resolved, like sqlite_safe_read._key: offline_file_access drains by the same spelling.
-    from pathlib import Path as _Path
-
-    try:
-        pool_key = str(_Path(db_path).resolve())
-    except OSError:
-        pool_key = str(db_path)
+    pool_key = _resolved_pool_key(db_path)
     identity = stat_db_file_identity(db_path)
     pooled = pool.acquire(pool_key, identity)
     if pooled is not None:
