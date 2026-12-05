@@ -469,12 +469,23 @@ def _get_scope_lock_path(scope: str, identity: str) -> Path:
     return _get_lock_dir() / f"{scope}-{_scope_hash(identity)}.lock"
 
 
+_PROCESS_START_TIME_CACHE_TTL = 2.0
+_process_start_time_cache: dict[int, tuple[int, float]] = {}
+_process_start_time_cache_lock = threading.Lock()
+
+
 def _get_process_start_time(pid: int) -> Optional[int]:
     """Return a stable per-process start-time fingerprint, or None.
 
     Used as a PID-reuse guard: a ``(pid, start_time)`` pair uniquely identifies
     a process, so a recycled PID (same number, different process) yields a
     different value and is never mistaken for the original.
+
+    The Linux ``/proc/<pid>/stat`` read is the single hottest syscall in the
+    status/topology liveness scan (per live gateway, every poll), so the result
+    is cached with a short TTL. Within the window a live process's start time
+    cannot change; the guard only needs same-incarnation equality against a
+    *recorded* value, and a recycled PID is still caught on the next cold read.
 
     On Linux this is field 22 of ``/proc/<pid>/stat`` (start time in clock
     ticks since boot, an int).  On platforms without ``/proc`` (macOS, Windows)
@@ -487,10 +498,18 @@ def _get_process_start_time(pid: int) -> Optional[int]:
     spawn against the live value *on the same host*, the differing units across
     platforms are irrelevant — only same-source equality matters.
     """
+    now = time.monotonic()
+    with _process_start_time_cache_lock:
+        cached = _process_start_time_cache.get(pid)
+        if cached is not None and now - cached[1] < _PROCESS_START_TIME_CACHE_TTL:
+            return cached[0]
     stat_path = Path(f"/proc/{pid}/stat")
     try:
         # Field 22 (ticks) after comm's last ")": comm may hold spaces or non-UTF-8 bytes.
-        return int(stat_path.read_bytes().rsplit(b")", 1)[1].split()[19])
+        value = int(stat_path.read_bytes().rsplit(b")", 1)[1].split()[19])
+        with _process_start_time_cache_lock:
+            _process_start_time_cache[pid] = (value, time.monotonic())
+        return value
     except (FileNotFoundError, IndexError, PermissionError, ValueError, OSError):
         pass
 
@@ -504,9 +523,55 @@ def _get_process_start_time(pid: int) -> Optional[int]:
         return None
 
 
+
 def get_process_start_time(pid: int) -> Optional[int]:
     """Public wrapper for retrieving a process start time when available."""
     return _get_process_start_time(pid)
+
+
+_PROCESS_CMDLINE_CACHE_TTL = 5.0
+_process_cmdline_cache: dict[int, tuple[int, tuple[str, ...], float]] = {}
+_process_cmdline_cache_lock = threading.Lock()
+
+
+def _cache_process_argv(pid: int, start_time: int, argv: tuple[str, ...]) -> None:
+    with _process_cmdline_cache_lock:
+        _process_cmdline_cache[pid] = (start_time, argv, time.monotonic())
+
+
+def _read_process_argv(pid: int) -> Optional[tuple[str, ...]]:
+    """argv of ``/proc/<pid>/cmdline`` as a NUL-split tuple, cached by ``(pid, start_time)``.
+
+    The recorded ``(pid, start_time)`` ownership guard means a recycled PID never reuses a stale
+    argv: the cache key includes the process start time, which changes on PID reuse. Cache hits
+    skip the ``/proc`` read entirely; within its TTL a pid's argv cannot legitimately change.
+    Falls back to psutil on platforms without ``/proc``.
+    """
+    start_time = _get_process_start_time(pid)
+    now = time.monotonic()
+    with _process_cmdline_cache_lock:
+        cached = _process_cmdline_cache.get(pid)
+        if cached is not None and cached[0] == start_time \
+                and now - cached[2] < _PROCESS_CMDLINE_CACHE_TTL:
+            return cached[1]
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if raw:
+            argv = tuple(
+                part.decode("utf-8", errors="ignore")
+                for part in raw.rstrip(b"\x00").split(b"\x00"))
+            if argv:
+                _cache_process_argv(pid, start_time or 0, argv)
+                return argv
+    except OSError:
+        pass
+    with contextlib.suppress(Exception):
+        import psutil  # type: ignore
+        parts = psutil.Process(pid).cmdline()
+        if parts:
+            _cache_process_argv(pid, start_time or 0, tuple(parts))
+            return tuple(parts)
+    return None
 
 
 def _read_process_cmdline(pid: int) -> Optional[str]:
@@ -538,23 +603,18 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
-def _gateway_command_subcommand(command: str | None) -> str | None:
-    """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
-    (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
-    Hermes entrypoint plus the ``gateway`` subcommand, or a gateway-dedicated entrypoint. Tokenizes
-    quote-aware (Windows paths with spaces); ``--profile``/``-p`` selectors are stripped anywhere in
-    argv since ``_apply_profile_override`` removes them before argparse."""
-    if not command:
+def _gateway_command_subcommand_argv(cased_tokens: list[str]) -> str | None:
+    """Hermes gateway lifecycle subcommand from an already-tokenized (case-preserved) argv, or None.
+
+    Shares the matcher core with :func:`_gateway_command_subcommand` but skips the ``shlex``
+    re-tokenization of an already-split argv — the liveness chain that reads ``/proc/<pid>/cmdline``
+    already has the argv (cached by ``(pid, start_time)``), so running it through ``shlex`` again was
+    pure waste on the hot path. No loose substring matches; ``--profile``/``-p`` selectors are
+    stripped anywhere in argv since ``_apply_profile_override`` removes them before argparse.
+    """
+    if not cased_tokens:
         return None
-    try:
-        raw_tokens = shlex.split(command, posix=False)
-    except ValueError:
-        raw_tokens = command.split()
-    # Strip surrounding quotes, normalize slashes + case per token.
-    cased_tokens = [t.strip("\"'").replace("\\", "/") for t in raw_tokens]
     tokens = [t.lower() for t in cased_tokens]
-    if not tokens:
-        return None
     basenames = [t.rsplit("/", 1)[-1] for t in tokens]
     # ``python -c <src> … -m hermes_cli.main gateway run``: the trailing argv belongs to the program
     # the inline source will spawn later, not to this process (#107002). Case-preserving tokens:
@@ -609,6 +669,23 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     return None
 
 
+def _gateway_command_subcommand(command: str | None) -> str | None:
+    """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
+    (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
+    Hermes entrypoint plus the ``gateway`` subcommand, or a gateway-dedicated entrypoint. Tokenizes
+    quote-aware (Windows paths with spaces); ``--profile``/``-p`` selectors are stripped anywhere in
+    argv since ``_apply_profile_override`` removes them before argparse.
+    """
+    if not command:
+        return None
+    try:
+        raw_tokens = shlex.split(command, posix=False)
+    except ValueError:
+        raw_tokens = command.split()
+    # Strip surrounding quotes, normalize slashes + case per token.
+    cased_tokens = [t.strip("\"'").replace("\\", "/") for t in raw_tokens]
+    return _gateway_command_subcommand_argv(cased_tokens)
+
 def gateway_spawn_intent_subcommand(command: str | None) -> str | None:
     """Gateway lifecycle subcommand a command line would EVENTUALLY launch, or None.
 
@@ -655,10 +732,22 @@ def looks_like_gateway_runtime_command_line(command: str | None) -> bool:
     return _gateway_command_subcommand(command) in {"run", "restart"}
 
 
+def looks_like_gateway_runtime_command_line_argv(cased_tokens: list[str]) -> bool:
+    """``_gateway_command_subcommand_argv`` form of :func:`looks_like_gateway_runtime_command_line`.
+
+    The hot liveness scan already has the NUL-split argv (cached), so matching it directly skips a
+    ``shlex`` re-tokenization per live gateway on every topology/status poll.
+    """
+    return _gateway_command_subcommand_argv(cased_tokens) in {"run", "restart"}
+
+
 def _looks_like_gateway_process(pid: int) -> bool:
     """True when the live PID still looks like the Hermes gateway."""
-    cmdline = _read_process_cmdline(pid)
-    return bool(cmdline) and looks_like_gateway_command_line(cmdline)
+    argv = _read_process_argv(pid)
+    if not argv:
+        return False
+    cased_argv = [t.strip("\"'").replace("\\", "/") for t in argv]
+    return looks_like_gateway_runtime_command_line_argv(cased_argv)
 
 
 def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
@@ -760,13 +849,17 @@ def _record_matches_live_gateway_pid(
     stale record's argv must not make a recycled PID count as a gateway; with ``expected_home`` it
     must also belong to that profile — or serve it as the host multiplexer); unreadable cmdline
     (Windows/EACCES) -> persisted record."""
-    live_cmdline = _read_process_cmdline(pid)
-    if not live_cmdline:
+    live_argv = _read_process_argv(pid)
+    if not live_argv:
         return _record_looks_like_gateway(record)
-    if not looks_like_gateway_runtime_command_line(live_cmdline):
+    # Match the already-NUL-split argv directly (cached by (pid, start_time)); no shlex and no
+    # re-join-and-re-split. Quote-strip + slash-normalize like the string path does before matching.
+    cased_argv = [t.strip("\"'").replace("\\", "/") for t in live_argv]
+    if _gateway_command_subcommand_argv(cased_argv) not in {"run", "restart"}:
         return False
     if expected_home is not None and _host_gateway_serves_home(pid, expected_home):
         return True
+    live_cmdline = " ".join(live_argv)
     return expected_home is None or _command_line_belongs_to_profile(live_cmdline, expected_home)
 
 

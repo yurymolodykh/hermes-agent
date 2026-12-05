@@ -227,35 +227,93 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
         "profile_platforms": profile_platforms}
 
 
-# /api/status is polled ~1/s by the desktop app while it waits for the backend. Each uncached
-# collect walks 7+ profile homes (pure-Python yaml + psutil + realpath) in the default executor;
-# concurrent polls pile up and hold the GIL for 14-16s, starving the loop so the desktop WS never
-# gets gateway.ready. A short TTL cache with a collapse lock keeps the scan to one per window.
-# The cache remembers which collector produced the entry: tests monkeypatch
+# /api/status is polled ~1/s by the desktop app while it waits for the backend. A full collect walks
+# many profile homes (pure-Python yaml + psutil + realpath) and a cold scan measured 1-2 s. Running
+# it on the request path held a collapse lock for the whole scan, so a poll that hit a cache miss
+# blocked up to seconds and, under 16 req/s load, the concurrent executor pile-up starved the event
+# loop (p90 0.9 s / max 9.6 s latency on /api/status; py-spy showed ~22 % of samples in file-metadata
+# syscalls). The scan is therefore moved OFF the request path: a daemon refresher thread recomputes
+# the topology on a schedule and publishes each result once, atomically. The request path only reads
+# the last published value — it never runs the scan and never holds the lock longer than a dict swap.
+# Before the first refresh lands it returns an empty/partial topology with an explicit ``stale`` flag
+# instead of blocking. The cache remembers which collector produced the entry: tests monkeypatch
 # _collect_profile_gateway_topology per case, and a swapped collector is a miss (no reset hook).
-_TOPOLOGY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "fn": None}
+_TOPOLOGY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "ready": False}
 _TOPOLOGY_CACHE_LOCK = threading.Lock()
 _TOPOLOGY_CACHE_TTL = 10.0
+# The refresher thread frees the scan from the request path; the interval is the old block-TTL, so
+# the published snapshot is at most this old under an idle host and stays fresher under load.
+_TOPOLOGY_REFRESH_INTERVAL = _TOPOLOGY_CACHE_TTL
+_TOPOLOGY_REFRESH_THREAD: Optional[threading.Thread] = None
+_TOPOLOGY_REFRESH_START_LOCK = threading.Lock()
+_TOPOLOGY_REFRESH_STOP = threading.Event()
+
+# Empty/partial shape returned before the first background refresh lands. Carries every key the
+# /api/status consumers read so downstream ``topology["profiles"]`` / ``["gateway_mode"]`` never
+# KeyError; ``profile_platforms`` is also present so the merge path sees an empty map, and ``stale``
+# is the explicit not-ready signal the card requires.
+_EMPTY_TOPOLOGY: dict[str, Any] = {
+    "profiles": [], "parked_profiles": [], "gateway_mode": "unknown", "gateways": [],
+    "profile_platforms": {}}
 
 
-def _topology_cache_get(fn: Any) -> Optional[dict[str, Any]]:
-    c = _TOPOLOGY_CACHE
-    fresh = c["fn"] is fn and time.monotonic() - c["ts"] < _TOPOLOGY_CACHE_TTL
-    return c["data"] if fresh and c["data"] is not None else None
+def _topology_publish(fn: Any, data: dict[str, Any]) -> None:
+    """Atomically publish a freshly computed topology (called by the refresher thread only)."""
+    with _TOPOLOGY_CACHE_LOCK:
+        _TOPOLOGY_CACHE.update(data=data, fn=fn, ts=time.monotonic(), ready=True)
+
+
+def _topology_refresh_loop(fn: Any) -> None:
+    """Background refresher: compute + publish every interval; never blocked by readers."""
+    while not _TOPOLOGY_REFRESH_STOP.is_set():
+        try:
+            _topology_publish(fn, fn())
+        except Exception:
+            _log.debug("background profile/gateway topology refresh failed", exc_info=True)
+        # Short wait so a stop is noticed promptly at shutdown / between tests.
+        _TOPOLOGY_REFRESH_STOP.wait(_TOPOLOGY_REFRESH_INTERVAL)
+
+
+def _stop_topology_refresher() -> None:
+    """Stop any running refresher and clear the cache (shutdown / test isolation): a live refresher
+    would re-publish stale data across a monkeypatched-collector test, so tests stop it between cases."""
+    global _TOPOLOGY_REFRESH_THREAD
+    with _TOPOLOGY_REFRESH_START_LOCK:
+        _TOPOLOGY_REFRESH_STOP.set()
+        _TOPOLOGY_REFRESH_THREAD = None
+    with _TOPOLOGY_CACHE_LOCK:
+        _TOPOLOGY_CACHE.update(ts=0.0, data=None, ready=False, fn=None)
+
+
+def _ensure_topology_refresher(fn: Any) -> None:
+    """Idempotently start the daemon refresher for ``fn``. Cheap: a thread-existence check only."""
+    global _TOPOLOGY_REFRESH_THREAD
+    with _TOPOLOGY_REFRESH_START_LOCK:
+        thread = _TOPOLOGY_REFRESH_THREAD
+        if thread is not None and thread.is_alive():
+            return
+        _TOPOLOGY_REFRESH_STOP.clear()
+        t = threading.Thread(
+            target=_topology_refresh_loop, args=(fn,),
+            name="profile-gateway-topology-refresh", daemon=True)
+        _TOPOLOGY_REFRESH_THREAD = t
+        t.start()
 
 
 def _collect_profile_gateway_topology_cached() -> dict[str, Any]:
+    """Last published topology, or an empty ``stale`` snapshot before the first refresh.
+
+    Never runs the scan on the request path and never waits on the refresh lock beyond a dict read:
+    a published-snapshot read is a ``with _TOPOLOGY_CACHE_LOCK`` that only swaps a dict reference
+    (~µs). The spell of holding that lock is bounded by the publish/read, not by the scan.
+    """
     fn = _collect_profile_gateway_topology
-    cached = _topology_cache_get(fn)
-    if cached is not None:
-        return cached
     with _TOPOLOGY_CACHE_LOCK:
-        cached = _topology_cache_get(fn)
-        if cached is not None:
-            return cached
-        data = fn()
-        _TOPOLOGY_CACHE.update(data=data, fn=fn, ts=time.monotonic())
-        return data
+        if _TOPOLOGY_CACHE["ready"] and _TOPOLOGY_CACHE["fn"] is fn \
+                and _TOPOLOGY_CACHE["data"] is not None:
+            return _TOPOLOGY_CACHE["data"]
+    _ensure_topology_refresher(fn)
+    return dict(_EMPTY_TOPOLOGY, stale=True)
 
 
 def _load_configured_gateway_platforms() -> set[str]:
