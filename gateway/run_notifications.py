@@ -79,6 +79,96 @@ def _refusal_retry_at(step: int) -> float:
         step, base_delay=_WATCH_INJECTION_RETRY_BASE_DELAY,
         max_delay=_COMPLETION_INJECTION_RETRY_MAX_DELAY, jitter_ratio=0.0)
 
+
+# Durable spool for watch notifications refused with ``runtime_draining`` (the gateway's shutdown /
+# drain window). A refusal during drain requeues the event only into the in-memory ``completion_queue``,
+# which dies with the process; the deferred event must survive a restart so a restarted gateway re-injects
+# it (or a watcher sees the outstanding record) instead of silently losing it. Best-effort: spool I/O
+# failures must never block admission. At-least-once — an entry is removed only once the notification is
+# actually delivered or terminally dropped, so a crash before then re-offers it once.
+_WATCH_PENDING_FILENAME = ".watch-notifications-pending.json"
+
+
+def _pending_watch_spool_path(hermes_home=None) -> Path:
+    from gateway.run import _hermes_home
+    return (hermes_home if hermes_home is not None else _hermes_home) / _WATCH_PENDING_FILENAME
+
+
+def _watch_spool_key(evt: dict) -> str:
+    """A restart-stable identity key for a watch event, ``""`` when none can be derived.
+
+    Mirrors ``_completion_delivery_identity``'s producer-stable keys so a re-offered event maps to
+    the same spool row across a restart and across retries.
+    """
+    evt_type = str(evt.get("type") or "")
+    session_id = str(evt.get("session_id") or "")
+    if evt_type in {"watch_match", "watch_disabled", "heartbeat"} and evt.get("event_id"):
+        return f"{evt_type}:{session_id}:{evt['event_id']}"
+    if evt_type == "completion" and session_id and evt.get("started_at") is not None:
+        return f"completion:{session_id}:{evt['started_at']}"
+    return ""
+
+
+def _load_pending_watch_events(hermes_home=None) -> dict:
+    """Current spool contents keyed by ``_watch_spool_key``; ``{}`` on absence or read failure."""
+    path = _pending_watch_spool_path(hermes_home)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.warning("Could not read pending watch notification spool %s", path, exc_info=True)
+        return {}
+
+
+def _write_pending_watch_events(events: dict, hermes_home=None) -> None:
+    from utils import atomic_json_write
+    path = _pending_watch_spool_path(hermes_home)
+    if not events:
+        path.unlink(missing_ok=True)
+        return
+    atomic_json_write(path, events, indent=None)
+
+
+def _defer_pending_watch_notification(evt: dict, hermes_home=None) -> None:
+    """Duably record an undelivered watch notification (refused with ``runtime_draining``)."""
+    key = _watch_spool_key(evt)
+    if not key:
+        return
+    try:
+        events = _load_pending_watch_events(hermes_home)
+        events[key] = dict(evt)
+        _write_pending_watch_events(events, hermes_home)
+    except Exception:
+        logger.warning("Could not defer pending watch notification", exc_info=True)
+
+
+def _discard_pending_watch_notification(evt: dict, hermes_home=None) -> None:
+    """Remove a watch notification from the spool once it is delivered or terminally dropped."""
+    key = _watch_spool_key(evt)
+    if not key:
+        return
+    try:
+        events = _load_pending_watch_events(hermes_home)
+        if key in events:
+            del events[key]
+            _write_pending_watch_events(events, hermes_home)
+    except Exception:
+        logger.warning("Could not discard pending watch notification", exc_info=True)
+
+
+def _replay_pending_watch_notifications(completion_queue, hermes_home=None) -> int:
+    """Re-offer watch notifications deferred during a previous run's drain, for the drain loop.
+
+    Returns how many events were re-queued. Entries stay in the spool until each is delivered or
+    terminally dropped (at-least-once); a crash before then re-offers once more on the next boot.
+    """
+    events = _load_pending_watch_events(hermes_home)
+    for evt in events.values():
+        completion_queue.put(evt)
+    return len(events)
+
 # Durable async-delegation claim transitions: kind -> (tools.async_delegation function, failure log).
 _DURABLE_CLAIM_OPS = {
     "drop": ("drop_completion_delivery", "Could not drop durable completion claim"),
@@ -797,6 +887,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     evt.get("platform") or "?", evt.get("chat_id") or "?",
                     evt.get("type") or "?", evt.get("session_id", "unknown"), refusals,
                 )
+                # A deferred-drain event held in the spool until now is terminally dropped: clear the
+                # outstanding record so a restarted gateway does not re-offer a proven-gone target.
+                _discard_pending_watch_notification(evt)
                 return
         evt["_watch_next_retry_at"] = _refusal_retry_at(step)
         completion_queue.put(evt)
@@ -1016,6 +1109,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     raise WakeNotAccepted(str(exc), reason=exc.reason, field=exc.field, detail=exc.detail) from exc
             else:
                 await admit_internal_event(adapter, synth_event)
+            # Delivered (or the return above) — the deferred record (if any) is no longer owed.
+            _discard_pending_watch_notification(queued)
             return True
         except WakeNotAccepted as exc:
             # Permanent only on proof: a pin the authority's state shows gone (/new, #141562) or a
@@ -1029,6 +1124,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 queued["_refusal_permanent"] = exc.permanent  # the drain counts only permanent refusals
             logger.warning("Watch notification not admitted for %s chat=%s: %s",
                            platform_name, source.chat_id, exc)
+            if exc.reason == "runtime_draining" and not raise_not_accepted:
+                # The gateway is in (or entering) the shutdown/drain window: the in-memory requeue
+                # below dies with the process. Defer the event durably so a restarted gateway re-injects
+                # it (or the outstanding record is visible to a watcher) instead of silently losing it.
+                _defer_pending_watch_notification(queued)
             # Durable callers refund the claim; ordinary watch callers just requeue.
             if raise_not_accepted:
                 raise
