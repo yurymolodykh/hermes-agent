@@ -27,7 +27,10 @@ MAX_FRAME = 4 * 1024 * 1024
 # Priority this managed worker drops itself to before doing any work (``nice``); the owner
 # stays at 0, so the event loop that must answer workers wins CPU against them and their
 # children. See ``_own_priority_nice`` for the override and the reason it lives here.
-DEFAULT_WORKER_CPU_NICE = 5
+# ``19`` is the politest ordinary class: heavy card test runs (and their descendants, which
+# inherit ``nice``) must not compete with the panel's interactive loop for cores. Set
+# ``HERMES_WORKER_CPU_NICE`` lower to let workers compete harder, or ``0`` to disable.
+DEFAULT_WORKER_CPU_NICE = 19
 BOOTSTRAP_FIELDS = {'version', 'home', 'scope', 'policy', 'api_key', 'text', 'route', 'user_id', 'chat_id',
                     'turn_author', 'safe_mode', 'ignore_user_config'}
 # The bounded run_conversation fields a turn receipt keeps (outcome, exit reason, tokens, cost,
@@ -519,15 +522,64 @@ def _own_priority_nice():
     return value if 0 < value <= 19 else None
 
 
-def _lower_own_priority():
-    """Lower this process's scheduling priority once, before it does any real work."""
-    nice = _own_priority_nice()
-    if nice is None or os.nice(0) >= nice:
-        return None
+def _own_ionice_idle():
+    """Whether this worker should put its I/O scheduling class into ``idle`` (Linux).
+
+    Heavy test runs hammer the disk as hard as they hammer the CPU; putting the worker's
+    I/O in the idle class makes those writes yield to the panel's interactive loop just like
+    the CPU ``nice`` does. ``IOPRIO_CLASS_IDLE`` needs no privilege — any process may set its
+    own class — and is inherited by every fork, so all of the turn's children (tests, their
+    shells) keep it. ``HERMES_WORKER_IONICE=0`` disables; anything else (incl. unset) means
+    idle. Not Linux (no ``ioprio_set``) is a no-op.
+    """
+    if sys.platform != "linux":
+        return False
+    return os.environ.get("HERMES_WORKER_IONICE", "").strip() != "0"
+
+
+def _set_own_ionice_idle():
+    """Best-effort set of this process's I/O class to idle. Never raises."""
+    if not _own_ionice_idle():
+        return
     try:
-        return os.nice(nice - os.nice(0))
-    except OSError:
-        return None
+        import ctypes
+
+        # IOPRIO_CLASS_IDLE (3) at priority data 0 -> ioprio value (3 << 13) | 0.
+        # ``ioprio_set`` is a glibc syscall wrapper not always exported to ``CDLL(None)``, so
+        # go through the always-available ``syscall()`` with the per-arch syscall number
+        # (which=1 IOPRIO_WHO_PROCESS, who=0 self). Any process may set its own class to idle.
+        sys_no = {
+            "x86_64": 251, "aarch64": 30, "arm64": 30, "riscv64": 251,
+        }.get(os.uname().machine)
+        if not sys_no:
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        # syscall is variadic: pass explicit ctypes types (no argtypes declaration, which
+        # would truncate the extra variadic args).
+        libc.syscall(ctypes.c_long(sys_no), ctypes.c_int(1), ctypes.c_int(0),
+                     ctypes.c_int(3 << 13))
+    except Exception:
+        # A worker must never fail to start because I/O priority could not be set.
+        return
+
+
+def _lower_own_priority():
+    """Lower this process's scheduling priority once, before it does any real work.
+
+    Both the CPU ``nice`` and the I/O class run here, in the worker: a process may always make
+    itself nicer, both are inherited by every descendant, and neither needs a service edit or a
+    restart (tool children, including test runs spawned long after this worker started, keep
+    them via fork inheritance).
+    """
+    nice = _own_priority_nice()
+    if (nice is None or os.nice(0) >= nice):
+        pass
+    else:
+        try:
+            os.nice(nice - os.nice(0))
+        except OSError:
+            pass
+    _set_own_ionice_idle()
 
 
 def main():
