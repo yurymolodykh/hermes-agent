@@ -65,6 +65,40 @@ while IFS= read -r path; do
   [ "$hit" -eq 0 ] || offenders+=("$path")
 done <<< "$staged"
 
+# A tracked artifact is the second half of the same leak: .gitignore never applies to
+# a path Git already follows, so one accidental `git add -f` makes every worker run
+# dirty that path again and the tree shows uncommitted work nobody wrote. Audited on
+# every gate run, not only when staged, so the leak cannot survive a quiet commit.
+if [ "$#" -eq 0 ]; then
+  tracked_offenders=()
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    base=${path##*/}
+    first=${path%%/*}
+    case "$base" in
+      PROGRESS.md | PROGRESS-*.md) tracked_offenders+=("$path") ; continue ;;
+    esac
+    case "$path" in
+      durable/* | evidence-*) tracked_offenders+=("$path") ; continue ;;
+    esac
+    if [ "$first" = "$path" ]; then
+      case "$base" in
+        REPORT-*.md) tracked_offenders+=("$path") ;;
+      esac
+    fi
+  done <<< "$(git ls-files)"
+
+  if [ "${#tracked_offenders[@]}" -gt 0 ]; then
+    {
+      printf 'Отказ: служебный артефакт карточки остаётся в учёте git (найдено %d):\n' "${#tracked_offenders[@]}"
+      printf '  - %s\n' "${tracked_offenders[@]}"
+      printf 'Файлы остаются на диске, но должны быть сняты с учёта: git rm --cached <путь>\n'
+      printf '%s\n' "$HINT"
+    } >&2
+    exit 1
+  fi
+fi
+
 if [ "${#offenders[@]}" -eq 0 ]; then
   exit 0
 fi
