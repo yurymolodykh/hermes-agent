@@ -114,13 +114,79 @@ def read_marker(home: str | Path | None = None) -> Optional[dict[str, Any]]:
     return body if isinstance(body, dict) else None
 
 
+def _proc_start_epoch(pid: int) -> Optional[float]:
+    """Wall-clock start of *pid* via /proc (Linux), or ``None`` when it can't be told.
+
+    Field 22 of ``/proc/<pid>/stat`` is the start time in clock ticks since boot;
+    ``btime`` from ``/proc/stat`` converts it to an epoch. Comparing it with the
+    marker's ``started_at`` is what separates "the owner is still here" from "the
+    owner died and the pid was recycled by an unrelated process".
+    """
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        fields = stat[stat.rindex(")") + 2:].split()
+        start_ticks = int(fields[19])
+        ticks = os.sysconf("SC_CLK_TCK")
+        btime = None
+        for line in Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("btime "):
+                btime = int(line.split()[1])
+                break
+        if btime is None:
+            return None
+        return btime + start_ticks / float(ticks)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _owner_alive(body: dict[str, Any]) -> bool:
+    """True while the process named in the marker is plausibly still running.
+
+    Opt-in per marker (``survives_owner: false``): the in-process gateway restart
+    opens its window from the process it is about to replace, so for THAT caller
+    the window must outlive its writer — the whole point is to cover the gap. An
+    out-of-process announcer (``gw-restart-planned.py``) is the opposite case: it
+    closes the window on SIGTERM, and when it is killed or crashes nothing is left
+    to close it, so the marker used to hold cron and kanban claims until
+    ``deadline_at`` — up to two hours of a block whose reason no longer exists
+    (t480s, 05.12.2026: the restart service was stopped by hand, its drain marker
+    went away, the window did not).
+
+    Fail-open whenever the answer is uncertain (no /proc, no pid, unparsable
+    times): wrongly ignoring a live window loses an announcement, while wrongly
+    honouring a dead one wedges the install. A live pid whose start time is later
+    than the marker is a recycled pid — the owner is gone.
+    """
+    try:
+        pid = int(body.get("pid") or 0)
+    except (TypeError, ValueError):
+        return True
+    if pid <= 0 or not Path("/proc").exists():
+        return True
+    if not Path(f"/proc/{pid}").exists():
+        return False
+    started = _parse_instant(body.get("started_at"))
+    actual = _proc_start_epoch(pid)
+    if started is None or actual is None:
+        return True
+    return actual <= started.timestamp() + 120.0
+
+
 def window_active(home: str | Path | None = None) -> bool:
-    """True while a live, unexpired maintenance window covers this install."""
+    """True while a live, unexpired maintenance window covers this install.
+
+    A marker written with ``survives_owner=false`` is only live while the process
+    that wrote it still is — see :func:`_owner_alive`.
+    """
     body = read_marker(home)
     if not body:
         return False
     deadline = _parse_instant(body.get("deadline_at"))
-    return deadline is not None and deadline > _now()
+    if deadline is None or deadline <= _now():
+        return False
+    if body.get("survives_owner") is False:
+        return _owner_alive(body)
+    return True
 
 
 def window_reason(home: str | Path | None = None) -> Optional[str]:
@@ -181,12 +247,18 @@ def write_window(
     timeout_s: Optional[float] = DEFAULT_WINDOW_SECONDS,
     home: str | Path | None = None,
     now: Optional[datetime] = None,
+    survives_owner: bool = True,
 ) -> dict[str, Any]:
     """Open (or widen) the window and return the stamped body.
 
     Idempotent by design: a second caller joins the window already open instead of shortening it,
     but a longer request widens the deadline. ``principal`` names WHO is restarting, so a status
     read can say why cron is quiet.
+
+    ``survives_owner`` belongs to the LAST writer: every write re-stamps ``pid``/``started_at``,
+    so the marker is always owned by whoever stamped it. A joiner that dies with its process
+    (an out-of-process announcer) makes the window die with it; the gateway's own restart keeps
+    the default True, because its window has to cover the gap its own process leaves.
     """
     seconds = float(timeout_s if timeout_s is not None else DEFAULT_WINDOW_SECONDS)
     seconds = max(1.0, min(seconds, MAX_WINDOW_SECONDS))
@@ -204,6 +276,10 @@ def write_window(
         "pid": os.getpid(),
         "started_at": started.isoformat(),
         "deadline_at": deadline.isoformat(),
+        # False = the window dies with the process that opened it (out-of-process
+        # announcer). A gateway restart keeps the default: its window must outlive
+        # the process it is replacing.
+        "survives_owner": bool(survives_owner),
     }
     path = window_path(home)
     try:

@@ -327,7 +327,11 @@ def test_write_window_works_without_ruamel(home, monkeypatch):
     assert mw.read_marker(home)["pid"] == os.getpid()
     assert body["principal"] == "bare"
     on_disk = json.loads(mw.window_path(home).read_text(encoding="utf-8"))
-    assert set(on_disk) == {"reason", "principal", "pid", "started_at", "deadline_at"}
+    # survives_owner (t480s, 05.12.2026) says whether the window dies with the
+    # process that opened it; default True keeps the gateway's own restart covered.
+    assert set(on_disk) == {"reason", "principal", "pid", "started_at", "deadline_at",
+                            "survives_owner"}
+    assert on_disk["survives_owner"] is True
 
 
 def test_marker_write_failure_is_loud(home, monkeypatch, caplog):
