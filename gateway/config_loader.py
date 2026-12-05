@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -484,6 +485,65 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
             os.environ["SIGNAL_REQUIRE_MENTION"] = str(signal_cfg["require_mention"]).lower()
 
 
+# Thread-safe cache of the RAW user config layer, keyed by (normalized path, file signature:
+# mtime, size, inode, ctime, racy digest). The drain/cleanup tick reads the same primary home once
+# per served profile; without this every profile's read re-parsed the config YAML in full (~139 ms
+# on the reference 41 KB file). The key is the path string plus one stat — never a symlink deref per
+# access. Only the raw doc is cached: env expansion and the managed overlay are re-applied on every
+# call onto a private copy, so the retained object is never mutated and a same-signature edit is
+# picked up by the racy content digest. Malformed/user-parse errors are never cached (re-raised).
+_YAML_LAYERS_CACHE: "dict[tuple[str, tuple[Any, ...]], dict]" = {}
+_YAML_LAYERS_CACHE_LOCK = threading.Lock()
+# Instrumentation for the acceptance report / tests: counts actual full user-file parses (misses).
+_READ_YAML_LAYERS_PARSE_COUNT = 0
+_YAML_LAYERS_PARSE_COUNT_LOCK = threading.Lock()
+
+
+def read_yaml_layer_parse_count() -> int:
+    """Number of full config-layer parses performed (misses) since process start / last reset."""
+    with _YAML_LAYERS_PARSE_COUNT_LOCK:
+        return _READ_YAML_LAYERS_PARSE_COUNT
+
+
+def reset_yaml_layer_parse_count() -> None:
+    """Zero the full-parse counter (test/report seam)."""
+    with _YAML_LAYERS_PARSE_COUNT_LOCK:
+        global _READ_YAML_LAYERS_PARSE_COUNT
+        _READ_YAML_LAYERS_PARSE_COUNT = 0
+
+
+def _read_user_layer_cached(config_path: Path, read_config_doc) -> dict:
+    """User ``config.yaml`` as a parsed dict, cached by path + file signature.
+
+    Returns ``{}`` for an absent file (no stat-costly cache entry for the empty layer). Parse
+    errors propagate and are not cached, exactly as before (the caller's error recovery decides).
+    """
+    from utils import file_cache_version
+
+    try:
+        sig = file_cache_version(config_path)
+    except OSError:
+        return {}
+    key = (os.fspath(config_path), sig)
+    with _YAML_LAYERS_CACHE_LOCK:
+        cached = _YAML_LAYERS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    parsed = read_config_doc(config_path) or {}
+    with _YAML_LAYERS_PARSE_COUNT_LOCK:
+        global _READ_YAML_LAYERS_PARSE_COUNT
+        _READ_YAML_LAYERS_PARSE_COUNT += 1
+    with _YAML_LAYERS_CACHE_LOCK:
+        _YAML_LAYERS_CACHE[key] = parsed
+    return parsed
+
+
+def invalidate_yaml_layers_cache() -> None:
+    """Drop all cached config layers (test/reset seam; the signature key makes this implicit)."""
+    with _YAML_LAYERS_CACHE_LOCK:
+        _YAML_LAYERS_CACHE.clear()
+
+
 def read_yaml_layers(home: Path) -> dict:
     """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
 
@@ -492,13 +552,18 @@ def read_yaml_layers(home: Path) -> dict:
     values: a fleet host with no ``config.yaml`` must still honor them. Any pre-activation predicate
     (``gateway.relay.relay_explicitly_disabled``) reads through here so it cannot disagree with
     ``load_gateway_config()`` on which files count.
+
+    The expensive user-file YAML parse is cached keyed by (normalized config path + file signature:
+    mtime, size, inode, ctime), so a cleanup/drain tick that reads the same primary home once per
+    served profile parses the layer once, not once per profile. The key is the path string + stat —
+    no symlink dereference per access. The cached object holds only the RAW user doc; env expansion
+    and the managed overlay are re-applied on every call and never mutate it, so callers each get a
+    private dict and an edit is picked up exactly when the signature changes.
     """
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import read_config_doc
 
     config_path = Path(home) / "config.yaml"
-    yaml_cfg: dict = {}
-    if config_exists(config_path):
-        yaml_cfg = read_config_doc(config_path) or {}
+    yaml_cfg: dict = _read_user_layer_cached(config_path, read_config_doc)
 
     from hermes_cli.config import _expand_env_vars
 
