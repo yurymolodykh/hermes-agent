@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any
 
@@ -17,20 +17,23 @@ _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _POLICY = MemoryPolicy()
 _ITEM_STATUSES = {"candidate", "confirmed", "superseded", "rejected", "expired"}
+# audit_log.memory_id is NOT NULL but has no FK; abstention carries no item, so it
+# uses a fixed sentinel. It never collides with a real uuid4 hex id.
+_ABSTAINED_ID = "__abstained__"
 
 
 def _utcnow() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _parse_timestamp(value: str, *, field: str) -> datetime:
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
         raise ValueError(f"{field} must include a timezone")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _normalize_timestamp(value: str, *, field: str) -> str:
@@ -38,10 +41,10 @@ def _normalize_timestamp(value: str, *, field: str) -> str:
 
 
 def _normalize_legacy_timestamp(value: str) -> str:
-    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(str(value))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).isoformat()
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat()
 
 
 def _validate_string_tree(value: Any, *, field: str) -> None:
@@ -270,7 +273,7 @@ class MemoryStore:
                 raise ValueError("confirmed memory requires provenance locator")
             if row["scope"].endswith(":global") and reviewer == "auto_confirm":
                 raise ValueError("auto_confirm cannot confirm profile-global memory")
-            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(timezone.utc):
+            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(UTC):
                 raise ValueError("candidate expired before confirmation")
             now = _utcnow()
             try:
@@ -281,7 +284,7 @@ class MemoryStore:
             if requested_valid_to is not None:
                 requested_valid_to = _normalize_timestamp(requested_valid_to, field="requested_valid_to")
                 requested_dt = _parse_timestamp(requested_valid_to, field="requested_valid_to")
-                if requested_dt <= datetime.now(timezone.utc):
+                if requested_dt <= datetime.now(UTC):
                     raise ValueError("requested_valid_to must be in the future")
                 if requested_dt <= _parse_timestamp(row["valid_from"], field="valid_from"):
                     raise ValueError("requested_valid_to must be after valid_from")
@@ -322,6 +325,83 @@ class MemoryStore:
             self._conn.execute("UPDATE memory_items SET contradiction_group=?, updated_at=? WHERE id=?", (group, _utcnow(), new_id))
             self._audit(old_id, "superseded", actor, reason, {"by": new_id})
             self._audit(new_id, "supersedes", actor, reason, {"old": old_id})
+
+    def record_retrieval(self, ids: list[str], *, mode: str, scores: dict[str, float] | None = None, actor: str = "prefetch") -> None:
+        """Count a real issuance and write one ``recalled`` audit event per issued id.
+
+        ``mode`` is the retrieval reason (hybrid/semantic/lexical) and ``scores`` maps
+        each issued id to its score, so the journal shows per-id mode+score without
+        reading telemetry back through the vector pipeline. Abstention never reaches
+        this method, so it cannot inflate ``retrieval_count``.
+        """
+        if not ids:
+            return
+        scores = dict(scores or {})
+        marks = ",".join("?" for _ in ids)
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"UPDATE memory_items SET retrieval_count = retrieval_count + 1, updated_at=? WHERE id IN ({marks})",
+                (_utcnow(), *ids),
+            )
+            for memory_id in ids:
+                self._audit(
+                    memory_id, "recalled", actor,
+                    details={"mode": str(mode), "score": float(scores.get(memory_id, 0.0))},
+                )
+
+    def record_recall_abstained(self, *, best_score: float, mode: str, actor: str = "prefetch") -> None:
+        """Journal an abstention (a prefetch that returned nothing) so a silent memory
+        is visibly deliberate rather than just absent. No counter is touched.
+        """
+        with self._lock, self._conn:
+            self._audit(
+                _ABSTAINED_ID, "recall_abstained", actor,
+                details={"mode": str(mode), "best_score": float(best_score)},
+            )
+
+    def record_feedback(self, memory_id: str, *, helpful: bool, reviewer: str = "user") -> None:
+        """Record a helpful/unhelpful vote for a previously issued id."""
+        column = "helpful_count" if helpful else "unhelpful_count"
+        event = "feedback_helpful" if helpful else "feedback_unhelpful"
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"UPDATE memory_items SET {column} = {column} + 1, updated_at=? WHERE id=?",
+                (_utcnow(), memory_id),
+            )
+            self._audit(memory_id, event, reviewer)
+
+    def weekly_unused_retrieval(self, *, since: str) -> dict[str, Any]:
+        """Top retrieved and top never-retrieved over the week window, for the digest.
+
+        "Retrieved this week" is authoritative from the journal: one ``recalled`` event
+        per issued id, so the top list counts events in ``[since, now]``. "Never retrieved
+        this week" is the oldest items (by created_at) with no ``recalled`` event in the
+        window — the candidate dead entries that nothing found useful.
+        """
+        self.expire_due()
+        with self._lock, self._conn:
+            top_retrieved = [dict(r) for r in self._conn.execute(
+                """SELECT m.id, m.canonical_text, m.kind, m.scope, m.helpful_count,
+                          m.unhelpful_count, m.updated_at, COUNT(a.memory_id) AS week_retrieved
+                   FROM memory_items m
+                   JOIN audit_log a ON a.memory_id = m.id AND a.event = 'recalled'
+                    AND a.at >= ?
+                   GROUP BY m.id
+                   ORDER BY week_retrieved DESC, m.updated_at DESC
+                   LIMIT 10""",
+                (since,),
+            )]
+            never_retrieved = [dict(r) for r in self._conn.execute(
+                """SELECT m.id, m.canonical_text, m.kind, m.scope, m.retrieval_count, m.created_at
+                   FROM memory_items m
+                   LEFT JOIN audit_log a ON a.memory_id = m.id AND a.event = 'recalled'
+                    AND a.at >= ?
+                   WHERE a.memory_id IS NULL
+                   ORDER BY m.created_at
+                   LIMIT 10""",
+                (since,),
+            )]
+        return {"since": since, "top_retrieved": top_retrieved, "never_retrieved": never_retrieved}
 
     def expire_due(self) -> int:
         now = _utcnow()
