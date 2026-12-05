@@ -351,41 +351,77 @@ class UpGreatMemoryProvider(MemoryProvider):
 
     def _search(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
         store, retriever = self._require_init()
-        # Build the semantic index over the WHOLE profile (any scope) so the asking
-        # identity never changes the signature. Content-addressed + incremental:
-        # only a change of (id, search_text) content triggers a re-fold, and the fold
-        # updates the matrix/dictionary addressably (no SVD retrain on this path).
+        # H O T   P A T H   (owner rule 05.12.2026): prefetch/search NEVER build the
+        # semantic index. They only READ a ready generation that the daily reindex
+        # command produced. If the ready generation is missing or older than
+        # MAX_GENERATION_AGE_SECONDS the search degrades to lexical-only (the same
+        # behaviour as when sklearn is absent) and ONE journal line is emitted with
+        # the cache dir, the generation age and the reason. Full stops: no fold, no
+        # SVD fit, no save, no generation cleanup on this path.
         full = store.searchable_items_all()
-        from lsa_semantic import content_signature
-        signature = content_signature(full, _search_text_of)
-        if signature != self._index_signature:
-            if isinstance(self._embedder, LocalLsaSemantic):
-                if not self._embedder.index_searchable(full, _search_text_of):
-                    self._embedder = None
-                if self._embedder is not None:
-                    vectors = dict(zip(self._embedder.doc_ids, self._embedder.matrix_rows()))
-                else:
-                    vectors = {}
-            else:
-                model_name = getattr(self._embedder, "model_name", "none")
-                vectors = store.get_embeddings([r["id"] for r in full], model_name) if self._embedder else {}
-                missing = [r for r in full if r["id"] not in vectors]
-                if self._embedder and missing:
-                    generated = self._embedder.embed_documents([r["canonical_text"] for r in missing])
-                    for row, vector in zip(missing, generated):
-                        vectors[row["id"]] = list(vector)
-                        store.put_embedding(row["id"], model_name, list(vector))
-            self._cached_items = full
-            self._cached_vectors = vectors
-            self._index_signature = signature
+        vectors: dict[str, list[float]] = {}
+        semantic = False
+        if isinstance(self._embedder, LocalLsaSemantic):
+            semantic = self._load_fresh_lsa_vectors()
+            if semantic:
+                vectors = self._cached_vectors
+        elif self._embedder is not None:
+            # Legacy injected/ONNX scheme: read stored embeddings only, never
+            # regenerate any on this path (regenerating an embedding for a changed
+            # document is building, which is the cron's job, not the hot path's).
+            model_name = getattr(self._embedder, "model_name", "none")
+            vectors = store.get_embeddings([r["id"] for r in full], model_name)
+            if vectors:
+                semantic = True
         # Scope filtering happens on the READY index, at search time only.
         allowed = {self._scope, self._global_scope}
-        items = [r for r in self._cached_items if r.get("scope") in allowed]
+        items = [r for r in full if r.get("scope") in allowed]
         return retriever.search(
             query, items, top_k=top_k,
             max_chars=int(self.config.get("prefetch_max_chars", 1200)),
-            document_vectors=self._cached_vectors,
+            document_vectors=vectors,
+            semantic_enabled=semantic,
         )
+
+    def _load_fresh_lsa_vectors(self) -> bool:
+        """Read-only load of the ready LSA generation if it is fresh enough.
+
+        Emits exactly ONE journal line (with cache dir, generation age, reason) when
+        the ready generation is unusable (missing, incomplete or older than one day)
+        and search is about to degrade to lexical. Returns True when a fresh ready
+        generation was loaded so semantic vectors can be used.
+        """
+        embedder = self._embedder  # a LocalLsaSemantic
+        sig = embedder.current_signature()
+        if sig is not None and sig == self._index_signature and self._cached_vectors:
+            return True
+        age = embedder.generation_age(sig)
+        from lsa_semantic import MAX_GENERATION_AGE_SECONDS
+        if sig is not None and age is not None and age <= MAX_GENERATION_AGE_SECONDS:
+            if embedder.load_current():
+                self._cached_vectors = dict(zip(embedder.doc_ids, embedder.matrix_rows()))
+                self._index_signature = sig
+                return True
+            reason = f"поколение {sig[:12]} на диске неполное"
+            age_h = None
+        elif sig is None:
+            reason = "готовое поколение отсутствует (нет current_index.sig)"
+            age_h = None
+        else:
+            reason = f"готовое поколение старше суток ({age / 3600:.1f} ч)"
+            age_h = age / 3600
+        old = self._cached_vectors
+        self._cached_vectors = {}
+        self._index_signature = None
+        cache_dir = str(embedder.cache_dir)
+        age_txt = "нет" if age_h is None else f"{age_h:.1f} ч"
+        logging.getLogger(__name__).warning(
+            "UpGreat Memory: семантический индекс не используется; "
+            "cache_dir=%s, возраст поколения=%s, причина=%s — поиск по лексике",
+            cache_dir, age_txt, reason,
+        )
+        _ = old
+        return False
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_recall_count = 0

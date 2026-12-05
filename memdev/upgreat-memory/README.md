@@ -19,7 +19,6 @@
 - Инъекция экранируется, помечается как данные и ограничивается целиком (`prefetch_max_chars`, production: 1200).
 - Ошибка retrieval работает fail-open и не блокирует ответ Hermes.
 - Экспорт JSONL и restore проверяются SHA-256; SQLite backup выполняется online-backup API.
-- В каталоге плагина нет `.py`-файла с именем стандартного модуля Python (пути называют `memory_operator.py`, а не `operator.py`), чтобы запуск интерпретатора из каталога плагина не перекрывал stdlib.
 
 ## Локальный embedding
 
