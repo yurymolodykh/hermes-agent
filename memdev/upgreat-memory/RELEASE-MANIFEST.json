@@ -1,7 +1,7 @@
 {
   "name": "upgreat-memory",
-  "version": "0.2.4",
-  "generated_at": "2026-09-18T08:55:56.701365+00:00",
+  "version": "0.2.5",
+  "generated_at": "2026-12-05T19:55:13.259992+00:00",
   "source": "local Up Great development; no upstream Git repository",
   "runtime_dependencies": {
     "numpy": "2.4.3",
@@ -20,9 +20,24 @@
       "size": 4259
     },
     {
+      "path": "benchmarks/ru_memory_v2.json",
+      "sha256": "206840e9904eee59773c7795eb09a91ab7e75be09f7017a44c7dcc389c899746",
+      "size": 12114
+    },
+    {
       "path": "benchmarks/run_benchmark.py",
       "sha256": "b50a4e17af896e5256fa8ad64fdc42fea6cf86ed7a75eba3534087fde4ee0692",
       "size": 3489
+    },
+    {
+      "path": "benchmarks/run_v2.py",
+      "sha256": "3e11e24b65e575e7ad990d1779f45e2f566d33f7a5b5f1a69f8a14a1cf7eb25c",
+      "size": 5689
+    },
+    {
+      "path": "lsa_semantic.py",
+      "sha256": "4ab9d052b57a932d11506cf66a4a585bd722459234ad711dff6f853c26926546",
+      "size": 15609
     },
     {
       "path": "operator.py",
@@ -41,8 +56,8 @@
     },
     {
       "path": "provider.py",
-      "sha256": "8f9fe58e9ef07707e1fb2f5b0ea754981fe59fdd8372b0425a4f825ded9744f1",
-      "size": 32353
+      "sha256": "ee0ef93f5e10a2c796fffbe0b48bf071b6e9d97ed55cf9e99f9a5f20b3b6d0cd",
+      "size": 32446
     },
     {
       "path": "README.md",
@@ -56,53 +71,13 @@
     },
     {
       "path": "store.py",
-      "sha256": "bff96312e210762d4efeefc78373e48549c2e73b93cd91bc4c2315c44b42bed1",
-      "size": 32142
+      "sha256": "5272d7f573b683767139a7025eb4998c7b045d5a911b5d7b2304f7a91cbfb154",
+      "size": 33087
     },
     {
       "path": "SUPPLY_CHAIN.md",
       "sha256": "bb6484ad8d5b60cda0a4c0468e8fa3bcbc2dad66f729ae82d939ae32232becff",
       "size": 1297
-    },
-    {
-      "path": "templates/profile-global.example.jsonl",
-      "sha256": "765a3336c413efdb5c218032bfa3bcdebc5331d53d33aa06a1ae8b514162a172",
-      "size": 309
-    },
-    {
-      "path": "tests/conftest.py",
-      "sha256": "e071d8e7e4733f926673f641e17790dfc8c59386b8b468dbf85e67010c7d2c5c",
-      "size": 201
-    },
-    {
-      "path": "tests/test_local_embedding.py",
-      "sha256": "68dcfb3cdd08cf6ff2c120793961d3adb4b55bf36e4a4f34d41a3164238948d9",
-      "size": 1028
-    },
-    {
-      "path": "tests/test_operator.py",
-      "sha256": "d841de48cef7c332ebb9951e33401895674fce0912e3cae74fda00e4387a1921",
-      "size": 6253
-    },
-    {
-      "path": "tests/test_policy.py",
-      "sha256": "a62d9a8b5fb6cc03c91cb0487b9426ec11aac419067c77c6ebfda5c9974321e1",
-      "size": 3381
-    },
-    {
-      "path": "tests/test_provider.py",
-      "sha256": "9162253ee176daaa18021ec2dbf7ad1ff1b903bc0bc7c1e42fa4cfe9aa50ba74",
-      "size": 12134
-    },
-    {
-      "path": "tests/test_retrieval.py",
-      "sha256": "5005434ba49f89355f03c7890795a62a99a56a4ac65553983e5dd17f29a5bf5d",
-      "size": 4951
-    },
-    {
-      "path": "tests/test_store.py",
-      "sha256": "3380b916cdafcc9eafed423d19dcce2adee8e5fa478e8764c570c40be4d03d5f",
-      "size": 11265
     }
   ],
   "model_artifacts": [
