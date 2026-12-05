@@ -1,0 +1,18 @@
+▶ not activated — using HERMES_PYTHON: /home/hermes/.hermes/profiles/02-hermes-platform/cache/testenv/bin/python
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+▶ pre-compiling bytecode cache
+▶ launching test runner
+Discovered 1 test files (~4 tests) under ['tests/tui_gateway/test_stale_session_rebind.py']; running with -j 8
+[100.0% |     4/~4 | ✓4 | ✗0] ✓ tests/tui_gateway/test_stale_session_rebind.py (4✓, 2.6s)
+
+=== Summary: 1 files, 4 tests passed, 0 failed (100% complete) in 2.6s (8 workers) ===
+  Durations cached to test_durations.json (1 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   1
+  Total subprocess CPU-wall: 2.6s  (runner wall: 2.6s, parallelism: 8x)
+  P50: 2.58s  P90: 2.58s  P95: 2.58s  P99: 2.58s  Max: 2.58s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+      2.58s  tests/tui_gateway/test_stale_session_rebind.py

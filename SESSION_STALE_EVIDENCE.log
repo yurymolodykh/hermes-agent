@@ -1,0 +1,4 @@
+=== Acceptacecrit PCA t_c5e416b6: session_stale via sanpshot 4129 ===
+WARNING  tui_gateway.server:session_registry.py:348 session-scoped RPC rejected: method=? session_id='stored-session-1' stored_session_id='stored-session-1' profile=None runtime_owner=4242 reason=session_stale (detached/reaped runtime but a stored row exists; client should resume the stored session), rid='rid-4'
+===
+SNIPPED: the recorded presented pipeline above is the single structured refusal log containing fields method, session_id, stored_session_id, profile, runtime_owner, reason.
