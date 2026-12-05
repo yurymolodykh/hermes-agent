@@ -97,6 +97,28 @@ def test_rejection_message_names_the_defect(fake_script):
     assert "критериев приёмки" in text and "force_form" in text
 
 
+def test_script_is_found_beside_a_profile_home(tmp_path, monkeypatch):
+    """В живой сессии `HERMES_HOME` — это каталог профиля, и `card-fit.py` лежит
+    прямо в `<профиль>/scripts/`, а не в `profiles/*/scripts/`."""
+    from hermes_cli import card_form_gate as g
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "card-fit.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_CARD_FIT_SCRIPT", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert g.find_script() == scripts / "card-fit.py"
+
+
+def test_script_is_found_under_a_data_root(tmp_path, monkeypatch):
+    from hermes_cli import card_form_gate as g
+    scripts = tmp_path / "profiles" / "probe" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "card-fit.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_CARD_FIT_SCRIPT", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert g.find_script() == scripts / "card-fit.py"
+
+
 # ---------------------------------------------------------------------------
 # Интеграция: тот же порог в инструменте постановки
 # ---------------------------------------------------------------------------

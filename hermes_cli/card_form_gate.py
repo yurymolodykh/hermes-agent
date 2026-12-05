@@ -53,23 +53,29 @@ def _hermes_home() -> Path:
 def _candidate_scripts() -> list[Path]:
     """Где искать `card-fit.py`, в порядке предпочтения.
 
-    Явный `HERMES_CARD_FIT_SCRIPT` отменяет поиск целиком: стенд и пробы не должны
-    случайно наткнуться на проверку из чужого профиля.
+    `HERMES_HOME` в живой сессии указывает на каталог профиля, а в стенде — на корень
+    данных, поэтому проверяются оба прочтения: `<HERMES_HOME>/scripts/card-fit.py`
+    и `<HERMES_HOME>/profiles/*/scripts/card-fit.py`. Явный `HERMES_CARD_FIT_SCRIPT`
+    отменяет поиск целиком: стенд не должен наткнуться на проверку из чужого профиля.
     """
     explicit = (os.environ.get(SCRIPT_ENV) or "").strip()
     if explicit:
         return [Path(explicit).expanduser()]
-    out: list[Path] = []
     home = _hermes_home()
-    profiles = home / "profiles"
-    try:
-        for profile_dir in sorted(profiles.glob("*/scripts/card-fit.py")):
-            if profile_dir.is_file():
-                out.append(profile_dir)
-    except OSError:
-        pass
-    out.append(home / "shared-skills" / "operations"
-               / "kanban-card-creation" / "scripts" / "card-fit.py")
+    out: list[Path] = [home / "scripts" / "card-fit.py"]
+    roots = [home, home / ".hermes"]
+    if not (os.environ.get("HERMES_HOME") or "").strip():
+        # Без явного HERMES_HOME единственная опора — домашний каталог по умолчанию.
+        roots.append(Path.home() / ".hermes")
+    for root in roots:
+        try:
+            out.extend(sorted(root.glob("profiles/*/scripts/card-fit.py")))
+        except OSError:
+            pass
+        out.append(root / "shared-skills" / "operations"
+                   / "kanban-card-creation" / "scripts" / "card-fit.py")
+    # Ровно тот скрипт, о котором говорит навык: библиотека профиля оркестратора.
+    out.append(home / "profiles" / "01-orchestrator" / "scripts" / "card-fit.py")
     return out
 
 
