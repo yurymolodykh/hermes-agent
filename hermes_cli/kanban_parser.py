@@ -169,6 +169,9 @@ _SPECS = [
                   "newlines or flag-like lines survive shell quoting. "
                   "Mutually exclusive with --body."),
         _arg("--assignee", help="Profile name to assign"),
+        _arg("--force-form", dest="force_form", action="store_true",
+             help="Поставить карточку, даже если тело не проходит порог формы "
+                  "(SPLIT/NO_AC). Обход фиксируется событием на карточке."),
         _arg("--parent", action="append", default=[], help="Parent task id (repeatable)"),
         _arg("--workspace",
              help="scratch | worktree | worktree:<path> | dir:<path> (default: scratch; "

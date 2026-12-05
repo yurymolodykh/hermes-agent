@@ -482,6 +482,21 @@ def _cmd_create(args: argparse.Namespace) -> int:
         except OSError as exc:
             return _err(f"kanban: --body-file: {exc}", 2)
 
+    # Форма карточки — тот же порог card-fit.py, но в самом пути постановки
+    # (решение владельца 05.12.2026); обход — --force-form.
+    from hermes_cli.card_form_gate import check_card_form, rejection_message
+    form_gate = (check_card_form(args.title, body, args.assignee)
+                 if (body or "").strip() and not getattr(args, "triage", False) else
+                 {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+    force_form = bool(getattr(args, "force_form", False))
+    if form_gate.get("blocked") and not force_form:
+        return _err(rejection_message(form_gate, tool="hermes kanban create"), 3)
+    if form_gate.get("verdict") == "TRIM":
+        print("⚠  kanban: карточка крупнее одного прогона — замечание порога формы:", file=sys.stderr)
+        print(form_gate.get("text") or "", file=sys.stderr)
+    elif form_gate.get("warning"):
+        print(f"⚠  kanban: {form_gate['warning']}", file=sys.stderr)
+
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
         branch_name = _parse_branch_flag(getattr(args, "branch", None))
@@ -515,6 +530,13 @@ def _cmd_create(args: argparse.Namespace) -> int:
             creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                              if is_dispatcher_owned_worker_context() else None),
         )
+        if form_gate.get("blocked") and force_form:
+            with kb.write_txn(conn):
+                kb._append_event(
+                    conn, task_id, "form_gate_overridden",
+                    {"verdict": form_gate.get("verdict"),
+                     "note": (form_gate.get("text") or "")[:1000]},
+                )
         task = kb.get_task(conn, task_id)
         # Subscribe the chat that asked for this work (CLI, inherited session
         # context, or a worker's origin chat) so failures never land silently.
