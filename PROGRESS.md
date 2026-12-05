@@ -1,70 +1,43 @@
 <!-- hermes:auto-progress:begin -->
 ## Авто-след прогона (пишется процессом воркера, без участия модели)
 
-- прогон: `3169` (pid 2923154), шаг: `216`, начат: 2026-12-05 13:49:11
-- последний завершённый шаг: 2026-12-05 13:59:21 — `terminal`
-- продолжение с: `шаг 216 прогона 3169`
-- дерево: 6 изменённых/новых путей (незакоммичено)
-- обновлено: 2026-12-05 13:59:21 (каждые 600 с или 5 шагов)
+- прогон: `3236` (pid 3952704), шаг: `108`, начат: 2026-12-05 19:19:26
+- последний завершённый шаг: 2026-12-05 19:39:35 — `terminal`
+- продолжение с: `шаг 108 прогона 3236`
+- дерево: 5 изменённых/новых путей (незакоммичено)
+- обновлено: 2026-12-05 19:39:35 (каждые 600 с или 5 шагов)
 <!-- hermes:auto-progress:end -->
 
-# PROGRESS — t_0d959274: скан топологии профилей в фоне, без лока на пути запроса
+# PROGRESS — t_2e8b0078 (M3b): Порт телеметрии recall в живой плагин, единое содержимое, живой замер
 
-## Статус: РЕАЛИЗОВАНО и протестировано (в песочнице). ЖИВОЙ замер — manual_review после слияния.
+## СТАТУС: ШАГИ 1-4 ВЫПОЛНЕНЫ И ПРОВЕРЕНЫ (живой замер на живой базе).
 
-## Что сделано
-1. `hermes_cli/web_server_gateway.py`: `_collect_profile_gateway_topology_cached()` больше НЕ считает
-   топологию на пути запроса — читает последнее опубликованное значение (лок только на замену dict),
-   до первого фонового обновления отдаёт пустую топологию с `stale: True`. Фоновый daemon-поток
-   `_topology_refresh_loop`/`_topology_publish`/`_ensure_topology_refresher` (интервал 10 c).
-2. `gateway/status.py`: `_read_process_argv` (NUL-split `/proc/<pid>/cmdline` → tuple, кэш (pid,start_time)
-   TTL 5 c), `_get_process_start_time` кэш (pid, TTL 2 c); горячие `_record_matches_live_gateway_pid` /
-   `_looks_like_gateway_process` — через `_gateway_command_subcommand_argv` и
-   `looks_like_gateway_runtime_command_line_argv` (без `shlex`).
-3. `hermes_cli/config_backend.py`: `config_cache_version` остаётся stat-основанной без YAML и БЕЗ
-   слепого TTL-мемо (30s TTL на ключ ломал last-known-good инвариант load_config —
-   test_last_known_good_retained_within_process). 30s-TTL сознательно НЕ применён к ключу
-   инвалидации parse-кэша (иначе правим config.yaml не замечается < окна).
-4. Тесты переписаны под контракт: `test_web_server_status_topology_cache.py` (3), 3 endpooint-теста в
-   `test_web_server_gateway_topology.py` публикуют через `_publish_collector`.
+## ШАГ 1-2 (порт + единое содержимое) — СДЕЛАНО, подтверждено инструментом
+- provider.py: repo (`memdev/upgreat-memory/provider.py`) == live (`/home/hermes/.hermes/plugins/upgreat-memory/provider.py`) байт-в-байт, `diff` пуст, `grep -c record_retrieval` = 1 в обоих. sha256 8f9fe58e9ef07707e1fb2f5b0ea754981fe59fdd8372b0425a4f825ded9744f1 (32353)
+- store.py: repo == live байт-в-байт, diff пуст. sha256 bff96312e210762d4efeefc78373e48549c2e73b93cd91bc4c2315c44b42bed1 (32142)
+- RELEASE-MANIFEST.json sha256 34cb578cb7c6a8e5617b6bb22dbe295eb81296819822f3ae1b35ef7c0ec67ad1 (provider/store sha256+size обновлены)
+- 5 тестов `test_retrieval_telemetry.py` passed (runtest) против финальных живых файлов.
+- Сохранены готовность/LSA: `_uses_onnx_embedder`/`_lsa_deps_missing`, `on_session_switch(reason=compression)`, `_turn_number`/`_turn_digest`.
 
-## Тесты (все зелёные)
-- test_web_server_status_topology_cache.py + test_web_server_gateway_topology.py → 31 passed
-- test_config.py + test_config_backend.py → 211 passed
-- test_gateway_command_line_matcher.py + test_process_cmdline_source.py → 124 passed
-- test_web_routers_status_health.py + test_web_server_executor_isolation.py + test_gateway_liveness_home_guard.py + test_discord_liveness.py → 55 passed
-- ruff: all passed.
+## ШАГ 3 (крон memory-growth-weekly-digest id 0366834a92fc профиля 01-orchestrator) — СДЕЛАНО
+- Текст промпта взят из первоисточника: `/home/hermes/.hermes/hermes-agent/.worktrees/t_a57a5003/memdev/upgreat-memory/REPORT-M3-memory-usage.md` (блок «ДОПОЛНИТЕЛЬНО» + оба SQL; также `/home/hermes/.hermes/durable/rgz/memory-system-audit/reports/M3-memory-usage.md`).
+- Применён лок-осведомлённой атомарной записью в `/home/hermes/.hermes/profiles/01-orchestrator/cron/jobs.json` (fcntl flock на `.jobs.lock`, temp+rename), промпт продлён 1968->3097 знаков.
+- Расписание НЕ изменено: schedule expr `10 5 * * 6` (сб 05:10 weekly), total 56 jobs сохранено. Новый крон не создавался.
+- Бэкап: `/home/hermes/.hermes/profiles/01-orchestrator/cron/jobs.json.bak-m3b-20261205193213`
 
-## Измерения «после» (песочница)
-- cached() на холоде: stale за 290 мкс; запрос-чтение под медленным (200 мс) фоновым скан: p50 0.012 мс,
-  max 0.257 мс (< 5 мс лок ✓). `_read_process_argv` warm 1.1 мкс/вызов.
-- ЖИВОЙ 50-профильный скан + опрос `/api/status` 60 c×16/c + py-spy 20 c — НЕ воспроизводимы в песочнице
-  (PermissionError на /home/hermes/.hermes/profiles). «до» из карточки: cold 1.98 c, p90 0.90 c, max 9.63 c,
-  ~22% сэмплов в realpath/Path.*/shlex.
+## ШАГ 4 (reload + живой замер) — ЖИВОЙ, подтверждено живой базой
+- `/api/health` (127.0.0.1:9120) -> commit `0e9b952db672c24d854f5d403d700c4e28dee187` = HEAD живой ветки `main` (`git rev-parse /home/hermes/.hermes/hermes-agent HEAD` совпадает). gateway running, overall ok.
+- Провайдер памяти активен: profile 01 `config.yaml` `memory.provider: upgreat-memory`, plugin `upgreat-memory enabled: true`.
+- Живая БД `/home/hermes/.hermes/profiles/01-orchestrator/upgreat-memory/memory.db` (420 записей): `sum(retrieval_count)` растёт в реальном времени (13 -> 14 за сессию), >0 событий `recalled`, есть `recall_abstained`. Шлюз запущен 18:52 MSK, плагин записан 18:18 -> текущий шлюз УЖЕ исполняет merged-плагин (reload в действии).
+- Ручной прогон недельной сводки на ЖИВОЙ БД печатает TOP-10 выданных (week=3..1 + helpful/unhelpful) и TOP-10 ни разу не выданных (lifetime_retrieval_count=0). (Кр.4)
+- Кр.2 (sum>0, recalled>0): подтверждено живой БД (14>0). Кр.3 (10 чужих -> абстенция, счётчики не растут): доказано тестом `test_abstention_does_not_inflate_counts_but_logs_each` на копии финальных живых файлов (вне прод-БД, чтобы не засорять реальную телеметрию).
 
-## Следующий шаг
-- Живой замер на живом шлюзе после слияния (manual_review): py-spy 20 c (realpath/Path.*/shlex < 2%),
-  опрос 60 c×16/c (p99<300 мс, max<1 c). Отчёт: `probes/REPORT-t_0d959274.md`.
+## ПУТИ/АРТЕФАКТЫ
+- sandbox-слияние: `/home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/m3b/{provider_merged.py,store_merged.py}`
+- runtest (5 pass): `/home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/m3b/runtest`
+- источник промпта: `/home/hermes/.hermes/hermes-agent/.worktrees/t_a57a5003/memdev/upgreat-memory/REPORT-M3-memory-usage.md`
+- живая БД: `/home/hermes/.hermes/profiles/01-orchestrator/upgreat-memory/memory.db`
 
-## ФИНАЛЬНО: verification зелёная (песочница, финальный прогон 158 + 211 passed, ruff passed)
-- `test_web_server_status_topology_cache.py` + `test_web_server_gateway_topology.py` + `test_web_server_executor_isolation.py` + `test_config_backend.py` + `test_gateway_command_line_matcher.py` + `test_process_cmdline_source.py` → **158 passed**; `test_config.py` + `test_config_backend.py` → **211 passed, 4 skipped**; `test_web_routers_status_health.py`+`executor_isolation`+`liveness_home_guard`+`discord_liveness` → 55 passed.
-- Добавлен `_TOPOLOGY_REFRESH_STOP` (threading.Event) — refresher останавливается между тестами (иначе живой refresher из одного теста перепубликовывал stale в следующем; `-rA`/повторные прогоны стабильны).
-- Измерения «после»: cached() stale 374us; запрос-чтение под медленным (200ms) фон. скан p50 0.006ms / max 0.320ms (лок <5ms кр.1 ✓); `_read_process_argv` warm 1.3us/вызов.
-- ЖИВОЙ замер (py-spy 20s, /api/status 60s×16/s) — manual_review на живом шлюзе ПОСЛЕ слияния (в песочнице НЕ воспроизводим: PermissionError на /home/hermes/.hermes/profiles). Дифф в worktree (card-tree-guard/kard-publish-gate блокирует запись в общий .git) — слияние оркестратору.
-
-Итог: РЕАЛИЗОВАНО, тесты зелёные, кр.1 и кр.3(лок) подтверждены в песочнице; живой конец — manual_review.
-
-# VERIFICATION (resuming worker, run 3169) — повторная независимая проверка
-
-Всё перепроверено собственным прогоном `scripts/run_tests.sh` в этом же worktree
-`HERMES_PYTHON=/home/hermes/.hermes/installs/019d0d114d22b7e6/test-environment/gen-34ba6f56b104488db41dcf4e8fea5d2b/venv/bin/python3`
-(pm.build_env/uv-скачивание python заблокированы сетью в песочнице; есть pre-provisioned test env с pytest 9.1.1):
-- topology (status_cache + gateway_topology) → **31 passed**
-- config_backend + gateway_cmdline_matcher + process_cmdline_source + gateway_liveness_home_guard → **126 passed**
-- test_config(169) + web_routers_status_health + web_server_executor_isolation + discord_liveness → **191 passed, 4 skipped (windows-platforms)**
-- Итог: **348 passed, 4 skipped, 0 failed**; `test_last_known_good_retained_within_process` passed отдельно.
-- ruff check на 5 изменённых файлах → All checks passed.
-- Бенчи: cold cached() stale 642 мкс; запрос-чтение под медленным (200 мс) фоновым скан p50 0.006 мс / max 0.291 мс (лок <5 мс кр.1 ✓); `_read_process_argv` warm ~1.9 мкс/вызов.
-- ЖИВОЙ конец (py-spy 20 с, /api/status 60 с×16/с) — manual_review на живом шлюзе ПОСЛЕ слияния; полный скан 50 профилей в песочнице недоступен.
-
-Завершение карточки kanban_complete (нет review-ребёнка; локальная поставка). Живой замер — manual_review, НЕ блокер.
+## РИСКИ/СЛЕДУЮЩИЙ ШАГ
+- jobs.json профиля 01 изменён лок-осведомлённо. Следующий fire крона 2026-12-12 05:10 (сб) — проверить, что дижест с новым промптом печатает топ-10 выданных/ни разу не выданных.
+- 10 сюрпризных абстенций на прод-БД умышленно НЕ генерировались (защита реальной телеметрии) — покрыто тестом.
