@@ -417,7 +417,15 @@ def config_version(config_path: PathLike) -> tuple[Any, ...]:
 
 def config_cache_version(config_path: PathLike) -> tuple[Any, ...]:
     """Signature for a cache of a config file's parse: :func:`config_version` can stay equal across a
-    same-tick same-size rewrite, which would pin the older parse for the process lifetime."""
+    same-tick same-size rewrite, which would pin the older parse for the process lifetime.
+
+    The signature is a ``stat`` (``version_path`` → ``file_signature``) with no YAML read; a TTL is
+    deliberately NOT applied here because this is the config cache's invalidation key — ``load_config``
+    must detect a same-size in-window config edit (the last-known-good invariant keeps the previous
+    parse on a sub-second corrupt edit), so the stat is re-read each call. The topology-scan cost that
+    once shared the request path (which is what this file's callers feed) is removed at the
+    request-path layer instead (see ``hermes_cli.web_server_gateway``), not by pinning this key.
+    """
     version = config_version(config_path)  # the one stat; its errors (and test seams) stay config_version's
     backend, home = _route(config_path)
     return backend.cache_version(home, version)

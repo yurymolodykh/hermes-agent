@@ -14,6 +14,15 @@ import gateway.status as _gw_status
 import hermes_cli.web_server_gateway as _web_server_gateway
 from hermes_cli.web_server_gateway import _collect_profile_gateway_topology, _profile_platform_ports
 
+def _publish_collector(_web_server_gateway):
+    """Publish the (currently monkeypatched) topology through the real publish path so the
+    /api/status endpoint reads a ready snapshot — the request path no longer computes it itself."""
+    _web_server_gateway._stop_topology_refresher()
+    _web_server_gateway._topology_publish(
+        _web_server_gateway._collect_profile_gateway_topology,
+        _web_server_gateway._collect_profile_gateway_topology())
+
+
 
 # ---------------------------------------------------------------------------
 # _profile_platform_ports
@@ -298,6 +307,7 @@ class TestStatusEndpointTopology:
                 "gateways": [{"profile": "default", "ports": {}}],
             },
         )
+        _publish_collector(_web_server_gateway)
         resp = self.client.get("/api/status")
         assert resp.status_code == 200
         data = resp.json()
@@ -818,6 +828,7 @@ class TestStatusEndpointTopology:
             },
         )
 
+        _publish_collector(_web_server_gateway)
         resp = self.client.get("/api/status")
 
         assert resp.status_code == 200
@@ -894,6 +905,7 @@ class TestStatusEndpointTopology:
                 "gateways": [{"profile": "default", "ports": {"webhook": 8644}}],
             },
         )
+        _publish_collector(_web_server_gateway)
         monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
         try:
             resp = self.client.get("/api/status")
