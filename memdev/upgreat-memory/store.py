@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,17 +23,47 @@ _ABSTAINED_ID = "__abstained__"
 
 
 def _utcnow() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
+
+
+def _searchable_item_dicts(store: MemoryStore, rows) -> list[dict[str, Any]]:
+    """Turn raw memory_items rows into searchable dicts (adds ``search_text``, drops
+    unverifiable core_import rows). Shared by scope-filtered and all-scope queries."""
+    result: list[dict[str, Any]] = []
+    for raw in rows:
+        item = dict(raw)
+        try:
+            payload = json.loads(item.get("payload_json") or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        aliases = payload.get("aliases") or []
+        if item.get("write_origin") == "core_import":
+            source_path = Path(str(payload.get("source_file") or ""))
+            expected_hash = str(payload.get("source_file_sha256") or "")
+            try:
+                source_bytes = source_path.read_bytes()
+                source_ok = bool(expected_hash) and hashlib.sha256(source_bytes).hexdigest() == expected_hash
+                source_ok = source_ok and item["canonical_text"] in source_bytes.decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                source_ok = False
+            if not source_ok:
+                continue
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        clean_aliases = [str(a).strip() for a in aliases if str(a).strip()]
+        item["search_text"] = " ".join([item["canonical_text"], *clean_aliases])
+        result.append(item)
+    return result
 
 
 def _parse_timestamp(value: str, *, field: str) -> datetime:
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
         raise ValueError(f"{field} must include a timezone")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _normalize_timestamp(value: str, *, field: str) -> str:
@@ -41,10 +71,10 @@ def _normalize_timestamp(value: str, *, field: str) -> str:
 
 
 def _normalize_legacy_timestamp(value: str) -> str:
-    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(str(value))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).isoformat()
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat()
 
 
 def _validate_string_tree(value: Any, *, field: str) -> None:
@@ -273,7 +303,7 @@ class MemoryStore:
                 raise ValueError("confirmed memory requires provenance locator")
             if row["scope"].endswith(":global") and reviewer == "auto_confirm":
                 raise ValueError("auto_confirm cannot confirm profile-global memory")
-            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(timezone.utc):
+            if row.get("valid_to") and _parse_timestamp(row["valid_to"], field="candidate valid_to") <= datetime.now(UTC):
                 raise ValueError("candidate expired before confirmation")
             now = _utcnow()
             try:
@@ -284,7 +314,7 @@ class MemoryStore:
             if requested_valid_to is not None:
                 requested_valid_to = _normalize_timestamp(requested_valid_to, field="requested_valid_to")
                 requested_dt = _parse_timestamp(requested_valid_to, field="requested_valid_to")
-                if requested_dt <= datetime.now(timezone.utc):
+                if requested_dt <= datetime.now(UTC):
                     raise ValueError("requested_valid_to must be in the future")
                 if requested_dt <= _parse_timestamp(row["valid_from"], field="valid_from"):
                     raise ValueError("requested_valid_to must be after valid_from")
@@ -432,35 +462,29 @@ class MemoryStore:
         now = _utcnow()
         rows = self._conn.execute(
             """SELECT * FROM memory_items
-               WHERE scope=? AND status='confirmed' AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)
-               ORDER BY importance DESC, updated_at DESC""",
+              WHERE scope=? AND status='confirmed' AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)
+              ORDER BY importance DESC, updated_at DESC""",
             (scope, now, now),
         ).fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            try:
-                payload = json.loads(item.get("payload_json") or "{}")
-            except (TypeError, ValueError):
-                payload = {}
-            aliases = payload.get("aliases") or []
-            if item.get("write_origin") == "core_import":
-                source_path = Path(str(payload.get("source_file") or ""))
-                expected_hash = str(payload.get("source_file_sha256") or "")
-                try:
-                    source_bytes = source_path.read_bytes()
-                    source_ok = bool(expected_hash) and hashlib.sha256(source_bytes).hexdigest() == expected_hash
-                    source_ok = source_ok and item["canonical_text"] in source_bytes.decode("utf-8")
-                except (OSError, UnicodeDecodeError):
-                    source_ok = False
-                if not source_ok:
-                    continue
-            if isinstance(aliases, str):
-                aliases = [aliases]
-            clean_aliases = [str(a).strip() for a in aliases if str(a).strip()]
-            item["search_text"] = " ".join([item["canonical_text"], *clean_aliases])
-            result.append(item)
-        return result
+        return _searchable_item_dicts(self, rows)
+
+    def searchable_items_all(self) -> list[dict[str, Any]]:
+        """All searchable (confirmed, valid) items across the WHOLE profile, any scope.
+
+        The semantic index is built over the profile in full; per-scope filtering
+        happens at search time on the ready index (so the asking identity never
+        changes the signature or spurs a rebuild). Content is the same regardless of
+        which user/session queries.
+        """
+        self.expire_due()
+        now = _utcnow()
+        rows = self._conn.execute(
+            """SELECT * FROM memory_items
+              WHERE status='confirmed' AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)
+              ORDER BY scope, importance DESC, updated_at DESC""",
+            (now, now),
+        ).fetchall()
+        return _searchable_item_dicts(self, rows)
 
     def review_queue(self, *, scope: str, limit: int = 50) -> list[dict[str, Any]]:
         self.expire_due()

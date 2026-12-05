@@ -208,9 +208,9 @@ class UpGreatMemoryProvider(MemoryProvider):
 
     def _onnx_artifacts_ok(self) -> bool:
         try:
-            import numpy  # noqa: F401
-            import onnxruntime  # noqa: F401
-            import tokenizers  # noqa: F401
+            import numpy
+            import onnxruntime
+            import tokenizers
             from hermes_constants import get_hermes_home
             model_root = Path(get_hermes_home()) / "upgreat-memory" / "models"
             artifacts = _local_artifact_pair(model_root)
@@ -241,9 +241,9 @@ class UpGreatMemoryProvider(MemoryProvider):
             return ""
         if self._uses_onnx_embedder():
             try:
-                import numpy  # noqa: F401
-                import onnxruntime  # noqa: F401
-                import tokenizers  # noqa: F401
+                import numpy
+                import onnxruntime
+                import tokenizers
                 deps_ok = True
             except (ImportError, OSError) as exc:
                 deps_ok = False
@@ -351,35 +351,38 @@ class UpGreatMemoryProvider(MemoryProvider):
 
     def _search(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
         store, retriever = self._require_init()
-        scopes = [self._scope, self._global_scope]
-        signature = store.index_signature(scopes)
+        # Build the semantic index over the WHOLE profile (any scope) so the asking
+        # identity never changes the signature. Content-addressed + incremental:
+        # only a change of (id, search_text) content triggers a re-fold, and the fold
+        # updates the matrix/dictionary addressably (no SVD retrain on this path).
+        full = store.searchable_items_all()
+        from lsa_semantic import content_signature
+        signature = content_signature(full, _search_text_of)
         if signature != self._index_signature:
-            # Scope filtering occurs before any lexical or vector retrieval.
-            items = store.searchable_items(scope=self._scope)
-            items.extend(store.searchable_items(scope=self._global_scope))
             if isinstance(self._embedder, LocalLsaSemantic):
-                # Local LSA semantic index: fit once over the current item set and use
-                # its projected vectors directly (no per-row SQLite embedding rows).
-                if not self._embedder.build(items, _search_text_of):
+                if not self._embedder.index_searchable(full, _search_text_of):
                     self._embedder = None
                 if self._embedder is not None:
-                    vectors = dict(zip(self._embedder._doc_ids, self._embedder._matrix.tolist()))
+                    vectors = dict(zip(self._embedder.doc_ids, self._embedder.matrix_rows()))
                 else:
                     vectors = {}
             else:
                 model_name = getattr(self._embedder, "model_name", "none")
-                vectors = store.get_embeddings([r["id"] for r in items], model_name) if self._embedder else {}
-                missing = [r for r in items if r["id"] not in vectors]
+                vectors = store.get_embeddings([r["id"] for r in full], model_name) if self._embedder else {}
+                missing = [r for r in full if r["id"] not in vectors]
                 if self._embedder and missing:
                     generated = self._embedder.embed_documents([r["canonical_text"] for r in missing])
                     for row, vector in zip(missing, generated):
                         vectors[row["id"]] = list(vector)
                         store.put_embedding(row["id"], model_name, list(vector))
-            self._cached_items = items
+            self._cached_items = full
             self._cached_vectors = vectors
-            self._index_signature = store.index_signature(scopes)
+            self._index_signature = signature
+        # Scope filtering happens on the READY index, at search time only.
+        allowed = {self._scope, self._global_scope}
+        items = [r for r in self._cached_items if r.get("scope") in allowed]
         return retriever.search(
-            query, self._cached_items, top_k=top_k,
+            query, items, top_k=top_k,
             max_chars=int(self.config.get("prefetch_max_chars", 1200)),
             document_vectors=self._cached_vectors,
         )
