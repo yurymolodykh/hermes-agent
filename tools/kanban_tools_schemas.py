@@ -446,6 +446,13 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "Dispatcher tiebreaker. Higher = picked sooner "
                 "when multiple ready tasks share an assignee."
         )),
+        "force_form": _prop("boolean", (
+                "Поставить карточку, даже если тело не проходит порог формы "
+                "(вердикт SPLIT — тело требует деления, или NO_AC — нет раздела "
+                "критериев приёмки). Без этого флага такая карточка не создаётся. "
+                "Обход фиксируется событием form_gate_overridden на карточке, поэтому "
+                "поясни причину прямо в теле."
+        )),
         "workspace_kind": {
             "type": "string",
             "enum": ["scratch", "dir", "worktree"],

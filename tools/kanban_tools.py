@@ -1217,6 +1217,21 @@ def _handle_create(args: dict, **kw) -> str:
     body = _text_or_path_opt(args, "body")
     if body is not None:
         body = _redact(body)
+    # Форма карточки — тот же порог, что в card-fit.py, но в самом пути постановки
+    # (решение владельца 05.12.2026). До этого правило срабатывало только у того, кто
+    # помнил про CLI-скрипт: карточки без раздела приёмки и с телом «на несколько
+    # поставок» проходили на доску и висели в очереди. SPLIT/NO_AC отклоняют создание,
+    # TRIM возвращает замечание, обход — force_form=True с событием на карточке.
+    from hermes_cli.card_form_gate import check_card_form, rejection_message
+    # Проверяем только содержательное тело: пустое тело — это «тело не задано»
+    # (отдельный, уже существующий случай: пробная карточка, карточка-маркер), а карточка
+    # в triage сознательно ставится с недописанным телом — его доводит профиль-спецификатор.
+    form_gate = (check_card_form(str(title), body, str(assignee))
+                 if (body or "").strip() and not triage else
+                 {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+    force_form = _parse_bool_arg(args, "force_form")
+    if form_gate.get("blocked") and not force_form:
+        raise _Reject(rejection_message(form_gate, tool="kanban_create"))
     sizing_note, estimated_minutes = _card_sizing(
         str(assignee), body, requested_wall,
     )
@@ -1254,6 +1269,14 @@ def _handle_create(args: dict, **kw) -> str:
             completion_contract=args.get("completion_contract"),
             initial_status=str(args.get("initial_status") or "running"),
             created_by=_persisted_identity(), session_id=session_id)
+        if form_gate.get("blocked") and force_form:
+            # Обход порога формы виден на доске, а не только в голове автора.
+            with kb.write_txn(conn):
+                kb._append_event(
+                    conn, new_tid, "form_gate_overridden",
+                    {"verdict": form_gate.get("verdict"),
+                     "note": (form_gate.get("text") or "")[:1000]},
+                )
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
@@ -1261,7 +1284,14 @@ def _handle_create(args: dict, **kw) -> str:
         # ``sizing_warning`` only when the card does not fit. ``max_runtime_seconds``
         # comes back from the row, so a creator who omitted it sees the 3600 wall
         # that ``create_task`` actually wrote.
+        form_note = None
+        if form_gate.get("verdict") in {"TRIM", "SPLIT", "NO_AC"}:
+            form_note = {"verdict": form_gate["verdict"],
+                         "advice": (form_gate.get("text") or "")[:1200]}
+        elif form_gate.get("warning"):
+            form_note = {"verdict": "UNCHECKED", "warning": form_gate["warning"]}
         return _ok(task_id=new_tid, **landed, **gate,
+                   **({"card_form": form_note} if form_note else {}),
                    **({"sizing_warning": sizing_note} if sizing_note else {}),
                    **({"estimated_minutes": estimated_minutes}
                       if estimated_minutes is not None else {}),
