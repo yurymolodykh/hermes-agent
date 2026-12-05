@@ -475,6 +475,42 @@ def test_launch_external_worker_honors_ack_within_adoption_grace(
     assert scheduler._running_worker_pids == {scheduler._inflight_key("job-cold"): 4321}
 
 
+def test_late_ack_is_logged_with_its_latency(tmp_path, monkeypatch, caplog):
+    """An acknowledgement that arrives after the diagnostic window must be reported with the real
+    latency instead of vanishing: a slow start and a stuck worker were indistinguishable."""
+    from cron import scheduler
+
+    ack_path = tmp_path / "exec-late.ready"
+    ack_path.write_text(json.dumps({"pid": 7, "execution_id": "exec-late"}), encoding="utf-8")
+
+    class FakeProcess:
+        pid = 7
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(scheduler, "get_execution", lambda _e: {"id": "exec-late", "status": "completed"})
+    clock = {"now": 0.0}
+    monkeypatch.setattr(scheduler.time, "monotonic", lambda: clock["now"])
+
+    with caplog.at_level("WARNING"):
+        scheduler._wait_for_external_cron_worker_body(
+            FakeProcess(),
+            execution_id="exec-late",
+            late_ack_path=ack_path,
+            handoff_started=-42.5,
+        )
+
+    late_lines = [r.getMessage() for r in caplog.records if "acknowledged late" in r.getMessage()]
+    assert late_lines, "a late acknowledgement must be logged"
+    assert "handoff_ack_s=42.50" in late_lines[0]
+    assert not ack_path.exists(), "the late acknowledgement file must not be left behind"
+
+
 def test_worker_dying_before_ack_names_its_stderr_cause(tmp_path, monkeypatch):
     """A worker that exits before acknowledging used to report only ``exit 1`` because its stderr
     went to DEVNULL (#112729); the dispatch error must carry the worker's own traceback and the
