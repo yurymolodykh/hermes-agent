@@ -1,0 +1,27 @@
+# Background budget slice for Hermes gateway background routines.
+#
+# Background-class gateway spawns (terminal background tasks, cron runs, managed
+# workers, servicing runs) are placed in this slice via `--slice=hermes-bg.slice`
+# in tools/process_registry.py, so they get their own memory ceiling and I/O
+# weight instead of running inside the gateway service's own cgroup.
+#
+# NOTE: deliberately NO CPUQuota= here. On this host the user systemd manager is
+# delegated only the `io memory pids` controllers
+# (/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/cgroup.controllers),
+# so `cpu` is NOT available to it and CPUQuota= on a user slice is accepted but
+# never enforced. A hard CPU cap would need a system-level right to delegate the
+# `cpu` controller to the user manager (root). CPU greed is bounded by the
+# existing `nice` (level 10) that the gateway already applies to its children.
+#
+# The slice is a SIBLING of hermes-gateway.service under app.slice (not inside the
+# gateway's cgroup), so an OOM in a background routine drags down only the slice,
+# never the gateway control plane.
+
+[Unit]
+Description=Hermes background routines (memory ceiling + I/O weight)
+
+[Slice]
+Slice=app.slice
+MemoryMax=1G
+MemoryHigh=768M
+IOWeight=50

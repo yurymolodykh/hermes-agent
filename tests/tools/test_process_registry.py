@@ -2278,6 +2278,40 @@ class TestSystemdCgroupIsolation:
         assert argv == ["/bin/bash", "-lic", "set +m; echo hello"], argv
         assert captured["start_new_session"] is True
 
+    @pytest.mark.platforms("linux")
+    def test_background_class_argv_carries_bg_slice(self, monkeypatch):
+        """A background-class launch is placed in its dedicated budget slice: the
+        ``systemd-run --user --scope`` argv carries ``--slice=hermes-bg.slice``
+        ahead of the ``--`` command separator (contract behind criterion 1)."""
+        monkeypatch.setattr(
+            "shutil.which", lambda name: "/usr/bin/systemd-run"
+        )
+        from tools.process_registry import (
+            _SYSTEMD_BACKGROUND_SLICE,
+            _build_systemd_scope_argv as build,
+        )
+        argv = build(
+            ["/bin/sh", "-c", "exit 0"], unit_suffix="bg-job",
+            slice_name=_SYSTEMD_BACKGROUND_SLICE,
+        )
+        assert argv[0] == "/usr/bin/systemd-run"
+        assert "--slice" in argv
+        assert argv[argv.index("--slice") + 1] == "hermes-bg.slice", argv
+        # The command must sit after the ``--`` separator, unchanged.
+        sep_idx = argv.index("--")
+        assert "/bin/sh" in argv[sep_idx:]
+
+    @pytest.mark.platforms("linux")
+    def test_interactive_class_argv_has_no_slice(self, monkeypatch):
+        """Interactive-class launches (the agent turn itself, PTY tool calls) must
+        NOT be routed into the background slice: ``--slice`` is absent entirely."""
+        monkeypatch.setattr(
+            "shutil.which", lambda name: "/usr/bin/systemd-run"
+        )
+        from tools.process_registry import _build_systemd_scope_argv as build
+        argv = build(["/bin/sh", "-c", "exit 0"], unit_suffix="interactive")
+        assert "--slice" not in argv, argv
+
     @pytest.mark.parametrize("use_pty", [False, True])
     def test_inherited_systemd_marker_does_not_scope_interactive_cli(
         self, registry, monkeypatch, use_pty

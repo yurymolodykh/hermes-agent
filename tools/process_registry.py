@@ -210,18 +210,29 @@ def _worker_cpu_nice() -> int:
     return max(0, min(19, value))
 
 
-def _systemd_scope_argv(binary: str, unit_name: str, *argv: str) -> list[str]:
+_SYSTEMD_BACKGROUND_SLICE = "hermes-bg.slice"
+
+
+def _systemd_scope_argv(
+    binary: str, unit_name: str, *argv: str, slice_name: Optional[str] = None,
+) -> list[str]:
     """``systemd-run --user --scope`` argv shared by the probe and real spawns.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
     No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
     ``--nice=`` gives the scope a lower scheduling priority than the gateway, so a host
-    saturated by a worker's heavy children still answers the gateway's own workers."""
+    saturated by a worker's heavy children still answers the gateway's own workers.
+    ``--slice=`` a background-class launch into its dedicated budget slice (see
+    ``hermes-bg.slice``): the scope is placed inside that cgroup instead of the
+    gateway's own. Interactive-class launches (agent turn, PTY tool calls, the gateway
+    itself) pass ``slice_name=None`` and stay in the gateway cgroup."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     nice = _worker_cpu_nice()
     priority = ["--nice", str(nice)] if nice > 0 else []
+    slice_argv = ["--slice", slice_name] if slice_name else []
     return [
-        binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
+        binary, "--user", "--scope", "--quiet", *slice_argv, *no_expand, "--unit", unit_name,
+        "--collect",
         "--property", "MemoryAccounting=yes",
         "--property", f"MemoryMax={_worker_memory_max_bytes()}",
         *priority,
@@ -366,7 +377,10 @@ def _is_supervised_gateway_process() -> bool:
         return False
 
 
-def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str) -> list[str]:
+def _build_systemd_scope_argv(
+    shell_argv: list[str], unit_suffix: str, *,
+    slice_name: Optional[str] = None,
+) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own
     memory accounting, so an OOM in the worker cannot kill the gateway cgroup.
 
@@ -379,7 +393,9 @@ def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str) -> list[s
     if binary is None:
         # Caller should have probed availability; never pass None into Popen anyway.
         return shell_argv
-    return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *shell_argv)
+    return _systemd_scope_argv(
+        binary, f"hermes-worker-{unit_suffix}", *shell_argv, slice_name=slice_name,
+    )
 
 
 _scope_degraded_warned = False
@@ -503,7 +519,9 @@ def restart_safe_gateway_child_argv(
             f"/run/user/{os.getuid()}/bus). On a system-level service install, run "  # windows-footgun: ok — behind the _IS_LINUX return above
             "`sudo loginctl enable-linger <gateway-user>` and restart the gateway."
         )
-    scoped = _build_systemd_scope_argv(command, unit_suffix=unit_suffix)
+    scoped = _build_systemd_scope_argv(
+        command, unit_suffix=unit_suffix, slice_name=_SYSTEMD_BACKGROUND_SLICE,
+    )
     if scoped == command:
         return _degrade("systemd-run disappeared after the availability probe")
     return GatewayChildDispatch("scoped", scoped)
@@ -1147,11 +1165,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 logger.debug("Could not resolve environment temp dir: %s", exc)
         return tempfile.gettempdir()
 
-    def _scope_argv(self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str) -> list[str]:
+    def _scope_argv(
+        self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str,
+        *, slice_name: Optional[str] = None,
+    ) -> list[str]:
         """Login-shell argv for *safe_command* (parity with LocalEnvironment: rc files
         sourced, user tools on PATH), wrapped in a transient systemd scope when we are
         the supervised gateway (own cgroup: an OOM kills only the worker, not the
-        gateway and its messaging control plane)."""
+        gateway and its messaging control plane). *slice_name* places a background-class
+        launch in its dedicated budget slice (interactive launches leave it ``None``)."""
         argv = [_find_shell(), "-lic", f"set +m; {safe_command}"]
         # Access boundary INSIDE any systemd wrapper below: the shim must confine the payload, not
         # the wrapper. acl.enabled=false -> argv returned unchanged.
@@ -1161,7 +1183,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         in_supervised_gateway = _IS_LINUX and _is_supervised_gateway_process()
         if in_supervised_gateway and _systemd_run_user_scope_available():
             session.systemd_unit = f"hermes-worker-{unit_suffix}.scope"
-            return _build_systemd_scope_argv(argv, unit_suffix=unit_suffix)
+            return _build_systemd_scope_argv(
+                argv, unit_suffix=unit_suffix, slice_name=slice_name,
+            )
         if in_supervised_gateway:
             # Under a supervisor but no private cgroup: a worker OOM can still take
             # the whole gateway down.
@@ -1255,8 +1279,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # Pipe path (non-PTY or PTY fallback).
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
         unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
-        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command,
-                                      unit_suffix, "Local")
+        spawn_argv = self._scope_argv(
+            session, record_exit_command(log, safe_command) if log else safe_command,
+            unit_suffix, "Local", slice_name=_SYSTEMD_BACKGROUND_SLICE,
+        )
         spawn_env = self._spawn_env(env_vars)
         if session.systemd_unit:
             spawn_env = systemd_user_bus_env(spawn_env)
