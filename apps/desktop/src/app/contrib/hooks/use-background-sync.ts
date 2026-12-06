@@ -1436,17 +1436,14 @@ export function useBackgroundSync({
     let timer: null | number = null
     let typingDeferTimer: null | number = null
 
-    const run = () => {
-      lastRunAt = Date.now()
-
-      // Backgrounded (tab hidden or window unfocused) list reads are pure load:
-      // nothing visible needs them and the live event stream covers the on-disk
-      // writes. Skip the whole coalesced pass while the window is not actively
-      // viewed; on returning, `onViewedReturn` below lands one catch-up pass.
-      if (!windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
-        return
-      }
-
+    // The list/sidebar portion of the coalesced pass, shared by run() and the
+    // on-return catch-up. Hidden tab → pure background load with nothing visible
+    // to serve, and the live event stream covers the on-disk writes, so skip.
+    // Focus is deliberately NOT part of the gate: a visible-but-unfocused tab
+    // (another app in front, read without clicking) still needs the sidebar and
+    // the Archived view refreshed — dropping the archive because focus left this
+    // window is a data-loss bug, and jsdom hasFocus() is false by default.
+    const runListRefresh = () => {
       // Per-address poll floor: the trailing coalescer and any legacy visible
       // poll are separate timers, so this single-pass run() floors each address
       // to at most one read per POLL_MIN_GAP_MS regardless of what else asked.
@@ -1469,6 +1466,22 @@ export function useBackgroundSync({
       // Projects sidebar without this (#100354). refreshProjectTree() keeps the
       // cached tree on failure, so a not-yet-ready backend costs nothing.
       void refreshProjectTree()
+    }
+
+    const run = () => {
+      lastRunAt = Date.now()
+
+      // Backgrounded (tab hidden or window unfocused) list reads are pure load:
+      // nothing visible needs them and the live event stream covers the on-disk
+      // writes. Skip the whole coalesced pass while the tab is hidden; on
+      // returning, `onViewedReturn` below lands one list catch-up pass. A tab
+      // that is visible but simply unfocused still gets the pass (runListRefresh
+      // is not focus-gated — see its comment).
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+
+      runListRefresh()
 
       requestActiveTranscriptRefresh(true)
       // Bot canonical chats live in workspace tiles, never in the main-pane
@@ -1541,18 +1554,21 @@ export function useBackgroundSync({
       runWhenKeyboardQuiet()
     })
 
-    // One catch-up pass on returning to a visible, focused window: for the time
-    // it was hidden/unfocused `run()` skipped every pass and the trailing timer
-    // only re-arms off a tick, so without this the sidebar could sit stale until
-    // the next sessions.changed. Fires on both signals (they arrive independently
-    // on a cmd-tab / app-switch); the per-address poll floor plus the tray-region
-    // coalescer collapse the pair to a single pass.
+    // One list catch-up pass on returning to a visible window: for the time the
+    // tab was hidden `run()` skipped every pass and the trailing timer only
+    // re-arms off a tick, so without this the sidebar could sit stale until the
+    // next sessions.changed. The open-transcript read and tile reconcile on a
+    // return are owned by the dedicated return effect
+    // (TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS); this path refreshes lists only, so
+    // the visibilitychange+focus pair a cmd-tab / app-switch fires lands one
+    // transcript read and one list pass, not two, and the pair collapses to a
+    // single read each via grantPoll.
     const onViewedReturn = () => {
-      if (!windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
+      if (document.visibilityState !== 'visible') {
         return
       }
 
-      run()
+      runListRefresh()
     }
 
     document.addEventListener('visibilitychange', onViewedReturn)
