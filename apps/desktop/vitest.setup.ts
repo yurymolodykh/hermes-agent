@@ -1,6 +1,7 @@
 import { configure } from '@testing-library/react'
 import { afterEach } from 'vitest'
 
+import { _resetPollFloor } from './src/app/refresh-gate'
 import { clearPlaybackSourceCache } from './src/lib/playback-source-cache'
 import { InertResizeObserver } from './src/test/jsdom'
 
@@ -83,4 +84,7 @@ configure({ asyncUtilTimeout: 12_000 })
 
 // Resolved stream URLs outlive a mount on purpose; a test file reusing one path must not
 // inherit the previous case's source.
-afterEach(() => clearPlaybackSourceCache())
+afterEach(() => {
+  clearPlaybackSourceCache()
+  _resetPollFloor()
+})
