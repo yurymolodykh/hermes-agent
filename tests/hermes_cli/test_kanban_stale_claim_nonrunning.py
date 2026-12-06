@@ -98,7 +98,10 @@ def test_ready_card_with_stale_claim_is_dispatched(kanban_home, all_assignees_sp
     # The stale lock was cleared and the card re-claimed by this spawn.
     assert row["claim_lock"] is not None and row["claim_lock"] != "stale:leftover"
     assert row["worker_pid"] is not None
-    assert kinds[-1] == "claimed"
+    # The re-claim must come AFTER the reap; later dispatcher stages append their own
+    # events (provider_assigned/spawned/owner_admitted), so do not pin the tail.
+    reclaimed_at = kinds.index("reclaimed")
+    assert "claimed" in kinds[reclaimed_at:], "the reaped card must be re-claimed by this spawn"
     reclaimed = [e for e in kb.list_events(conn, tid) if e.kind == "reclaimed"]
     assert reclaimed, "the stale claim must emit a reclaimed event"
     assert reclaimed[0].payload.get("stop_reason") == "stale_claim_nonrunning"
