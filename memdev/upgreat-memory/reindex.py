@@ -35,7 +35,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 HERMES_HOME = Path(os.environ.get("HERMES_ROOT") or "/home/hermes/.hermes")
@@ -113,7 +113,7 @@ def decide(name: str, previous: datetime | None, force: bool = False,
     """
     if force or previous is None:
         return REBUILD
-    if datetime.now(timezone.utc) - previous >= MIN_INTERVAL:
+    if datetime.now(UTC) - previous >= MIN_INTERVAL:
         return REBUILD
     if snapshot is None:
         _items, content_sig, gen_sig, error = _read_corpus(name)
@@ -164,7 +164,7 @@ def _mark(name: str, line: str, content_sig: str | None = None, count: int | Non
     state_dir = _profile_state_dir(name)
     state_dir.mkdir(parents=True, exist_ok=True)
     payload = {
-        "at": datetime.now(timezone.utc).isoformat(),
+        "at": datetime.now(UTC).isoformat(),
         "details": [line],
     }
     if content_sig is not None:
@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if decide(name, previous, pargs.force, snapshot=(content_sig, gen_sig)) == SKIP:
         assert previous is not None  # SKIP implies a stamp existed
-        age_h = (datetime.now(timezone.utc) - previous).total_seconds() / 3600
+        age_h = (datetime.now(UTC) - previous).total_seconds() / 3600
         semantic = "вкл" if (gen_sig == content_sig) else "выкл"
         print(f"прогрев: {name}: пропуск — прошлый прогрев {age_h:.1f} ч назад; "
               f"индекс: поколение {str(gen_sig)[:12] if gen_sig else 'нет'}, "

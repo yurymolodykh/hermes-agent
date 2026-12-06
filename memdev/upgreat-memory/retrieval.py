@@ -310,11 +310,22 @@ class HybridRetriever:
         sig: Any = None,
         abstention_z: float = 1.5,
         absolute_floor: float = 1.0 / 60.0,
+        veto_enabled: bool = False,
+        veto_threshold: float = 0.50,
     ) -> list[dict]:
         """Multi-signal retrieval: BM25 + local dense (LSA) + entity matching, fused by
         RRF, cut off by per-query z-score and an abstention rule ("no certainty → return
         nothing"). ``sig`` is a content signature of *items* used to avoid rebuilding the
         BM25 index per query (scale-safe); pass the same value each call for one corpus.
+
+        Neural-model veto (``veto_enabled``): once the fused candidate window is chosen,
+        the already-loaded dense model (``self.embedder``) has the final call — if its
+        closeness to the *best* candidate (neural cosine queried from ``document_vectors``,
+        the ``memory_embeddings`` rows) is below ``veto_threshold`` the layer stays silent.
+        A candidate with no stored vector is embedded incrementally on the spot (one
+        ``embed_documents`` call for just the missing candidates — never a full rebuild).
+        This is the "чужое не подставлять" gate the ranking layer alone cannot separate
+        (measured: alien queries ≤0.45, true facts 0.68–0.77; owner 06.12.2026).
 
         Abstention — main window: a candidate passes only on the measured working point
         ``abstention_z`` (≈1.5). **Owner decision 06.12.2026 (mode б): no weakened
@@ -386,6 +397,30 @@ class HybridRetriever:
         ]
         if not confident:
             return []
+        # --- Neural-model veto: the already-loaded dense model (query vector + the
+        #     stored ``memory_embeddings`` rows) is the final gate. If its closeness to
+        #     the BEST candidate is below ``veto_threshold``, the layer stays silent —
+        #     "чужое не отдаём". A candidate lacking a stored vector is embedded on the
+        #     spot (one embed_documents call for just the missing ones, never a full
+        #     rebuild). The caller's ``document_vectors`` dict is never mutated across
+        #     calls; a missing vector is resolved through a local scratch copy.
+        if veto_enabled and self.embedder is not None:
+            qvec = self.embedder.embed_query(query)
+            vecmap = document_vectors if document_vectors is not None else {}
+            scratch = None
+            missing = [i for i in confident if items[i]["id"] not in vecmap]
+            if missing:
+                texts = [items[i].get("search_text", items[i]["canonical_text"]) for i in missing]
+                scratch = dict(vecmap)
+                for i, vector in zip(missing, self.embedder.embed_documents(texts)):
+                    scratch[items[i]["id"]] = list(vector)
+            best_cos = -1.0
+            for i in confident:
+                mid = items[i]["id"]
+                vec = scratch.get(mid) if scratch is not None else vecmap.get(mid)
+                best_cos = max(best_cos, _cosine(list(qvec), list(vec or [])))
+            if best_cos < float(veto_threshold):
+                return []
         rows = []
         for i in confident:
             out = dict(items[i])

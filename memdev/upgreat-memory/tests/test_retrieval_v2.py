@@ -119,6 +119,76 @@ def test_single_candidate_no_semantic_returns_unique_fact(tmp_path):
     assert [r["id"] for r in rows] == ["u1"]
 
 
+def test_veto_silences_when_best_candidate_below_threshold():
+    """Neural-model veto: a candidate window whose best dense cosine is below the
+    threshold must return nothing ('чужое не отдаём') instead of the nearest vector."""
+    retr, vecs = _setup()
+    # Same corpus; a high threshold means even the best positive is below it -> silence.
+    rows = retr.search_v2("команда предпочитает python инструменты", _POS, top_k=3,
+                         document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=1.01)
+    assert rows == []
+
+
+def test_veto_permissive_threshold_keeps_positive():
+    """A threshold below the true fact's cosine must keep the positive output (no recall
+    regression from the veto)."""
+    retr, vecs = _setup()
+    rows = retr.search_v2("команда предпочитает python инструменты", _POS, top_k=3,
+                         document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=0.0)
+    assert rows and rows[0]["id"] == "a1"
+
+
+def test_veto_separation_alien_silenced_true_kept():
+    """The owner-measured separation: alien closeness is low, true closeness is high, so
+    one threshold vetoes the alien window yet keeps the positive one."""
+    retr, vecs = _setup()
+    mid = 0.999  # between alien (low) and true (~1.0 with this embedder)
+    alien = retr.search_v2("как приготовить борщ с капустой", _POS, top_k=3,
+                          document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=mid)
+    pos = retr.search_v2("команда предпочитает python инструменты", _POS, top_k=3,
+                         document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=mid)
+    assert alien == []
+    assert pos and pos[0]["id"] == "a1"
+
+
+def test_veto_off_by_default_and_rollback_key():
+    """veto_enabled defaults to off inside search_v2 (pure-layer default) and the
+    provider's veto_enabled: false returns the pre-veto path (rows, not silence)."""
+    retr, vecs = _setup()
+    rows = retr.search_v2("как приготовить борщ с капустой", _POS, top_k=3,
+                         document_vectors=vecs, sig="s")  # veto_enabled defaults False
+    # With the numpy embedder the alien query's best cosine is high enough to pass a
+    # lenient layer; the point is the veto is OFF by default — passing it would veto.
+    rows_on = retr.search_v2("как приготовить борщ с капустой", _POS, top_k=3,
+                            document_vectors=vecs, sig="s", veto_enabled=False, veto_threshold=1.01)
+    assert rows == rows_on  # no veto applied when disabled
+    # With veto ON at the same punishing threshold the alien is silenced.
+    rows_veto = retr.search_v2("как приготовить борщ с капустой", _POS, top_k=3,
+                               document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=1.01)
+    assert rows_veto == []
+
+
+def test_veto_embeds_missing_candidate_incrementally():
+    """A candidate lacking a stored vector is embedded on the spot (no full rebuild) and
+    the veto still gates on the best (now-embedded) cosine without crashing."""
+    items = [
+        {"id": "a1", "canonical_text": "команда предпочитает python для инструментов", "search_text": "команда предпочитает python для инструментов", "importance": 0.9},
+        {"id": "a2", "canonical_text": "резюме встреч по шаблону включает выводы", "search_text": "резюме встреч шаблон выводы", "importance": 0.9},
+    ]
+    emb = NumpyTfidfEmbedder(); emb.fit(items, lambda r: r["search_text"])
+    retr = HybridRetriever(emb)
+    # Only a1 has a stored vector; a2 is missing -> must be embedded on the spot.
+    vecs = {"a1": emb.embed_query(items[0]["search_text"])}
+    low = retr.search_v2("команда предпочитает python", items, top_k=3,
+                         document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=0.0)
+    assert low and low[0]["id"] == "a1"
+    # A punishing threshold now vetoes too (best is a1, still below 1.01).
+    silence = retr.search_v2("команда предпочитает python", items, top_k=3,
+                            document_vectors=vecs, sig="s", veto_enabled=True, veto_threshold=1.01)
+    assert silence == []
+
+
+
 def test_bm25_scores_align_by_id_when_order_changes(tmp_path):
     """BM25 scores must stay aligned to the CURRENT item order (id-keyed), so a
     retrieval bumping updated_at and reordering items never misattributes a BM25 hit

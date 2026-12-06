@@ -427,6 +427,8 @@ class UpGreatMemoryProvider(MemoryProvider):
                 max_chars=int(self.config.get("prefetch_max_chars", 1200)),
                 document_vectors=vectors,
                 sig=sig,
+                veto_enabled=bool(self.config.get("veto_enabled", True)),
+                veto_threshold=float(self.config.get("veto_threshold", 0.50)),
             )
         return retriever.search(
             query, items, top_k=top_k,
@@ -700,6 +702,8 @@ class UpGreatMemoryProvider(MemoryProvider):
             {"key": "prefetch_max_chars", "description": "Maximum full rendered injection characters", "default": 1200},
             {"key": "candidate_ttl_days", "description": "Review deadline for model-proposed candidates", "default": 14},
             {"key": "auto_confirm", "description": "Explicit boolean opt-in: automatically confirm valid provenance-bearing proposals", "default": False},
+            {"key": "veto_enabled", "description": "Neural-model veto on memory retrieval: if the loaded model's closeness (cosine from memory_embeddings) of the best candidate to the query is below veto_threshold, retrieval stays silent (\"чужое не отдаём\"); false returns pre-veto behaviour", "default": True},
+            {"key": "veto_threshold", "description": "Neural cosine floor for the best candidate; below it retrieval returns nothing", "default": 0.50},
             {"key": "single_user_id", "description": "Shared scope identity for one-user installs: every host-local launch path (desktop, CLI, cron, kanban) resolves to this user id; a real multi-user identity still wins", "default": "local"},
         ]
 

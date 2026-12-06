@@ -8,7 +8,7 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.append(str(_ROOT))
 
-from provider import UpGreatMemoryProvider  # noqa: E402
+from provider import UpGreatMemoryProvider
 
 
 def _load_config() -> dict:
@@ -29,4 +29,4 @@ def register(ctx) -> None:
     register_memory_provider(ctx)
 
 
-__all__ = ["register", "register_memory_provider", "UpGreatMemoryProvider"]
+__all__ = ["UpGreatMemoryProvider", "register", "register_memory_provider"]

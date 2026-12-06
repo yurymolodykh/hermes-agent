@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +17,7 @@ for p in (ROOT, CHECKOUT):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from lsa_semantic import content_signature  # noqa: E402  (ROOT в sys.path выше)
+from lsa_semantic import content_signature
 
 _rsp = importlib.util.spec_from_file_location("reindex_cooldown_mod", ROOT / "reindex.py")
 assert _rsp is not None and _rsp.loader is not None
@@ -35,7 +35,7 @@ NEWSIG  = _sig(CHANGED)
 
 
 def _now(**kw):
-    return datetime.now(timezone.utc) - timedelta(**kw)
+    return datetime.now(UTC) - timedelta(**kw)
 
 
 def _set_corpus(items, gen_sig):

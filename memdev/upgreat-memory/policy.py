@@ -62,8 +62,7 @@ class MemoryPolicy:
         if source_path:
             locator = str(payload.get("source_locator") or item.get("source_message_id") or "unknown")
             filename_prefix = Path(str(source_path)).name + "#"
-            if locator.startswith(filename_prefix):
-                locator = locator[len(filename_prefix):]
+            locator = locator.removeprefix(filename_prefix)
             source = f"file:{source_path}#{locator}"
         else:
             source = f"session:{sid}#message:{mid}"
