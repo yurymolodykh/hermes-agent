@@ -54,6 +54,25 @@ def _lift_pause(job_id, pause):
             pass
 
 
+def _is_gateway_transport_failure(exc: BaseException) -> bool:
+    """True when *exc* (or a cause) is a gateway transport/connect failure — the live owner could
+    not be reached at all — for which nothing of the current fire was submitted. Anchored on the
+    gateway client's own error types (``GatewayUnavailableError``/``GatewayClientError``), never on
+    free-form message text, so a job whose *output* quotes such a string is never misclassified.
+    Maintenance states are excluded by contract: ``run_canonical_job`` checks
+    ``maintenance_defer.maintenance_reason`` first, so we never see one here.
+    """
+    from hermes_cli.gateway_client import GatewayClientError
+    seen: set = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, GatewayClientError):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
     from gateway.session_cron import owner_for_home, operation
     from hermes_cli.gateway_client import connect_gateway
@@ -154,6 +173,13 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         if deferred is not None:
             raise maintenance_defer.CronMaintenanceDeferred(
                 f'the install is paused for maintenance ({deferred}): {exc}', reason=deferred) from exc
+        # The live fire never reached the owner and nothing was submitted (journal never written for
+        # THIS execution): a gateway transport outage is a transient reliability event, not a job
+        # failure (and not an unverified admission — that is the ``attempted`` branch above). Mark it
+        # model-unreachable so the bookkeeping tail gives it the same bounded retry-with-delay ladder
+        # as the weekly cron (cron/unreachable_retry.py: 5/15/30 min) instead of waiting a full period.
+        if _is_gateway_transport_failure(exc):
+            job["_model_unreachable"] = True
         error = f'{type(exc).__name__}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
