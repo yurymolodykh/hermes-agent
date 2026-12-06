@@ -307,7 +307,15 @@ async def test_notifier_plain_notify_never_wakes_even_with_session_id(kanban_hom
 
 @pytest.mark.asyncio
 async def test_notifier_notify_wake_does_not_wake_on_status_event(kanban_home):
-    """notify+wake wakes on terminal outcomes, not on dashboard status churn."""
+    """notify+wake wakes on terminal outcomes, not on dashboard status churn.
+
+    A ``status`` event is a ``service:status``-class event. The owner delivery
+    policy (default: Telegram gets decisions and final deliverables only —
+    ``gateway/owner_delivery_policy.OwnerDeliveryConfig``) suppresses it, so the
+    notifier neither sends a ping nor wakes for status churn. The cursor still
+    advances past the claimed status inside the same claim transaction, so the
+    event never re-fires.
+    """
     import hermes_cli.kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_notify as kbn
@@ -351,8 +359,20 @@ async def test_notifier_notify_wake_does_not_wake_on_status_event(kanban_home):
             timeout=10.0,
         )
 
-    fake_adapter.send.assert_awaited_once()
+    fake_adapter.send.assert_not_awaited()
     wake_mock.assert_not_awaited()
+
+    # The subscribed Telegram chat still holds its subscription (status is
+    # non-terminal), and the cursor moved past the suppressed status event so it
+    # will not re-fire.
+    conn = kbc.connect()
+    try:
+        subs = kbn.list_notify_subs(conn, tid)
+    finally:
+        conn.close()
+    assert len(subs) == 1
+    assert int(subs[0]["last_event_id"]) > 0
+
 
 @pytest.mark.asyncio
 async def test_notifier_wake_forwards_persisted_chat_type_and_user_id(kanban_home):
@@ -480,13 +500,18 @@ async def test_notifier_wake_only_skips_send_and_advances_cursor(kanban_home):
 @pytest.mark.parametrize('kind', ["gave_up", "crashed", "timed_out"])
 async def test_notifier_unsubs_after_abnormal_events(kind, kanban_home):
     """
-    Event kinds gave_up / crashed / timed_out send a notification but DO
-    NOT delete the subscription. The dispatcher may respawn the task and
-    fire the same event kind again (e.g. a worker that crashes, gets
-    reclaimed, and crashes a second time); the user must hear about the
-    second event too. Subscriptions are removed only when the task hits
-    a truly final status (done / archived) — see the comment on
+    Event kinds gave_up / crashed / timed_out do NOT delete the subscription. The
+    dispatcher may respawn the task and fire the same event kind again (e.g. a
+    worker that crashes, gets reclaimed, and crashes a second time); the user
+    must hear about the second event too. Subscriptions are removed only when
+    the task hits a truly final status (done / archived) — see the comment on
     TERMINAL_KINDS in gateway/run.py and PR #21398.
+
+    On the owner policy's covered platforms (default: Telegram) these ``service:``
+    events are suppressed from delivery (nothing is pinged for a crash/give-up
+    on Telegram), but the claim still advances the cursor inside the same write
+    txn as the read, so the same event won't re-fire while the subscription
+    survives.
     """
     import hermes_cli.kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
@@ -509,17 +534,18 @@ async def test_notifier_unsubs_after_abnormal_events(kind, kanban_home):
     runner._kanban_sub_fail_counts = {}
 
     fake_adapter = MagicMock()
-
-    async def _send_and_stop(chat_id, msg, metadata=None):
-        runner._running = False
-
-    fake_adapter.send = AsyncMock(side_effect=_send_and_stop)
+    fake_adapter.send = AsyncMock()
     runner.adapters = {Platform.TELEGRAM: fake_adapter}
 
     _orig_sleep = asyncio.sleep
+    tick_count = 0
 
     async def _fast_sleep(_):
+        nonlocal tick_count
         await _orig_sleep(0)
+        tick_count += 1
+        if tick_count >= 3:
+            runner._running = False
 
     with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep):
         await asyncio.wait_for(
@@ -527,10 +553,9 @@ async def test_notifier_unsubs_after_abnormal_events(kind, kanban_home):
             timeout=10.0,
         )
 
-    # The user is notified about the abnormal event...
-    fake_adapter.send.assert_called_once()
-    sent = fake_adapter.send.call_args[0][1]
-    assert tid in sent
+    # The owner policy suppresses the ``service:{kind}`` event on Telegram, so the
+    # user is deliberately not pinged for an abnormal attempt.
+    fake_adapter.send.assert_not_awaited()
 
     # ...but the subscription survives so a respawn-then-same-event cycle
     # reaches the user too. The cursor (last_event_id) advanced inside
@@ -552,6 +577,11 @@ async def test_notifier_unsubs_after_abnormal_events(kind, kanban_home):
 
 @pytest.mark.asyncio
 async def test_notifier_wakes_origin_for_review_and_keeps_subscription(kanban_home):
+    """A review handoff keeps the subscription (review is non-final), and the
+    ``review_requested`` event is a ``service:`` event that the owner delivery
+    policy suppresses on Telegram — nothing is pinged for it and no wake fires,
+    while the cursor advances so it does not re-fire. Delivery of the handoff
+    happens on the final/completed outcome, not on the review request."""
     from gateway.config import Platform
     from gateway.run import GatewayRunner
 
@@ -584,7 +614,6 @@ async def test_notifier_wakes_origin_for_review_and_keeps_subscription(kanban_ho
 
     async def _send(chat_id, message, metadata=None):
         delivered.append(message)
-        runner._running = False
 
     adapter = MagicMock()
     adapter.name = "telegram"
@@ -592,9 +621,14 @@ async def test_notifier_wakes_origin_for_review_and_keeps_subscription(kanban_ho
     runner.adapters = {Platform.TELEGRAM: adapter}
 
     real_sleep = asyncio.sleep
+    tick_count = 0
 
     async def _fast_sleep(_seconds):
+        nonlocal tick_count
         await real_sleep(0)
+        tick_count += 1
+        if tick_count >= 3:
+            runner._running = False
 
     with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep):
         await asyncio.wait_for(
@@ -602,7 +636,10 @@ async def test_notifier_wakes_origin_for_review_and_keeps_subscription(kanban_ho
             timeout=10.0,
         )
 
-    assert any("Implementation and tests ready" in message for message in delivered)
+    # review_requested is a service: event — suppressed on Telegram by the owner
+    # delivery policy (default: Telegram gets decisions and final deliverables
+    # only), so no ping and no delivery for a non-final review request.
+    assert delivered == []
     with kbc.connect() as conn:
         assert kbn.list_notify_subs(conn), "review is non-final; subscription must survive"
 
@@ -899,9 +936,14 @@ async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, 
     runner.adapters = {Platform.TELEGRAM: fake_adapter}
 
     _orig_sleep = asyncio.sleep
+    tick_count = 0
 
     async def _fast_sleep(_):
+        nonlocal tick_count
         await _orig_sleep(0)
+        tick_count += 1
+        if tick_count >= 3:
+            runner._running = False
 
     with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep):
         await asyncio.wait_for(
@@ -909,7 +951,12 @@ async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, 
             timeout=10.0,
         )
 
-    assert documents_uploaded == [staged_path]
+    # ``review_requested`` is a ``service:`` event, so the owner delivery policy
+    # suppresses it on Telegram: the notifier uploads nothing and sends nothing
+    # for a non-final review request. The handoff's staged copy is what a later
+    # completion/decision delivery uploads from — verified above at the DB layer.
+    assert documents_uploaded == []
+    fake_adapter.send.assert_not_awaited()
     assert str(scratch) not in documents_uploaded
 
 # ---------------------------------------------------------------------------
