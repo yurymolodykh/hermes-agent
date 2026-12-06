@@ -612,6 +612,116 @@ def _sigkill(kill, pid: int) -> bool:
         return False
 
 
+_ORPHAN_SESSION_TERM_GRACE_SECONDS = 10
+
+
+def _fingerprint_starttime(started_at) -> Optional[int]:
+    """Extract the worker's Linux start-time (``/proc/<pid>/stat`` field 22 units) from its fingerprint.
+
+    The spawn fingerprint is ``"<boot witness>|<start time>"``; a legacy row stores just the start
+    time. ``None``/``UNVERIFIED_WORKER_FINGERPRINT`` carry no comparable value.
+    """
+    if started_at is None or started_at == UNVERIFIED_WORKER_FINGERPRINT:
+        return None
+    if isinstance(started_at, str) and "|" in started_at:
+        try:
+            return int(started_at.rsplit("|", 1)[1])
+        except (ValueError, TypeError):
+            return None
+    try:
+        return int(started_at)
+    except (TypeError, ValueError):
+        return None
+
+
+def _reap_orphan_session(
+    pid: Optional[int],
+    started_at,
+    *,
+    run_id: Optional[int] = None,
+    task_id: Optional[str] = None,
+    signal_fn: Optional[Callable[[int, int], None]] = None,
+) -> list[int]:
+    """Reap the dead leader's orphaned session: SIGTERM the group, 10 s grace, SIGKILL stragglers.
+
+    A worker spawns with ``start_new_session=True`` (``setsid``), so ``sid == worker_pid`` and every
+    descendant of the run lives in that session. When the worker reaches a terminal outcome
+    (``crashed``/``gave_up``/``reclaimed``/forced release) its lead process is already gone but its
+    children (subprocesses from ``execute_code``/``terminal``) inherit the orphaned session and would
+    keep running under the session manager. This sweep kills exactly that session.
+
+    Safety guards (best effort, never raises, never outlives a live worker):
+    - Linux + ``/proc`` only; macOS/Windows are a silent no-op.
+    - A live ``pid`` — our worker **or** a PID-reused stranger now holding the number — is never
+      touched: its session is either a live worker's (forbidden) or not provably ours (reused).
+    - Descendants must report ``sid == pid`` (field 6) AND a start time (field 22) not earlier than
+      the worker's own (PID-reuse of a descendant carried past a reboot).
+    - Idempotent: after a successful sweep there is nothing left in the session, so a second call
+      logs nothing and returns ``[]``.
+
+    Returns the pids signalled; the caller's card-state release never depends on this.
+    """
+    if sys.platform != "linux" or not os.path.isdir("/proc"):
+        return []
+    if not pid or int(pid) <= 0 or int(pid) == os.getpid():
+        return []
+    pid = int(pid)
+    if _pid_alive(pid):
+        # Live worker (matching start time) OR a PID-reused stranger: never touch the session.
+        return []
+    worker_start = _fingerprint_starttime(started_at)
+
+    members: list[tuple[int, int]] = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{name}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        except (FileNotFoundError, OSError, IndexError):
+            continue
+        # After ``rsplit(b')')`` token 0 = field 3 (state); field 6 (session) -> token 3,
+        # field 22 (start time in ticks) -> token 19 (mirrors ``gateway.status._get_process_start_time``).
+        if len(stat) <= 19:
+            continue
+        try:
+            st = int(stat[19])
+        except (ValueError, IndexError):
+            continue
+        if int(stat[3]) != pid:
+            continue
+        if worker_start is not None and st < worker_start:
+            continue  # started before the worker: a reused session number, not our run's child.
+        members.append((int(name), st))
+    if not members:
+        return []
+
+    kill = _kill_fn(signal_fn)
+    if kill is None:
+        return []
+    for member, _st in members:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            kill(member, signal.SIGTERM)
+    if _ORPHAN_SESSION_TERM_GRACE_SECONDS > 0:
+        time.sleep(_ORPHAN_SESSION_TERM_GRACE_SECONDS)
+    remaining = []
+    for member, _st in members:
+        if _pid_alive(member):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                kill(member, getattr(signal, "SIGKILL", signal.SIGTERM))
+                remaining.append(member)
+    if task_id or run_id:
+        _kb._log.info(
+            "kanban dispatcher: reaped %d orphan child process(es) of run %s %s(pids=%s)",
+            len(remaining) or len(members), run_id if run_id is not None else "?",
+            f"task {task_id} " if task_id else "", sorted(members),
+        )
+    return members
+
+
 def _write_stop_reason(
     reason: Optional[str],
     *,
@@ -711,12 +821,17 @@ def _terminate_reclaimed_worker(
 
     if _poll_worker_exit(pid, started_at):
         info["terminated"] = True
+        _reap_orphan_session(pid, started_at, run_id=run_id, task_id=task_id, signal_fn=signal_fn)
         return info
     if _worker_alive(pid, started_at):
         if not _sigkill(kill, pid):
             return info
         info["sigkill"] = True
     info["terminated"] = not _worker_alive(pid, started_at)
+    if info["terminated"]:
+        # The leader is gone; its setsid session (children of this run) may outlive it.
+        # Reap the orphaned session now — processes are best effort, the card state is separable.
+        _reap_orphan_session(pid, started_at, run_id=run_id, task_id=task_id, signal_fn=signal_fn)
     return info
 
 
@@ -903,6 +1018,7 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
 
         pid = int(row["worker_pid"])
         tid = row["id"]
+        run_id: Optional[int] = None
         started_at = _kb._row_get(row, "worker_started_at")
         if started_at == UNVERIFIED_WORKER_FINGERPRINT and _kb._pid_alive(pid):
             # Fingerprint capture failed at spawn: we cannot prove this live PID is our worker, so
@@ -975,6 +1091,11 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
                 event_payload_extra={"pid": pid, "sigkill": killed, "retry_status": retry_status},
             )
             _release_dead_card_key(tid)  # killed worker: no atexit release
+            # The leader is gone and the run closed as ``timed_out``/``gave_up``; its setsid session
+            # (children of this run) may still be alive holding cores. Reap the orphaned session now,
+            # outside the write txn (the 10 s grace must never hold the write lock). Processes are
+            # best effort — the card state above is already committed, and a reap error never rolls it back.
+            _reap_orphan_session(pid, started_at, run_id=run_id, task_id=tid, signal_fn=signal_fn)
     return timed_out
 
 
@@ -1602,6 +1723,9 @@ class _CrashSweep:
     # Worker-exit observer payloads, fired only after every reclaim/accounting
     # txn has committed.
     exited_hook_payloads: list[dict] = field(default_factory=list)
+    # ``(pid, started_at, run_id, task_id)`` of host-local released crashes whose setsid
+    # session may hold orphaned children; reaped AFTER the reclaim txn (best effort).
+    reap_targets: list[tuple[int, Any, Optional[int], str]] = field(default_factory=list)
 
 
 def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None) -> _CrashSweep:
@@ -1668,6 +1792,9 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "outcome": dead.run_outcome,
                 "retry_status": retry_status,
             })
+            # The worker is dead; its setsid session (children of this run) may still be alive.
+            # Collected here for a post-txn reap so the 10 s grace sleep never holds the write lock.
+            sweep.reap_targets.append((pid, _kb._row_get(row, "worker_started_at"), run_id, row["id"]))
             if dead.rate_limited or dead.protocol_violation or dead.host_interrupted or dead.owner_lost \
                     or dead.worker_lost or dead.code_skew or dead.key_slot_wait or dead.persist_unacked:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
@@ -1822,6 +1949,11 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     sweep = _reclaim_dead_workers(conn, board=board)
     for tid in (*sweep.crashed, *sweep.rate_limited, *sweep.key_slot_wait):  # dead: no exit release
         _release_dead_card_key(tid)
+    # Processes are best effort and separable from the card state committed above: reap each
+    # dead worker's orphaned session (no 10 s grace inside the reclaim txn).
+    for reap_pid, reap_start, reap_run, reap_task in sweep.reap_targets:
+        with contextlib.suppress(Exception):
+            _reap_orphan_session(reap_pid, reap_start, run_id=reap_run, task_id=reap_task)
     # Outside the main txn: account each crash and maybe trip the breaker.
     auto_blocked = (
         _account_crashes(conn, sweep.crash_details, failure_limit=failure_limit)
