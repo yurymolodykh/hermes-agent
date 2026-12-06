@@ -141,6 +141,8 @@ def _build_one(name: str) -> str:
     if error is not None:
         return error
     assert items is not None  # error==None guarantees a non-empty read
+    if not items:
+        return f"{name}: пропуск — корпус пуст (0 записей), индекс не строится"
 
     from lsa_semantic import LocalLsaSemantic
     from provider import _search_text_of
@@ -193,6 +195,13 @@ def main(argv: list[str] | None = None) -> int:
         print("прогрев: " + error)
         return 1
     assert items is not None and content_sig is not None  # error==None guarantees the read
+
+    if not items:
+        # Пустой корпус профиля — строить нечего. Это не ошибка: у профиля просто нет
+        # памяти. Раньше здесь падал LSA («empty vocabulary») и ночная доставка
+        # показывала ОШИБКУ для каждого пустого профиля.
+        print(f"прогрев: {name}: пропуск — корпус пуст (0 записей), индекс не строится")
+        return 0
 
     if decide(name, previous, pargs.force, snapshot=(content_sig, gen_sig)) == SKIP:
         assert previous is not None  # SKIP implies a stamp existed

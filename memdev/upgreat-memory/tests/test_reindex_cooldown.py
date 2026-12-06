@@ -106,3 +106,19 @@ def test_delivery_line_carries_status():
     line = (f"p: построено поколение {str(gs)[:12]} за 4.7 с, "
            f"индекс: поколение {str(gs)[:12]}, корпус {len(items)} записей, семантика {semantic}")
     assert "индекс: поколение" in line and "записей" in line and "семантика вкл" in line
+
+
+def test_empty_corpus_is_skip_not_error(capsys):
+    """Пустой корпус профиля — штатный пропуск, а не ОШИБКА в ночной доставке."""
+    _reindex._add_paths = lambda: None
+    _reindex._last_rebuild = lambda name: None
+
+    def _read(name):
+        return [], "sig-empty", None, None
+
+    _reindex._read_corpus = _read
+    rc = _reindex.main(["--once", "--profile", "empty-profile"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "корпус пуст" in out
+    assert "ОШИБКА" not in out
