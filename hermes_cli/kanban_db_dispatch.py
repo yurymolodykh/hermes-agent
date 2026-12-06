@@ -331,9 +331,14 @@ def capacity_bound(results: Iterable[Optional[DispatchResult]]) -> bool:
         if res.budget_hold:  # the cap stopped the tick before the lane loops
             saw_capacity = True
             continue
-        if res.load_deferred:  # the HOST is the blocker: deferral, not a stall
-            saw_capacity = True
-            continue
+        if res.load_deferred:
+            # The HOST is the blocker: deferral by load is its OWN class, not
+            # "saturation". Saturation means the running workers prove the host
+            # is healthy; a load-deferred tick can hold every ready card back
+            # with ZERO workers running (05.12: load 15-23 vs ceiling 8.8, 0
+            # cards in work), so it must not read as capacity and must not reset
+            # the "stuck" counter. The watcher tracks it separately.
+            return False
         if res.skipped_unassigned or res.skipped_nonspawnable or res.auto_blocked \
                 or res.crashed or res.stale or res.timed_out:
             return False
@@ -2365,6 +2370,21 @@ def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
 def has_spawnable_review(conn: sqlite3.Connection) -> bool:
     """:func:`has_spawnable_ready` for the review column."""
     return _has_spawnable(conn, "review")
+
+
+def _spawnable_count(conn: sqlite3.Connection, status: str) -> int:
+    """Count of spawnable rows in one lane (ready+assigned+unclaimed by a real profile)."""
+    rows = conn.execute(
+        "SELECT DISTINCT assignee FROM tasks "
+        "WHERE status = ? AND assignee IS NOT NULL AND claim_lock IS NULL",
+        (status,),
+    ).fetchall()
+    if not rows:
+        return 0
+    profile_exists = _profile_exists_fn()
+    if profile_exists is None:
+        return len(rows)
+    return sum(1 for row in rows if profile_exists(row["assignee"]))
 
 
 def review_dispatch_enabled() -> bool:

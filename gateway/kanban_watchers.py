@@ -379,6 +379,26 @@ class GatewayKanbanWatchersMixin:
         last_saturated_at = 0
         results: Optional[list] = None
         dispatcher = _KanbanDispatcher(_kb, settings)
+        # Откладывание по НАГРУЗКЕ — отдельный класс (не «насыщение мощностями» и
+        # не «застревание»): свой счётчик, тревога владельцу при >= warn_at тактов,
+        # повтор не чаще 30 минут, одно сообщение о восстановлении.
+        from hermes_cli.kanban_db_load_stall import (
+            LoadStallTracker,
+            deliver_load_stall_action as _deliver_load_stall,
+        )
+        load_stall = LoadStallTracker(interval_s=interval or 60.0)
+
+        def _gate_reading():
+            """(load1, ceiling, live_runs) текущего гейта нагрузки; fail-open к None/0."""
+            from hermes_cli.kanban_db_load_gate import (
+                configured_load_ceiling,
+                read_gate_reading,
+            )
+            try:
+                gr = read_gate_reading()
+                return gr.load1, configured_load_ceiling(), (gr.live_runs or 0)
+            except Exception:
+                return None, None, 0
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
         while self._running:
@@ -407,28 +427,58 @@ class GatewayKanbanWatchersMixin:
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    # A tick that held every ready card back because the pool /
-                    # per-profile capacity is full is saturated, not stuck: the
-                    # running workers prove the host is healthy. Warn only on
-                    # holds the operator can act on (env, credentials, quota,
-                    # memory, dispatch lock) — the old bare zero-spawn test
-                    # sent a 21.11 investigation into a venv with no defect.
-                    saturated = bool(ready_pending) and not any_spawned and _kbd.capacity_bound(
-                        res for _slug, res in (results or []))
-                    if saturated:
-                        bad_ticks = 0
-                        if int(time.time()) - last_saturated_at >= 300:
-                            held = _kbd.describe_suppression(
-                                res for _slug, res in (results or []))
-                            logger.info(
-                                "kanban dispatcher saturated: ready queue non-empty "
-                                "but every card was deferred by capacity (%s); "
-                                "workers are running, this is not a stall.",
-                                held or "capacity",
-                            )
-                            last_saturated_at = int(time.time())
+                    load1, ceiling, live_runs = _gate_reading()
+                    ready_count = 0
+                    try:
+                        ready_count = await _to_thread_process_service(dispatcher.spawnable_count)
+                    except Exception:
+                        logger.debug("kanban dispatcher: spawnable_count failed", exc_info=True)
+                    # Классы придержанного такта РАЗДЕЛЬНЫ:
+                    #   * откладывание по нагрузке — свой счётчик и тревога владельцу
+                    #     (шаблон: «доска стоит по нагрузке N мин, load X > потолок Y, …»);
+                    #   * насыщение мощностями — рабочие уже есть, хост здоров (INFO);
+                    #   * всё остальное — «застревание», предупреждение оператору.
+                    load_deferred_ticks = bool(ready_pending) and not any_spawned and any(
+                        getattr(res, "load_deferred", None)
+                        for _slug, res in (results or []) if res is not None)
+                    if load_deferred_ticks:
+                        action = load_stall.tick(
+                            load1=load1, ceiling=ceiling, load_deferred=True,
+                            spawn_occurred=False, ready_count=ready_count,
+                            running_count=live_runs)
+                        if action:
+                            _deliver_load_stall(action)
                     else:
-                        bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                        # Return to normal for the load tracker (spawn appeared OR
+                        # load below ceiling): one recovery message when applicable.
+                        action = load_stall.tick(
+                            load1=load1, ceiling=ceiling, load_deferred=False,
+                            spawn_occurred=any_spawned, ready_count=ready_count,
+                            running_count=live_runs)
+                        if action:
+                            _deliver_load_stall(action)
+                        # A tick that held every ready card back because the pool /
+                        # per-profile capacity is full is saturated, not stuck: the
+                        # running workers prove the host is healthy. Warn only on
+                        # holds the operator can act on (env, credentials, quota,
+                        # memory, dispatch lock) — the old bare zero-spawn test
+                        # sent a 21.11 investigation into a venv with no defect.
+                        saturated = bool(ready_pending) and not any_spawned and _kbd.capacity_bound(
+                            res for _slug, res in (results or []))
+                        if saturated:
+                            bad_ticks = 0
+                            if int(time.time()) - last_saturated_at >= 300:
+                                held = _kbd.describe_suppression(
+                                    res for _slug, res in (results or []))
+                                logger.info(
+                                    "kanban dispatcher saturated: ready queue non-empty "
+                                    "but every card was deferred by capacity (%s); "
+                                    "workers are running, this is not a stall.",
+                                    held or "capacity",
+                                )
+                                last_saturated_at = int(time.time())
+                        else:
+                            bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))
