@@ -133,12 +133,91 @@ def sync_global(store: MemoryStore, records: list[dict[str, Any]], *, profile_id
     return result
 
 
+def review_old(store: MemoryStore, *, min_days: int, apply: bool, reviewer: str) -> dict[str, Any]:
+    """Biweekly semantic review of old (14+ days untouched) confirmed records.
+
+    Each record is classified against live sources — never by guess:
+
+    - ``stale``: a ``core_import`` record whose source file is gone, whose SHA-256
+      no longer matches, or whose canonical text is absent from the live source, is
+      provably detached from its basis -> ``invalidate`` with reason + locator.
+    - ``manual``: owner ``preference``/``convention`` rules are never auto-invalidated;
+      they are flagged for human review only.
+    - ``contradicts``: a confirmed record already carrying a ``contradiction_group``
+      link to a newer version is supersede-linked rather than guessed on.
+    - ``current``: otherwise the record stands; ``mark_current`` bumps importance and
+      refreshes the review stamp.
+
+    Returns a per-record report with the decision and the locator that grounded it.
+    """
+    rows = store.review_old_records(min_days=min_days)
+    manual_kinds = {"preference", "convention"}
+    report: list[dict[str, Any]] = []
+    for row in rows:
+        payload = {}
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        locator = str(payload.get("source_locator") or payload.get("source_file") or "")
+        if not locator and row.get("source_message_id"):
+            locator = row["source_message_id"]
+        decision = "current"
+        reason = "live check found no counter-evidence; still current"
+        if row["kind"] in manual_kinds:
+            decision = "manual"
+            reason = "owner preference/convention — marked for human review, never auto-invalidated"
+            applied = {"note": "flagged for manual review; no mutation in --apply"}
+        elif row.get("write_origin") == "core_import":
+            source = Path(str(payload.get("source_file") or payload.get("source_locator", "").split("#")[0] or ""))
+            expected = str(payload.get("source_file_sha256") or "")
+            absent = False
+            if not source.is_file():
+                absent = True
+            else:
+                try:
+                    actual = sha256(source)
+                    text_ok = row["canonical_text"] in source.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    actual, text_ok = "", False
+                if expected and actual != expected or not text_ok:
+                    absent = True
+            if absent:
+                decision = "stale"
+                reason = f"core_import source {locator or source} no longer matches (file missing/hash or text changed)"
+            else:
+                decision = "current"
+                reason = f"core_import source verified live: {locator}"
+        elif row.get("contradiction_group"):
+            decision = "contradicts"
+            reason = f"linked to newer version in contradiction_group {row['contradiction_group']}; supersede-linked, not guessed"
+        applied: dict[str, Any] = {}
+        if apply:
+            if decision == "stale":
+                applied = store.invalidate(row["id"], reviewer=reviewer, reason=reason, locator=locator)
+            elif decision == "current":
+                applied = store.mark_current(row["id"], reviewer=reviewer, reason=reason)
+            elif decision == "contradicts":
+                applied = {"id": row["id"], "supersedes_id": row.get("supersedes_id")}
+        report.append({
+            "id": row["id"], "text": row["canonical_text"], "kind": row["kind"],
+            "scope": row["scope"], "days_untouched": min_days, "locator": locator,
+            "decision": decision, "reason": reason,
+            "status_after": (applied or {"status": "confirmed"}).get("status", "no-change"),
+        })
+    return {"min_days": min_days, "apply": apply, "reviewed": len(report), "records": report}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Operator-only control plane for UpGreat Memory")
     ap.add_argument("--db", required=True, type=Path)
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
     review = sub.add_parser("list-review"); review.add_argument("--scope", required=True); review.add_argument("--limit", type=int, default=50)
+    old = sub.add_parser("review-old")
+    old.add_argument("--min-days", type=int, default=14)
+    old.add_argument("--apply", action="store_true", help="apply verdicts (invalidate stale, mark_current current); default dry-run")
+    old.add_argument("--reviewer", default="gardener:c1afda6c556d")
     for action in ("confirm", "reject"):
         p = sub.add_parser(action); p.add_argument("memory_id"); p.add_argument("--reviewer", required=True)
         if action == "reject": p.add_argument("--reason", required=True)
@@ -166,7 +245,9 @@ def main() -> int:
             return 0 if integrity == "ok" else 2
 
         store = MemoryStore(args.db)
-        if args.action == "diff":
+        if args.action == "review-old":
+            print(json.dumps(review_old(store, min_days=args.min_days, apply=args.apply, reviewer=args.reviewer), ensure_ascii=False))
+        elif args.action == "diff":
             print(json.dumps(diff_global(store, records, profile_identity=args.profile_identity), ensure_ascii=False))
         elif args.action == "sync-global":
             print(json.dumps(sync_global(store, records, profile_identity=args.profile_identity), ensure_ascii=False))

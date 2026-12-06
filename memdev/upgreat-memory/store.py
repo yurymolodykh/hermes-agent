@@ -5,18 +5,18 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from policy import MemoryPolicy
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _POLICY = MemoryPolicy()
-_ITEM_STATUSES = {"candidate", "confirmed", "superseded", "rejected", "expired"}
+_ITEM_STATUSES = {"candidate", "confirmed", "superseded", "rejected", "expired", "invalidated"}
 # audit_log.memory_id is NOT NULL but has no FK; abstention carries no item, so it
 # uses a fixed sentinel. It never collides with a real uuid4 hex id.
 _ABSTAINED_ID = "__abstained__"
@@ -122,7 +122,7 @@ class MemoryStore:
                     canonical_text TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     scope TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('candidate','confirmed','superseded','rejected','expired')),
+                    status TEXT NOT NULL CHECK(status IN ('candidate','confirmed','superseded','rejected','expired','invalidated')),
                     confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
                     importance REAL NOT NULL CHECK(importance >= 0 AND importance <= 1),
                     source_session_id TEXT,
@@ -194,6 +194,59 @@ class MemoryStore:
                         (_normalize_legacy_timestamp(audit["at"]), audit["seq"]),
                     )
                 self._conn.execute("UPDATE memory_items SET schema_version=?", (_SCHEMA_VERSION,))
+            if version < 5:
+                # v5: add invalidation fields and widen the status CHECK to allow
+                # 'invalidated'. SQLite cannot ALTER a CHECK, so an existing table
+                # carrying the legacy CHECK is rebuilt in place, preserving data.
+                cols = {row[1] for row in self._conn.execute("PRAGMA table_info(memory_items)")}
+                for name, decl in (("invalid_at", "TEXT"), ("invalidated_by", "TEXT")):
+                    if name not in cols:
+                        self._conn.execute(f"ALTER TABLE memory_items ADD COLUMN {name} {decl}")
+                sql = self._conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='memory_items'"
+                ).fetchone()["sql"]
+                if "invalidated" not in sql:
+                    self._conn.executescript(
+                        """
+                        ALTER TABLE memory_items RENAME TO memory_items__v5;
+                        CREATE TABLE memory_items (
+                            id TEXT PRIMARY KEY,
+                            canonical_text TEXT NOT NULL,
+                            kind TEXT NOT NULL,
+                            scope TEXT NOT NULL,
+                            status TEXT NOT NULL CHECK(status IN ('candidate','confirmed','superseded','rejected','expired','invalidated')),
+                            confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
+                            importance REAL NOT NULL CHECK(importance >= 0 AND importance <= 1),
+                            source_session_id TEXT,
+                            source_message_id TEXT,
+                            source_role TEXT,
+                            write_origin TEXT,
+                            platform TEXT,
+                            user_id_hash TEXT,
+                            source_content_hash TEXT NOT NULL,
+                            valid_from TEXT NOT NULL,
+                            valid_to TEXT,
+                            supersedes_id TEXT,
+                            contradiction_group TEXT,
+                            retrieval_count INTEGER NOT NULL DEFAULT 0,
+                            helpful_count INTEGER NOT NULL DEFAULT 0,
+                            unhelpful_count INTEGER NOT NULL DEFAULT 0,
+                            payload_json TEXT NOT NULL DEFAULT '{}',
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL,
+                            revision INTEGER NOT NULL DEFAULT 1,
+                            reviewed_by TEXT,
+                            reviewed_at TEXT,
+                            schema_version INTEGER NOT NULL DEFAULT 4,
+                            invalid_at TEXT,
+                            invalidated_by TEXT
+                        );
+                        INSERT INTO memory_items SELECT * FROM memory_items__v5;
+                        DROP TABLE memory_items__v5;
+                        """
+                    )
+                self._conn.execute("UPDATE memory_items SET schema_version=?", (_SCHEMA_VERSION,))
+
             self._conn.executescript(
                 """
                 CREATE TRIGGER IF NOT EXISTS confirmed_requires_provenance_insert
@@ -444,6 +497,77 @@ class MemoryStore:
                 self._conn.execute("UPDATE memory_items SET status='expired', updated_at=? WHERE id=?", (now, row["id"]))
                 self._audit(row["id"], "expired", "system", "valid_to elapsed")
         return len(rows)
+
+    def invalidate(self, memory_id: str, *, reviewer: str, reason: str, locator: str = "") -> dict[str, Any]:
+        """Invalidate a confirmed record as outdated: no delete, no destruction.
+
+        Only a confirmed record can be invalidated; the fact is kept with
+        ``status='invalidated'``, ``invalid_at`` and ``invalidated_by`` recorded and a
+        journal entry. ``reviewer`` should name the actor (e.g. ``"gardener:c1afda6c556d"``),
+        and ``reason`` the live-source finding that made it stale.
+        """
+        if not reason.strip():
+            raise ValueError("invalidate requires a reason")
+        now = _utcnow()
+        with self._lock, self._conn:
+            row = self.get(memory_id)
+            if row["status"] != "confirmed":
+                raise ValueError(f"invalid transition {row['status']} -> invalidated")
+            self._conn.execute(
+                "UPDATE memory_items SET status='invalidated', invalid_at=?, invalidated_by=?, updated_at=? WHERE id=?",
+                (now, reviewer, now, memory_id),
+            )
+            self._audit(memory_id, "invalidated", reviewer, reason, {"locator": locator})
+        return self.get(memory_id)
+
+    def mark_current(self, memory_id: str, *, reviewer: str, reason: str = "") -> dict[str, Any]:
+        """Record a biweekly review verdict that the record is still current.
+
+        Bumps ``revision``, nudges ``importance`` up slightly (capped at 1.0) and
+        refreshes ``updated_at`` so it will not be re-reviewed for another window.
+        """
+        now = _utcnow()
+        with self._lock, self._conn:
+            row = self.get(memory_id)
+            if row["status"] != "confirmed":
+                raise ValueError(f"mark_current requires a confirmed record, got {row['status']}")
+            self._conn.execute(
+                "UPDATE memory_items SET importance=MIN(importance+0.05,1.0), revision=revision+1, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=?",
+                (reviewer, now, now, memory_id),
+            )
+            self._audit(memory_id, "reviewed_current", reviewer, reason)
+        return self.get(memory_id)
+
+    def review_old_records(
+        self,
+        *,
+        min_days: int = 14,
+        kinds: set[str] | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Selectors/summary for the biweekly "review of old facts" pass.
+
+        Returns the confirmed records untouched (``updated_at``) for ``min_days`` or
+        longer, ordered oldest-first. The caller decides per record against live
+        sources: ``current`` (bump importance + touch revision), ``stale`` (invalidate
+        with reason/locator) or ``manual`` (preference/convention flagged for human
+        review, never auto-invalidated). This is the read + classification basis the
+        gardener cron feeds on; mutation happens through ``invalidate`` / ``confirm``.
+        """
+        self.expire_due()
+        cutoff = (datetime.now(UTC) - timedelta(days=min_days)).isoformat()
+        clauses = ["status='confirmed'", "updated_at<=?"]
+        params: list[Any] = [cutoff]
+        if kinds is not None and kinds:
+            marks = ",".join("?" for _ in kinds)
+            clauses.append(f"kind IN ({marks})")
+            params.extend(sorted(kinds))
+        sql = f"SELECT * FROM memory_items WHERE {' AND '.join(clauses)} ORDER BY updated_at"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
 
     def index_signature(self, scopes: list[str]) -> tuple[int, int, int, str]:
         self.expire_due()
