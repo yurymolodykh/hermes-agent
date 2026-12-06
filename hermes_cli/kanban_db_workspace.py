@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
+import re
 
 from hermes_cli.worktree_ops import release_lsp_clients
 
@@ -848,12 +849,163 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
-def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
-    """Materialize ``target`` as a linked git worktree under ``repo_root``."""
+# ---------------------------------------------------------------------------
+# Sparse card worktrees + live-copy ceiling
+#
+# A card worktree duplicates the whole repo (tests + bundled apps + docs), which
+# is most of the ~283k files/day the io-audit measured. By default a new card
+# worktree is materialized sparse (cone mode): only the tracked top-level
+# directories a coding card actually needs, with heavy/voluminous trees
+# (tests/, bundled JS apps, website, ...) left out. A task that needs them sets
+# ``HERMES_KANBAN_WORKTREE_FULL=1`` in its workspace env (the "explicit request")
+# to get the full checkout.
+# ---------------------------------------------------------------------------
+_MAX_LIVE_WORKTREES = 6
+_WORKTREE_FULL_ENV = "HERMES_KANBAN_WORKTREE_FULL"
+
+# Top-level tracked directories excluded from a sparse card worktree. These are
+# the voluminous trees (the test suite is >8k files alone on hermes-agent) that
+# make up the bulk of every copy but are rarely needed to *write* code.
+_WORKTREE_SPARSE_EXCLUDE = frozenset(
+    {
+        "tests", "apps", "website", "contributors", "evals", "plugin-catalog",
+        "optional-skills", "optional-mcps", "node_modules", "docs", "examples",
+        "bench", "dist", "build", ".github",
+    }
+)
+
+
+def _worktree_full_requested() -> bool:
+    """True when a card explicitly asked for a full (non-sparse) checkout."""
+    return os.environ.get(_WORKTREE_FULL_ENV, "").strip() == "1"
+
+
+def _tracked_top_level_dirs(repo_root: Path) -> list[str]:
+    """Top-level directory names tracked at HEAD, used to include the needed ones."""
+    result = _git(
+        repo_root,
+        "ls-tree", "--name-only", "HEAD", "--", ".",
+        timeout=30,
+    )
+    if result.returncode != 0:
+        return []
+    return [
+        line for line in result.stdout.splitlines()
+        if line and line not in {".git"}
+    ]
+
+
+def _sparse_cone_include(repo_root: Path) -> list[str]:
+    """Cone-mode include list: tracked top-level dirs minus the heavy blocklist."""
+    dirs = _tracked_top_level_dirs(repo_root)
+    return [d for d in dirs if d not in _WORKTREE_SPARSE_EXCLUDE]
+
+
+def _apply_worktree_sparse(repo_root: Path, target: Path) -> None:
+    """Turn ``target`` into a sparse (cone-mode) linked worktree.
+
+    Includes the tracked top-level dirs a card codes in and leaves the heavy
+    trees (tests, bundled apps, website, ...) checked out with zero files.
+    Root-level tracked files are always present in cone mode. The sparse state
+    is per-worktree, so the ``sparse-checkout`` command runs against ``target``
+    itself (running it against ``repo_root`` from a multi-worktree repo would
+    silently make the MAIN checkout sparse instead). Best-effort: a repo with
+    no sparse-checkout support or a git failure degrades to a full checkout
+    rather than failing dispatch — sparse is an optimisation, not a correctness
+    gate.
+    """
+    include = _sparse_cone_include(repo_root)
+    if not include:
+        return  # nothing to exclude or repo unreadable — leave the tree full
+    for args in (
+        ["sparse-checkout", "set", "--cone", "--force", *include],
+        ["sparse-checkout", "set", "--cone", *include],
+    ):
+        result = _git(target, *args, timeout=60)
+        if result.returncode == 0:
+            return
+    # Fall back to pattern form so paths with unusual names are still honoured.
+    result = _git(target, "sparse-checkout", "set", *include, timeout=60)
+    if result.returncode != 0:
+        _kb._log.debug(
+            "Sparse checkout failed for %s, keeping full worktree: %s",
+            target, (result.stderr or result.stdout or "").strip(),
+        )
+
+
+def _live_linked_worktree_count(repo_root: Path, conn: Optional[sqlite3.Connection] = None) -> int:
+    """Number of linked card worktrees under ``<repo>/.worktrees/`` with a live
+    (non-terminal) card, used to enforce ``_MAX_LIVE_WORKTREES``.
+
+    Unknown statuses count as live: the ceiling is a safety bound, and an
+    unresolvable board must not let a new copy exceed it.
+    """
+    wt_root = repo_root / ".worktrees"
+    if not wt_root.is_dir():
+        return 0
+    counter = 0
+    for entry in wt_root.iterdir():
+        if not entry.is_dir() or not re.fullmatch(r"t_[0-9a-f]+", entry.name):
+            continue
+        try:
+            status = _kb._task_status(conn, entry.name) if conn is not None else None
+        except Exception:
+            status = None
+        if status is None or status not in ("done", "archived", "failed", "cancelled"):
+            counter += 1
+    return counter
+
+
+def _reclaim_terminal_card_worktrees(
+    repo_root: Path, conn: Optional[sqlite3.Connection] = None
+) -> int:
+    """Remove worktrees whose card is terminal AND holds no uncommitted/unpushed
+    work, so the ceiling is freed before a new copy is provisioned.
+
+    Reuses the same lossless guards as completion-time cleanup (clean tree and
+    every commit reachable from a remote-tracking ref); any doubt keeps the
+    tree. Live (non-terminal) card worktrees are never touched. Returns the
+    number of worktrees removed.
+    """
+    wt_root = repo_root / ".worktrees"
+    if not wt_root.is_dir():
+        return 0
+    removed = 0
+    for entry in sorted(wt_root.iterdir()):
+        if not entry.is_dir() or not re.fullmatch(r"t_[0-9a-f]+", entry.name):
+            continue
+        try:
+            status = _kb._task_status(conn, entry.name) if conn is not None else None
+        except Exception:
+            status = None
+        if status not in ("done", "archived", "failed", "cancelled"):
+            continue  # live card — never touch
+        if _is_linked_worktree_checkout(entry):
+            _cleanup_worktree_workspace(entry.name, str(entry), f"wt/{entry.name}")
+            removed += 1
+    return removed
+
+
+def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, conn: Optional[sqlite3.Connection] = None) -> None:
+    """Materialize ``target`` as a linked git worktree under ``repo_root``.
+
+    Refuses to create when the live linked-card ceiling (``_MAX_LIVE_WORKTREES``)
+    is already reached, and applies a sparse checkout (tests and heavy trees
+    excluded) unless ``HERMES_KANBAN_WORKTREE_FULL=1`` requests the full copy.
+    """
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
+    if not _worktree_full_requested():
+        _reclaim_terminal_card_worktrees(repo_root, conn)
+    if not _worktree_full_requested() and _live_linked_worktree_count(repo_root, conn) >= _MAX_LIVE_WORKTREES:
+        raise RuntimeError(
+            f"refused to create card worktree for {target}: already "
+            f"{_MAX_LIVE_WORKTREES} live card worktrees (ceiling {_MAX_LIVE_WORKTREES}). "
+            f"Complete or archive finished cards, then re-run provisioning. Set "
+            f"{_WORKTREE_FULL_ENV}=1 only for sparse-off copies; it does not raise the ceiling."
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
@@ -865,16 +1017,18 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
         raise RuntimeError(
             f"git worktree add failed for {target} on branch {branch_name}: {stderr}"
         )
+    if not _worktree_full_requested():
+        _apply_worktree_sparse(repo_root, target)
 
 
-def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
+def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str, conn: Optional[sqlite3.Connection] = None) -> tuple[Path, str]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
     target = repo_root / ".worktrees" / task_id
-    _ensure_git_worktree(repo_root, target, branch_name)
+    _ensure_git_worktree(repo_root, target, branch_name, conn)
     return target, branch_name
 
 
-def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> tuple[Path, str]:
+def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> tuple[Path, str]:
     """Resolve + materialize a linked git worktree for ``task``. With no
     ``task.workspace_path`` the anchor is the board's ``default_workdir`` so
     every worktree lands under a board-owned repo (``<repo>/.worktrees/<id>``)
@@ -903,7 +1057,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
                 f"task {task.id} has workspace_kind=worktree but board "
                 f"{board_slug!r} default_workdir {board_default!r} is not inside a git repo"
             )
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, conn)
 
     requested = Path(task.workspace_path).expanduser()
     if not requested.is_absolute():
@@ -926,7 +1080,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         if fallback_root is not None:
             fallback = fallback_root / ".worktrees" / task.id
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
-                _ensure_git_worktree(fallback_root, fallback, branch_name)
+                _ensure_git_worktree(fallback_root, fallback, branch_name, conn)
                 return fallback.resolve(strict=False), branch_name
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
@@ -934,7 +1088,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, conn)
 
     repo_root = _repo_root_for_worktree_target(requested.parent)
     if repo_root is None:
@@ -946,7 +1100,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     return requested, branch_name
 
 
-def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
+def resolve_workspace(task: Task, *, board: Optional[str] = None, conn: Optional[sqlite3.Connection] = None) -> Path:
     """Resolve (and create if needed) the workspace for a task.
 
     ``scratch``: ``<board-root>/workspaces/<id>/`` — path-stable across the
@@ -959,7 +1113,7 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     """
     kind = task.workspace_kind or "scratch"
     if kind == "worktree":
-        return _resolve_worktree_workspace(task, board=board)[0]
+        return _resolve_worktree_workspace(task, board=board, conn=conn)[0]
     if kind == "scratch" and not task.workspace_path:
         p = _kb.workspaces_root(board=board) / task.id
     elif kind == "scratch":
