@@ -15,7 +15,7 @@ from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_promp
 from lsa_semantic import LocalLsaSemantic
 from policy import MemoryPolicy, RejectedMemory
 from retrieval import HybridRetriever
-from store import MemoryStore
+from store import MemoryStore, _CORE_BLOCK_MAX_CHARS as DEFAULT_CORE_BLOCK_MAX_CHARS, _CORE_BLOCK_NAMES, _CORE_BLOCK_LABELS
 
 
 _MODEL_SHA256 = "d6ea442ff6a891daefed7c83b2f596fc5dc66bf697e4d006236f64f34bbcf4c8"
@@ -337,6 +337,15 @@ class UpGreatMemoryProvider(MemoryProvider):
         )
 
     def system_prompt_block(self) -> str:
+        if not self._core_blocks_enabled():
+            # Rollback switch: return the pre-M7 frozen block exactly as before.
+            return self._legacy_system_prompt_block()
+        # Core-in-prompt mode: two editable, hard-limited blocks ride here always.
+        if self._store is None:
+            return self._legacy_system_prompt_block()
+        return self._core_blocks_block()
+
+    def _legacy_system_prompt_block(self) -> str:
         confirmation = (
             "New valid proposals are automatically confirmed because the profile explicitly enabled auto_confirm. "
             if self._auto_confirm_enabled()
@@ -348,6 +357,48 @@ class UpGreatMemoryProvider(MemoryProvider):
             "Use memory_extended propose only for durable user-stated facts with an exact source locator; "
             + confirmation
         )
+
+    def _core_blocks_enabled(self) -> bool:
+        """The one-switch gate: ``memory.upgreat_memory.core_blocks_enabled`` (default True)
+        turns the editable core blocks on; ``false`` reproduces the pre-M7 snapshot."""
+        return bool(self.config.get("core_blocks_enabled", True))
+
+    def _core_block_max_chars(self) -> int:
+        return int(self.config.get("core_block_max_chars", DEFAULT_CORE_BLOCK_MAX_CHARS))
+
+    def _core_blocks_block(self) -> str:
+        """The always-on prompt block built from the two core records (owner rules +
+        environment), each ≤ ``core_block_max_chars`` chars. Store records are the source;
+        nothing here edits a file."""
+        if self._store is None:
+            return self._legacy_system_prompt_block()
+        lines = ["# UpGreat Memory — core\n"
+                 "Standing owner rules and environment live here (edited via the operator tool, "
+                 "≤ %d chars each; never truncated)." % self._core_block_max_chars()]
+        for name in _CORE_BLOCK_NAMES:
+            text = self._store.get_core_block(name, scope=self._global_scope)
+            if text:
+                text = " ".join(str(text).split())
+                label = _CORE_BLOCK_LABELS.get(name, name)
+                lines.append(f"## {label}\n{text}")
+        return "\n\n".join(lines)
+
+    def _dedup_core(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Drop recall rows already carried by the always-on core blocks.
+
+        Only active when ``core_blocks_enabled``; treating a recalled record as
+        already-present means its normalized text appears exactly inside one of the
+        two core blocks, so re-sending it in prefetch would duplicate it.
+        """
+        if not self._core_blocks_enabled() or self._store is None or not rows:
+            return rows
+        core_texts = [" ".join(self._store.get_core_block(n, scope=self._global_scope).split())
+                     for n in _CORE_BLOCK_NAMES]
+        core_texts = {t for t in core_texts if t}
+        if not core_texts:
+            return rows
+        kept = [r for r in rows if " ".join(str(r.get("canonical_text") or "").split()) not in core_texts]
+        return kept
 
     def _require_init(self) -> tuple[MemoryStore, HybridRetriever]:
         if self._store is None or self._retriever is None:
@@ -486,6 +537,10 @@ class UpGreatMemoryProvider(MemoryProvider):
         except Exception as exc:
             logging.getLogger(__name__).warning("UpGreat Memory prefetch failed open: %s", exc)
             return ""
+        # Core-in-prompt: never duplicate what already rides in the always-on core
+        # blocks. A recalled record whose normalized text matches a core block is
+        # already in the prompt and is dropped from prefetch (no duplication).
+        rows = self._dedup_core(rows)
         best_score = float(rows[0].get("score", 0.0)) if rows else 0.0
         mode = self._last_search_mode = str(rows[0].get("retrieval_reason") or "none") if rows else "none"
         if not rows:

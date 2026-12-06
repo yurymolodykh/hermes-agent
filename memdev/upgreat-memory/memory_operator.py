@@ -12,7 +12,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from policy import MemoryPolicy
-from store import MemoryStore
+from store import MemoryStore, _CORE_BLOCK_MAX_CHARS, _CORE_BLOCK_NAMES
 
 
 _GLOBAL_MANIFEST_TYPE = "upgreat-memory-profile-global-manifest"
@@ -230,6 +230,11 @@ def main() -> int:
     exp = sub.add_parser("export"); exp.add_argument("path", type=Path)
     back = sub.add_parser("backup"); back.add_argument("path", type=Path)
     restore = sub.add_parser("restore"); restore.add_argument("jsonl", type=Path); restore.add_argument("--sha256", required=True); restore.add_argument("--target-db", required=True, type=Path)
+    cb = sub.add_parser("core-block", help="edit the two always-on core prompt blocks (owner_rules / environment)")
+    cb.add_argument("sub", choices=("get", "set", "clear"))
+    cb.add_argument("name", choices=_CORE_BLOCK_NAMES)
+    cb.add_argument("--text-file", type=Path, help="file whose contents become the block (for 'set')")
+    cb.add_argument("--scope", required=False, help="global scope, e.g. 'profile:<identity>:global'")
     for action in ("validate", "diff", "sync-global"):
         p = sub.add_parser(action); p.add_argument("manifest", type=Path); p.add_argument("--profile-identity", required=True)
     args = ap.parse_args()
@@ -250,7 +255,30 @@ def main() -> int:
             return 0 if integrity == "ok" else 2
 
         store = MemoryStore(args.db)
-        if args.action == "review-old":
+        if args.action == "core-block":
+            if not args.scope:
+                raise ValueError("core-block requires --scope (the profile-global scope, e.g. 'profile:<identity>:global')")
+            if args.sub == "get":
+                text = store.get_core_block(args.name, scope=args.scope)
+                print(json.dumps({"name": args.name, "chars": len(text), "text": text}, ensure_ascii=False))
+            elif args.sub == "set":
+                if not args.text_file:
+                    raise ValueError("core-block set requires --text-file")
+                text = args.text_file.read_text(encoding="utf-8")
+                if len(text) > _CORE_BLOCK_MAX_CHARS:
+                    # Hard limit: refuse, do not truncate. User must see the refusal, not a silent cut.
+                    ap.error(
+                        f"core block {args.name!r} is {len(text)} chars, exceeding the "
+                        f"{_CORE_BLOCK_MAX_CHARS}-char limit; refused -- edit the block shorter, do not truncate"
+                    )
+                    return 2
+                result = store.set_core_block(args.name, text, scope=args.scope,
+                                             max_chars=_CORE_BLOCK_MAX_CHARS)
+                print(json.dumps({"action": "set", **result}, ensure_ascii=False))
+            elif args.sub == "clear":
+                store.set_core_block(args.name, "", scope=args.scope)
+                print(json.dumps({"action": "clear", "name": args.name, "chars": 0, "max_chars": _CORE_BLOCK_MAX_CHARS}, ensure_ascii=False))
+        elif args.action == "review-old":
             print(json.dumps(review_old(store, min_days=args.min_days, apply=args.apply, reviewer=args.reviewer), ensure_ascii=False))
         elif args.action == "neural-reindex":
             from provider import LocalOnnxEmbed

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from policy import MemoryPolicy
+from policy import MemoryPolicy, RejectedMemory
 
 
 _SCHEMA_VERSION = 5
@@ -20,6 +20,15 @@ _ITEM_STATUSES = {"candidate", "confirmed", "superseded", "rejected", "expired",
 # audit_log.memory_id is NOT NULL but has no FK; abstention carries no item, so it
 # uses a fixed sentinel. It never collides with a real uuid4 hex id.
 _ABSTAINED_ID = "__abstained__"
+
+# "Core" prompt blocks (owner rules / environment) ride in the always-on system
+# prompt as editable, hard-limited blocks instead of a frozen per-turn snapshot.
+# Each block is a single global-scope confirmed record tagged in payload by
+# ``core_block=<name>``. A write longer than ``_CORE_BLOCK_MAX_CHARS`` is REFUSED
+# (never truncated) -- the block is a governed resource, not a free-text buffer.
+_CORE_BLOCK_MAX_CHARS = 800
+_CORE_BLOCK_NAMES = ("owner_rules", "environment")
+_CORE_BLOCK_LABELS = {"owner_rules": "Правила владельца", "environment": "Окружение"}
 
 
 def _utcnow() -> str:
@@ -628,6 +637,77 @@ class MemoryStore:
             (now, now),
         ).fetchall()
         return _searchable_item_dicts(self, rows)
+
+    # --- Core prompt blocks -------------------------------------------------
+    def get_core_block(self, name: str, *, scope: str) -> str:
+        """Current text of a single core block (``owner_rules`` / ``environment``).
+
+        A core block is the canonical_text of its global-scope confirmed record
+        tagged ``payload.core_block == name``. Returns "" when it is not set.
+        """
+        if name not in _CORE_BLOCK_NAMES:
+            raise ValueError(f"unknown core block: {name!r} (expected one of {_CORE_BLOCK_NAMES})")
+        row = self._conn.execute(
+            "SELECT canonical_text FROM memory_items"
+            " WHERE scope=? AND status='confirmed' AND json_extract(payload_json, '$.core_block')=?"
+            " ORDER BY updated_at DESC LIMIT 1",
+            (scope, name),
+        ).fetchone()
+        return str(row["canonical_text"]) if row else ""
+
+    def set_core_block(
+        self,
+        name: str,
+        text: str,
+        *,
+        scope: str,
+        max_chars: int = _CORE_BLOCK_MAX_CHARS,
+    ) -> dict[str, Any]:
+        """Set a core block, REFUSING (not truncating) a value over ``max_chars``.
+
+        ``text`` is validated by the same MemoryPolicy that guards every record and
+        clamped to ``max_chars`` *without* silent truncation: an oversized value
+        raises ``RejectedMemory`` with the measured length instead.
+        """
+        if name not in _CORE_BLOCK_NAMES:
+            raise ValueError(f"unknown core block: {name!r} (expected one of {_CORE_BLOCK_NAMES})")
+        if not " ".join(str(text).split()):
+            # Clearing the block: invalidate any live core record so the provider
+            # stops rendering it (no delete, provenance kept).
+            with self._lock, self._conn:
+                existing = self._conn.execute(
+                    "SELECT id FROM memory_items WHERE scope=? AND status='confirmed'"
+                    " AND json_extract(payload_json, '$.core_block')=?",
+                    (scope, name),
+                ).fetchone()
+                if existing is not None:
+                    self.invalidate(existing["id"], reviewer="operator", reason="core block cleared")
+            return {"name": name, "chars": 0, "max_chars": max_chars, "cleared": True}
+        value = _POLICY.validate(text, kind=f"core_block:{name}")
+        if len(value) > max_chars:
+            raise RejectedMemory(
+                f"core block {name!r} is {len(value)} chars, exceeding the {max_chars}-char limit; "
+                "refused -- edit the block shorter, do not truncate"
+            )
+        payload = {"core_block": name, "managed_core": True, "core_block_max_chars": max_chars}
+        with self._lock, self._conn:
+            existing = self._conn.execute(
+                "SELECT id FROM memory_items WHERE scope=? AND status='confirmed'"
+                " AND json_extract(payload_json, '$.core_block')=?",
+                (scope, name),
+            ).fetchone()
+            record = self.add(
+                value, kind="convention" if name == "owner_rules" else "environment",
+                scope=scope, status="confirmed",
+                provenance={"source_session_id": "operator", "source_message_id": f"core_block:{name}",
+                            "source_role": "system-curated", "write_origin": "core_import"},
+                payload=payload,
+            )
+            if existing is not None and existing["id"] != record["id"]:
+                self.supersede(existing["id"], record["id"], actor="operator", reason=f"core block {name} replaced")
+            self._audit(record["id"], "core_block_set", "operator",
+                       details={"core_block": name, "chars": len(value), "limit": max_chars})
+        return {"name": name, "chars": len(value), "max_chars": max_chars, "id": record["id"]}
 
     def review_queue(self, *, scope: str, limit: int = 50) -> list[dict[str, Any]]:
         self.expire_due()
