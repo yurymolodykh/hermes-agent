@@ -105,15 +105,23 @@ def test_feedback_only_for_issued_ids(tmp_path):
 
 def test_weekly_digest_top_and_never(tmp_path):
     provider, store = _fresh_provider(tmp_path, {"disable_embeddings": True})
-    ids, scope = _seed(store, ["alphaquark unique concept a", "betaquark unique concept b", "gammaquark unique concept c", "deltaquark unique concept d", "epsilonquark unique concept e"])
+    # Distinct seeds with unique tokens so a query retrieves exactly its own record —
+    # the digest test measures *counters*, not ranking overlap.
+    ids, scope = _seed(store, [
+        "alphaquark протокол шифрования на средах",
+        "betaquark тепломассообмен в пятницу",
+        "gammaquark резонанс туннеля понедельником",
+        "deltaquark конденсация десятков галлонов",
+        "epsilonquark обратная связь ночью",
+    ])
     provider._scope = scope
     # issue alphaquark three times and betaquark twice; the rest are never issued
     for k in range(3):
-        provider.on_turn_start(k + 1, "alphaquark unique concept a")
-        provider.prefetch("alphaquark unique concept a")
+        provider.on_turn_start(k + 1, "alphaquark протокол шифрования")
+        provider.prefetch("alphaquark протокол шифрования")
     for k in range(2):
-        provider.on_turn_start(20 + k, "betaquark unique concept b")
-        provider.prefetch("betaquark unique concept b")
+        provider.on_turn_start(20 + k, "betaquark тепломассообмен")
+        provider.prefetch("betaquark тепломассообмен")
     digest = store.weekly_unused_retrieval(since="2000-01-01T00:00:00+00:00")
     top = digest["top_retrieved"]
     assert len(top) == 2

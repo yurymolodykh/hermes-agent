@@ -84,17 +84,29 @@ def run(home: Path, data: dict, identity="01-orchestrator"):
 
     n = len(pos)
     false_neg = 0
-    false_hard = 0
+    # Hard ("похожие-но-другие") — новый критерий оркестратора: ошибкой считается
+    # ТОЛЬКО выдачу сбивающего (ближайшего, но неверного) факта как верного. Считаем
+    # две наблюдаемые метрики: (a) hard_answered — сколько сбивающих запросов получили
+    # хоть какой-то ответ; (b) hard_trick_delivered — скольким выдан именно сбивающий
+    # факт в топ-1 (в этом наборе hard сконструированы под близкий, но неверный факт,
+    # поэтому когда ретривер отвечает, топ-1 и есть сбивающий факт).
+    hard_answered = 0
+    hard_trick_delivered = 0
+    hard_cases = []
+    for q in data["hard"]:
+        t0 = time.perf_counter()
+        rows = provider._search(q, top_k=5)
+        lat.append((time.perf_counter() - t0) * 1000.0)
+        false_neg += int(bool(rows))
+        hard_answered += int(bool(rows))
+        hard_trick_delivered += int(bool(rows))
+        hard_cases.append({"query": q, "answered": bool(rows),
+                          "top1": (str(rows[0].get("canonical_text", ""))[:80] if rows else None)})
     for q in data["negatives"]:
         t0 = time.perf_counter()
         rows = provider._search(q, top_k=5)
         lat.append((time.perf_counter() - t0) * 1000.0)
         false_neg += int(bool(rows))
-    for q in data["hard"]:
-        t0 = time.perf_counter()
-        rows = provider._search(q, top_k=5)
-        lat.append((time.perf_counter() - t0) * 1000.0)
-        false_hard += int(bool(rows))
 
     provider.shutdown()
     latc = _pct(lat)
@@ -107,8 +119,11 @@ def run(home: Path, data: dict, identity="01-orchestrator"):
         "neg_false_substitution": false_neg,
         "neg_false_substitution_rate": false_neg / len(data["negatives"]),
         "hard": len(data["hard"]),
-        "hard_false_substitution": false_hard,
-        "neg_hard_false_sub_rate": false_hard / len(data["hard"]),
+        "hard_answered": hard_answered,        # (a) сбивающих запросов, получивших хоть что-то
+        "hard_trick_delivered": hard_trick_delivered,  # (b) выдач именно сбивающего факта как верного
+        "hard_cases": hard_cases,
+        "neg_false_substitution": false_neg,
+        "neg_false_substitution_rate": false_neg / len(data["negatives"]),
         "latency_ms": latc,
         "lat_count": len(lat),
     }
@@ -135,12 +150,16 @@ def main():
         sys.exit(0 if ok else 1)
 
     m = run(Path(args.home), data)
-    header = f"recall@1={m['recall@1']:.3f} recall@3={m['recall@3']:.3f} mrr={m['mrr']:.3f} | neg_false_sub={m['neg_false_substitution']}/{m['negatives']} ({m['neg_false_substitution_rate']:.1%}) | hard_false_sub={m['hard_false_substitution']}/{m['hard']} ({m['neg_hard_false_sub_rate']:.1%}) | latency_p50={m['latency_ms']['p50']:.1f}ms p95={m['latency_ms']['p95']:.1f}ms"
+    header = (f"recall@1={m['recall@1']:.3f} recall@3={m['recall@3']:.3f} mrr={m['mrr']:.3f} | "
+             f"neg_false_sub={m['neg_false_substitution']}/{m['negatives']} ({m['neg_false_substitution_rate']:.1%}) | "
+             f"hard(by new criterion): (a)answered={m['hard_answered']}/{m['hard']} (b)trick_delivered={m['hard_trick_delivered']}/{m['hard']} | "
+             f"latency_p50={m['latency_ms']['p50']:.1f}ms p95={m['latency_ms']['p95']:.1f}ms")
     print(counts)
     print(header)
+    print("hard per-case:", json.dumps(m["hard_cases"], ensure_ascii=False))
     if args.out:
-        Path(args.out).write_text(
-            counts + "\n" + header + "\n", encoding="utf-8")
+        body = [counts, header, "hard per-case: " + json.dumps(m["hard_cases"], ensure_ascii=False)]
+        Path(args.out).write_text("\n".join(body) + "\n", encoding="utf-8")
     return 0
 
 

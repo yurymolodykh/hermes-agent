@@ -387,7 +387,7 @@ class UpGreatMemoryProvider(MemoryProvider):
             return "assistant"
         return default
 
-    def _search(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
+    def _search(self, query: str, *, top_k: int = 3) -> list[dict[str, Any]]:
         store, retriever = self._require_init()
         # H O T   P A T H   (owner rule 05.12.2026): prefetch/search NEVER build the
         # semantic index. They only READ a ready generation that the daily reindex
@@ -414,6 +414,20 @@ class UpGreatMemoryProvider(MemoryProvider):
         # Scope filtering happens on the READY index, at search time only.
         allowed = {self._scope, self._global_scope}
         items = [r for r in full if r.get("scope") in allowed]
+        if bool(self.config.get("retrieval_v2", True)):
+            # BM25 is content-addressed: reuse the ready generation's signature when the
+            # semantic channel is live (same underlying item set), otherwise hash the
+            # searchable text so the index is rebuilt only when content actually changes.
+            sig = self._index_signature
+            if sig is None:
+                from lsa_semantic import content_signature
+                sig = content_signature(items, _search_text_of)
+            return retriever.search_v2(
+                query, items, top_k=top_k,
+                max_chars=int(self.config.get("prefetch_max_chars", 1200)),
+                document_vectors=vectors,
+                sig=sig,
+            )
         return retriever.search(
             query, items, top_k=top_k,
             max_chars=int(self.config.get("prefetch_max_chars", 1200)),

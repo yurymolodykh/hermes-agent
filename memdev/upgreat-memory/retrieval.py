@@ -17,6 +17,18 @@ _RU_SUFFIXES = tuple(sorted({
     "ы", "и", "а", "я", "у", "ю", "е", "о",
 }, key=len, reverse=True))
 
+# Entity/identifier extraction: filenames (ext), profile-like tokens, version/numbers,
+# uppercased handles, latin runs (id/codes), paths. Used only for the entity channel.
+_ENTITY_RE = re.compile(
+    r"(?<!\w)(?:[A-ZА-ЯЁa-zа-яё_][\w._-]{1,64}\."
+    r"[A-Za-z0-9]{1,8}|[A-ZА-ЯЁ0-9][A-ZА-ЯЁ0-9_-]{1,}|"
+    r"(?<!\d)\d{2,}|[A-Za-z]{2,})"
+)
+
+_RRF_K = 60
+_BM25_K1 = 1.2
+_BM25_B = 0.75
+
 
 def _stem(token: str) -> str:
     if not re.search("[а-я]", token) or len(token) < 5:
@@ -33,6 +45,21 @@ def normalize(text: str) -> list[str]:
     return [_stem(t) for t in tokens]
 
 
+def _extract_entities(text: str) -> set[str]:
+    """Identifier-like tokens: file names/extensions, profile names, numbers, handles.
+
+    Casefolded (translit/latin run) + exact-case tokens so an identifier still matches
+    when the query spells the same handle with different case or a latin/cyrillic case.
+    """
+    value = unicodedata.normalize("NFKC", str(text))
+    found = set()
+    for m in _ENTITY_RE.finditer(value):
+        token = m.group(0)
+        found.add(token.casefold())
+        found.add(token)
+    return found
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     if not a or len(a) != len(b):
         return 0.0
@@ -41,8 +68,97 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / den if den else 0.0
 
 
+def _mean(vals: list[float]) -> float:
+    if not vals:
+        return 0.0
+    return sum(vals) / len(vals)
+
+
+def _z_scores(scores: list[float]) -> list[float]:
+    if not scores:
+        return []
+    m = _mean(scores)
+    var = sum((v - m) ** 2 for v in scores) / len(scores)
+    sd = var ** 0.5
+    if sd < 1e-9:
+        return [0.0] * len(scores)
+    return [(v - m) / sd for v in scores]
+
+
+class _Bm25Index:
+    """Content-addressed BM25 (pure python) built once per item set, reused per query.
+
+    The index is keyed by a content signature of the item set so the hot path never
+    rebuilds it between queries (scale-safe to tens of thousands of facts). BM25 uses
+    no sklearn; document length normalization and IDF come from the corpus itself.
+    """
+
+    def __init__(self) -> None:
+        self._sig: Any = None
+        self._postings: dict[str, dict[int, int]] = {}  # term -> {doc_idx: tf}
+        self._dl: list[int] = []
+        self._avgdl = 1.0
+
+    def _ensure(self, sig: Any, items: list[dict], text_of) -> None:
+        if sig is not None and sig == self._sig and len(self._dl) == len(items):
+            return
+        tokens = [normalize(text_of(row)) for row in items]
+        self._doc_order = [row["id"] for row in items]
+        self._postings = {}
+        self._dl = [len(t) for t in tokens]
+        self._avgdl = _mean([d for d in self._dl if d]) if self._dl else 1.0
+        for doc_idx, toks in enumerate(tokens):
+            for term in set(toks):
+                tf = toks.count(term)
+                self._postings.setdefault(term, {})[doc_idx] = tf
+        if not self._avgdl:
+            self._avgdl = 1.0
+        self._sig = sig
+
+    def scores(self, query: str, items: list[dict]) -> list[float]:
+        """Score one query against ``items``. ``count`` is derived from the indexed
+        order; results are returned aligned to ``items`` by document id, so the BM25
+        index (once built for a content signature) stays valid even if the item
+        ordering changes between calls (e.g. a retrieval bumping ``updated_at``)."""
+        count = len(items)
+        id_to_idx = {doc_id: ord_idx for ord_idx, doc_id in enumerate(self._doc_order)}
+        dispatch = [id_to_idx.get(row["id"], -1) for row in items]
+        raw = self._scores_by_index(query, count)
+        out = [0.0] * count
+        for slot, ord_idx in enumerate(dispatch):
+            if 0 <= ord_idx < len(raw):
+                out[slot] = raw[ord_idx]
+        return out
+
+    def _scores_by_index(self, query: str, count: int) -> list[float]:
+        q_terms = [t for t in normalize(query)]
+        out = [0.0] * count
+        if not q_terms:
+            return out
+        n = count
+        idf_terms = {}
+        for term in set(q_terms):
+            df = len(self._postings.get(term, {}))
+            idf_terms[term] = math.log(1.0 + (n - df + 0.5) / (df + 0.5))
+        for term in q_terms:
+            idf = idf_terms.get(term, 0.0)
+            if not idf:
+                continue
+            for doc_idx, tf in self._postings.get(term, {}).items():
+                dl = self._dl[doc_idx] if self._dl else 0
+                denom = tf + _BM25_K1 * (1.0 - _BM25_B + _BM25_B * dl / self._avgdl)
+                out[doc_idx] += idf * (tf * (_BM25_K1 + 1.0)) / (denom if denom else 1e-9)
+        return out
+
+
 class HybridRetriever:
-    """Conservative lexical + local dense retrieval with explicit abstention."""
+    """Conservative multi-signal retrieval (BM25 + local dense + entity) with RRF fusion
+    and explicit abstention.
+
+    Structure (semantic/BM25/entity signals fused by reciprocal-rank) borrows the
+    multi-signal retrieval design of mem0 (Apache-2.0); the implementation is adapted
+    to the local provider (zero network). See NOTICE.txt.
+    """
 
     def __init__(
         self,
@@ -51,14 +167,18 @@ class HybridRetriever:
         lexical_threshold: float = 0.25,
         semantic_threshold: float = 0.72,
         relative_score_floor: float = 0.95,
+        version: int = 1,
     ):
         self.embedder = embedder
         self.lexical_threshold = float(lexical_threshold)
         self.semantic_threshold = float(semantic_threshold)
         self.relative_score_floor = float(relative_score_floor)
+        self.version = int(version)
         self._token_cache: dict[str, tuple[str, set[str]]] = {}
         self._matrix_cache_key: tuple | None = None
         self._matrix_cache = None
+        self._bm25 = _Bm25Index()
+        self._bm25_sig: Any = None
 
     def _lexical_score_cached(self, query_tokens: set[str], row: dict) -> float:
         if not query_tokens:
@@ -95,6 +215,21 @@ class HybridRetriever:
         except (ImportError, ValueError, TypeError):
             return [_cosine(list(qvec), list(vectors.get(mid) or [])) for mid in ids]
 
+    def _entity_scores(self, query: str, items: list[dict]) -> list[float]:
+        q_entities = _extract_entities(query)
+        if not q_entities:
+            return [0.0] * len(items)
+        out = []
+        for row in items:
+            text = str(row.get("search_text", row["canonical_text"])).casefold()
+            hit = 0
+            for ent in q_entities:
+                folded = ent.casefold()
+                if re.search(r"(?<!\w)" + re.escape(folded) + r"(?!\w)", text):
+                    hit += 1
+            out.append(hit / len(q_entities))
+        return out
+
     @staticmethod
     def lexical_score(query: str, content: str) -> float:
         q = set(normalize(query)); c = set(normalize(content))
@@ -103,6 +238,7 @@ class HybridRetriever:
         overlap = len(q & c)
         return overlap / len(q)
 
+    # ------------------------------------------------------------------ v1 (legacy)
     def search(
         self,
         query: str,
@@ -154,6 +290,118 @@ class HybridRetriever:
             ranked = [row for row in ranked if row["score"] >= floor]
         selected, chars = [], 0
         for row in ranked[: max(int(top_k), 0)]:
+            size = len(row["canonical_text"])
+            if selected and chars + size > max_chars:
+                continue
+            if not selected and size > max_chars:
+                row = dict(row); row["canonical_text"] = row["canonical_text"][:max_chars]; size = len(row["canonical_text"])
+            selected.append(row); chars += size
+        return selected
+
+    # ------------------------------------------------------------------ v2
+    def search_v2(
+        self,
+        query: str,
+        items: list[dict],
+        *,
+        top_k: int = 3,
+        max_chars: int = 1200,
+        document_vectors: dict[str, list[float]] | None = None,
+        sig: Any = None,
+        abstention_z: float = 1.5,
+        absolute_floor: float = 1.0 / 60.0,
+    ) -> list[dict]:
+        """Multi-signal retrieval: BM25 + local dense (LSA) + entity matching, fused by
+        RRF, cut off by per-query z-score and an abstention rule ("no certainty → return
+        nothing"). ``sig`` is a content signature of *items* used to avoid rebuilding the
+        BM25 index per query (scale-safe); pass the same value each call for one corpus.
+
+        Abstention — main window: a candidate passes only on the measured working point
+        ``abstention_z`` (≈1.5). **Owner decision 06.12.2026 (mode б): no weakened
+        agreement rule (≥2 channels at a reduced z) and no substitute rule is applied
+        for the case of an ABSENT semantic channel — without the semantic index the
+        layer is allowed to stay silent (measured recall@3 0.38, false 0/40 on M1)
+        rather than fall back to a looser lexical rule.
+
+        One exception is the **degenerate window** (a single candidate, so the z-score is
+        statistically undefined): there the only honest gate is an *absolute floor* on the
+        fused score (``absolute_floor`` = one channel's rank-0 RRF contribution ≈ 1/60).
+        This keeps a genuinely unique fact retrievable and is not a semantic-absence
+        substitute. When exactly one live channel is present with several candidates the
+        primary ``abstention_z`` threshold already applies (the measured single-channel
+        point), so leakage stays at the single-channel working point; a lone confident
+        top match still clears the same absolute floor. "No certainty → nothing" when
+        none of the above holds.
+        """
+        if not query.strip() or not items:
+            return []
+        self._bm25._ensure(sig, items, lambda row: row.get("search_text", row["canonical_text"]))
+        self._bm25_sig = sig
+        n = len(items)
+        # --- per-channel scores over ALL candidates (no threshold pre-filter here). ---
+        bm25 = self._bm25.scores(query, items)
+        entity = self._entity_scores(query, items)
+        qvec = self.embedder.embed_query(query) if self.embedder else None
+        semantic = self._semantic_scores(qvec, items, document_vectors or {})
+        # --- per-channel "retrieved" sets: a channel only surfaces a doc it genuinely
+        #     matched (positive score), so RRF is never fed near-zero noise. ---
+        sem_max = max(semantic) if semantic else 0.0
+        sem_floor = max(self.semantic_threshold, 0.5 * sem_max)
+        set_bm25 = {i for i in range(n) if bm25[i] > 1e-9}
+        set_ent = {i for i in range(n) if entity[i] > 1e-9}
+        set_sem = {i for i in range(n) if semantic[i] >= sem_floor and sem_max > 0.05}
+        # --- Reciprocal-Rank Fusion over each channel's retrieved set. ---
+        def _ranks(channel: set[int], key) -> list[int]:
+            return sorted(channel, key=lambda i: (-key[i], i))
+        pool_chan = [
+            (set_bm25, bm25), (set_sem, semantic), (set_ent, entity),
+        ]
+        rrf: dict[int, float] = {}
+        n_chans: dict[int, int] = {}
+        for channel, key in pool_chan:
+            if not channel:
+                continue
+            for rank, i in enumerate(_ranks(channel, key)):
+                rrf[i] = rrf.get(i, 0.0) + 1.0 / (_RRF_K + rank)
+                n_chans[i] = n_chans.get(i, 0) + 1
+        candidate_idx = sorted(rrf, key=lambda i: (-rrf[i], i))
+        if not candidate_idx:
+            return []
+        # --- Candidate window: z-score the fused scores; abstain below threshold.
+        #     Owner decision 06.12.2026 (mode б): a real (non-degenerate) window passes
+        #     ONLY on the primary threshold z >= abstention_z — the weakened agreement
+        #     escape and any substitute rule for an ABSENT semantic channel are removed,
+        #     so without the semantic index the layer stays silent (measured recall@3
+        #     0.38, false substitution 0/40 on M1). A degenerate window (a single
+        #     candidate → z is undefined) instead uses an absolute floor on the fused
+        #     score (≈ one channel's rank-0 RRF share) so a genuine unique fact is still
+        #     retrievable — this is not a looseness substitute. ---
+        fused = [rrf[i] for i in candidate_idx]
+        zlist = _z_scores(fused)
+        zmap = dict(zip(candidate_idx, zlist))
+        degenerate = len(fused) < 2 or (max(fused) - min(fused)) < 1e-9
+        confident = [
+            i for i in candidate_idx
+            if (rrf[i] >= absolute_floor if degenerate else zmap[i] >= abstention_z)
+        ]
+        if not confident:
+            return []
+        rows = []
+        for i in confident:
+            out = dict(items[i])
+            out.update({
+                "score": round(rrf[i], 6),
+                "bm25_score": round(bm25[i], 6),
+                "semantic_score": round(semantic[i], 6),
+                "lexical_score": round(bm25[i], 6),
+                "entity_score": round(entity[i], 6),
+                "z_score": round(zmap[i], 4),
+                "retrieval_reason": "hybrid",
+            })
+            rows.append(out)
+        rows.sort(key=lambda r: (-r["score"], r["id"]))
+        selected, chars = [], 0
+        for row in rows[: max(int(top_k), 0)]:
             size = len(row["canonical_text"])
             if selected and chars + size > max_chars:
                 continue
