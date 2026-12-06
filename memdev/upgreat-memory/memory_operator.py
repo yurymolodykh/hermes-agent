@@ -213,6 +213,11 @@ def main() -> int:
     ap.add_argument("--db", required=True, type=Path)
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
+    reindex = sub.add_parser("neural-reindex")
+    reindex.add_argument("--model-dir", required=True, type=Path,
+                         help="dir containing model_optimized.onnx + tokenizer.json (SHA-256 pinned)")
+    reindex.add_argument("--full", action="store_true",
+                         help="complete re-encode of every confirmed+valid record; once per UTC day (guard)")
     review = sub.add_parser("list-review"); review.add_argument("--scope", required=True); review.add_argument("--limit", type=int, default=50)
     old = sub.add_parser("review-old")
     old.add_argument("--min-days", type=int, default=14)
@@ -247,6 +252,15 @@ def main() -> int:
         store = MemoryStore(args.db)
         if args.action == "review-old":
             print(json.dumps(review_old(store, min_days=args.min_days, apply=args.apply, reviewer=args.reviewer), ensure_ascii=False))
+        elif args.action == "neural-reindex":
+            from provider import LocalOnnxEmbed
+            embedder = LocalOnnxEmbed(
+                "paraphrase-multilingual-MiniLM-L12-v2-onnx", args.model_dir
+            )
+            guard = args.db.parent / ".neural_full_reindex.json"
+            result = store.reindex_embeddings(embedder, guard=guard, full=args.full)
+            total = store._conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
+            print(json.dumps({**result, "memory_embeddings_total": total}, ensure_ascii=False))
         elif args.action == "diff":
             print(json.dumps(diff_global(store, records, profile_identity=args.profile_identity), ensure_ascii=False))
         elif args.action == "sync-global":

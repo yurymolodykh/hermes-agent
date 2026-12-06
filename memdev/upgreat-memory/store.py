@@ -26,6 +26,10 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _search_text_of(row: dict) -> str:
+    return str(row.get("search_text") or row.get("canonical_text") or "")
+
+
 def _searchable_item_dicts(store: MemoryStore, rows) -> list[dict[str, Any]]:
     """Turn raw memory_items rows into searchable dicts (adds ``search_text``, drops
     unverifiable core_import rows). Shared by scope-filtered and all-scope queries."""
@@ -628,12 +632,79 @@ class MemoryStore:
     def get_embeddings(self, ids: list[str], model: str) -> dict[str, list[float]]:
         if not ids:
             return {}
-        marks = ",".join("?" for _ in ids)
+        marks = ", ".join("?" for _ in ids)
         rows = self._conn.execute(
             f"SELECT memory_id,vector_json FROM memory_embeddings WHERE model=? AND memory_id IN ({marks})",
             (model, *ids),
         ).fetchall()
         return {r["memory_id"]: json.loads(r["vector_json"]) for r in rows}
+
+    def reindex_embeddings(
+        self,
+        embedder: Any,
+        *,
+        guard: str | Path,
+        full: bool = False,
+    ) -> dict[str, Any]:
+        """Incrementally encode confirmed+valid items into ``memory_embeddings``.
+
+        Only records that have no vector, or whose stored vector belongs to a different
+        model, are encoded (one ``embed_documents`` call per new/changed record — the
+        ONNX encoder does not learn on the corpus, so a single new fact = one encode).
+
+        ``full=True`` forces a complete re-encode of every confirmed+valid item, but at
+        most ONCE per UTC day per model: ``guard`` names the marker file whose (date,
+        model) is compared, so a repeated full pass the same day is a no-op. This is the
+        nightly-window safety net; it never runs on the hot search path.
+
+        Returns counts for the acceptance line "добавлено N, пересчитано N, полный проход:
+        да/нет". ``added`` = records that had no vector row before; ``recalculated`` =
+        records re-encoded because their stored model changed (count(*) unchanged).
+        """
+        model = str(getattr(embedder, "model_name", "") or "unknown")
+        today = datetime.now(UTC).date().isoformat()
+        guard_path = Path(guard)
+        items = self.searchable_items_all()
+        rows = self._conn.execute(
+            "SELECT memory_id,model FROM memory_embeddings"
+        ).fetchall()
+        current = {r["memory_id"]: r["model"] for r in rows}
+        if full:
+            state: dict[str, Any] = {}
+            if guard_path.is_file():
+                try:
+                    state = json.loads(guard_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    state = {}
+            if state.get("date") == today and state.get("model") == model:
+                return {
+                    "added": 0, "recalculated": 0, "full_pass": "no (already today)",
+                    "model": model, "need": 0,
+                }
+            work = [(item["id"], _search_text_of(item), item["id"] not in current) for item in items]
+            full_pass = "yes"
+        else:
+            full_pass = "no"
+            work = [
+                (item["id"], _search_text_of(item), item["id"] not in current)
+                for item in items
+                if item["id"] not in current or current.get(item["id"]) != model
+            ]
+        added = sum(1 for _id, _text, is_new in work if is_new)
+        recalculated = len(work) - added
+        for start in range(0, len(work), 64):
+            chunk = work[start:start + 64]
+            vectors = embedder.embed_documents([text for _id, text, _is_new in chunk])
+            for (_id, _text, _is_new), vector in zip(chunk, vectors):
+                self.put_embedding(_id, model, vector)
+        if full and full_pass == "yes":
+            guard_path.write_text(
+                json.dumps({"date": today, "model": model}), encoding="utf-8"
+            )
+        return {
+            "added": added, "recalculated": recalculated, "full_pass": full_pass,
+            "model": model, "need": len(work),
+        }
 
     def audit_events(self, memory_id: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._conn.execute("SELECT * FROM audit_log WHERE memory_id=? ORDER BY seq", (memory_id,))]

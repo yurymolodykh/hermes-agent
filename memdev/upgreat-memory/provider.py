@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,8 @@ from retrieval import HybridRetriever
 from store import MemoryStore
 
 
-_MODEL_SHA256 = "634d0f66c29dc934c8fa72b8a4fe91dd4d420a22f1d82a241058d4316e659a99"
-_TOKENIZER_SHA256 = "fa685fc160bbdbab64058d4fc91b60e62d207e8dc60b9af5c002c5ab946ded00"
+_MODEL_SHA256 = "d6ea442ff6a891daefed7c83b2f596fc5dc66bf697e4d006236f64f34bbcf4c8"
+_TOKENIZER_SHA256 = "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441"
 
 
 def _search_text_of(row: dict) -> str:
@@ -146,6 +147,24 @@ class LocalOnnxEmbed:
         return self._embed(texts)
 
 
+# PROCESS-WIDE SINGLETON (owner rule 05.12.2026): the gateway re-assembles the agent on
+# every message, so building a fresh LocalOnnxEmbed each initialize() would add ~485MB of
+# InferenceSession per assembly. The embedder is loaded AT MOST ONCE per model+dir per
+# process and every provider instance reuses that same object.
+_PROCESS_ONNX_EMBEDDERS: dict[str, LocalOnnxEmbed] = {}
+_PROCESS_ONNX_LOCK = threading.Lock()
+
+
+def _get_shared_onnx_embedder(model_name: str, cache_dir: Path) -> LocalOnnxEmbed:
+    key = f"{model_name}|{Path(cache_dir).resolve()}"
+    with _PROCESS_ONNX_LOCK:
+        instance = _PROCESS_ONNX_EMBEDDERS.get(key)
+        if instance is None:
+            instance = LocalOnnxEmbed(model_name, cache_dir)
+            _PROCESS_ONNX_EMBEDDERS[key] = instance
+        return instance
+
+
 class UpGreatMemoryProvider(MemoryProvider):
     """Local, evidence-aware profile memory with explicit confirmation."""
 
@@ -153,7 +172,7 @@ class UpGreatMemoryProvider(MemoryProvider):
         self.config = dict(config or {})
         self._store: MemoryStore | None = None
         self._policy = MemoryPolicy(max_content_chars=int(self.config.get("max_content_chars", 1000)))
-        self._embedder = self.config.get("embedder")
+        self._embedder: Any = self.config.get("embedder")
         self._retriever: HybridRetriever | None = None
         self._session_id = ""
         self._scope = ""
@@ -281,16 +300,35 @@ class UpGreatMemoryProvider(MemoryProvider):
         data_dir = home / "upgreat-memory"
         self._store = MemoryStore(data_dir / "memory.db")
         if self._embedder is None and not self.config.get("disable_embeddings", False):
-            # Local char-ngram TF-IDF + LSA semantic index (sklearn, no model download,
-            # no network). Falls back to lexical-only (see _search) if sklearn is missing.
-            model = self.config.get("embedding_model", "upgreat-local-lsa")
-            try:
-                self._embedder = LocalLsaSemantic(model, data_dir)
-            except Exception as exc:
-                logging.getLogger(__name__).warning(
-                    "UpGreat Memory: local LSA embedder unavailable (%s); continuing lexical-only", exc
-                )
-                self._embedder = None
+            if self._uses_onnx_embedder():
+                # Neural mode: the peerless pinned ONNX embedder (paraphrase-multilingual-
+                # MiniLM-L12-v2 int8). Artifacts must exist and pass SHA-256; otherwise we
+                # fail to neural but do NOT silently fall back to LSA — availability() already
+                # gated it, and initialize is only reached when the gate passed.
+                if self._onnx_artifacts_ok():
+                    from hermes_constants import get_hermes_home
+                    # Process-wide singleton: the gateway rebuilds the agent per message,
+                    # so the ONNX InferenceSession must be loaded ONCE per process, never
+                    # once per assembly (owner rule 05.12.2026).
+                    self._embedder = _get_shared_onnx_embedder(
+                        self.config.get("embedding_model", ""),
+                        Path(get_hermes_home()) / "upgreat-memory" / "models",
+                    )
+                else:
+                    logging.getLogger(__name__).warning(
+                        "UpGreat Memory: embedding_model names an ONNX scheme but SHA-verified artifacts are missing; neural search unavailable"
+                    )
+            else:
+                # Local char-ngram TF-IDF + LSA semantic index (sklearn, no model download,
+                # no network). Falls back to lexical-only (see _search) if sklearn is missing.
+                model = self.config.get("embedding_model", "upgreat-local-lsa")
+                try:
+                    self._embedder = LocalLsaSemantic(model, data_dir)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "UpGreat Memory: local LSA embedder unavailable (%s); continuing lexical-only", exc
+                    )
+                    self._embedder = None
         self._retriever = HybridRetriever(
             self._embedder,
             lexical_threshold=float(self.config.get("lexical_threshold", 0.40)),
