@@ -1,100 +1,100 @@
 {
-  "name": "upgreat-memory",
-  "version": "0.2.5",
-  "generated_at": "2026-12-05T19:55:13.259992+00:00",
-  "source": "local Up Great development; no upstream Git repository",
-  "runtime_dependencies": {
-    "numpy": "2.4.3",
-    "onnxruntime": "1.27.0",
-    "tokenizers": "0.23.1"
+ "name": "upgreat-memory",
+ "version": "0.2.5",
+ "generated_at": "2026-12-06T13:19:11.367675+00:00",
+ "source": "local Up Great development; no upstream Git repository",
+ "runtime_dependencies": {
+  "numpy": "2.4.3",
+  "onnxruntime": "1.27.0",
+  "tokenizers": "0.23.1"
+ },
+ "files": [
+  {
+   "path": "__init__.py",
+   "sha256": "042a7091f57694191a8bbe27c503ef5a13735484308b56018577e3808554e028",
+   "size": 870
   },
-  "files": [
-    {
-      "path": "__init__.py",
-      "sha256": "042a7091f57694191a8bbe27c503ef5a13735484308b56018577e3808554e028",
-      "size": 870
-    },
-    {
-      "path": "benchmarks/ru_memory_v1.json",
-      "sha256": "daaeb30cdf88204276f33e4815cbd38c366683c44574bb4673c12e866e6531ec",
-      "size": 4259
-    },
-    {
-      "path": "benchmarks/ru_memory_v2.json",
-      "sha256": "206840e9904eee59773c7795eb09a91ab7e75be09f7017a44c7dcc389c899746",
-      "size": 12114
-    },
-    {
-      "path": "benchmarks/run_benchmark.py",
-      "sha256": "b50a4e17af896e5256fa8ad64fdc42fea6cf86ed7a75eba3534087fde4ee0692",
-      "size": 3489
-    },
-    {
-      "path": "benchmarks/run_v2.py",
-      "sha256": "3e11e24b65e575e7ad990d1779f45e2f566d33f7a5b5f1a69f8a14a1cf7eb25c",
-      "size": 5689
-    },
-    {
-      "path": "lsa_semantic.py",
-      "sha256": "4ab9d052b57a932d11506cf66a4a585bd722459234ad711dff6f853c26926546",
-      "size": 15609
-    },
-    {
-      "path": "memory_operator.py",
-      "sha256": "a6271eb4f5c83eef2fa983f3f25641244cec20321877071add5cd82da499a100",
-      "size": 11844
-    },
-    {
-      "path": "plugin.yaml",
-      "sha256": "07f9f2c8ebee835a0b1aa31e9b6cc5bed96d139f409798f9a1d7d90bab9a3cb6",
-      "size": 221
-    },
-    {
-      "path": "policy.py",
-      "sha256": "848960a95995ec750261806bdc4b7a09d20cb5d858583b3c00ff67e4d7ee25e5",
-      "size": 3463
-    },
-    {
-      "path": "provider.py",
-      "sha256": "ee0ef93f5e10a2c796fffbe0b48bf071b6e9d97ed55cf9e99f9a5f20b3b6d0cd",
-      "size": 32446
-    },
-    {
-      "path": "README.md",
-      "sha256": "e01d9a989d3be2aa39bd945825aca20ae629da7a981ca769bde65e75f3103835",
-      "size": 9216
-    },
-    {
-      "path": "retrieval.py",
-      "sha256": "da16e6af8265721f8b13caff7902b673854c362cca3051b66126d6d7eda4b5d8",
-      "size": 7390
-    },
-    {
-      "path": "store.py",
-      "sha256": "5272d7f573b683767139a7025eb4998c7b045d5a911b5d7b2304f7a91cbfb154",
-      "size": 33087
-    },
-    {
-      "path": "reindex.py",
-      "sha256": "290cc5dd1e7d76f8f6c1bae2fb3b66a389b7a82da01449b60d4c0a6edee93491",
-      "size": 11553
-    },
-    {
-      "path": "SUPPLY_CHAIN.md",
-      "sha256": "bb6484ad8d5b60cda0a4c0468e8fa3bcbc2dad66f729ae82d939ae32232becff",
-      "size": 1297
-    }
-  ],
-  "model_artifacts": [
-    {
-      "name": "model_optimized.onnx",
-      "sha256": "634d0f66c29dc934c8fa72b8a4fe91dd4d420a22f1d82a241058d4316e659a99",
-      "size": 235052644
-    },
-    {
-      "name": "tokenizer.json",
-      "sha256": "fa685fc160bbdbab64058d4fc91b60e62d207e8dc60b9af5c002c5ab946ded00",
-      "size": 17083009
-    }
-  ]
+  {
+   "path": "benchmarks/ru_memory_v1.json",
+   "sha256": "daaeb30cdf88204276f33e4815cbd38c366683c44574bb4673c12e866e6531ec",
+   "size": 4259
+  },
+  {
+   "path": "benchmarks/ru_memory_v2.json",
+   "sha256": "206840e9904eee59773c7795eb09a91ab7e75be09f7017a44c7dcc389c899746",
+   "size": 12114
+  },
+  {
+   "path": "benchmarks/run_benchmark.py",
+   "sha256": "b50a4e17af896e5256fa8ad64fdc42fea6cf86ed7a75eba3534087fde4ee0692",
+   "size": 3489
+  },
+  {
+   "path": "benchmarks/run_v2.py",
+   "sha256": "3e11e24b65e575e7ad990d1779f45e2f566d33f7a5b5f1a69f8a14a1cf7eb25c",
+   "size": 5689
+  },
+  {
+   "path": "lsa_semantic.py",
+   "sha256": "3cd1eea5f74c951e4c95585533295cb0f63ffec87b83b01580ec30cb0f0cc509",
+   "size": 17997
+  },
+  {
+   "path": "memory_operator.py",
+   "sha256": "fc462cc9a5e47798a30244f400fe0cb4a0f5153422884e531ed8c05574ebaee9",
+   "size": 17272
+  },
+  {
+   "path": "plugin.yaml",
+   "sha256": "742d743cefa83f48bdb951029dd04395c658703d37732e00572452fab120af47",
+   "size": 221
+  },
+  {
+   "path": "policy.py",
+   "sha256": "848960a95995ec750261806bdc4b7a09d20cb5d858583b3c00ff67e4d7ee25e5",
+   "size": 3463
+  },
+  {
+   "path": "provider.py",
+   "sha256": "42fe1dff7100ae1d86d3dd29b351b4178e822a9e294a2248f0bd1202f6856436",
+   "size": 36307
+  },
+  {
+   "path": "README.md",
+   "sha256": "7069f1d275e6f3eca3e43c85033ff562024e3decc40126491e03f384034d168f",
+   "size": 9307
+  },
+  {
+   "path": "retrieval.py",
+   "sha256": "b161721627bc3ebd6df971179890aa55ee905befc9bf695374a4723d0e62baa1",
+   "size": 7653
+  },
+  {
+   "path": "store.py",
+   "sha256": "c40e38f52d28d3fc71cc63e3bd9fdc4f03f80c88623e7498c7f60a61e231176a",
+   "size": 43150
+  },
+  {
+   "path": "reindex.py",
+   "sha256": "290cc5dd1e7d76f8f6c1bae2fb3b66a389b7a82da01449b60d4c0a6edee93491",
+   "size": 11553
+  },
+  {
+   "path": "SUPPLY_CHAIN.md",
+   "sha256": "bb6484ad8d5b60cda0a4c0468e8fa3bcbc2dad66f729ae82d939ae32232becff",
+   "size": 1297
+  }
+ ],
+ "model_artifacts": [
+  {
+   "name": "model_optimized.onnx",
+   "sha256": "d6ea442ff6a891daefed7c83b2f596fc5dc66bf697e4d006236f64f34bbcf4c8",
+   "size": 118054609
+  },
+  {
+   "name": "tokenizer.json",
+   "sha256": "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441",
+   "size": 17082913
+  }
+ ]
 }
