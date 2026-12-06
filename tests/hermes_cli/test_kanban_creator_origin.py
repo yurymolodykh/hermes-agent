@@ -31,7 +31,12 @@ def test_creator_origin_survives_without_dependency_parent(tmp_path, monkeypatch
             tid = json.loads(capsys.readouterr().out)["id"]
         assert kb.get_task(conn, tid).session_id == "durable"
         subs = kn.list_notify_subs(conn, tid)
-        assert len(subs) == 1 and subs[0]["delivery_mode"] == "wake"
+        # db/builtin create child programmatically from a "wake"-only owner sub;
+        # cli goes through the chat path (_cli_notify_target), which subscribes the
+        # human's chat too, so its single sub is "notify+wake". Count stays exact:
+        # exactly one subscription, no extra graph edge below.
+        expected_mode = "notify+wake" if surface == "cli" else "wake"
+        assert len(subs) == 1 and subs[0]["delivery_mode"] == expected_mode
         assert not conn.execute("SELECT 1 FROM task_links WHERE child_id = ?", (tid,)).fetchone()
         # No ambient identity guessing in the storage API.
         plain = kb.create_task(conn, title="plain", session_id="explicit")
