@@ -1404,6 +1404,27 @@ def _open_and_get(conn, title):
     return kb.get_task(conn, tid), tid
 
 
+def _claimed_review(conn, title):
+    """Create a card and claim it into an active reviewer run (review -> running)."""
+    tid = kb.create_task(conn, title=title, assignee="builder")
+    impl = kb.claim_task(conn, tid, claimer="builder:test")
+    assert kb.request_review(
+        conn, tid, summary="ready for review", reviewer="reviewer",
+        expected_run_id=impl.current_run_id,
+    )
+    review = kb.claim_review_task(conn, tid)
+    assert review is not None
+    return tid, review
+
+
+def _event_kinds(conn, tid, kind=None):
+    rows = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? ORDER BY id", (tid,),
+    ).fetchall()
+    kinds = [r[0] for r in rows]
+    return kinds if kind is None else [k for k in kinds if k == kind]
+
+
 def test_complete_with_only_summary_persists_first_summary_line_as_result(kanban_home):
     """Closing a card with only ``summary`` must leave ``tasks.result``
     populated from that summary (the accounting regression: 364/390 closings
@@ -1490,5 +1511,132 @@ def test_complete_with_no_evidence_still_rejected(kanban_home):
         with pytest.raises(kb.EmptyCompletionError):
             kb.complete_task(conn, tid, summary="", result="")
         assert kb.get_task(conn, tid).status == "running"
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Reviewer verdict gate: negative verdict routes to rework, never "done"
+# ---------------------------------------------------------------------------
+
+
+def test_closing_with_negative_verdict_routes_to_rework(kanban_home):
+    """AC1: a reviewer-claimed run closed with a refusal verdict must hand the
+    card back to the implementer (request_changes), writing the return event,
+    instead of closing it as "done"."""
+    conn = kbc.connect()
+    try:
+        tid, review = _claimed_review(conn, "negative verdict rework")
+        assert kb.complete_task(
+            conn, tid,
+            summary="Вердикт: не принято, дефект в коде не устранён.",
+            expected_run_id=review.current_run_id,
+        ) is True
+        task = kb.get_task(conn, tid)
+        assert task.status != "done", "negative verdict must not close as done"
+        assert task.status in ("ready", "running", "todo")
+        # Rework routed back to the implementer with a return event.
+        assert "changes_requested" in _event_kinds(conn, tid)
+        # The card is NOT in an active review run anymore.
+        assert task.current_run_id is None
+    finally:
+        conn.close()
+
+
+def test_closing_with_positive_text_is_unchanged(kanban_home):
+    """AC2: a reviewer close with an ordinary positive verdict passes normally
+    with no new verdict-decision events (no changes_requested, no verdict
+    warning)."""
+    conn = kbc.connect()
+    try:
+        tid, review = _claimed_review(conn, "positive verdict unchanged")
+        ok = kb.complete_task(
+            conn, tid,
+            summary="Проверено полезным клиентским сценарием, результат принят.",
+            expected_run_id=review.current_run_id,
+        )
+        assert ok is True
+        assert kb.get_task(conn, tid).status == "done"
+        assert "changes_requested" not in _event_kinds(conn, tid)
+        assert "verdict_ambiguous" not in _event_kinds(conn, tid)
+    finally:
+        conn.close()
+
+
+def test_closing_with_ambiguous_verdict_closes_normally_with_warning(kanban_home):
+    """AC3: a verdict mixing refusal and approval never blocks the close; it
+    leaves a warning event and the card still closes as done."""
+    conn = kbc.connect()
+    try:
+        tid, review = _claimed_review(conn, "ambiguous verdict warns and closes")
+        ok = kb.complete_task(
+            conn, tid,
+            summary="В целом принято, но есть возврат на доработку по п.3.",
+            expected_run_id=review.current_run_id,
+        )
+        assert ok is True
+        assert kb.get_task(conn, tid).status == "done"
+        assert "verdict_ambiguous" in _event_kinds(conn, tid)
+        assert "changes_requested" not in _event_kinds(conn, tid)
+    finally:
+        conn.close()
+
+
+def test_classify_review_verdict_pure_rules(kanban_home):
+    """The verdict classifier is pure and never raising: refusal alone is
+    negative, refusal+approval is ambiguous, no refusal is positive."""
+    assert kb.classify_review_verdict("Вердикт: не принято") == "negative"
+    assert kb.classify_review_verdict("rejected, needs rework") == "negative"
+    assert kb.classify_review_verdict("не засчитано, вернуть на доработку") == "negative"
+    assert kb.classify_review_verdict("Проверено, принято") == "positive"
+    assert kb.classify_review_verdict("принято, но с возвратом на доработку") == "ambiguous"
+    assert kb.classify_review_verdict("") == "positive"
+    assert kb.classify_review_verdict(None) == "positive"
+
+
+def test_negative_verdict_file_routes_to_rework(kanban_home, tmp_path):
+    """A verdict file attached to the card counts as evidence of the rejection
+    equally with prose: a negative verdict file routes the close to rework."""
+    conn = kbc.connect()
+    try:
+        tid, review = _claimed_review(conn, "negative verdict via file")
+        verdict_file = tmp_path / "verdict.md"
+        verdict_file.write_text("Вердикт: не принято. Дефект воспроизводится.", encoding="utf-8")
+        ok = kb.complete_task(
+            conn, tid,
+            summary="Аудит завершён, см. файл.",
+            metadata={"artifacts": [str(verdict_file)]},
+            expected_run_id=review.current_run_id,
+        )
+        assert ok is True
+        assert kb.get_task(conn, tid).status != "done"
+        assert "changes_requested" in _event_kinds(conn, tid)
+    finally:
+        conn.close()
+
+
+def test_negative_verdict_never_makes_card_uncloseable(kanban_home):
+    """AC4 invariant: whatever verdict signal a reviewer close carries, complete_task
+    always returns and never leaves the card in a stuck/rejected state — a negative
+    verdict routes to rework, ambiguity warns and closes, positive closes; nothing
+    raises or becomes uncloseable."""
+    conn = kbc.connect()
+    try:
+        verdicts = [
+            "Вердикт: не принято.",            # negative -> rework
+            "Отклонено, вернуть на доработку.",  # negative -> rework
+            "принято, но с возвратом на доработку",  # ambiguous -> warn + close
+            "результат принят",                # positive -> close
+        ]
+        for i, text in enumerate(verdicts):
+            tid, review = _claimed_review(conn, f"verdict invariant {i}")
+            ok = kb.complete_task(
+                conn, tid, summary=text,
+                expected_run_id=review.current_run_id,
+            )
+            assert ok is True, f"complete_task must never return False/stuck for: {text}"
+            st = kb.get_task(conn, tid).status
+            assert st in ("done", "ready", "running", "todo"), f"uncloseable/stuck: {text} -> {st}"
+        # No card is left uncloseable: every verdict path produced a valid state.
     finally:
         conn.close()
