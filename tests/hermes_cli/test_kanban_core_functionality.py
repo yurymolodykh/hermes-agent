@@ -10,6 +10,7 @@ parity across every registered verb.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -53,6 +54,133 @@ def kanban_home(tmp_path, monkeypatch):
 # Idempotency key
 # ---------------------------------------------------------------------------
 
+
+
+# ---------------------------------------------------------------------------
+# Duplicate-topic guard (live board only)
+# ---------------------------------------------------------------------------
+
+def test_create_with_live_titles_normalized_is_deduped(kanban_home):
+    """Criterion 1: posting a card whose title normalises to a LIVE card's is a
+    no-op — the existing id comes back and no second row is written. Case,
+    whitespace and punctuation are all ignored for the match."""
+    conn = kbc.connect()
+    try:
+        first = kb.create_task(conn, title="Постановка карточек: тема A", assignee="alice")
+        live = kb.get_task(conn, first)
+        assert live is not None and live.status != "archived"
+
+        again = kb.create_task(
+            conn, title="   постановка, КАРТОЧЕК!: тема a  ", assignee="bob",
+        )
+        assert again == first
+
+        rows = conn.execute(
+            "SELECT count(*) AS n FROM tasks WHERE id = ?", (first,)
+        ).fetchone()
+        assert rows["n"] == 1
+    finally:
+        conn.close()
+
+
+def test_create_returns_existing_id_without_error(kanban_home):
+    """Criterion 1: returning the existing identifier is the main path — no
+    exception is raised, no mark of failure."""
+    conn = kbc.connect()
+    try:
+        first = kb.create_task(conn, title="одинаковая работа", assignee="alice")
+        # Same call signature, same title -> id reused.
+        assert kb.create_task(conn, title="одинаковая работа", assignee="alice") == first
+        total = conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"]
+        assert total == 1
+    finally:
+        conn.close()
+
+
+def test_bypass_flag_forces_create_and_events(kanban_home):
+    """Criterion 2: allow_duplicate_title=True creates a fresh card and records a
+    title_dedupe_bypassed event naming the live duplicate — the override is
+    never silent."""
+    conn = kbc.connect()
+    try:
+        first = kb.create_task(conn, title="Дублируемая тема", assignee="alice")
+        dup = kb.create_task(conn, title="дублируемая тема", assignee="bob",
+                            allow_duplicate_title=True)
+        assert dup != first
+        events = conn.execute(
+            "SELECT kind, payload FROM task_events WHERE task_id = ? "
+            "AND kind = 'title_dedupe_bypassed' ORDER BY id", (dup,),
+        ).fetchall()
+        assert len(events) == 1
+        assert events[0]["kind"] == "title_dedupe_bypassed"
+        payload = json.loads(events[0]["payload"])
+        assert payload["duplicate_of"] == first
+    finally:
+        conn.close()
+
+
+def test_archived_title_does_not_block_new_card(kanban_home):
+    """Criterion 3: an ARCHIVED card's title no longer guards the topic — a
+    fresh card with the same title is created normally, not deduped."""
+    conn = kbc.connect()
+    try:
+        old = kb.create_task(conn, title="историческая тема", assignee="alice")
+        # Close it and archive it so it is no longer live.
+        kb.claim_task(conn, old)
+        kb.complete_task(conn, old, summary="done")
+        kb.archive_task(conn, old)
+        archived = kb.get_task(conn, old)
+        assert archived is not None and archived.status == "archived"
+
+        fresh = kb.create_task(conn, title="историческая тема", assignee="bob")
+        assert fresh != old
+        count = conn.execute(
+            "SELECT count(*) AS n FROM tasks WHERE status != 'archived' "
+            "AND id = ?", (fresh,),
+        ).fetchone()["n"]
+        assert count == 1
+    finally:
+        conn.close()
+
+
+def test_done_title_does_not_block_new_card(kanban_home):
+    """Criterion 3 (past-live hardening): a card CLOSED as ``done`` is not live
+    work — posting the same topic again must create a fresh card, returning a
+    new id with two rows in the board. A closed card must never silently swallow
+    a re-post."""
+    conn = kbc.connect()
+    try:
+        old = kb.create_task(conn, title="повторяемая после закрытия тема", assignee="alice")
+        kb.claim_task(conn, old)
+        kb.complete_task(conn, old, summary="closed")
+        closed = kb.get_task(conn, old)
+        assert closed is not None and closed.status == "done"
+
+        fresh = kb.create_task(conn, title="повторяемая после закрытия тема", assignee="bob")
+        assert fresh != old
+        count = conn.execute(
+            "SELECT count(*) AS n FROM tasks WHERE id = ? AND status = 'done'", (old,),
+        ).fetchone()["n"]
+        assert count == 1
+        # A closed card and a live card with the same topic now coexist.
+        total = conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"]
+        assert total == 2
+    finally:
+        conn.close()
+
+
+def test_substantively_distinct_titles_create_normally(kanban_home):
+    """Criterion 4: titles that differ meaningfully (different subject/scope)
+    are each created as before — only full normalized-key equality is deduped."""
+    conn = kbc.connect()
+    try:
+        a = kb.create_task(conn, title="Настроить заметки", assignee="alice")
+        b = kb.create_task(conn, title="Настроить резервное копирование", assignee="bob")
+        assert a != b
+        total = conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"]
+        assert total == 2
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
