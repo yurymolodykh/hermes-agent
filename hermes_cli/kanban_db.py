@@ -3052,6 +3052,14 @@ def complete_task(
     auditable event. Approving a card out of ``review`` stays exempt.
     """
     now = int(time.time())
+    # ``summary``/``result`` may arrive non-string (e.g. an int run id); coerce so
+    # every downstream consumer (gates, event payload, stored result fallback)
+    # sees a str and nothing raises on ``.strip()``/``splitlines()``. Signatures
+    # and the empty-evidence gate are unchanged; ``None`` stays ``None``.
+    if summary is not None:
+        summary = str(summary)
+    if result is not None:
+        result = str(result)
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False
@@ -3093,10 +3101,13 @@ def complete_task(
                        worker_pid   = NULL,
                        block_kind   = NULL,
                        block_recurrences = 0
-                 WHERE id = ?
-                   AND status IN ('running', 'ready', 'blocked', 'review')
-                """
-        params: tuple = (result, now, task_id)
+                WHERE id = ?
+                  AND status IN ('running', 'ready', 'blocked', 'review')
+               """
+        # Persist the most useful handoff prose: an explicit ``result`` wins;
+        # otherwise fall back to ``summary`` (clamped). Signature and the
+        # no-evidence gate are untouched — this only fills ``tasks.result``.
+        params: tuple = (_stored_result(result, summary), now, task_id)
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params = (*params, int(expected_run_id))
@@ -3199,6 +3210,35 @@ def _gate_created_cards(
 
 def _substantive_text(value: Optional[str]) -> bool:
     return bool(value is not None and str(value).strip())
+
+
+_STORED_RESULT_MAX = 500
+
+
+def _stored_result(result: Optional[str], summary: Optional[str]) -> Optional[str]:
+    """Effective ``tasks.result`` to persist on completion.
+
+    An explicitly passed ``result`` stays authoritative. Only when it is
+    ``None`` or an empty string do we fall back to ``summary`` (coerced to
+    ``str`` — a non-string summary must not raise — and clamped to
+    ``_STORED_RESULT_MAX`` at a word boundary so a long handoff is never
+    truncated mid-word). ``None``/blank never produces a value, which keeps
+    the no-evidence refusal unchanged.
+    """
+    if result is not None and result != "":
+        return result
+    if summary is None:
+        return None
+    text = str(summary)
+    if not text.strip():
+        return None
+    if len(text) <= _STORED_RESULT_MAX:
+        return text
+    cut = text[:_STORED_RESULT_MAX]
+    space = cut.rfind(" ")
+    if space > 0:
+        cut = cut[:space]
+    return cut
 
 
 def _gate_empty_completion(

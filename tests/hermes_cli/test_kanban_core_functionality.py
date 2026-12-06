@@ -1391,3 +1391,104 @@ def test_dead_worker_reap_reads_the_log_of_the_dispatching_board(kanban_home):
         assert "no reassignment operation" in (task.last_failure_error or "")
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Completion accounting: summary fills tasks.result when result is absent
+# ---------------------------------------------------------------------------
+
+
+def _open_and_get(conn, title):
+    tid = kb.create_task(conn, title=title, assignee="worker")
+    kb.claim_task(conn, tid)
+    return kb.get_task(conn, tid), tid
+
+
+def test_complete_with_only_summary_persists_first_summary_line_as_result(kanban_home):
+    """Closing a card with only ``summary`` must leave ``tasks.result``
+    populated from that summary (the accounting regression: 364/390 closings
+    had an empty result while the run report carried the outcome)."""
+    conn = kbc.connect()
+    try:
+        task, tid = _open_and_get(conn, "summary-only accounting")
+        summary = "Проверено полезным клиентским сценарием.\nВторая строка итога."
+        assert kb.complete_task(conn, tid, summary=summary) is True
+        task = kb.get_task(conn, tid)
+        assert task.status == "done"
+        assert task.result and task.result.strip()
+        assert task.result.splitlines()[0] == "Проверено полезным клиентским сценарием."
+    finally:
+        conn.close()
+
+
+def test_complete_with_explicit_result_keeps_result_over_summary(kanban_home):
+    """An explicitly passed ``result`` is authoritative even when ``summary``
+    is also provided and differs."""
+    conn = kbc.connect()
+    try:
+        _, tid = _open_and_get(conn, "explicit-result wins")
+        summary = "summary handoff prose"
+        result = "explicit result text"
+        assert kb.complete_task(conn, tid, summary=summary, result=result) is True
+        task = kb.get_task(conn, tid)
+        assert task.result == result
+    finally:
+        conn.close()
+
+
+def test_complete_with_empty_result_uses_summary(kanban_home):
+    """An explicitly passed but empty ``result`` behaves like None: the
+    ``summary`` fallback still applies (boundary: substitution only when
+    result is None or empty)."""
+    conn = kbc.connect()
+    try:
+        _, tid = _open_and_get(conn, "empty-result falls back")
+        assert kb.complete_task(conn, tid, summary="fallback text", result="") is True
+        assert kb.get_task(conn, tid).result == "fallback text"
+    finally:
+        conn.close()
+
+
+def test_complete_with_long_summary_clamped_at_word_boundary(kanban_home):
+    """A summary longer than 500 chars is clamped to 500 without splitting a
+    word, and the stored payload still starts with the original first line."""
+    conn = kbc.connect()
+    try:
+        task, tid = _open_and_get(conn, "long summary clamp")
+        # First line short; then a long tail of words we can split.
+        long_summary = "Заголовок итога.\n" + " ".join(f"word{i:03d}" for i in range(200))
+        assert kb.complete_task(conn, tid, summary=long_summary) is True
+        task = kb.get_task(conn, tid)
+        assert len(task.result) <= 500
+        # No word is broken mid-way: remainder is a full word or empty.
+        last = task.result.split()[-1]
+        assert last.isalnum()
+        assert task.result.splitlines()[0] == "Заголовок итога."
+    finally:
+        conn.close()
+
+
+def test_complete_with_non_string_summary_is_coerced(kanban_home):
+    """A non-string ``summary`` falls back without raising and is stored as
+    its string form when no ``result`` is given."""
+    conn = kbc.connect()
+    try:
+        _, tid = _open_and_get(conn, "non-string summary coerced")
+        assert kb.complete_task(conn, tid, summary=12345) is True
+        assert kb.get_task(conn, tid).result == "12345"
+    finally:
+        conn.close()
+
+
+def test_complete_with_no_evidence_still_rejected(kanban_home):
+    """The no-evidence refusal is unchanged: closing with neither ``result``
+    nor ``summary`` (and no stored result) still raises, even though the
+    result-fill now converts an empty ``result`` into the summary fallback."""
+    conn = kbc.connect()
+    try:
+        _, tid = _open_and_get(conn, "no-evidence still rejected")
+        with pytest.raises(kb.EmptyCompletionError):
+            kb.complete_task(conn, tid, summary="", result="")
+        assert kb.get_task(conn, tid).status == "running"
+    finally:
+        conn.close()
