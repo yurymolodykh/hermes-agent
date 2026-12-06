@@ -13,15 +13,20 @@
 # `cpu` controller to the user manager (root). CPU greed is bounded by the
 # existing `nice` (level 10) that the gateway already applies to its children.
 #
-# The slice is a SIBLING of hermes-gateway.service under app.slice (not inside the
-# gateway's cgroup), so an OOM in a background routine drags down only the slice,
-# never the gateway control plane.
+# NESTING (checked on the live host, hermes.slice FragmentPath exists): systemd
+# nests a slice by name, so `hermes-bg.slice` is a CHILD of `hermes.slice`
+# (cgroup .../user@<uid>.service/hermes.slice/hermes-bg.slice), the same parent
+# that holds hermes-ingest.slice. It is NOT under app.slice and NOT inside the
+# gateway's own cgroup, so an OOM in a background routine drags down only this
+# slice, never the gateway control plane. The MemoryMax=1G here is therefore a
+# ceiling INSIDE hermes.slice's own MemoryMax (14363639808 on this host), not a
+# standalone 1 GiB reservoir.
 
 [Unit]
 Description=Hermes background routines (memory ceiling + I/O weight)
 
 [Slice]
-Slice=app.slice
+Slice=hermes.slice
 MemoryMax=1G
 MemoryHigh=768M
 IOWeight=50
