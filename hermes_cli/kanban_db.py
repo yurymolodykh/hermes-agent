@@ -2842,6 +2842,63 @@ def release_stale_claims(
                 assignee=row["assignee"], run_id=run_id, worker_pid=_opt_int(row["worker_pid"]),
                 heartbeat_stale=bool(heartbeat_stale), retry_status=retry_status,
             )
+
+    # A card that already LEFT ``running`` (back in ``ready``/``blocked``) with a
+    # stale claim and a dead worker is a permanent dead-end: ``_claim_and_open_run``
+    # CAS requires ``claim_lock IS NULL``, and every ``running``-only sweep
+    # (``release_stale_claims`` main loop, ``detect_stale_running``,
+    # ``enforce_max_runtime``) never looks at it, so the tick stays silent and the
+    # board looks frozen — exactly the t_066ce65f wedge (22h in ``ready`` with a
+    # dead ``claim_lock=t480s:...``; the run fell back to ``ready`` without clearing
+    # its claim fields). No worker is running on a non-running card, so there is
+    # nothing to signal: just drop the leftover claim fields and close any run still
+    # holding ``current_run_id`` so the card is dispatachable again. ``blocked``
+    # cards keep their status; only the stale claim is cleared.
+    stale_nonrunning = conn.execute(
+        "SELECT id, claim_lock, worker_pid, worker_started_at, claim_expires "
+        "FROM tasks "
+        "WHERE status IN ('ready', 'blocked') AND claim_lock IS NOT NULL "
+        "  AND claim_expires IS NOT NULL AND claim_expires < ?",
+        (now,),
+    ).fetchall()
+    for row in stale_nonrunning:
+        if row["worker_pid"] and _worker_alive(row["worker_pid"], row["worker_started_at"]):
+            # A live worker behind a card that reports non-running: do not clear the
+            # claim beside it (the worker may still be reconciling). The dead / no-pid
+            # case below is the leftover we actually chase.
+            continue
+        with write_txn(conn):
+            # Re-check under the write lock: an interpreter that bound since the
+            # SELECT changes neither the status nor the claim fields this CAS sees.
+            guard = conn.execute(
+                "SELECT 1 FROM tasks WHERE id = ? AND status IN ('ready', 'blocked') "
+                "  AND claim_lock IS ? AND claim_expires IS NOT NULL "
+                "  AND claim_expires < ? "
+                "  AND (worker_pid IS NULL OR worker_pid = ?)",
+                (row["id"], row["claim_lock"], now, row["worker_pid"]),
+            ).fetchone()
+            if guard is None:
+                continue
+            # ``_record_reclaim`` closes any open run (clearing ``current_run_id``
+            # and the provider/model slots) and appends the ``reclaimed`` event.
+            _record_reclaim(
+                conn, row["id"], {},
+                error="stale_claim_nonrunning",
+                reason="stale_claim_nonrunning",
+                payload={
+                    "stale_lock": row["claim_lock"],
+                    "worker_pid": _opt_int(row["worker_pid"]),
+                    "claim_expires": _to_epoch(row["claim_expires"]),
+                    "now": now,
+                },
+            )
+            conn.execute(
+                "UPDATE tasks SET claim_lock = NULL, claim_expires = NULL, "
+                "worker_pid = NULL, worker_started_at = NULL, current_run_id = NULL "
+                "WHERE id = ?",
+                (row["id"],),
+            )
+            reclaimed += 1
     return reclaimed
 
 
