@@ -1449,8 +1449,9 @@ async def _fs_download_authority(
     local = await _fs_download_path(path, profile, session_id, session=session)
 
     def capture():
-        _hosted_fs_read_guard(local, request)
-        target, _st = _fs_regular_file(local, _fs_profile_home(profile))
+        local2 = _download_inbox_fallback(request, local) or local
+        _hosted_fs_read_guard(local2, request)
+        target, _st = _fs_regular_file(local2, _fs_profile_home(profile))
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:
@@ -1460,6 +1461,27 @@ async def _fs_download_authority(
         return authority
 
     return await asyncio.to_thread(capture)
+
+
+def _download_inbox_fallback(request: Request, target: Any) -> Optional[Path]:
+    """The file an OLD link should serve: ``target`` when it is already within the request's
+    roots, else a same-named file in the request's own delivery inbox (t_e3dd6d54).
+
+    The guard that refuses an out-of-roots path (:func:`hermes_acl_results.require_path`) stays the
+    boundary; this only REMAPS an out-of-roots request onto the recipient's own inbox copy, which
+    is already one of their roots and so passes the very same guard. ``None`` means "keep the
+    original path" (which then answers 403 when it was outside the roots).
+    """
+    if request is None:
+        return None
+    try:
+        from hermes_acl_results import path_allowed, delivery_inbox_fallback
+
+        if path_allowed(request, target):
+            return None  # already in the caller's roots: nothing to remap
+        return delivery_inbox_fallback(request, target)
+    except Exception:  # health: allow BLE001 -- a policy error must not widen anything
+        return None
 
 
 async def _ticketed_fs_download(
@@ -1473,8 +1495,9 @@ async def _ticketed_fs_download(
     from hermes_cli.web_server_file_response import OpenedFileResponse
 
     def checked():
-        _hosted_fs_read_guard(authority.target, request)
-        target, _st = _fs_regular_file(authority.target, _fs_profile_home(profile))
+        target = _download_inbox_fallback(request, authority.target) or authority.target
+        _hosted_fs_read_guard(target, request)
+        target, _st = _fs_regular_file(target, _fs_profile_home(profile))
         return target, None
 
     return OpenedFileResponse(
@@ -1502,6 +1525,8 @@ async def fs_download(
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)
     target = await _fs_download_path(path, profile, session_id, session=session)
+    fallback = await asyncio.to_thread(_download_inbox_fallback, request, target)
+    target = fallback or target
     _hosted_fs_read_guard(target, request)
     target, _st = _fs_regular_file(target, _fs_profile_home(profile))
     await asyncio.to_thread(_refuse_live_database, target)

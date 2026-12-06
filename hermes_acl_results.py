@@ -307,10 +307,18 @@ def delivery_dir_for(subject: Any) -> Optional[Path]:
     """The ONE directory *subject* — and nobody else — may download a handover from, or ``None``.
 
     A deliverable that lives in another person's tree answers 403 to the person it was meant for.
-    The fix is a recipient-scoped inbox rather than the team exchange: ``{HERMES_HOME}/delivery/
+    The fix is a recipient-scoped inbox rather than the team exchange: ``{ROOT}/delivery/
     <subject-slug>`` is added to THAT subject's roots alone (:func:`subject_roots` computes a
     different slug for every other person), so the copy downloads for its recipient and 403s for a
     third user — the exchange, readable by every verified person, would publish it instead.
+
+    The inbox is anchored to the PLATFORM root (:func:`hermes_constants.get_default_hermes_root`),
+    not the scoped profile home: a gateway turn that hands a file over runs in its PROFILE's
+    process (``HERMES_HOME=<root>/profiles/<name>``), while the web server that SERVES the file
+    answers from the root. ``get_hermes_home()`` would therefore split the inbox into a profile
+    copy (with nowhere to serve from) and a root copy (with nothing written into it); the root
+    anchors BOTH to ``<root>/delivery/<slug>``, so what the delivery gate writes is exactly what a
+    download serves (t_e3dd6d54).
 
     The slug is the same sanitizer per-subject memory uses (``tools.memory_tool._subject_dirname``:
     everything outside ``[A-Za-z0-9._-]`` collapses to ``_``, a dots-only or dot-leading name is
@@ -320,15 +328,46 @@ def delivery_dir_for(subject: Any) -> Optional[Path]:
     if not text:
         return None
     try:
-        from hermes_constants import get_hermes_home
+        from hermes_constants import get_default_hermes_root
         from tools.memory_tool import _subject_dirname
 
         slug = _subject_dirname(text)
         if not slug:
             return None
-        return _real(Path(get_hermes_home()) / "delivery" / slug)
+        return _real(Path(get_default_hermes_root()) / "delivery" / slug)
     except Exception:  # health: allow BLE001 -- a stripped build without the constant
         return None
+
+
+def delivery_inbox_fallback(request: Any, target: Any) -> Optional[Path]:
+    """The subject's same-named file in their own delivery inbox for an OLD link, or ``None``.
+
+    The 403 that collected in the bug: links handed out before the inbox existed point at the
+    producer's working path (e.g. ``~/Downloads/…``), which is outside the recipient's roots. The
+    recipient's copy of that deliverable lives in their OWN inbox (already one of their roots), so
+    a download of an out-of-roots path that names a file present there is answered with that file
+    — a redirect of intent, not a boundary widening. The returned path is always inside the
+    subject's own ``delivery/`` root and only its basename is matched, so it can never publish a
+    file the subject could not already read. An unscoped caller, an absent inbox, or a basename
+    that is not there all return ``None`` and the original path answers 403 as before.
+    """
+    if not scoped(request):
+        return None
+    subject = request_subject(request)
+    if not _verified(subject):
+        return None
+    inbox = delivery_dir_for(subject)
+    if inbox is None:
+        return None
+    name = Path(str(target)).name
+    if not name or name in {".", ".."}:
+        return None
+    candidate = _real(inbox / name)
+    if candidate is None or not candidate.is_file():
+        return None
+    if not _within((inbox,), candidate):
+        return None
+    return candidate
 
 
 def _delivery_dirs(subject: Any) -> list[Path]:
