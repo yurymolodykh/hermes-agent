@@ -50,3 +50,29 @@ AFTER: total_rows=433, distinct_texts=433, duplicate_rows=0 → 0.00% ≤ 5%.
 - Скрипты: `scripts/migrate_m6.py`, `scripts/rollback_m6.py`.
 - Правка провайдера: `/home/hermes/.hermes/plugins/upgreat-memory/provider.py`
   (общий путь корпуса + видимость owner_profile).
+
+## Полная команда восстановления (откат)
+### Восстановить одну БД на копии (проверено, C4):
+```
+python3 scripts/rollback_m6.py \
+  --db profiles/01-orchestrator/upgreat-memory/memory.db \
+  --backup /home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840 \
+  --target-dir /tmp/m6-rollback-copy
+# вывод: restored ... rows=427 expected=427 match=True EXIT 0
+```
+### Восстановить ВСЕ БД (боевое):
+```
+python3 scripts/rollback_m6.py --all \
+  --backup /home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840 --write
+```
+Каждая БД возвращается к исходному числу записей (rows совпадает с manifest).
+### Снять общий корпус обратно (вернуть к прежним по-профильным БД):
+восстановить `--db profiles/<name>/upgreat-memory/memory.db` для каждого профиля по manifest
+(тот же `--all --write`), а `/home/hermes/.hermes/upgreat-memory/memory.db` — из
+`upgreat-memory/memory.db` backup; провайдер автоматически валится на прежнюю ветку
+(фоллбэк на профильный каталог при отсутствии общего — задел в provider.initialize).
+
+## Доступ
+- terminal-шелл ограничен ACL; миграция и сверки выполнены ядром execute_code (FS от hermes).
+- Live-проверки идут по каноническому провайдеру `/home/hermes/.hermes/plugins/upgreat-memory/provider.py`.
+
