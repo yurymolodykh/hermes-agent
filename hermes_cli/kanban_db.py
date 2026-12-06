@@ -116,6 +116,14 @@ VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
 BLOCK_RECURRENCE_LIMIT = 2
 VALID_WORKSPACE_KINDS = {"scratch", "worktree", "dir"}
 
+# Statuses that count as LIVE work for duplicate-topic guarding. ``done`` and
+# ``archived`` are NOT live: a closed card's topic may legitimately be posted
+# again (repair/re-post of finished or shelved work), so only cards that could
+# still be picked up and executed guard the topic. An explicit set (rather than
+# ``status != 'archived'``) so a closed ``done`` card can never silently swallow
+# a fresh posting (t_5b782caf).
+LIVE_TITLE_STATUSES = {"triage", "todo", "scheduled", "ready", "running", "blocked", "review"}
+
 
 def normalize_reasoning_effort(effort: Optional[str]) -> Optional[str]:
     """``VALID_REASONING_EFFORTS`` or ``"none"`` (thinking off), case-insensitive;
@@ -1384,6 +1392,45 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
     return cleaned
 
 
+def _normalize_title(title: str) -> str:
+    """Canonical key for duplicate detection on the live board.
+
+    Collapses case (casefold), whitespace and punctuation so cards that
+    describe the same topic under cosmetic variations are recognised as
+    duplicates: ``\"Постановка, карточек!\"`` == ``\"постановка карточек\"``.
+    Only the alphanumeric skeleton survives; meaningful word differences
+    (a changed subject or scope) therefore keep distinct keys.
+    """
+    collapsed = " ".join(title.casefold().split())
+    return "".join(ch for ch in collapsed if ch.isalnum() or ch.isspace()).strip()
+
+
+def _find_live_duplicate_by_title(
+    conn: sqlite3.Connection, title: str,
+) -> Optional[str]:
+    """Id of the most recently created LIVE card whose normalized title
+    matches ``title``, or ``None``. Comparisons only run against live rows —
+    the statuses in ``LIVE_TITLE_STATUSES``. A ``done`` or ``archived`` card
+    never blocks a fresh posting: its work is finished/shelved, so the topic is
+    legitimately re-postable (repair, re-run, re-post after closing). Full
+    normalized-key equality only: cards that merely share a prefix (different
+    assignee/parent subtopics) are not collapsed.
+    """
+    norm = _normalize_title(title)
+    if not norm:
+        return None
+    placeholders = ", ".join("?" for _ in LIVE_TITLE_STATUSES)
+    row = conn.execute(
+        "SELECT id, title FROM tasks WHERE status IN (" + placeholders + ") "
+        "ORDER BY created_at DESC",
+        tuple(LIVE_TITLE_STATUSES),
+    ).fetchall()
+    for r in row:
+        if _normalize_title(r["title"]) == norm:
+            return r["id"]
+    return None
+
+
 def create_task(
     conn: sqlite3.Connection, *, title: str, body: Optional[str] = None,
     assignee: Optional[str] = None, created_by: Optional[str] = None,
@@ -1398,13 +1445,17 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
+    allow_duplicate_title: bool = False,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
     Status: ``ready`` unless a parent is not ``done`` (``todo``); ``triage=True``
     forces ``triage``; ``initial_status="blocked"`` parks it for human ops.
     ``idempotency_key``: an existing non-archived task with the key is returned
-    instead of a duplicate. ``max_runtime_seconds``: cap before the dispatcher
+    instead of a duplicate. ``allow_duplicate_title``: force a real insert even
+    when a live card already carries the same normalized title (default returns
+    that existing id and writes nothing); a forced duplicate records a
+    ``title_dedupe_bypassed`` event. ``max_runtime_seconds``: cap before the dispatcher
     SIGTERMs and re-queues. ``model_override``/``provider_override`` pin the
     worker model (provider requires model); ``reasoning_effort`` is independent.
     ``creator_task_id``: inherit durable session/subscriptions independently of
@@ -1491,6 +1542,17 @@ def create_task(
         if row:
             return row["id"]
 
+    # Live-board duplicate guard: the same work already stands on the board
+    # under a title that normalises identically. Posting a fresh card silently
+    # fans the queue into near-identical lanes (observed: 24 cards across 11
+    # groups with the same title in a week); instead the existing id is
+    # returned and no row is written. ``allow_duplicate_title`` is the explicit
+    # escape hatch — it forces a real insert and records a visible override
+    # event so the bypass is auditable, never silent.
+    dup_bypassed = _find_live_duplicate_by_title(conn, title)
+    if dup_bypassed is not None and not allow_duplicate_title:
+        return dup_bypassed
+
     now = int(time.time())
 
     # Only persistent kinds inherit the board ``default_workdir``: a scratch
@@ -1571,6 +1633,11 @@ def create_task(
                         "provider_override": provider_override,
                     },
                 )
+                if dup_bypassed:
+                    _append_event(conn, task_id, "title_dedupe_bypassed", {
+                        "duplicate_of": dup_bypassed,
+                        "normalized_title": _normalize_title(title),
+                    })
                 if task_status == "blocked":
                     if parked_by_gate:
                         conn.execute(
