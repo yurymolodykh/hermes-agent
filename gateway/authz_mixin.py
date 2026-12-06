@@ -308,7 +308,17 @@ class GatewayAuthorizationMixin:
         if owned and (platform is None or platform in owned):
             return False
         routes = getattr(config, "profile_routes", None) or []
-        if not any(r.enabled and r.profile == profile_name and r.bot_profile is None for r in routes):
+        # "Shared bot" is the bot the primary profile actually owns — not just the ``default`` one.
+        # A route's ``bot_profile`` is already normalized by ``_bot_profile_key`` at parse, so compare
+        # keys (idempotent) rather than re-normalizing. Default primary -> key None (as before),
+        # a named primary (e.g. 01-orchestrator) -> its profile name.
+        from gateway.profile_routing import _bot_profile_key
+
+        primary_key = _bot_profile_key(getattr(self, "_primary_profile_name", None) or "default")
+        if not any(
+            r.enabled and r.profile == profile_name and _bot_profile_key(r.bot_profile) == primary_key
+            for r in routes
+        ):
             return False
         from gateway.run import _multiplex_profile_homes
         try:
