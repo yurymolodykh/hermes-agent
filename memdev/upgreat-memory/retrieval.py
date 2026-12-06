@@ -311,7 +311,7 @@ class HybridRetriever:
         abstention_z: float = 1.5,
         absolute_floor: float = 1.0 / 60.0,
         veto_enabled: bool = False,
-        veto_threshold: float = 0.50,
+        veto_threshold: float = 0.35,
     ) -> list[dict]:
         """Multi-signal retrieval: BM25 + local dense (LSA) + entity matching, fused by
         RRF, cut off by per-query z-score and an abstention rule ("no certainty → return

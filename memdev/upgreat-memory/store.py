@@ -26,6 +26,21 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _model_base(tag: str) -> str:
+    """Base name of an embedding-model tag: '' for any spelling of the same model.
+
+    ``onnx:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2|symmetric-embed-v1``
+    and ``paraphrase-multilingual-MiniLM-L12-v2-onnx|symmetric-embed-v1`` both reduce to
+    ``paraphrase-multilingual-minilm-l12-v2``.
+    """
+    name = str(tag or "").split("|")[0].rsplit("/", 1)[-1].lower()
+    if name.endswith("-onnx"):
+        name = name[: -len("-onnx")]
+    if name.startswith("onnx:"):
+        name = name[len("onnx:") :]
+    return name
+
+
 def _search_text_of(row: dict) -> str:
     return str(row.get("search_text") or row.get("canonical_text") or "")
 
@@ -630,6 +645,16 @@ class MemoryStore:
             )
 
     def get_embeddings(self, ids: list[str], model: str) -> dict[str, list[float]]:
+        """Stored vectors for ``ids`` written under ``model``.
+
+        The model tag is compared on its *base name* (scheme prefix and ``-onnx``
+        suffix ignored, everything before ``|`` kept) and only after an exact-tag
+        lookup came back empty: the encoder that WRITES vectors (neural-reindex) and
+        the one that READS them (hot search path) may spell the same model
+        differently ("…MiniLM-L12-v2-onnx" vs "onnx:sentence-transformers/…").
+        Without that, a spelling drift silently empties the dense channel and makes
+        every veto call re-encode the candidate set per query.
+        """
         if not ids:
             return {}
         marks = ", ".join("?" for _ in ids)
@@ -637,7 +662,18 @@ class MemoryStore:
             f"SELECT memory_id,vector_json FROM memory_embeddings WHERE model=? AND memory_id IN ({marks})",
             (model, *ids),
         ).fetchall()
-        return {r["memory_id"]: json.loads(r["vector_json"]) for r in rows}
+        if rows:
+            return {r["memory_id"]: json.loads(r["vector_json"]) for r in rows}
+        base = _model_base(model)
+        rows = self._conn.execute(
+            f"SELECT memory_id,model,vector_json FROM memory_embeddings WHERE memory_id IN ({marks})",
+            tuple(ids),
+        ).fetchall()
+        return {
+            r["memory_id"]: json.loads(r["vector_json"])
+            for r in rows
+            if _model_base(r["model"]) == base
+        }
 
     def reindex_embeddings(
         self,
