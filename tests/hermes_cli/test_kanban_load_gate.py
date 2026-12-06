@@ -494,10 +494,12 @@ def test_dispatch_spawns_again_once_the_host_clears(
 
 
 @pytest.mark.real_load_gate
-def test_deferred_tick_reads_as_saturation_not_a_stall(
+def test_deferred_tick_is_its_own_class_not_capacity(
     kanban_home, all_assignees_spawnable, gate_seam, monkeypatch,
 ):
-    """A load-deferred tick must not trigger the 'dispatcher stuck' warning."""
+    """A load-deferred tick is its OWN class (host is the blocker), NOT 'saturation':
+    it must neither read as capacity (workers proving host health) nor arm the
+    'dispatcher stuck' warning — the watcher tracks it on a separate counter."""
     monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
     monkeypatch.setattr(gate, "spawn_gate", _deferring_gate("load 14.00 > ceiling 8.00 (reference, non-blocking)"))
 
@@ -505,7 +507,9 @@ def test_deferred_tick_reads_as_saturation_not_a_stall(
         kb.create_task(conn, title="a", assignee="alice")
         res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 42)
 
-    assert kbd.capacity_bound([res]) is True
+    assert res.load_deferred
+    # Not capacity: it must not collapse into "saturated ... workers are running".
+    assert kbd.capacity_bound([res]) is False
     summary = kbsupp.describe_suppression([res])
     assert "load_deferred[load 14.00 > ceiling 8.00 (reference, non-blocking)]" in summary
 

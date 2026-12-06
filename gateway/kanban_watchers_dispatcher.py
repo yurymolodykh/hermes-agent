@@ -243,6 +243,31 @@ class _KanbanDispatcher:
                             conn.close()
         return False
 
+    def spawnable_count(self) -> int:
+        """Count of ready+assigned+unclaimed spawnable tasks across ALL boards (incl.
+        review when review dispatch is on). Used by the load-stall alert's
+        \"готовых карточек Z\". Never raises on a broken board; a board that fails to
+        read contributes 0."""
+        kbd = _kbd()
+        _review_probe = kbd.review_dispatch_enabled()
+        from hermes_cli import kanban_db as _kb
+        total = 0
+        with _kb.pin_first_board_resolution():
+            for slug in self._board_slugs():
+                conn = None
+                try:
+                    conn = _kbc().connect(board=slug)
+                    total += kbd._spawnable_count(conn, "ready")
+                    if _review_probe:
+                        total += kbd._spawnable_count(conn, "review")
+                except Exception:
+                    continue
+                finally:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+        return total
+
     def auto_decompose_tick(self, auto_decompose_per_tick: int) -> int:
         """Auto-decompose up to N triage tasks across all boards into ready workgraphs.
 
