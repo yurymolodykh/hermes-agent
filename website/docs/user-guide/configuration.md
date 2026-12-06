@@ -137,7 +137,7 @@ database:
 
   # Optional WAL sizing pragmas (integers). Unset = SQLite defaults.
   # wal_autocheckpoint: 1000     # pages between automatic checkpoints
-  # journal_size_limit: 67108864 # cap the WAL/journal size in bytes
+  # journal_size_limit: 16777216 # cap the WAL/journal size in bytes
 ```
 
 Hermes also warns (once per process per database) when an existing

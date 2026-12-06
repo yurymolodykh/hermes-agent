@@ -21,7 +21,7 @@ database:
   journal_mode: "wal"  # Supported values: "wal", "delete"
   # Optional WAL sizing pragmas (integers). Unset = SQLite defaults.
   # wal_autocheckpoint: 1000     # pages between automatic checkpoints
-  # journal_size_limit: 67108864 # cap the WAL/journal file size in bytes
+  # journal_size_limit: 16777216 # cap the WAL/journal file size in bytes
   #
   # Durability level for every state.db connection: OFF, NORMAL, FULL, EXTRA
   # (or 0-3). Unset leaves SQLite's default, which is baked in at compile time
