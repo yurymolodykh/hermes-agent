@@ -431,3 +431,46 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
     conn.execute(f'DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED}', (WORKER_PREFIX + '*', cutoff))
     for prefix in (RETIRED_PREFIX, ROUTE_FENCE_PREFIX):
         _reclaim_expired(conn, prefix, cutoff)
+
+
+def orphan_result_keys(conn, older_than=RETRY_HORIZON_S):
+    """Result rows with no live admission and no deletion tombstone, aged past *older_than*.
+
+    ``prune_retired_tombstones`` reclaims a result only through its paired
+    ``terminal_admission`` tombstone (written on the delete/retire path). A result whose
+    admission settled (``status='terminal'``) but whose session was never deleted has NO
+    tombstone and is a legitimate live settled result -- it must not be touched. A genuine
+    orphan is a result whose admission row is gone from ``session_admissions`` entirely (a
+    write path that never produced a tombstone) and whose referenced session is not a live
+    session (absent, or last activity older than the exact-retry horizon), so neither a retry
+    nor a reissue can serve it. ``prune_orphan_results`` is the idempotent pass that reclaims
+    these; this helper is the dry-run probe (and the source of the applied row list).
+    """
+    from hermes_state_terminal import RESULT_PREFIX, ADMISSION_PREFIX
+    now = time.time()
+    cutoff = now - older_than
+    keys = []
+    for (key,) in conn.execute('SELECT key FROM state_meta WHERE key LIKE ?', (RESULT_PREFIX + '%',)):
+        if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (ADMISSION_PREFIX + key[len(RESULT_PREFIX):],)).fetchone():
+            continue  # paired with a tombstone; prune_retired_tombstones owns it
+        row = conn.execute('SELECT 1 FROM session_admissions WHERE admission_id=?', (key[len(RESULT_PREFIX):],)).fetchone()
+        if row is not None:
+            continue  # a live session_admissions row (any status): legitimately settled grid result
+        sid = conn.execute("SELECT json_extract(value, '$.result.session_id') FROM state_meta WHERE key=?", (key,)).fetchone()
+        sid = sid[0] if sid else None
+        if sid is not None:
+            s = conn.execute('SELECT last_activity_at FROM sessions WHERE id=?', (sid,)).fetchone()
+            if s is not None and s[0] is not None and s[0] > cutoff:
+                continue  # session still sees activity inside the exact-retry horizon
+        keys.append(key)
+    return keys
+
+
+def prune_orphan_results(conn, older_than=RETRY_HORIZON_S):
+    """Idempotent reclaim of orphan result rows (see :func:`orphan_result_keys`). Returns the
+    deleted keys. Safe to call on a live store: it never touches a row whose admission is in
+    ``session_admissions`` or whose session is active inside *older_than*."""
+    keys = orphan_result_keys(conn, older_than=older_than)
+    for key in keys:
+        conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+    return keys
