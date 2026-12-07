@@ -361,6 +361,7 @@ def _apply_owner_artifact_gate(
             platform="telegram",
             chat_id=chat_id,
             reason=f"service:extension:{Path(path).suffix.lower() or '<none>'}",
+            artifacts=[Path(path).name],
             path=suppression_journal,
         )
     return kept, dropped

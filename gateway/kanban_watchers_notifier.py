@@ -449,6 +449,7 @@ def _policy_artifact_payload(task_id: str, platform: str, chat_id: str, event_pa
             platform=platform,
             chat_id=chat_id,
             reason=f"service:extension:{Path(path).suffix.lower() or '<none>'}",
+            artifacts=[Path(path).name],
         )
     return {"artifacts": delivered} if delivered else None
 
@@ -805,21 +806,30 @@ class _Collector:
                     reason=f"{REASON_FOREIGN_USER}:{origin_platform}:{origin_chat}",
                 )
                 continue
+            ev_payload = getattr(ev, "payload", None)
             category, reason = classify_kanban_event(
                 kind=ev.kind,
-                payload=getattr(ev, "payload", None),
+                payload=ev_payload,
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
                 suppress_summary_only=self.owner_policy.suppress_summary_only_completion,
             )
             if category is None:
+                # Journal the dropped artifact basenames too, so the owner digest can name
+                # what was hidden even when the row's ``reason`` is the only other record.
+                # The classifier's ``offlist`` reason embeds them, but a digest must not depend
+                # on parsing prose — carry them as a structured field as well.
+                dropped = [
+                    Path(p).name for p in artifact_paths((ev_payload or {}).get("artifacts") or ())
+                ]
                 record_suppressed(
                     task_id=task_id,
                     event_kind=ev.kind,
                     platform=platform,
                     chat_id=sub.get("chat_id") or "",
                     reason=reason,
+                    artifacts=dropped,
                 )
                 continue
             categories[ev.id] = (category, reason)

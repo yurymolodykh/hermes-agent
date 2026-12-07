@@ -26,9 +26,11 @@ from gateway.owner_delivery_policy import (
     digest_was_delivered,
     filter_artifacts,
     foreign_recipient,
+    format_suppression_digest,
     mark_digest_delivered,
     record_suppressed,
     summarize_suppressed,
+    suppression_digest,
 )
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
@@ -59,7 +61,7 @@ def test_root_completion_with_deliverable_and_source_files():
     )
     assert category == "final"
     assert "artifact" in reason
-    assert filter_artifacts(payload["artifacts"]) == ["/tmp/report.pdf"]
+    assert filter_artifacts(payload["artifacts"]) == ["/tmp/report.pdf", "/tmp/notes.md"]
 
 
 def test_root_completion_without_artifacts_or_summary_is_silent():
@@ -80,11 +82,12 @@ def test_source_only_artifacts_are_gated_but_a_final_mark_lets_them_through():
 
     "Итоговые артефакты (только итоговые)… без каких-то джейсонов, промежуточных скриптов на
     питоне." A handoff of source files only therefore carries no owner-facing deliverable unless
-    the card marks it final.
+    the card marks it final. Markdown is a report format and IS a deliverable, so a lone ``.md``
+    rides out on its own.
     """
     category, reason = classify_kanban_event(
         kind="completed",
-        payload={"artifacts": ["/tmp/a.md", "/tmp/b.py", "/tmp/c.log"]},
+        payload={"artifacts": ["/tmp/b.py", "/tmp/c.log", "/tmp/data.json"]},
         has_open_ancestor=False,
     )
     assert category is None
@@ -174,8 +177,63 @@ def test_service_kinds_never_reach_the_owner(kind):
 def test_filter_artifacts_default_whitelist():
     paths = ["/x/report.pdf", "/x/a.docx", "/x/b.html", "/x/c.png", "/x/d.zip",
              "/x/s.md", "/x/s.json", "/x/s.py", "/x/s.log", "/x/s.diff", "/x/s.jsonl", "/x/s.out"]
-    assert filter_artifacts(paths) == ["/x/report.pdf", "/x/a.docx", "/x/b.html", "/x/c.png", "/x/d.zip"]
-    assert ".md" not in DEFAULT_ARTIFACT_EXTENSIONS
+    assert filter_artifacts(paths) == [
+        "/x/report.pdf", "/x/a.docx", "/x/b.html", "/x/c.png", "/x/d.zip", "/x/s.md"]
+    assert ".md" in DEFAULT_ARTIFACT_EXTENSIONS
+
+
+def test_all_offlist_artifacts_with_summary_is_distinct_and_names_files():
+    """A card that declared files, all off the whitelist, is a DIFFERENT event from one that
+    declared nothing — and its reason names the dropped files so the loss is not silent."""
+    # An explicit list WITHOUT markdown stands in for an owner config that still lacks ``.md``:
+    # the classifier must then tell offlist (named) from nothing-declared, not collapse them.
+    exts = (".pdf", ".docx", ".html")
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"summary": "итог", "artifacts": ["/tmp/out/sat-imagery-rf.md", "/tmp/out/sources.json"]},
+        has_open_ancestor=False,
+        extensions=exts,
+        suppress_summary_only=True,
+    )
+    assert category is None
+    # The dropped basenames (and their extensions, by way of the names) are in the reason.
+    assert reason == "no_artifact_completion:offlist:2:sat-imagery-rf.md,sources.json"
+    assert "offlist" in reason and reason != "no_artifact_completion:summary_only"
+
+
+def test_all_offlist_artifacts_under_default_is_still_final_summary():
+    """With ``suppress_summary_only=false`` (the shipped default) text still rides out."""
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"summary": "итог", "artifacts": ["/tmp/a.json", "/tmp/b.py"]},
+        has_open_ancestor=False,
+        suppress_summary_only=False,
+    )
+    assert category == "final"
+    assert reason == "final:summary"
+
+
+def test_no_artifacts_declared_is_a_distinct_reason():
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"summary": "итог"},
+        has_open_ancestor=False,
+        suppress_summary_only=True,
+    )
+    assert category is None
+    assert reason == "no_artifact_completion:no_artifacts:summary_only"
+
+
+def test_single_markdown_report_is_final_on_default_list():
+    """Acceptance #2: a card with one ``.md`` report is ``final`` on the DEFAULT list."""
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"artifacts": ["/tmp/sat-imagery-rf.md"], "summary": "снимки"},
+        has_open_ancestor=False,
+        suppress_summary_only=True,
+    )
+    assert category == "final"
+    assert reason == "final:1_artifact(s)"
 
 
 def test_owner_delivery_config_defaults_and_rollback():
@@ -203,6 +261,48 @@ def test_record_suppressed_writes_jsonl_with_reason(tmp_path):
         "ts": "2023-11-14T22:13:20Z", "task_id": "t_1", "event_kind": "crashed",
         "platform": "telegram", "chat_id": "chat-1", "reason": "service:crashed",
     }]
+
+
+def test_record_suppressed_can_name_the_dropped_files(tmp_path):
+    log = tmp_path / "logs" / "delivery-policy-suppressed.log"
+    record_suppressed(
+        task_id="t_2", event_kind="completed", platform="telegram", chat_id="chat-1",
+        reason="no_artifact_completion:offlist:2:sat-imagery-rf.md,sources.json",
+        artifacts=["sat-imagery-rf.md", "sources.json"], path=log, now=1_700_000_000,
+    )
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    row = rows[0]
+    assert row["reason"] == "no_artifact_completion:offlist:2:sat-imagery-rf.md,sources.json"
+    assert row["artifacts"] == ["sat-imagery-rf.md", "sources.json"]
+
+
+def test_suppression_digest_reports_count_platform_cards_and_extensions(tmp_path):
+    log = tmp_path / "logs" / "delivery-policy-suppressed.log"
+    base = 1_700_000_000
+    record_suppressed(task_id="t_a", event_kind="completed", platform="telegram", chat_id="c",
+                      reason="no_artifact_completion:offlist:2:a.md,b.json",
+                      artifacts=["a.md", "b.json"], path=log, now=base)
+    record_suppressed(task_id="t_b", event_kind="completed", platform="local", chat_id="c",
+                      reason="no_artifact_completion:offlist:1:c.py",
+                      artifacts=["c.py"], path=log, now=base + 60)
+    data = suppression_digest(hours=24, path=log, now=base + 3600)
+    assert data["count"] == 2
+    assert [r["task_id"] for r in data["rows"]] == ["t_a", "t_b"]
+    assert {r["platform"] for r in data["rows"]} == {"telegram", "local"}
+    assert ".py" in data["extensions"]
+    text = format_suppression_digest(data)
+    assert "2" in text and "t_a" in text and "t_b" in text
+    assert "a.md" in text and "b.json" in text and "c.py" in text
+    assert "расширения отброшенных файлов" in text
+
+
+def test_suppression_digest_empty_day_renders_to_nothing(tmp_path):
+    log = tmp_path / "logs" / "delivery-policy-suppressed.log"
+    record_suppressed(task_id="t_a", event_kind="completed", platform="telegram", chat_id="c",
+                      reason="service:crashed", path=log, now=1_700_000_000)
+    data = suppression_digest(hours=1, path=log, now=1_700_000_000 + 7200)
+    assert data["count"] == 0
+    assert format_suppression_digest(data) == "", "a quiet day is the good outcome: no line"
 
 
 # --- notifier wiring -----------------------------------------------------------------
@@ -370,8 +470,8 @@ def test_intermediate_completed_under_open_parent_is_suppressed_and_journalled(r
 def test_final_completion_sends_summary_passively_without_wake(run_tick, tmp_path):
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4")
-    notes = tmp_path / "notes.md"
-    notes.write_text("notes", encoding="utf-8")
+    notes = tmp_path / "notes.json"
+    notes.write_text("{}", encoding="utf-8")
     tid = _completed_task(summary="Отчёт по конкурсу готов", artifacts=[str(pdf), str(notes)])
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
@@ -381,10 +481,12 @@ def test_final_completion_sends_summary_passively_without_wake(run_tick, tmp_pat
     assert tid in text
     assert "Отчёт по конкурсу готов" in text, "a final ping must carry the task summary, not just ✅"
     assert adapter.handled == [], "a final deliverable is passive: no wake turn"
-    # The whitelist is the gate on Telegram again: the PDF rides out, the unmarked `.md` note does
-    # not — and its suppression is journalled rather than silent.
+    # The whitelist is the gate on Telegram again: the PDF rides out, the unmarked `.json` note
+    # does not — and its suppression is journalled, naming the dropped file, rather than silent.
     assert adapter.documents == [str(pdf)]
-    assert [r["reason"] for r in run_tick.rows()] == ["service:extension:.md"]
+    rows = run_tick.rows()
+    assert [r["reason"] for r in rows] == ["service:extension:.json"]
+    assert rows[0]["artifacts"] == ["notes.json"], "the suppression row names the dropped file"
 
 
 def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
@@ -393,6 +495,50 @@ def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
     run_tick(adapter, _policy())
     assert adapter.sent == []
     assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
+
+
+def test_all_offlist_completion_is_journalled_with_named_files_and_digest(run_tick, tmp_path):
+    """Acceptance #1/#4 on the REAL notifier path: a card whose completed handoff declares
+    files, every one off the whitelist, with ``suppress_summary_only`` on.
+
+    This is the exact shape of the t_fac4066c loss. The classifier drops it as ``offlist``,
+    and the suppression row must carry BOTH the named reason AND the structured ``artifacts``
+    list, so the owner digest can name the files and their extensions instead of a bare number.
+    """
+    report = tmp_path / "sat-imagery-rf.md"
+    report.write_text("# Снимки\n", encoding="utf-8")
+    sources = tmp_path / "sources.json"
+    sources.write_text("[]", encoding="utf-8")
+    tid = _completed_task(
+        summary="Лучшие публично бесплатные снимки по РФ",
+        artifacts=[str(report), str(sources)],
+    )
+    adapter = RecordingAdapter()
+    # Narrow whitelist WITHOUT markdown plus file-only delivery reproduces the loss condition.
+    policy = OwnerDeliveryConfig(
+        platforms=("telegram",),
+        artifact_extensions=(".pdf", ".docx"),
+        suppress_summary_only_completion=True,
+    )
+    run_tick(adapter, policy)
+
+    assert adapter.sent == [], "file-only delivery must not surface a summary-only completion"
+    rows = run_tick.rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["task_id"] == tid
+    # reason names the dropped files AND the structured field carries them for the digest.
+    assert row["reason"] == "no_artifact_completion:offlist:2:sat-imagery-rf.md,sources.json"
+    assert sorted(row["artifacts"]) == ["sat-imagery-rf.md", "sources.json"]
+
+    # The digest over this real journal row names files + their extensions, not a bare count.
+    import gateway.owner_delivery_policy as odp
+    log = tmp_path / "home" / "logs" / "delivery-policy-suppressed.log"
+    data = odp.suppression_digest(hours=24, path=log, now=1_799_999_999)
+    assert data["count"] == 1
+    text = odp.format_suppression_digest(data)
+    assert "sat-imagery-rf.md" in text and "sources.json" in text, "digest names the hidden files"
+    assert ".md" in data["extensions"] and ".json" in data["extensions"]
 
 
 def test_service_artifacts_are_suppressed_and_journalled(run_tick, tmp_path):

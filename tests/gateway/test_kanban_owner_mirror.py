@@ -324,6 +324,8 @@ def test_service_extensions_are_withheld_and_journalled(tmp_path, monkeypatch, j
     suppressed = [r["reason"] for r in _rows(journals["suppressed"])]
     assert sorted(suppressed) == ["service:extension:.json", "service:extension:.py"]
     assert all(r["platform"] == "telegram" for r in _rows(journals["suppressed"]))
+    # Each suppressed row names the dropped file that stayed on the board, never a silent loss.
+    assert sorted(r["artifacts"][0] for r in _rows(journals["suppressed"])) == ["data.json", "tool.py"]
 
 
 def test_a_card_marked_final_ships_its_offlist_artifact(tmp_path, monkeypatch, journals):

@@ -22,10 +22,14 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 # Deliverable file types the owner accepts in chat. Source, log and diff artifacts stay
-# on disk: they are re-readable evidence for the board, not a message.
+# on disk: they are re-readable evidence for the board, not a message. Markdown is on the
+# list because it is a report format, not a source file: a card's ``.md`` write-up is the
+# deliverable itself. Everything else a run produces along the way (``.py``, ``.json``,
+# ``.log``, ``.diff``, ``.jsonl``) is re-readable evidence for the board.
 DEFAULT_ARTIFACT_EXTENSIONS = (
     ".pdf", ".docx", ".doc", ".xlsx", ".pptx", ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".svg", ".webp", ".zip", ".csv", ".txt",
+    ".md", ".markdown",
 )
 
 # Block kinds that are a genuine owner decision: nobody else can move the card.
@@ -141,7 +145,7 @@ def filter_artifacts(paths: Iterable[Any], extensions: Optional[Sequence[str]] =
     This is the GATE for the owner's Telegram chat: the deliverable list says what the owner
     accepts as an attachment there, and everything else (scripts, logs, JSON, diffs) stays on the
     board. A file the card itself marks as final passes regardless (:func:`deliverable_artifacts`),
-    so a legitimate ``.md`` report is never lost to its suffix.
+    so a per-unit artifact the list does not name is still deliverable when the card calls it final.
     """
     allowed = {ext.lower() for ext in (extensions if extensions is not None else DEFAULT_ARTIFACT_EXTENSIONS)}
     kept: list[str] = []
@@ -189,8 +193,8 @@ def final_artifact_marks(payload: Optional[Mapping[str, Any]]) -> tuple[bool, tu
     * ``final_artifacts: [...]`` — these paths are final (rest of the set still gated);
     * an ``artifacts`` entry given as ``{"path": ..., "final": true}``.
 
-    A final artifact is delivered regardless of its extension: a legitimately final ``.md`` report
-    must not be dropped by a list that exists to silence intermediate scripts.
+    A final artifact is delivered regardless of its extension: a per-unit artifact the list does not
+    name must not be dropped when the card itself calls it final.
     """
     payload = payload or {}
     whole = payload.get("final") is True or payload.get("is_final") is True
@@ -320,8 +324,9 @@ def classify_kanban_event(
             raw_artifacts = (payload or {}).get("artifacts") or ()
         entries = raw_artifacts if isinstance(raw_artifacts, (list, tuple)) else ()
         # The owner's whitelist is the gate: intermediate scripts/logs/JSON stay on the board.
-        # An artifact the card marks final passes regardless of suffix, so a legitimate final
-        # ``.md`` report is not lost. Off-list files are counted, never dropped silently.
+        # An artifact the card marks final passes regardless of suffix, so a per-unit file the list
+        # does not name is not lost when the card calls it final. Off-list files are counted and
+        # named, never dropped silently: the ``offlist`` suppression reason carries their names.
         delivered, suppressed = deliverable_artifacts(entries, extensions, payload=payload)
         summary = _payload_value(payload, "summary")
         if not summary and task is not None:
@@ -333,8 +338,19 @@ def classify_kanban_event(
             return "final", reason
         if summary and not suppress_summary_only:
             return "final", "final:summary"
+        if suppressed:
+            # Every declared artifact sits outside the whitelist (and the card marked none of
+            # them final), so under file-only delivery this card's real output is being hidden.
+            # This is a DIFFERENT event from a card that declared nothing — the reason must say
+            # so, and it must name the dropped files, or a silenced report is indistinguishable
+            # from an honest "there was no report". Names are the on-disk basenames, so the
+            # operator sees exactly what the owner did not.
+            names = ",".join(Path(p).name for p in suppressed)
+            return None, f"{REASON_NO_ARTIFACT_COMPLETION}:offlist:{len(suppressed)}:{names}"
         if summary:
-            return None, f"{REASON_NO_ARTIFACT_COMPLETION}:summary_only"
+            # No artifacts were declared at all on the handoff — the card finished with text
+            # and a summary, and ``suppress_summary_only`` hides that text-only completion.
+            return None, f"{REASON_NO_ARTIFACT_COMPLETION}:no_artifacts:summary_only"
         # HEAD's spelling stays untouched: the suppression journal is already written with it.
         return None, "service:empty_completed"
     if kind in {"review_requested", "changes_requested", "commented", "archived", "unblocked"}:
@@ -372,13 +388,15 @@ def record_delivered(
     reason: str,
     path: Optional[Path] = None,
     now: Optional[float] = None,
+    artifacts: Sequence[str] = (),
 ) -> bool:
     """Append one jsonl row to the DELIVERY journal; never raises.
 
     Same shape as :func:`record_suppressed` so one reader can scan both, and the same rule: a
-    journal failure is a logging problem, never a delivery problem.
+    journal failure is a logging problem, never a delivery problem. ``artifacts`` is the
+    optional list of file names this row concerns, kept for the observability digests.
     """
-    row = {
+    row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
         "task_id": task_id,
         "event_kind": event_kind,
@@ -386,6 +404,8 @@ def record_delivered(
         "chat_id": chat_id,
         "reason": reason,
     }
+    if artifacts:
+        row["artifacts"] = list(artifacts)
     try:
         target = Path(path) if path is not None else delivery_log_path()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -406,13 +426,17 @@ def record_suppressed(
     reason: str,
     path: Optional[Path] = None,
     now: Optional[float] = None,
+    artifacts: Sequence[str] = (),
 ) -> bool:
     """Append one jsonl row to the suppression journal; never raises.
 
     Returns whether the row landed — a journal failure is a logging problem and must
-    not turn into a delivery problem.
+    not turn into a delivery problem. ``artifacts`` is the optional list of dropped file
+    names this row concerns, kept for the observability digests; the ``reason`` above it
+    already carries the names when the classifier dropped them (``offlist``), so a silenced
+    report is never indistinguishable from "there was no report".
     """
-    row = {
+    row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
         "task_id": task_id,
         "event_kind": event_kind,
@@ -420,6 +444,8 @@ def record_suppressed(
         "chat_id": chat_id,
         "reason": reason,
     }
+    if artifacts:
+        row["artifacts"] = list(artifacts)
     try:
         target = Path(path) if path is not None else suppression_log_path()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -723,19 +749,132 @@ def summarize_suppressed(*, hours: int = 24, path: Optional[Path] = None,
             "by_chat": by_chat, "journal": str(target)}
 
 
+def suppression_digest(*, hours: float = 24, path: Optional[Path] = None,
+                      now: Optional[float] = None) -> dict:
+    """Per-card look at suppressed deliveries in the last ``hours`` for the owner digest.
+
+    Unlike :func:`summarize_suppressed` (counts by reason/chat), this keeps the per-card
+    rows that a daily digest needs: what the owner did NOT get. ``rows`` is the in-window
+    journal entries with their ``ts``, ``task_id``, ``event_kind``, ``platform`` and
+    ``artifacts`` (the dropped file names, when the row recorded them). ``extensions`` is
+    the union of dropped-file suffixes over the window. A caller runs this once a day and
+    stays quiet when ``count`` is 0 — silence is the good outcome, this is the negative
+    feedback loop that turns "the owner never asked" into a reportable number.
+    """
+    target = Path(path) if path is not None else suppression_log_path()
+    cutoff = (now if now is not None else time.time()) - hours * 3600
+    rows: list[dict[str, Any]] = []
+    count = 0
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                ts = row.get("ts") or ""
+                try:
+                    stamp = time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+                except ValueError:
+                    continue
+                if stamp < cutoff:
+                    continue
+                arts = list(row.get("artifacts") or ())
+                if not arts:
+                    arts = _reason_artifact_names(str(row.get("reason") or ""))
+                rows.append({
+                    "ts": ts,
+                    "task_id": str(row.get("task_id") or ""),
+                    "event_kind": str(row.get("event_kind") or ""),
+                    "platform": str(row.get("platform") or ""),
+                    "reason": str(row.get("reason") or ""),
+                    "artifacts": arts,
+                })
+                count += 1
+    except OSError:
+        return {"window_hours": hours, "count": 0, "rows": [], "extensions": [],
+                "journal": str(target), "note": "journal not found or unreadable"}
+    ext_set: set[str] = set()
+    for row in rows:
+        ext_set.update(_row_extensions(row))
+    return {"window_hours": hours, "count": count, "rows": rows,
+            "extensions": sorted(ext_set), "journal": str(target)}
+
+
+def _row_extensions(row: Mapping[str, Any]) -> list[str]:
+    """Suffixes of a suppression row's dropped artifacts (from its ``artifacts`` list)."""
+    out: list[str] = []
+    for name in row.get("artifacts") or ():
+        ext = Path(str(name)).suffix.lower()
+        if ext:
+            out.append(ext)
+    return out
+
+
+def _reason_artifact_names(reason: str) -> list[str]:
+    """Basenames embedded in an ``offlist`` suppression reason, as a digest fallback.
+
+    The classifier writes ``no_artifact_completion:offlist:<N>:<basenames>``, so a row that for
+    any reason lacks the structured ``artifacts`` field can still name what the owner did not get.
+    Returns the names as-is (might be empty when the reason is not an ``offlist`` one).
+    """
+    marker = "no_artifact_completion:offlist:"
+    idx = reason.find(marker)
+    if idx < 0:
+        return []
+    names = reason[idx + len(marker):]
+    # strip ``<N>:`` count prefix if present
+    first_colon = names.find(":")
+    if first_colon >= 0 and names[:first_colon].isdigit():
+        names = names[first_colon + 1:]
+    return [n for n in names.split(",") if n]
+
+
+def format_suppression_digest(data: Mapping[str, Any]) -> str:
+    """Human line for the owner digest from :func:`suppression_digest`.
+
+    Empty result -> empty string, so the caller can skip the send entirely (a quiet day is
+    the point). Otherwise one line per suppressed card naming its platform, id and dropped
+    files, with a count and the dropped-extension union up front.
+    """
+    count = int(data.get("count") or 0)
+    if count == 0:
+        return ""
+    lines = [f"За сутки подавлено доставок владельцу: {count}"]
+    exts = [str(e) for e in (data.get("extensions") or ())]
+    if exts:
+        lines.append("расширения отброшенных файлов: " + ", ".join(exts))
+    for row in (data.get("rows") or []):
+        arts = ", ".join(str(a) for a in (row.get("artifacts") or ()))
+        lines.append(f"- {row.get('platform') or '?'} {row.get('task_id') or '?'}"
+                     f" ({row.get('event_kind') or '?'})" + (f": {arts}" if arts else ""))
+    return "\n".join(lines)
+
+
 def _main(argv: Optional[Sequence[str]] = None) -> int:
-    """``python -m gateway.owner_delivery_policy suppressed [--hours N]`` — one-command view."""
+    """``python -m gateway.owner_delivery_policy suppressed|suppressed-digest [--hours N]``."""
     import argparse
     parser = argparse.ArgumentParser(prog="gateway.owner_delivery_policy")
     sub = parser.add_subparsers(dest="cmd")
     p_sup = sub.add_parser("suppressed", help="what the policy suppressed in the recent window")
     p_sup.add_argument("--hours", type=int, default=24)
+    p_dig = sub.add_parser("suppressed-digest", help="daily digest text of suppressed deliveries")
+    p_dig.add_argument("--hours", type=int, default=24)
     p_cls = sub.add_parser("classify", help="classify one synthetic cron report (debug)")
     p_cls.add_argument("text")
     p_cls.add_argument("--digest", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.cmd == "suppressed":
         print(json.dumps(summarize_suppressed(hours=args.hours), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "suppressed-digest":
+        data = suppression_digest(hours=args.hours)
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        print("--- digest text ---")
+        print(format_suppression_digest(data))
         return 0
     if args.cmd == "classify":
         print(json.dumps(classify_message(source="cron", text=args.text, is_digest=args.digest),
