@@ -326,8 +326,11 @@ def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch
         json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
 
-    tid = kb.create_task(conn, title="fix the parser", assignee="02-hermes-platform",
-                         board="default")
+    tid = kb.create_task(
+        conn, title="fix the parser", assignee="02-hermes-platform",
+        board="default",
+        body="правит разбор каталога",
+    )
     row = conn.execute(
         "SELECT workspace_kind FROM tasks WHERE id = ?", (tid,)).fetchone()
     assert row["workspace_kind"] == "worktree", (
@@ -341,6 +344,28 @@ def test_create_task_anchors_code_card_to_a_worktree(conn, tmp_path, monkeypatch
     path, branch = _resolve_worktree_workspace(task, board="default")
     assert branch == f"wt/{tid}"
     assert Path(path) == repo.resolve() / ".worktrees" / tid
+
+
+def test_create_task_non_code_body_gets_scratch_not_tree_copy(conn, tmp_path, monkeypatch):
+    """A code profile's *measurement/read-only* card that opts out of the tree
+    gets the shared/temp directory, not a full tree copy (t_93eecffb)."""
+    repo = _make_repo(tmp_path)
+    from hermes_cli.kanban_db_boards import board_metadata_path
+
+    board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
+    board_metadata_path("default").write_text(
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+
+    tid = kb.create_task(
+        conn, title="measure io window", assignee="02-hermes-platform",
+        board="default",
+        body="БЕЗ-КОПИИ-ДЕРЕВА: ДА\n\nЗамерить окно записи на накопитель живым инструментом.",
+    )
+    row = conn.execute(
+        "SELECT workspace_kind, workspace_path FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["workspace_kind"] == "scratch", (
+        "a card that changes no code must not duplicate the tree — scratch is enough")
 
 
 def test_create_task_leaves_non_code_profiles_on_scratch(conn, tmp_path, monkeypatch):
@@ -364,5 +389,35 @@ def test_create_task_refuses_code_card_when_no_repo_can_anchor_it(conn, tmp_path
     monkeypatch.setattr(guards, "_ops_root", lambda: None)
 
     with pytest.raises(ValueError) as exc:
-        kb.create_task(conn, title="fix the parser", assignee="03-software-engineer")
+        kb.create_task(
+            conn, title="fix the parser", assignee="03-software-engineer",
+            body="правит парсер",
+        )
     assert "код-карточке нужна ветка" in str(exc.value)
+
+
+def test_body_marks_no_tree_marker_recognition():
+    """The opt-out marker is read from the body; absence or another value keeps the tree."""
+    assert guards.body_marks_no_tree("БЕЗ-КОПИИ-ДЕРЕВА: ДА")
+    assert guards.body_marks_no_tree("БЕЗ-КОПИИ-ДЕРЕВА:  ДА\n\nтолько замер")
+    assert not guards.body_marks_no_tree("БЕЗ-КОПИИ-ДЕРЕВА: НЕТ")
+    assert not guards.body_marks_no_tree("просто замер окна записи")
+    assert not guards.body_marks_no_tree("строка без двоеточия")
+    assert not guards.body_marks_no_tree("")
+    assert not guards.body_marks_no_tree(None)
+
+
+def test_create_task_marker_free_card_keeps_tree(conn, tmp_path, monkeypatch):
+    """Without the opt-out line a code profile's card still gets its own checkout:
+    a forgotten marker must cost a copy, never a finished branch (t_93eecffb)."""
+    repo = _make_repo(tmp_path)
+    from hermes_cli.kanban_db_boards import board_metadata_path
+
+    board_metadata_path("default").parent.mkdir(parents=True, exist_ok=True)
+    board_metadata_path("default").write_text(
+        json.dumps({"default_workdir": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+
+    tid = kb.create_task(conn, title="починить разбор", assignee="03-software-engineer")
+    row = conn.execute("SELECT workspace_kind FROM tasks WHERE id = ?", (tid,)).fetchone()
+    assert row["workspace_kind"] == "worktree"

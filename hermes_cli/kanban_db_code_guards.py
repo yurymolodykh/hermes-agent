@@ -73,6 +73,35 @@ COMMIT_MISSING_MESSAGE = "заявленный коммит не найден в
 DEFAULT_CODE_PROFILES = ("02-hermes-platform", "03-software-engineer", "15-sre-qa")
 CODE_CARD_NEEDS_BRANCH_MESSAGE = "код-карточке нужна ветка"
 
+#: Body marker a code-profile card uses to say it will NOT change platform code.
+#: A code profile's card keeps a full tree copy (``worktree``) by DEFAULT — losing
+#: a branch because a directory was disposable is a far worse failure than paying
+#: for one extra copy. A measurement/read-only card that changes no code carries
+#: the opt-out line and lands in the shared/temp ``scratch`` dir instead
+#: (t_93eecffb). Opt-out is deliberate: forgetting the line costs a copy, never
+#: work.
+BODY_NO_TREE_MARKER = "БЕЗ-КОПИИ-ДЕРЕВА: ДА"
+
+
+def body_marks_no_tree(body: Optional[str]) -> bool:
+    """True when *body* opts the card out of a tree copy.
+
+    The check is exact and case/whitespace-insensitive on the marker line, so an
+    affirmative opt-out anywhere in the body keeps the code profile's card on
+    ``scratch``. Any other value (or absence) means the card may edit code and
+    keeps its own checkout.
+    """
+    if not body:
+        return False
+    marker = BODY_NO_TREE_MARKER.split(":", 1)[1].strip().lower()
+    for line in body.splitlines():
+        if ":" not in line:
+            continue
+        head, value = line.split(":", 1)
+        if head.strip().lower() == "без-копии-дерева" and value.strip().lower() == marker:
+            return True
+    return False
+
 
 class ReportedCommitError(ValueError):
     """A handoff names a commit that no visible repository holds.
@@ -364,14 +393,20 @@ def code_profiles(guard: dict) -> tuple[str, ...]:
 
 def code_card_workspace_kind(
     conn, *, assignee: Optional[str], board: Optional[str], live_board: bool,
-) -> str:
-    """Workspace kind for a card created without an explicit one.
+    body: Optional[str] = None,
+):
+    """Workspace kind for a code profile's card created without an explicit one.
 
-    A development profile's card must not land in the disposable scratch directory: that
-    directory is deleted on completion, taking an unmerged branch and its commit with it.
-    Returns ``"worktree"`` (the card gets ``wt/<id>`` and its own checkout) when the board
-    names a repository to anchor it, raises ``ValueError`` when no anchor exists on the
-    live board, and leaves every other card on ``"scratch"``.
+    A development profile's card usually edits code, and such a card must not land
+    in the disposable scratch directory: that directory is deleted on completion,
+    taking an unmerged branch and its commit with it. Returns ``"worktree"`` (the
+    card gets ``wt/<id>`` and its own checkout) whenever the board names a
+    repository to anchor it, raises ``ValueError`` when no anchor exists on the
+    live board, and keeps ``"scratch"`` for every card that does not change code —
+    a code profile's measurement/read-only card that carries the opt-out line in
+    its body included (t_93eecffb). Opt-out rather than opt-in on purpose: a
+    forgotten marker costs one redundant copy, while the opposite default silently
+    loses a finished branch.
     """
     if not live_board:
         return "scratch"
@@ -385,6 +420,8 @@ def code_card_workspace_kind(
         if guard.get("enabled") is False:
             return "scratch"
         if profile not in code_profiles(guard):
+            return "scratch"
+        if body_marks_no_tree(body):
             return "scratch"
         anchor = (read_board_metadata(board).get("default_workdir") or "").strip() or None
     except Exception:  # health: allow BLE001 -- unreadable config cannot justify a refusal

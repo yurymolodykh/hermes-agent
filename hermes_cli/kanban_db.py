@@ -1514,6 +1514,7 @@ def create_task(
         workspace_kind = code_card_workspace_kind(
             conn, assignee=assignee, board=board,
             live_board=path_is_live_board(_conn_db_path(conn)),
+            body=body,
         )
     if workspace_kind not in VALID_WORKSPACE_KINDS:
         raise ValueError(
