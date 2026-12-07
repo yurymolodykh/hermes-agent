@@ -152,6 +152,10 @@ def review_old(store: MemoryStore, *, min_days: int, apply: bool, reviewer: str)
     """
     rows = store.review_old_records(min_days=min_days)
     manual_kinds = {"preference", "convention"}
+    # Nightly signal: any confirmed record that search will never surface is a real
+    # defect (it exists but is never found/vectorised). Zero is normal; a non-zero
+    # count is a warning the recurring cron folds into its summary.
+    confirmed_not_searchable = store.confirmed_not_searchable()
     report: list[dict[str, Any]] = []
     for row in rows:
         payload = {}
@@ -205,7 +209,11 @@ def review_old(store: MemoryStore, *, min_days: int, apply: bool, reviewer: str)
             "decision": decision, "reason": reason,
             "status_after": (applied or {"status": "confirmed"}).get("status", "no-change"),
         })
-    return {"min_days": min_days, "apply": apply, "reviewed": len(report), "records": report}
+    return {
+        "min_days": min_days, "apply": apply, "reviewed": len(report),
+        "confirmed_not_searchable": confirmed_not_searchable,
+        "records": report,
+    }
 
 
 def main() -> int:

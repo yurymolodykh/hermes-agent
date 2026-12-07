@@ -5,6 +5,7 @@ preference+convention). No TTL-by-time: staleness is decided by evidence, not ag
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import sys
@@ -115,7 +116,8 @@ def test_review_old_stale_when_core_import_source_gone(tmp_path):
         "the OLD host value is 192.0.2.10",
         write_origin="core_import",
         source_message_id="",
-        payload={"source_file": str(source), "source_locator": f"{source}#host"},
+        payload={"source_file": str(source), "source_locator": f"{source}#host",
+                 "source_file_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
         updated_at=(datetime.now(UTC) - timedelta(days=40)).isoformat(),
     )
     # simulate the live source changing, detaching the fact from its basis
@@ -137,7 +139,8 @@ def test_review_old_current_when_source_still_matches(tmp_path):
         "the host OS is Ubuntu 22.04",
         write_origin="core_import",
         source_message_id="",
-        payload={"source_file": str(source), "source_locator": f"{source}#os"},
+        payload={"source_file": str(source), "source_locator": f"{source}#os",
+                 "source_file_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
         updated_at=(datetime.now(UTC) - timedelta(days=30)).isoformat(),
     )
     res = review_old(store, min_days=14, apply=True, reviewer="gardener:c1afda6c556d")

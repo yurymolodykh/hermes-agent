@@ -334,6 +334,18 @@ class MemoryStore:
         payload = dict(payload or {})
         _validate_string_tree(provenance, field="provenance")
         _validate_string_tree(payload, field="payload")
+        # A core_import claim is only meaningful when it names a verifiable live source
+        # file. Without payload.source_file + source_file_sha256 the record would be
+        # silently dropped from _searchable_item_dicts (never found, never vectorised),
+        # so it must be refused at the write point instead. Operator-curated writes use
+        # write_origin='operator' and need no file source.
+        if provenance.get("write_origin") == "core_import" and not (
+            payload.get("source_file") and payload.get("source_file_sha256")
+        ):
+            raise ValueError(
+                "core_import requires payload.source_file + source_file_sha256; "
+                "use write_origin='operator' for curated writes"
+            )
         has_locator = bool(provenance.get("source_message_id")) or provenance.get("write_origin") == "core_import"
         if status == "confirmed" and not has_locator:
             raise ValueError("confirmed memory requires provenance locator")
@@ -638,6 +650,48 @@ class MemoryStore:
         ).fetchall()
         return _searchable_item_dicts(self, rows)
 
+    def confirmed_not_searchable(self) -> list[dict[str, Any]]:
+        """Confirmed records that will never be found by search, with the exclusion reason.
+
+        A confirmed record is excluded from ``searchable_items_all()`` when a
+        ``core_import`` record's source file is missing/unchanged-hash-absent, or when
+        it is outside its validity window. Any such record is a real defect (it exists in
+        the DB but is never retrieved), so the nightly review surfaced it as a signal
+        instead of a silent gap. Returns ``[]`` in the normal case.
+        """
+        self.expire_due()
+        now = _utcnow()
+        rows = self._conn.execute(
+            "SELECT * FROM memory_items WHERE status='confirmed'"
+        ).fetchall()
+        searchable_ids = {item["id"] for item in self.searchable_items_all()}
+        missing: list[dict[str, Any]] = []
+        for raw in rows:
+            row = dict(raw)
+            if row["id"] in searchable_ids:
+                continue
+            payload = {}
+            try:
+                payload = json.loads(row.get("payload_json") or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            source_file = str(payload.get("source_file") or "")
+            expected = str(payload.get("source_file_sha256") or "")
+            valid_to = row.get("valid_to")
+            if valid_to and valid_to <= now:
+                reason = f"expired (valid_to {valid_to})"
+            elif row.get("valid_from", now) > now:
+                reason = f"not yet valid (valid_from {row.get('valid_from')})"
+            elif row.get("write_origin") == "core_import":
+                reason = "core_import without verifiable source_file + source_file_sha256"
+            else:
+                reason = f"write_origin={row.get('write_origin')} without verifiable source_file + source_file_sha256"
+            missing.append(
+                {"id": row["id"], "canonical_text": row["canonical_text"], "kind": row["kind"],
+                 "scope": row["scope"], "reason": reason}
+            )
+        return missing
+
     # --- Core prompt blocks -------------------------------------------------
     def get_core_block(self, name: str, *, scope: str) -> str:
         """Current text of a single core block (``owner_rules`` / ``environment``).
@@ -700,7 +754,7 @@ class MemoryStore:
                 value, kind="convention" if name == "owner_rules" else "environment",
                 scope=scope, status="confirmed",
                 provenance={"source_session_id": "operator", "source_message_id": f"core_block:{name}",
-                            "source_role": "system-curated", "write_origin": "core_import"},
+                            "source_role": "system-curated", "write_origin": "operator"},
                 payload=payload,
             )
             if existing is not None and existing["id"] != record["id"]:
