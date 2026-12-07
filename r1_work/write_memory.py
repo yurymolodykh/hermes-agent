@@ -30,7 +30,9 @@ for c in candidates:
         "source_session_id": c["session"],
         "source_message_id": f"{c['session']}#{c['msg']}",
         "source_role": "system-curated",
-        "write_origin": "core_import",
+        # 'core_import' применим только к записям с проверяемым payload source_file+sha256:
+        # без него store молча исключает запись из searchable (см. _searchable_item_dicts).
+        "write_origin": "operator",
     }
     try:
         rec = store.add(
