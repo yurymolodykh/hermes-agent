@@ -2015,6 +2015,18 @@ DEFAULT_CONFIG = {
         # healthy burst and far below the >40 runs that would contend for the gateway. 0 disables this
         # gate. Unset keeps 12.
         "spawn_max_live_runs": 12,
+        # ADMISSION gate #3: kernel memory pressure (PSI `/proc/pressure/memory`, `some avg60`)
+        # in percent, i.e. the share of the last minute in which at least one task stalled on
+        # memory. Source: live incident 07.12.2026 — five workers with heavy children held
+        # some avg10 = 92.6 % / full avg10 = 79.6 % while the gateway sat at 0.7 cores and only
+        # 5 runs were live, so gates #1 and #2 passed with zero memory headroom and the
+        # fail-closed process-spawn hook stopped admitting even `uptime`. Healthy background on
+        # this host measures avg60 0.0-0.6 % even during builds (avg300 peaks ~30 %), so 25 %
+        # is >40x the healthy background and far below the stall that wedges the host.
+        # avg60 (not avg10) so a single 10 s compile spike does not hold the queue.
+        # No /proc/pressure/memory (kernel without CONFIG_PSI, macOS, Windows) fails OPEN.
+        # 0 disables this gate. Unset keeps 25.0.
+        "spawn_memory_pressure_ceiling": 25.0,
         # Owner-liveness probe run by the same gate: one `identify` round-trip on the home's gateway
         # control socket must answer within this many seconds. Measured healthy latency is ~1.5 ms, so
         # 1.5 s only trips on a genuinely wedged event loop — exactly the starvation that kills workers.

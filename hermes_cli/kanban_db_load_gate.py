@@ -14,6 +14,13 @@ load before each spawn, and the same tick asks the owner one cheap question over
 control socket: if the owner cannot answer within ``kanban.spawn_probe_timeout``, it is
 starved, and starting another worker would only make it worse.
 
+A third admission key covers the failure the first two could not see: on 07.12.2026 five
+workers plus their children pushed the host into page reclaim — ``/proc/pressure/memory``
+``some avg10 = 92.6 %``, ``full avg10 = 79.6 %`` — while the gateway was at 0.7 cores and
+only 5 runs were live, so both CPU/run gates passed with zero memory headroom and the
+process-spawn hook (fail-closed, 10 s) stopped admitting even ``uptime``. The gate now also
+refuses a spawn while memory PSI stays above ``kanban.spawn_memory_pressure_ceiling``.
+
 Both checks fail OPEN where the gate genuinely has nothing to measure: a host where
 ``/proc/loadavg`` is unreadable (macOS, Windows), or a dispatcher running outside a
 gateway (no control socket at all). They do NOT fail open when the socket exists but does
@@ -48,6 +55,16 @@ DEFAULT_SPAWN_PROBE_TIMEOUT_S = 1.5
 # with a wedged event loop. See the same justification in config_defaults.py.
 DEFAULT_GATEWAY_CPU_CEILING = 4.0
 DEFAULT_MAX_LIVE_RUNS = 12
+# Memory PSI ceiling (percent of the 60 s window in which at least one task stalled on
+# memory). Chosen from live sampling on this host: an idle/busy-but-healthy background sits
+# at avg60 0.0-0.6 % even while builds run (avg300 up to ~30 % during heavy work), while the
+# 07.12 incident held some avg10 = 92.6 % / full avg10 = 79.6 % with the spawn hook refusing
+# even `uptime`. 25 % is >40x the healthy background and far below the stall that wedges the
+# host — it defers only when a quarter of the last minute was spent reclaiming pages.
+DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING = 25.0
+# Kernel PSI file; absent on kernels built without CONFIG_PSI and on macOS/Windows -> gate
+# fails OPEN (nothing to measure), exactly like /proc/loadavg.
+_MEMORY_PRESSURE_PATH = "/proc/pressure/memory"
 
 
 class GateReading(NamedTuple):
@@ -194,6 +211,50 @@ def configured_max_live_runs() -> Optional[int]:
     except (TypeError, ValueError):
         return DEFAULT_MAX_LIVE_RUNS
     return value if value > 0 else None
+
+
+def configured_memory_pressure_ceiling() -> Optional[float]:
+    """``kanban.spawn_memory_pressure_ceiling`` in percent, or None to disable the gate.
+
+    Unset keeps the conservative default rather than silently disabling the gate — an
+    operator who never heard of the key still gets the protector. ``0`` disables it.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("spawn_memory_pressure_ceiling")
+    except Exception:
+        return DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING
+    if raw is None:
+        return DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING
+    return value if value > 0 else None
+
+
+def read_memory_pressure() -> Optional[float]:
+    """Memory PSI ``some avg60`` in percent, or None where the kernel reports none.
+
+    ``some`` counts any task stalled on memory: it is the early-warning line and is what the
+    incident skewered (92.6 %). ``avg60`` rather than ``avg10`` because a single 10 s spike
+    from one compile must not hold the queue — a minute of sustained reclaim is the state
+    that starves every new process. No ``/proc/pressure/memory`` (kernel without PSI,
+    macOS, Windows) means nothing to measure: the gate fails OPEN.
+    """
+    try:
+        with open(_MEMORY_PRESSURE_PATH, "r", encoding="ascii") as handle:
+            for line in handle:
+                if not line.startswith("some "):
+                    continue
+                for field in line.split()[1:]:
+                    if not field.startswith("avg60="):
+                        continue
+                    return float(field.split("=", 1)[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 # Loadprobe CSV lives under the active home's durable/loadprobe, written by the resident
@@ -381,15 +442,21 @@ def spawn_gate(
     sample: Optional[LoadSample] = None,
     probe=None,
     reading: Optional[GateReading] = None,
+    memory_pressure: Optional[float] = None,
 ) -> tuple[bool, Optional[str]]:
     """``(allowed, reason)`` for one spawn attempt on this host.
 
     ``reason`` is a short, log-friendly string naming the measured value and the limit,
-    so a deferred tick explains itself in the journal instead of looking idle. Two
-    admission gates decide, both FAILING OPEN when their observable is unavailable:
+    so a deferred tick explains itself in the journal instead of looking idle. Three
+    admission gates decide, all FAILING OPEN when their observable is unavailable:
 
         ``gateway cpu 5.20 cores > ceiling 4.00 (30-60s loadprobe window)``
         ``live runs 14 > max 12``
+        ``memory pressure 92.6 % > ceiling 25.0 (avg60)``
+
+    ``memory_pressure`` is the kernel's memory PSI ``some avg60`` in percent; ``None``
+    means "read it from ``/proc/pressure/memory`` now" (an explicit float, including one
+    from a test, is used as-is). No PSI file at all is a not-applicable, not a refusal.
 
     ``load1`` (``spawn_load_ceiling``) is now a REFERENCE safeguard only: an over-ceiling
     load writes a journal warning (and thus reaches the operator morning report) but does
@@ -438,6 +505,17 @@ def spawn_gate(
         if reading.live_runs > max_live:
             return False, f"live runs {reading.live_runs} > max {max_live}"
 
+    # ADMISSION GATE #3: memory pressure (PSI ``some avg60``). The 07.12 incident: both gates
+    # above passed at 0.7 gateway cores / 5 live runs while the host spent 92.6 % of the last
+    # 10 s in page reclaim and the fail-closed spawn hook stopped admitting even `uptime`.
+    # CPU and run count cannot see that; sustained memory stall can, and a new worker's own
+    # resident set makes it worse. A missing PSI file (or an explicit None from a caller that
+    # measured one) imposes nothing.
+    mem_ceiling = configured_memory_pressure_ceiling()
+    mem_value = read_memory_pressure() if memory_pressure is None else memory_pressure
+    if mem_ceiling is not None and mem_value is not None and mem_value > mem_ceiling:
+        return False, f"memory pressure {mem_value:.1f} % > ceiling {mem_ceiling:.1f} (avg60)"
+
     if active_timeout is not None:
         probe_fn = probe if probe is not None else probe_owner
         # Report whichever load measurement is actually in hand: the fresh loadprobe reading,
@@ -466,6 +544,7 @@ __all__ = [
     "DEFAULT_GATEWAY_CPU_CEILING",
     "DEFAULT_MAX_LIVE_RUNS",
     "DEFAULT_SPAWN_LOAD_CEILING",
+    "DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING",
     "DEFAULT_SPAWN_PROBE_TIMEOUT_S",
     "GateReading",
     "LoadSample",
@@ -473,11 +552,13 @@ __all__ = [
     "configured_gateway_cpu_ceiling",
     "configured_load_ceiling",
     "configured_max_live_runs",
+    "configured_memory_pressure_ceiling",
     "configured_probe_timeout",
     "cpu_count",
     "probe_owner",
     "read_gate_reading",
     "read_load1",
+    "read_memory_pressure",
     "sample_load",
     "spawn_gate",
 ]

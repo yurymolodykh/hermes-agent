@@ -42,6 +42,17 @@ def kanban_home(tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def no_real_memory_psi(monkeypatch, tmp_path):
+    """Never let a test read this host's real /proc/pressure/memory.
+
+    The host is shared: a build on it can legitimately sit above the ceiling, which would
+    make unrelated gate tests (loads, probes) fail for a reason they are not testing. Tests
+    that exercise the memory gate point the reader at their own file or pass the reading in.
+    """
+    monkeypatch.setattr(gate, "_MEMORY_PRESSURE_PATH", str(tmp_path / "no-psi"))
+
+
 @pytest.fixture
 def gate_seam(monkeypatch):
     """Give the gate deterministic inputs: no config file, no real control socket."""
@@ -49,6 +60,7 @@ def gate_seam(monkeypatch):
     monkeypatch.setattr(gate, "configured_load_ceiling", lambda: 1.0)
     monkeypatch.setattr(gate, "configured_gateway_cpu_ceiling", lambda: 4.0)
     monkeypatch.setattr(gate, "configured_max_live_runs", lambda: 12)
+    monkeypatch.setattr(gate, "configured_memory_pressure_ceiling", lambda: 25.0)
     monkeypatch.setattr(gate, "configured_probe_timeout", lambda: 1.5)
 
 
@@ -150,6 +162,113 @@ def test_gate_reference_load_warns_but_never_refuses(gate_seam, caplog):
     assert allowed is True
     assert reason is None
     assert any("REFERENCE load" in r.message and "spawn_load_ceiling" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# spawn_gate: the memory-pressure admission gate (PSI some avg60)
+# ---------------------------------------------------------------------------
+# The 07.12 incident: gateway CPU and live-run gates both passed (0.7 cores / 5 runs) while
+# the host spent 92.6 % of the last 10 s reclaiming pages and the fail-closed spawn hook
+# stopped admitting even `uptime`. Admission now also reads memory pressure.
+
+
+def test_memory_gate_allows_below_ceiling(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=1.0, live_runs=2, load1=1.0),
+        probe=lambda _t: 0.0,
+        memory_pressure=3.4,
+    )
+    assert (allowed, reason) == (True, None)
+
+
+def test_memory_gate_defers_above_ceiling_and_names_measurement_and_limit(gate_seam):
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=0.7, live_runs=5, load1=1.0),
+        probe=lambda _t: 0.0,
+        memory_pressure=92.6,
+    )
+    assert allowed is False
+    assert reason == "memory pressure 92.6 % > ceiling 25.0 (avg60)"
+
+
+def test_memory_gate_ceiling_boundary_is_not_above(gate_seam):
+    allowed, _ = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=1.0, live_runs=1, load1=1.0),
+        probe=lambda _t: 0.0,
+        memory_pressure=25.0,
+    )
+    assert allowed is True
+
+
+def test_memory_gate_fails_open_when_the_kernel_reports_no_psi(gate_seam, monkeypatch):
+    """No /proc/pressure/memory (kernel without PSI, macOS, Windows): nothing to measure."""
+    monkeypatch.setattr(gate, "read_memory_pressure", lambda: None)
+    allowed, reason = gate.spawn_gate(
+        reading=gate.GateReading(gateway_cpu=1.0, live_runs=1, load1=1.0),
+        probe=lambda _t: 0.0,
+    )
+    assert (allowed, reason) == (True, None)
+
+
+def test_memory_gate_uses_the_default_ceiling_when_the_key_is_unset(monkeypatch):
+    """An unset key must apply the shipped default, never silently disable the gate."""
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"kanban": {}})
+    assert gate.configured_memory_pressure_ceiling() == gate.DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING
+    assert gate.DEFAULT_SPAWN_MEMORY_PRESSURE_CEILING > 0
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_gateway_cpu_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_max_live_runs", lambda: None)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
+    allowed, reason = gate.spawn_gate(memory_pressure=99.0)
+    assert allowed is False
+    assert reason is not None and "ceiling 25.0 (avg60)" in reason
+
+
+def test_memory_gate_zero_disables_it(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"kanban": {"spawn_memory_pressure_ceiling": 0}},
+    )
+    assert gate.configured_memory_pressure_ceiling() is None
+    monkeypatch.delenv("HERMES_KANBAN_LOAD_GATE_DISABLED", raising=False)
+    monkeypatch.setattr(gate, "configured_load_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_gateway_cpu_ceiling", lambda: None)
+    monkeypatch.setattr(gate, "configured_max_live_runs", lambda: None)
+    monkeypatch.setattr(gate, "configured_probe_timeout", lambda: None)
+    allowed, reason = gate.spawn_gate(memory_pressure=92.6)
+    assert (allowed, reason) == (True, None)
+
+
+def test_read_memory_pressure_parses_some_avg60(monkeypatch, tmp_path):
+    psi = tmp_path / "memory"
+    psi.write_text(
+        "some avg10=92.61 avg60=71.25 avg300=12.00 total=14432\n"
+        "full avg10=79.60 avg60=55.50 avg300=8.00 total=12538\n",
+        encoding="ascii",
+    )
+    monkeypatch.setattr(gate, "_MEMORY_PRESSURE_PATH", str(psi))
+    # ``some`` is the early-warning line (any task stalled), avg60 the 1-minute window.
+    assert gate.read_memory_pressure() == 71.25
+
+
+def test_read_memory_pressure_returns_none_without_the_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "_MEMORY_PRESSURE_PATH", str(tmp_path / "missing"))
+    assert gate.read_memory_pressure() is None
+
+
+def test_read_memory_pressure_returns_none_on_garbage(monkeypatch, tmp_path):
+    psi = tmp_path / "memory"
+    psi.write_text("some avg10=oops\n", encoding="ascii")
+    monkeypatch.setattr(gate, "_MEMORY_PRESSURE_PATH", str(psi))
+    assert gate.read_memory_pressure() is None
+
+
+def test_read_memory_pressure_is_a_real_number_on_this_host():
+    value = gate.read_memory_pressure()
+    if value is None:  # pragma: no cover — kernel without PSI
+        pytest.skip("/proc/pressure/memory is not available on this host")
+    assert 0.0 <= value <= 100.0
 
 
 # ---------------------------------------------------------------------------

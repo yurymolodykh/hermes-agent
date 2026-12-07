@@ -263,6 +263,10 @@ class DispatchResult:
     spawn_live_runs: Optional[int] = None
     """Live worker runs at decision time; shown alongside ``spawn_gateway_cpu`` in the
     dispatcher's decision line. ``None`` when the loadprobe source was unavailable."""
+    spawn_memory_pressure: Optional[float] = None
+    """Kernel memory PSI (``/proc/pressure/memory`` ``some avg60``) in percent at decision
+    time, or ``None`` where the kernel reports no PSI. Recorded so a deferred tick shows the
+    measured pressure next to the ceiling it crossed, not just the verdict."""
     load_warning: Optional[str] = None
     """Reference-load safeguard text when ``spawn_load_ceiling`` was exceeded at
     decision time. Load never defers a spawn; it only warns and reaches the morning
@@ -3149,6 +3153,10 @@ def _tick_spawn_budget(
         reading = _kbgate.read_gate_reading()
         result.spawn_gateway_cpu = reading.gateway_cpu
         result.spawn_live_runs = reading.live_runs
+        # Memory PSI is read here (not inside the gate) so the tick records the measured
+        # pressure even when the gate allows the spawn — a decision line that only names it
+        # on refusal hides a host already close to the ceiling.
+        result.spawn_memory_pressure = _kbgate.read_memory_pressure()
         # Reference-load safeguard: load never defers, but the decision line records it so
         # the operator's morning report can see when load crossed spawn_load_ceiling.
         if reading.load1 is not None:
@@ -3158,9 +3166,11 @@ def _tick_spawn_budget(
                     f"load {reading.load1:.2f} > spawn_load_ceiling {ceil:.2f} (reference, non-blocking)"
                 )
         _kb._log.info(
-            "kanban dispatch: spawn decision: gateway cpu %s cores, live runs %s",
+            "kanban dispatch: spawn decision: gateway cpu %s cores, live runs %s, "
+            "memory pressure %s",
             f"{reading.gateway_cpu:.2f}" if reading.gateway_cpu is not None else "n/a",
             reading.live_runs if reading.live_runs is not None else "n/a",
+            f"{result.spawn_memory_pressure:.1f} %" if result.spawn_memory_pressure is not None else "n/a",
         )
         allowed, gate_reason = _kbgate.spawn_gate(reading=reading)
         if not allowed:
