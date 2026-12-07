@@ -39,6 +39,10 @@ from tui_gateway.hosted_room_peer_transport import (
 _HOSTED_ROOM_IDLE_FALLBACK_SECONDS = 5.0
 _HOSTED_ROOM_ACTIVE_POLL_SECONDS = 0.25
 _HOSTED_ROOM_TERMINAL_GRACE_SECONDS = 30.0
+# How long (minutes) a room with recent activity keeps a worker thread before it may sleep;
+# 0 disables sleeping entirely (every owned room is always active). Also exposed as the
+# idle-sentinel interval, so the log cadence matches the activity window.
+_HOSTED_ROOM_SLEEP_MINUTES = float(os.getenv("HOSTED_ROOM_SLEEP_MINUTES", "30"))
 
 _TERMINAL_STATUSES = ("deferred", "settled", "failed", "cancelled")
 _LIVE_STATUSES = ("queued", "running", "stopping")
@@ -224,7 +228,9 @@ class HostedRoomService:
             maintain=self.retry_owed_revokes,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
-            turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
+            turn_timeout_seconds=_hosted_room_turn_timeout_seconds(),
+            room_activity=self._room_has_activity,
+            sleep_log_interval_seconds=_HOSTED_ROOM_SLEEP_MINUTES * 60.0)
 
     def _make_rpc(self, server):
         return HostedRoomServerRPC(server, db_path=self.db_path)
@@ -280,6 +286,22 @@ class HostedRoomService:
             HostedRoomBinding(str(room["room_id"]), *_authority(room))
             for room in hosted_rooms.list_rooms(self.db_path)
             if str(room["authority_gateway_id"]) == local_gateway_id)
+
+    def _room_has_activity(self, room_id: str) -> bool:
+        """Whether a room showed activity recently enough to keep its worker thread.
+
+        Fail-open: if the room's persisted activity cannot be read the room is reported active so a
+        sleeping driver never drops a queued message. ``HOSTED_ROOM_SLEEP_MINUTES<=0`` disables
+        sleeping (every owned room is always active), matching the pre-change behaviour.
+        """
+        if _HOSTED_ROOM_SLEEP_MINUTES <= 0:
+            return True
+        try:
+            updated = float(self._room(room_id).get("updated_at") or 0)
+        except Exception:
+            return True
+        window = _HOSTED_ROOM_SLEEP_MINUTES * 60.0
+        return self.runtime.clock() - updated <= window
 
     def _room(self, room_id: str) -> dict[str, Any]:
         return hosted_rooms.room_state(self.db_path, room_id=room_id)
@@ -939,7 +961,7 @@ class HostedRoomService:
         except Exception:
             logger.warning("hosted room %s: preparing the room after a stored Send failed; "
                            "the room driver retries it", room_id, exc_info=True)
-        self.runtime.wakeup()
+        self.runtime.wakeup(room_id=room_id, from_message=True)
         return event
 
     def _room_approval_stop_lock(self, room_id: str):

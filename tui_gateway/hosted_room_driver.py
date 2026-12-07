@@ -124,6 +124,8 @@ class HostedRoomRuntime:
         active_poll_interval_seconds: float = 0.25, turn_timeout_seconds: float = 1830.0,
         indeterminate_defer_seconds: float = 60.0, max_concurrent_rooms: int = 4,
         unavailable_retry_min_seconds: float = 1.0, unavailable_retry_max_seconds: float = 30.0,
+        room_activity: Callable[[str], bool] | None = None,
+        wake_grant_seconds: float = 30.0, sleep_log_interval_seconds: float = 1800.0,
         process_generation: str | None = None) -> None:
         positive = dict(
             lease_ttl_seconds=lease_ttl_seconds, poll_interval_seconds=poll_interval_seconds,
@@ -168,6 +170,12 @@ class HostedRoomRuntime:
         self._blocked_rooms: set[str] = set()
         self._status_lock, self._current_tasks = threading.Lock(), {}
         self._room_schedule_cursor, self._cycles = 0, 0
+        self.room_activity = room_activity  # room_id -> active; failures mean "active" (fail-open)
+        self.wake_grant_seconds = float(wake_grant_seconds)
+        self.sleep_log_interval_seconds = float(sleep_log_interval_seconds)
+        self._wake_claims: dict[str, float] = {}   # room_id -> clock() at explicit/inbound wake
+        self._wake_by_message = 0                  # count of wakes requested via inbound message
+        self._sleep_logged_at: float = float("-inf")
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -197,12 +205,25 @@ class HostedRoomRuntime:
             room_thread.join(max(0.0, deadline - time.monotonic()))
         return not any(t.is_alive() for t in (thread, *room_threads))
 
-    def wakeup(self) -> None:
-        """Wake the worker after task admission or a room-state change."""
+    def wakeup(self, room_id: str | None = None, *, from_message: bool = False) -> None:
+        """Wake the worker after task admission or a room-state change.
+
+        ``room_id`` (optionally from an inbound message) marks that room active so the next
+        supervisor cycle selects it promptly — the grace window after the wake keeps it selected
+        even when no live task is present yet. ``from_message`` counts wake-by-inbound events so
+        the idle sentinel can report how many rooms were roused by incoming traffic.
+        """
+        now = self.clock()
         with self._status_lock:
-            # Rooms still owning a worker slot are revisited once that thread exits, closing
-            # the terminal-publication/route-repair race without busy-looping idle rooms.
-            self._rooms_needing_reschedule.update(self._room_threads)
+            if room_id is not None:
+                self._wake_claims[room_id] = now
+                if from_message:
+                    self._wake_by_message += 1
+                self._rooms_needing_reschedule.add(room_id)
+            else:
+                # Rooms still owning a worker slot are revisited once that thread exits, closing
+                # the terminal-publication/route-repair race without busy-looping idle rooms.
+                self._rooms_needing_reschedule.update(self._room_threads)
         self._wake.set()
 
     def status(self) -> dict[str, Any]:
@@ -632,6 +653,10 @@ class HostedRoomRuntime:
                         self._record_error(f"worker maintenance failed: {exc}")
                 with self._status_lock:
                     self._cycles += 1
+                now = self.clock()
+                if now - self._sleep_logged_at >= self.sleep_log_interval_seconds:
+                    self._sleep_logged_at = now
+                    self._sleep_sentinel_log(now=now)
                 self._wake.wait(self.poll_interval_seconds)
         finally:
             while True:
@@ -659,7 +684,10 @@ class HostedRoomRuntime:
             active_rooms = set(self._room_threads)
         if available <= 0:
             return
-        bindings = tuple(self._rooms_provider())
+        now = self.clock()
+        bindings = [
+            b for b in tuple(self._rooms_provider())
+            if self._room_is_active(b, now=now)]
         if not bindings:
             return
         start = self._room_schedule_cursor % len(bindings)
@@ -1193,6 +1221,56 @@ class HostedRoomRuntime:
         # output" escape hatch; fenced recovery leaves the task indeterminate for the user.
         with suppress(state.StaleLeaseError, state.StaleTaskError):
             state.settle_task(self.db_path, previous_attempt, **asdict(receipt), clock=self.clock)
+
+    def _room_is_active(self, binding: HostedRoomBinding, *, now: float) -> bool:
+        """Decide whether one owned room must hold a worker thread this cycle.
+
+        Fail-open: if live-task state or the activity provider cannot be read, the room is treated
+        as active so a sleeping driver can never drop a message or a queued task. A room with a live
+        task, one woken within ``wake_grant_seconds``, or one the activity provider reports active is
+        serviced; every other owned room sleeps (stays in place, just no thread).
+        """
+        if self._has_live_tasks(binding):
+            return True
+        claim = self._wake_claims.get(binding.room_id)
+        if claim is not None and now - claim <= self.wake_grant_seconds:
+            return True
+        if self.room_activity is not None:
+            try:
+                if self.room_activity(binding.room_id):
+                    return True
+            except Exception:
+                # Activity state unavailable (db busy / read error): keep the room active.
+                return True
+        return False
+
+    def _has_live_tasks(self, binding: HostedRoomBinding) -> bool:
+        """A live task (queued/running/stopping/indeterminate) keeps a room active always.
+
+        On any read failure we cannot prove the room has no work, so we report it as having work
+        (fail-open) rather than risk stalling a task after a wake.
+        """
+        try:
+            for status in ("queued", "running", "stopping", "indeterminate"):
+                if state.list_tasks(self.db_path, room_id=binding.room_id, status=status):
+                    return True
+            return False
+        except Exception:
+            return True
+
+    def _sleep_sentinel_log(self, *, now: float) -> None:
+        """Log the idle sentinel every ``sleep_log_interval_seconds`` (requirement: sleep/work/threads).
+
+        Emits one line with how many rooms sleep vs. work and how many threads are alive, then a
+        separate line counting wakes triggered by inbound messages since the driver started.
+        """
+        with self._status_lock:
+            live = set(self._room_threads)
+        owned = {b.room_id for b in tuple(self._rooms_provider())}
+        logger.info(
+            "hosted-room sleep sentinel: sleep=%d work=%d threads=%d",
+            len(owned - live), len(live), len(self._room_threads))
+        logger.info("hosted-room wake-by-message total=%d", self._wake_by_message)
 
     def _tasks(self, binding: HostedRoomBinding, status: str) -> list[dict[str, Any]]:
         return state.list_tasks(self.db_path, room_id=binding.room_id, status=status)
