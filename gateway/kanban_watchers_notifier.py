@@ -775,17 +775,21 @@ class _Collector:
         """Whether ``platform`` has an adapter that can deliver without a turn.
 
         The owner policy suppresses a summary-only completion on the premise that a final
-        deliverable reaches the chat passively (text + files). An adapter that declares
-        ``supports_async_delivery = False`` (desktop ``local``, ``api_server``) has no such
-        path: its ``send`` is a no-op and attachments are refused by the transport, so the
-        wake self-post is the ONLY delivery. Applying the summary-only suppression there
-        dropped every closed card out of the owner's desktop chats — 2026-12-05 change,
-        591 completions over the following days, zero notifications.
+        deliverable reaches the chat passively (text + files). A channel whose ``send()`` is a
+        no-op (desktop ``local``, stateless ``api_server``) has no such path: it declares
+        ``delivers_passively = False``, and there the wake IS the only delivery. Applying the
+        summary-only suppression there dropped every closed card out of the owner's desktop
+        chats — 2026-12-05 change, 591 completions over the following days, zero notifications.
+
+        This is NOT ``adapter_supports_push``: the desktop channel wakes perfectly well
+        (``supports_async_delivery`` is True, wakes are admitted onto the live session); what it
+        lacks is a real ``send``. Using the push flag here made ``local`` look passively
+        deliverable and left the fix inert for the very channel it was written for.
 
         An unknown adapter (no row for this platform in any served map) answers ``True``:
         the shipped policy keeps its configured behaviour instead of guessing.
         """
-        from gateway.wake import adapter_supports_push
+        from gateway.wake import adapter_delivers_passively
 
         wanted = (platform or "").strip().lower()
         candidates: list[tuple] = []
@@ -798,7 +802,7 @@ class _Collector:
         for key, adapter in candidates:
             name = getattr(key, "value", key)
             if str(name).strip().lower() == wanted and adapter is not None:
-                return adapter_supports_push(adapter)
+                return adapter_delivers_passively(adapter)
         return True
 
     def _apply_owner_policy(self, conn: Any, sub: dict, platform: str, events: list):
@@ -1089,6 +1093,9 @@ class _KanbanNotification:
         self.plat: Any = None
         self.adapter: Any = None
         self.is_push_adapter = True
+        # Transport can show a message WITHOUT a turn (real ``send``). Default True: unknown/None
+        # adapter keeps the shipped policy. ``deliver()`` overwrites it from the resolved adapter.
+        self.delivers_passively = True
         self.wake_kinds: set = set()
         self.wake_board_metadata: dict = {}
         # Owner delivery policy: set by the collector for covered platforms only.
@@ -1220,10 +1227,12 @@ class _KanbanNotification:
             # this point at all. Without this, every suppressed-looking event still produced
             # a second message — the agent's own reply to the wake.
             #
-            # A non-push adapter has no passive path (its ``send`` is a no-op and the transport
-            # refuses attachments), so there the wake IS the delivery: dropping the final class
-            # here is what made a closed card invisible in the owner's desktop chat.
-            allowed = {CLASS_NEEDS_ATTENTION} if self.is_push_adapter else {
+            # A non-push adapter OR one whose send() is a no-op has no passive path: the wake IS the
+            # delivery, so dropping the final class here is what made a closed card invisible in
+            # the owner's desktop chat. The test is the TRANSPORT's ability to send without a turn
+            # (``delivers_passively``), never the platform name and never push-capability — the
+            # desktop channel pushes fine yet never sends.
+            allowed = {CLASS_NEEDS_ATTENTION} if self.delivers_passively else {
                 CLASS_NEEDS_ATTENTION, CLASS_FINAL_ARTIFACT,
             }
             self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) in allowed}
@@ -1485,8 +1494,9 @@ class _KanbanNotification:
             await self.rewind()
             return
         self.adapter = adapter
-        from gateway.wake import adapter_supports_push
+        from gateway.wake import adapter_delivers_passively, adapter_supports_push
         self.is_push_adapter = adapter_supports_push(adapter)
+        self.delivers_passively = adapter_delivers_passively(adapter)
 
         # Pings, artifact uploads (media policy) and the wake text (display.language) all read the
         # SUBSCRIBER profile's config; the notifier thread itself runs in the launch profile's scope.

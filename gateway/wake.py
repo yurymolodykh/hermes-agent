@@ -35,6 +35,16 @@ def adapter_supports_push(adapter: Any) -> bool:
     return bool(getattr(adapter, "supports_async_delivery", True))
 
 
+def adapter_delivers_passively(adapter: Any) -> bool:
+    """Whether ``adapter.send()`` really reaches the chat, i.e. a producer can show a message
+    WITHOUT spending a turn. Reads ``delivers_passively`` (default True) — the desktop ``local``
+    adapter's ``send()`` is a no-op and the stateless API server answers success=False, so both
+    declare False there. That is the question a delivery policy must ask before assuming an update
+    arrives "passively"; ``adapter_supports_push`` answers the different one (can a background
+    producer wake a turn at all), and the desktop channel is push-capable but not passive."""
+    return bool(getattr(adapter, "delivers_passively", True))
+
+
 # Store refusal codes (``RuntimeStoreError.reason``) that refuse a notice for good by themselves: the
 # route has no session (``not_found``) or the payload is malformed (``invalid_params``). A bare
 # ``admission_conflict`` proves nothing: an unowned completion, or one pinned to a live session the

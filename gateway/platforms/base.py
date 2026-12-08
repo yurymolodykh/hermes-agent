@@ -1968,6 +1968,13 @@ class BasePlatformAdapter(ABC):
     # adapters (API server). Propagated to ``HERMES_SESSION_ASYNC_DELIVERY`` so tools never promise
     # a delivery they can't keep.
     supports_async_delivery: bool = True
+    # Can deliver a message into the chat WITHOUT spending a turn: ``send()`` really reaches the
+    # viewer. A channel whose ``send()`` is only a stub (the desktop ``local`` adapter's no-op,
+    # which keeps delivery in the event stream, and the stateless API server) declares False, so a
+    # producer that must choose between "send it passively" and "wake a turn" can see there is no
+    # passive path — the wake IS the delivery there. Distinct from ``supports_async_delivery``
+    # (can a background producer wake a turn at all): the desktop channel can wake but not send.
+    delivers_passively: bool = True
     # ``send()`` chunks natively via ``truncate_message()`` -> the router skips its truncation.
     splits_long_messages: bool = False
     # Prefix users can always TYPE for Hermes commands ("!" where the client eats a leading "/").

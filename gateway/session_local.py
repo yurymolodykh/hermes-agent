@@ -35,6 +35,14 @@ class LocalSessionAdapter(BasePlatformAdapter):
     # consumer can tell "a real attachment" from "an announcement" without calling send_document.
     attaches_files = False
 
+    # ``send()`` here is a no-op by design (viewers read the event stream), so nothing is ever
+    # delivered passively into a desktop chat: a producer that wants the owner to SEE an update has
+    # to wake a turn. This is NOT ``supports_async_delivery = False`` — this channel wakes fine (it
+    # is push-capable, ``admit_route_wake`` admits onto the live session), and it has no self-post
+    # fallback (no bind host/key), so turning the push flag off would break every wake instead of
+    # fixing delivery.
+    delivers_passively = False
+
     def __init__(self, authority):
         super().__init__(PlatformConfig(enabled=True), Platform.LOCAL)
         self.authority = authority
