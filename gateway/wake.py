@@ -281,6 +281,46 @@ async def persist_delegation_delivery(adapter: Any, *, text: str, session_id: st
     )
 
 
+#: The presentation kind of a Kanban event recorded passively into a live chat transcript. It is
+#: the same self-injected machinery kind the delivery path already uses for notifications the app
+#: shows WITHOUT entering the dialog as a user bubble; only a row admitted to the session FIFO
+#: (a wake) runs a turn, and this path writes only a transcript row, never an admission.
+KANBAN_PASSIVE_DISPLAY_KIND = "internal_notification"
+
+
+async def persist_kanban_passive_delivery(
+    runner: Any, *, text: str, session_id: str,
+    notify_category: str = "result",
+) -> None:
+    """Write a Kanban FRAME event (a final deliverable) into a live chat's transcript as a PASSIVE
+    display row WITHOUT running any agent turn.
+
+    The desktop ``local`` channel is wake-capable but its ``send()`` is a no-op, so the notifier
+    could previously only deliver a completion by waking the live session — which ran a full agent
+    turn, putting a card's event into the conversation as a user reply (the "обсуждаем диск,
+    гермес отвечает про чужую карточку" complaint). This is the passive delivery path that
+    channel physically lacked: append the rendered event to the session transcript as a durable
+    ``display_kind`` row the app shows as an incoming notification and that is never queued to the
+    FIFO. Raises on failure so the caller must rewind the claim — a failed write must not be
+    counted as a delivery (the delivery journal is the accounting).
+    """
+    if not session_id:
+        raise ValueError("kanban passive delivery: raw session id required")
+    store = getattr(runner, "session_store", None)
+    if store is None or not callable(getattr(store, "append_to_transcript", None)):
+        raise RuntimeError("kanban passive delivery: no session store — cannot persist the event")
+    message = {
+        "role": "user",
+        "content": str(text or ""),
+        "display_kind": KANBAN_PASSIVE_DISPLAY_KIND,
+        "display_metadata": {"notification_category": notify_category},
+    }
+    await asyncio.to_thread(store.append_to_transcript, session_id, message)
+    logger.info(
+        "kanban notifier: final event delivered passively to session %s (no wake turn)", session_id
+    )
+
+
 async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str,
                                       notification_category: str = "result",
                                       profile: Optional[str] = None) -> None:

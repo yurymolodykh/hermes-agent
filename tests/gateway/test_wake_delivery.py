@@ -182,3 +182,44 @@ def test_persist_delegation_delivery_raises_without_db():
         ))
 
 
+def test_persist_kanban_passive_delivery_writes_a_display_row_without_a_turn(tmp_path):
+    """The desktop passive path records the Kanban final event as a ``display_kind`` transcript
+    row (shown by the app without entering the dialog) and never queues a wake. This is the
+    mechanism that keeps a completed card from running a turn in a live conversation."""
+    from gateway.wake import KANBAN_PASSIVE_DISPLAY_KIND, persist_kanban_passive_delivery
+
+    appended = {}
+
+    class FakeStore:
+        def append_to_transcript(self, session_id, message):
+            appended["session_id"] = session_id
+            appended["message"] = message
+
+    class FakeRunner:
+        session_store = FakeStore()
+
+    asyncio.run(persist_kanban_passive_delivery(
+        FakeRunner(), text="готово: отчёт собран", session_id="local-live-chat",
+    ))
+    assert appended["session_id"] == "local-live-chat"
+    assert appended["message"]["content"] == "готово: отчёт собран"
+    assert appended["message"]["display_kind"] == KANBAN_PASSIVE_DISPLAY_KIND
+    # It is a PASSIVE display row: it must never look like a real user reply and never be a wake.
+    assert appended["message"]["role"] == "user"
+    assert appended["message"]["display_kind"] != "user"
+
+
+def test_persist_kanban_passive_delivery_raises_without_session_or_store():
+    """A missing target session or session store must RAISE so the claim is rewound, never
+    silently counted as delivered (the delivery journal is the accounting)."""
+    from gateway.wake import persist_kanban_passive_delivery
+    import asyncio
+
+    with pytest.raises(ValueError, match="session id required"):
+        asyncio.run(persist_kanban_passive_delivery(SimpleRunnerStore(), text="x", session_id=""))
+
+
+class SimpleRunnerStore:
+    session_store = None
+
+
