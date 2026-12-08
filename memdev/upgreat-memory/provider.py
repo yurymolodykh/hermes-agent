@@ -63,6 +63,57 @@ def _local_artifact_pair(cache_dir: Path) -> tuple[Path, Path] | None:
     return model_path, tokenizer_path
 
 
+def _native_hermes_root(profile_home: Path) -> Path:
+    """The native Hermes installation home that *profile_home* belongs to.
+
+    A profile lives at ``<root>/profiles/<name>`` and its own ONNX artifacts (if any) under
+    ``<root>/profiles/<name>/upgreat-memory/models``. The shared host-level catalog — the single
+    model copy for the whole host — lives under that same ``<root>``. Derive the root from the
+    *installation* home via ``get_default_hermes_root(home=profile_home)``, never from the
+    profile ``hermes_home`` itself, so a profile neither hides nor requires its own model copy.
+
+    When ``HERMES_HOME`` already points at the installation home the answer equals the profile
+    home: a default-layout profile has no separate copy, so the profile and host candidates
+    unify into one catalog instead of masquerading as two distinct paths (no false "available").
+    """
+    from hermes_constants import get_default_hermes_root
+
+    return get_default_hermes_root(home=profile_home)
+
+
+def _onnx_candidate_roots(profile_home: Path) -> list[Path]:
+    """Candidate ONNX artifact roots, most-preferred first: the profile's own models dir, then the
+    shared host-level models dir under the native installation home. One model per host rather
+    than one copy per profile. Deduplicated so a profile whose home already IS the installation
+    home yields a single candidate.
+    """
+    profile_root = profile_home / "upgreat-memory" / "models"
+    host_root = _native_hermes_root(profile_home) / "upgreat-memory" / "models"
+    ordered: list[Path] = [profile_root]
+    if host_root != profile_root:
+        ordered.append(host_root)
+    return ordered
+
+
+def _resolve_onnx_artifacts(profile_home: Path) -> tuple[Path, Path, Path] | None:
+    """Return ``(model_root, model_path, tokenizer_path)`` for the first candidate root whose ONNX
+    artifacts exist and pass the pinned SHA-256, else None. Searches the profile's own models dir
+    first, then the shared host-level dir (one model per host). Nothing is downloaded; the network
+    is never used; the pinned SHA constants themselves are unchanged.
+    """
+    for model_root in _onnx_candidate_roots(profile_home):
+        pair = _local_artifact_pair(model_root)
+        if pair is None:
+            continue
+        model_path, tokenizer_path = pair
+        if (
+            _sha256_file(model_path) == _MODEL_SHA256
+            and _sha256_file(tokenizer_path) == _TOKENIZER_SHA256
+        ):
+            return (model_root, model_path, tokenizer_path)
+    return None
+
+
 _TOOL_SCHEMA = {
     "name": "memory_extended",
     "description": "Local governed durable memory: propose, search, get, or give feedback on recalled facts with provenance. Do not store task progress or document contents.",
@@ -231,15 +282,7 @@ class UpGreatMemoryProvider(MemoryProvider):
             import onnxruntime
             import tokenizers
             from hermes_constants import get_hermes_home
-            model_root = Path(get_hermes_home()) / "upgreat-memory" / "models"
-            artifacts = _local_artifact_pair(model_root)
-            if artifacts is None:
-                return False
-            model_path, tokenizer_path = artifacts
-            return bool(
-                _sha256_file(model_path) == _MODEL_SHA256
-                and _sha256_file(tokenizer_path) == _TOKENIZER_SHA256
-            )
+            return _resolve_onnx_artifacts(Path(get_hermes_home())) is not None
         except (ImportError, OSError):
             return False
 
@@ -269,7 +312,9 @@ class UpGreatMemoryProvider(MemoryProvider):
                 dep_missing = str(exc)
             if not deps_ok:
                 return f"ONNX embedding dependencies missing ({dep_missing}); need numpy, onnxruntime, tokenizers and the SHA-verified artifacts under <hermes_home>/upgreat-memory/models"
-            return "local ONNX model/tokenizer (SHA-256 verified) is missing under <hermes_home>/upgreat-memory/models"
+            from hermes_constants import get_hermes_home
+            searched = ", ".join(str(p) for p in _onnx_candidate_roots(Path(get_hermes_home())))
+            return "local ONNX model/tokenizer (SHA-256 verified) is missing; checked: " + searched
         missing = self._lsa_deps_missing()
         if missing:
             return "local LSA semantic index unavailable: " + ", ".join(missing) + " not importable (char-ngram TF-IDF + TruncatedSVD; requires numpy and sklearn)"
@@ -310,9 +355,11 @@ class UpGreatMemoryProvider(MemoryProvider):
                     # Process-wide singleton: the gateway rebuilds the agent per message,
                     # so the ONNX InferenceSession must be loaded ONCE per process, never
                     # once per assembly (owner rule 05.12.2026).
+                    resolved = _resolve_onnx_artifacts(Path(get_hermes_home()))
+                    model_root = resolved[0] if resolved else Path(get_hermes_home()) / "upgreat-memory" / "models"
                     self._embedder = _get_shared_onnx_embedder(
                         self.config.get("embedding_model", ""),
-                        Path(get_hermes_home()) / "upgreat-memory" / "models",
+                        model_root,
                     )
                 else:
                     logging.getLogger(__name__).warning(

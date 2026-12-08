@@ -11,8 +11,8 @@
  "files": [
   {
    "path": "README.md",
-   "sha256": "9e991c78b74576388408bbf357f0277028fb511e5d29bc75138c15ea213d0a5a",
-   "size": 11450
+   "sha256": "bb9628c3c0d15b0b296fa8eea66158180c3800494f3e938f7a4b1f2926f96c8d",
+   "size": 12498
   },
   {
    "path": "SUPPLY_CHAIN.md",
@@ -76,8 +76,8 @@
   },
   {
    "path": "provider.py",
-   "sha256": "3ec49fef267d4ea21dfa973f5f4a7729ce96f11a72dc7888eedcd6dc0d224c10",
-   "size": 37692
+   "sha256": "96eab4a28f70d61fc6b341800eb9bacc3ebb0ef2abc208276fa3fcbb1397f13b",
+   "size": 43229
   },
   {
    "path": "reindex.py",
