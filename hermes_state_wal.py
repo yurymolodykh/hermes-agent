@@ -659,6 +659,7 @@ _log_configured_delete_overridden_once = functools.partial(_log_once, "delete_ov
 _SYNCHRONOUS_LEVELS: dict[str, int] = {"OFF": 0, "NORMAL": 1, "FULL": 2, "EXTRA": 3}
 _SYNCHRONOUS_NAMES: dict[int, str] = {v: k for k, v in _SYNCHRONOUS_LEVELS.items()}
 _SYNCHRONOUS_FULL = 2
+_SYNCHRONOUS_NORMAL = 1
 
 
 def resolve_synchronous_level(raw_value: Any) -> Optional[int]:
@@ -698,14 +699,50 @@ def _apply_synchronous_pragma(conn: sqlite3.Connection, raw_value: Any, *, db_la
         conn.execute(f"PRAGMA synchronous={level}")
 
 
+def _apply_wal_default_synchronous(conn: sqlite3.Connection, *, db_label: str) -> None:
+    """On non-Darwin hosts, WAL-mode ``state.db`` defaults to ``synchronous=NORMAL`` when no
+    ``database.synchronous`` override is configured.
+
+    WHY THIS IS SAFE (the crash-durability contract, not "no data loss somewhere else"):
+    in WAL mode SQLite fsyncs the WAL file at checkpoint, not on every commit, so NORMAL
+    already delivers the crash-consistency SQLite documents for WAL — a torn write cannot
+    corrupt the database, and all committed transactions survive a process crash. FULL adds
+    an fsync of the WAL on *every* commit; its only extra guarantee is that the last few
+    seconds of already-committed writes also survive a sudden power loss. A power cut under
+    NORMAL can lose the WAL tail, never the database. This store keeps the streaming delta in
+    memory and re-persists it on the next write, so the at-risk window is the tail of one
+    turn, not the conversation history. On a busy session store FULL fsync-per-commit turns
+    into repeated re-writes of the same WAL pages — the dominant write-amplification cost
+    this default removes. macOS stays on FULL (raises are legal, lowers refuse loudly via
+    ``_apply_synchronous_pragma``): Darwin's ``fsync(2)`` does not guarantee write ordering,
+    so NORMAL there readmits the half-written-btree-page hazard for which FULL exists.
+    """
+    if sys.platform == "darwin":
+        return
+    # Only default WAL-mode connections to NORMAL. In DELETE (rollback-journal) mode — which
+    # ``apply_wal_with_fallback`` forces on the WAL-reset fallback — NORMAL skips the journal
+    # fsync and *can* corrupt committed transactions on power loss, unlike WAL where NORMAL
+    # is the documented safe level. Read-only connections report the same on-disk mode, so a
+    # single probe is correct for every path. Never raises: a busy concurrent opener returns
+    # None and we simply leave SQLite's default (best-effort, same as every pragma here).
+    try:
+        if _on_disk_journal_mode(conn) != "wal":
+            return
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute(f"PRAGMA synchronous={_SYNCHRONOUS_NORMAL}")
+    except Exception:  # pragma: no cover - defensive; NORMAL is a portability floor, never a hard dependency
+        logger.debug("%s: could not default synchronous=NORMAL (WAL)", db_label, exc_info=True)
+
+
 def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.db") -> None:
     """Apply optional performance and WAL-sizing PRAGMAs from ``config.yaml``.
 
     Journal mode is NOT handled here (owned by :func:`apply_wal_with_fallback`). ``database:`` keys: ``cache_size``
     (negative = KiB, positive = pages), ``mmap_size`` (bytes, 0 = off), ``temp_store`` (0-3), ``wal_autocheckpoint``
-    (pages), ``journal_size_limit`` (bytes), ``synchronous`` (unset leaves the compile-time default, which differs
-    between bundled/distro/Homebrew builds). Best-effort: failures are ignored so DB init never breaks on a
-    malformed section. Applied to ALL connection types: writer, read_only, WAL readers."""
+    (pages), ``journal_size_limit`` (bytes), ``synchronous`` (unset on non-Darwin defaults WAL connections to NORMAL
+    — see :func:`_apply_wal_default_synchronous`; explicit value always wins, macOS always stays FULL). Best-effort:
+    failures are ignored so DB init never breaks on a malformed section. Applied to ALL connection types: writer,
+    read_only, WAL readers."""
     try:
         from hermes_cli.config import cfg_get, load_config_readonly  # local: avoids a circular import
         cfg = load_config_readonly()
@@ -721,6 +758,9 @@ def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.d
             continue
         with contextlib.suppress(sqlite3.OperationalError):
             conn.execute(f"PRAGMA {pragma_name}={value}")
-    # Last: sizing pragmas cannot change durability (see _apply_synchronous_pragma).
+    # Last: sizing pragmas cannot change durability (see _apply_synchronous_pragma). An explicit
+    # config always wins; otherwise non-Darwin WAL connections default to NORMAL (see its safety note).
     if (raw_synchronous := cfg_get(cfg, "database", "synchronous", default=None)) is not None:
         _apply_synchronous_pragma(conn, raw_synchronous, db_label=db_label)
+    else:
+        _apply_wal_default_synchronous(conn, db_label=db_label)
