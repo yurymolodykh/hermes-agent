@@ -1,7 +1,7 @@
 {
  "name": "upgreat-memory",
  "version": "0.2.6",
- "generated_at": "2026-12-06T13:19:11.367675+00:00",
+ "generated_at": "2026-12-08T05:58:29.064254+00:00",
  "source": "local Up Great development; no upstream Git repository",
  "runtime_dependencies": {
   "numpy": "2.4.3",
@@ -11,8 +11,8 @@
  "files": [
   {
    "path": "README.md",
-   "sha256": "bb9628c3c0d15b0b296fa8eea66158180c3800494f3e938f7a4b1f2926f96c8d",
-   "size": 12498
+   "sha256": "063bc5002308b28a330061a0d1c31041b54b4f21d22cefc42554871d1868eaea",
+   "size": 13132
   },
   {
    "path": "SUPPLY_CHAIN.md",
@@ -26,8 +26,8 @@
   },
   {
    "path": "benchmarks/report_v2_v3.md",
-   "sha256": "daa614097e752294493d0d0c92863c6a6137b2e8c7c00577ff4b7c8466ca5856",
-   "size": 1629
+   "sha256": "8e7bbe2356e72b5566b8686895dfc529fd6b618878a2d316fce7e3a83b828b33",
+   "size": 1631
   },
   {
    "path": "benchmarks/ru_memory_v1.json",
@@ -61,8 +61,8 @@
   },
   {
    "path": "memory_operator.py",
-   "sha256": "fc462cc9a5e47798a30244f400fe0cb4a0f5153422884e531ed8c05574ebaee9",
-   "size": 17272
+   "sha256": "dd720e5cb41e42a45aec59495c68e68cba71dbaf88b09db01f9b6cf1709cd169",
+   "size": 19699
   },
   {
    "path": "plugin.yaml",
@@ -76,8 +76,8 @@
   },
   {
    "path": "provider.py",
-   "sha256": "96eab4a28f70d61fc6b341800eb9bacc3ebb0ef2abc208276fa3fcbb1397f13b",
-   "size": 43229
+   "sha256": "7ef347b99a4c162e28a851621cc8e3deca4d24022f5c3f3ab6f54cd74da55a2d",
+   "size": 44081
   },
   {
    "path": "reindex.py",
@@ -86,13 +86,13 @@
   },
   {
    "path": "retrieval.py",
-   "sha256": "830af56ef6f78baef91a6bbe007c55b928418dfd3c22016a928c0b4cc37159f0",
+   "sha256": "384423084c63a4a20e8217db774b2d3db3b254609724906f2a96aa67e82bca23",
    "size": 21309
   },
   {
    "path": "store.py",
-   "sha256": "c40e38f52d28d3fc71cc63e3bd9fdc4f03f80c88623e7498c7f60a61e231176a",
-   "size": 43150
+   "sha256": "e5d7da7b3a083a0e0b7b25f81c23fbf2ebe653a4a23a00f0802cbcf58d990606",
+   "size": 52029
   }
  ],
  "model_artifacts": [

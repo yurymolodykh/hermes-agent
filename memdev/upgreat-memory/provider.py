@@ -25,6 +25,24 @@ _TOKENIZER_SHA256 = "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686
 def _search_text_of(row: dict) -> str:
     return str(row.get("search_text") or row.get("canonical_text") or "")
 
+
+def _search_query_of(args: dict) -> str:
+    """Resolve the search text from a tool-call argument dict.
+
+    The model-facing contract has drifted between `content` and `query`; both can
+    arrive and are aliases for the same search text. `content` wins when both are
+    non-empty, so the long-standing field keeps priority. An empty (or whitespace)
+    value in both is a caller error, not a silent empty result — returning zero rows
+    is indistinguishable from "nothing in memory".
+    """
+    content = args.get("content")
+    query = args.get("query")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if isinstance(query, str) and query.strip():
+        return query.strip()
+    raise ValueError("search query is empty: pass the search text in 'content' (or its alias 'query')")
+
 DEFAULT_SINGLE_USER_SCOPE_ID = "local"
 
 # Identity stamps a SINGLE-user host mints for itself, never a second person
@@ -725,7 +743,8 @@ class UpGreatMemoryProvider(MemoryProvider):
                 )
                 return json.dumps(self._public_row(self._auto_confirm(store, row)), ensure_ascii=False)
             if action == "search":
-                rows = self._search(str(args.get("content") or ""), top_k=int(args.get("top_k", 5)))
+                query = _search_query_of(args)
+                rows = self._search(query, top_k=int(args.get("top_k", 5)))
                 return json.dumps({"count": len(rows), "results": [self._public_row(row) for row in rows]}, ensure_ascii=False)
             if action == "get":
                 row = store.get(str(args["memory_id"]))
