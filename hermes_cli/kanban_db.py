@@ -2405,8 +2405,11 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 # from "an upstream parent is still open" and no human is ever told.
                 # Park it ``blocked`` typed ``needs_input``: sticky for this function,
                 # and a decision request for the owner notifier. The comment carrying
-                # the measured refusal is written after the commit, as before.
-                refusal = kanban_db_sizing.promotion_refusal(conn, task_id)
+                # the measured refusal is written after the commit, as before. A card
+                # a разбор already returned to work is NOT re-gated here: the form was
+                # judged at authoring/body-edit, and re-blocking finished work is a
+                # board stall, not a shape judgement.
+                refusal = kanban_db_sizing.gate_on_promotion(conn, task_id)
                 if refusal is not None:
                     if cur_status == "todo":
                         conn.execute(
@@ -4283,11 +4286,13 @@ def promote_task(
     if dry_run:
         return True, None
 
-    refusal = kanban_db_sizing.promotion_refusal(conn, task_id)
+    refusal = kanban_db_sizing.gate_on_promotion(conn, task_id)
     if refusal is not None:
         # The gate is what "not yet ready" means for an oversized card: the operator
         # is told the shape, not just "no". An explicit `РАЗМЕР-ОБОСНОВАНИЕ:` in the
         # body removes the refusal, so the exception path stays open and written down.
+        # A card a разбор already returned to work (``gate_on_promotion``) is allowed
+        # through: the form is an authoring-time check, not a re-block of accepted work.
         return False, (
             f"card size gate: {refusal} — сузить тело до одной проверяемой поставки, "
             f"вынести остаток карточкой-продолжением, либо добавить в тело строку "
@@ -4351,7 +4356,7 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
     with write_txn(conn):
         if (
             kanban_db_sizing.parked_by_gate(conn, task_id)
-            and kanban_db_sizing.promotion_refusal(conn, task_id) is not None
+            and kanban_db_sizing.gate_on_promotion(conn, task_id) is not None
         ):
             _append_event(conn, task_id, "unblock_refused", {
                 "reason": kanban_db_sizing.REFUSAL_BLOCK_REASON,

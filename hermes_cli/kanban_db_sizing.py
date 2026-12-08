@@ -238,6 +238,46 @@ def promotion_refusal(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
         return None
 
 
+#: События, которые означают «разбор/ревью уже вернул карточку в работу».
+#: ``changes_requested`` — ревьюер вернул карточку исполнителю; ``routed_to_analysis`` —
+#: карточка уже прошла через разбор (родитель-разбор закрыт — и она возобновляется).
+#: Наличие любого из них значит: работа по этому телу уже была принята и продолжена, и
+#: гейт формы уже исполнил свою авторскую роль (ловить дефект при постановке/правке).
+RETURNED_EVENT_KINDS = ("changes_requested", "routed_to_analysis")
+
+
+def returned_to_work(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when разбор/ревью уже вернул ``task_id`` в работу.
+
+    Гейт формы — это проверка при авторстве тела: судить тело надо в момент постановки и
+    в момент правки тела автором (``recheck_after_edit`` — отдельный шов), а не на каждом
+    продвижении уже разобранной карточки. Карточка, которую завершённый разбор
+    (``routed_to_analysis``) или ревью (``changes_requested``) уже вернул в работу, не
+    должна снова получать ``blocked`` по форме, когда продвигается ``todo -> ready``.
+    Правка тела по существу судит заново на своём пути (``recheck_after_edit``), а как
+    разросшаяся карточка дальше справится — решает шов жизни, а не повторный гейт формы.
+    """
+    return conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? "
+        "AND kind IN ('changes_requested', 'routed_to_analysis') LIMIT 1",
+        (task_id,),
+    ).fetchone() is not None
+
+
+def gate_on_promotion(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Причина не допускать ``task_id`` в ``ready``, или None.
+
+    То же, что ``promotion_refusal``, но для продвижения УЖЕ разобранной карточки гейт не
+    применяется повторно: ``returned_to_work``. Проверка формы живёт на авторстве тела
+    (постановка + правка автором — там по-прежнему ``promotion_refusal``/``recheck_after_edit``),
+    а продвижение карточки, которую разбор уже возвратил в работу, не должно блокировать
+    готовую работу. Пороги и строгость не меняются.
+    """
+    if returned_to_work(conn, task_id):
+        return None
+    return promotion_refusal(conn, task_id)
+
+
 def refusal_body(task_id: str, reason: str) -> str:
     """The operator-facing text written when the gate holds a card back."""
     return (
@@ -488,6 +528,7 @@ __all__ = [
     "SIZING_COMMENT_TAG",
     "STALE_TAG",
     "comment_body",
+    "gate_on_promotion",
     "has_sizing_comment",
     "note_if_ready",
     "note_promotion",
@@ -499,4 +540,5 @@ __all__ = [
     "recheck_after_edit",
     "refusal_body",
     "release_if_fits",
+    "returned_to_work",
 ]

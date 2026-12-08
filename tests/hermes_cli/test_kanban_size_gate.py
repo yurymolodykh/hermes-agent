@@ -303,3 +303,84 @@ def test_a_wait_is_not_an_attempt(kanban_home: Path) -> None:
         assert kbl.lifetime_stats(conn, tid)["runs"] == 0
         assert kbl.escalate_if_stuck(conn, tid) is None
         assert kb.get_task(conn, tid).status != "triage"
+
+
+def _record_return_to_work(conn, task_id: str, kind: str) -> None:
+    """Write the event a разбор/ревью leaves when it hands the card back to work."""
+    conn.execute(
+        "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+        (task_id, kind, '{"implementer": "03-software-engineer"}', int(time.time())),
+    )
+    conn.commit()
+
+
+@pytest.mark.parametrize(
+    "event_kind",
+    ["changes_requested", "routed_to_analysis"],
+    ids=["review-return", "analysis-return"],
+)
+def test_a_card_a_razbor_returned_to_work_is_not_reblocked_on_promotion(
+    kanban_home: Path, event_kind: str,
+) -> None:
+    """The gate is an authoring-time check, not a re-block of accepted work.
+
+    A card behind an open parent sits honest in ``todo``; the разбор hands it back to
+    work (``changes_requested`` for a review, ``routed_to_analysis`` for a карточка-разбор).
+    Once the parent closes and the dispatcher tick promotes it, the form must not park it
+    again — the body did not change, so the authoring judgement was already made.
+    """
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="03-software-engineer")
+        child = kb.create_task(
+            conn, title="returned oversized", body=BIG,
+            assignee="03-software-engineer", parents=[parent],
+        )
+        assert kb.get_task(conn, child).status == "todo"
+
+        _record_return_to_work(conn, child, event_kind)
+        assert kbs.returned_to_work(conn, child)
+        # The body is still over the line — the pure authoring refusal stands.
+        assert kbs.promotion_refusal(conn, child) is not None
+        # …but promotion of an already-returned card is exempt from re-gating.
+        assert kbs.gate_on_promotion(conn, child) is None
+
+        kb.claim_task(conn, parent)
+        assert kb.complete_task(conn, parent, summary="done")
+
+        kb.recompute_ready(conn)
+        card = kb.get_task(conn, child)
+        assert card.status == "ready", (
+            "a card a разбор returned to work must not be re-blocked by the form gate"
+        )
+        assert card.block_kind is None
+        assert _gate_comments(conn, child) == []
+
+
+def test_a_returned_and_fattened_card_is_not_form_reparked_on_promotion(kanban_home: Path) -> None:
+    """Point 3: the ONLY form path for a board card is body-edit; no blank form-block
+    of a card a разбор returned to work — the lifetime gate governs a genuinely
+    oversized one, not a repeat form verdict.
+    """
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="03-software-engineer")
+        child = kb.create_task(
+            conn, title="returned then fattened", body=SMALL,
+            assignee="03-software-engineer", parents=[parent],
+        )
+        _record_return_to_work(conn, child, "changes_requested")
+
+        # The author writes a fix into the body — the form's authoring path still judges
+        # it (it may be demoted), but promotion of this already-returned card is not a
+        # form-block of working work.
+        kb.edit_task(conn, child, body=BIG)
+        assert kb.get_task(conn, child).status == "todo"
+
+        kb.claim_task(conn, parent)
+        assert kb.complete_task(conn, parent, summary="done")
+        kb.recompute_ready(conn)
+
+        card = kb.get_task(conn, child)
+        assert card.status != "blocked", (
+            "a card a разбор returned to work must not be re-parked by the form on promotion"
+        )
+        assert not kbs.parked_by_gate(conn, child)
