@@ -176,6 +176,8 @@ async def _download(adapter, request: web.Request) -> web.StreamResponse:
             return _too_large()
         return _remote_attachment(request, backend, target, size)
     target = await panel._fs_download_path(path, profile, session_id, session=session)
+    fallback = await asyncio.to_thread(panel._download_inbox_fallback, request, target)
+    target = fallback or target
     panel._hosted_fs_read_guard(target, request)
     target, st = panel._fs_regular_file(target, panel._fs_profile_home(profile))
     _refuse_credential_path(target)

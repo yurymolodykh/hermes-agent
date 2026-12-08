@@ -340,34 +340,48 @@ def delivery_dir_for(subject: Any) -> Optional[Path]:
 
 
 def delivery_inbox_fallback(request: Any, target: Any) -> Optional[Path]:
-    """The subject's same-named file in their own delivery inbox for an OLD link, or ``None``.
+    """The subject's own same-named file for an OLD download link, or ``None``.
 
     The 403 that collected in the bug: links handed out before the inbox existed point at the
     producer's working path (e.g. ``~/Downloads/…``), which is outside the recipient's roots. The
-    recipient's copy of that deliverable lives in their OWN inbox (already one of their roots), so
-    a download of an out-of-roots path that names a file present there is answered with that file
-    — a redirect of intent, not a boundary widening. The returned path is always inside the
-    subject's own ``delivery/`` root and only its basename is matched, so it can never publish a
-    file the subject could not already read. An unscoped caller, an absent inbox, or a basename
-    that is not there all return ``None`` and the original path answers 403 as before.
+    recipient's copy of that deliverable lives in their OWN roots (their profile tree, workspace or
+    delivery inbox — all already roots the recipient may read), so a download of an out-of-roots
+    path that names a file present there is answered with that file — a redirect of intent, not a
+    boundary widening (t_8f822292). The general rule the owner asked for: a file addressed to a
+    person downloads for them no matter which directory it physically lies in, and "addressed to
+    them" is evidenced by a same-named file already sitting inside their own roots — never by
+    opening an arbitrary path. The returned path is always found inside the subject's own roots,
+    so it can never publish a file the subject could not already read. An unscoped caller, an
+    absent subject, or a basename that is nowhere in their roots all return ``None`` and the
+    original path answers 403 as before. The delivery inbox is a root like any other here; it
+    needs no special case, so the rule stays a single path and cannot drift into a second,
+    inconsistent handover route.
     """
     if not scoped(request):
         return None
     subject = request_subject(request)
     if not _verified(subject):
         return None
-    inbox = delivery_dir_for(subject)
-    if inbox is None:
-        return None
     name = Path(str(target)).name
     if not name or name in {".", ".."}:
         return None
-    candidate = _real(inbox / name)
-    if candidate is None or not candidate.is_file():
+    roots = subject_roots(subject)
+    if not roots:
         return None
-    if not _within((inbox,), candidate):
-        return None
-    return candidate
+    for root in roots:
+        resolved = _real(root)
+        if resolved is None or not resolved.is_dir():
+            continue
+        try:
+            hit = next((p for p in resolved.rglob(name) if p.is_file()), None)
+        except OSError:
+            continue
+        if hit is None:
+            continue
+        candidate = _real(hit)
+        if candidate is not None and candidate.is_file() and _within(roots, candidate):
+            return candidate
+    return None
 
 
 def _delivery_dirs(subject: Any) -> list[Path]:

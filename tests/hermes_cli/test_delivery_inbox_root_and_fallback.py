@@ -115,3 +115,54 @@ def test_delivery_inbox_fallback_unscoped_is_none(monkeypatch, tmp_path, alice_r
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: tmp_path / ".hermes")
     monkeypatch.setattr("hermes_acl_results.scoped", lambda req: False)
     assert delivery_inbox_fallback(alice_request, tmp_path / "Downloads" / "x.pdf") is None
+
+
+def test_delivery_inbox_fallback_serves_same_name_from_subject_own_root(
+    monkeypatch, tmp_path, alice_request
+):
+    """General rule: a file addressed to the subject downloads wherever its in-roots copy lies.
+
+    The 08.12 bug: a handout that a producer placed in the recipient's OWN profile tree (not their
+    delivery inbox) still 403'd because ``delivery_inbox_fallback`` only searched the inbox. The
+    same function must serve the same-named file from ANY of the subject's own roots — the profile
+    home, not just the inbox (t_8f822292).
+    """
+    root = tmp_path / ".hermes"
+    own_profile = tmp_path / "profiles" / "01-alice"
+    (own_profile / "artifacts").mkdir(parents=True)
+    (own_profile / "artifacts" / "tablets.docx").write_bytes(b"OWN-ROOT-COPY")
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: root)
+    monkeypatch.setattr("hermes_acl_results.scoped", lambda req: True)
+    monkeypatch.setattr("hermes_acl_results.request_subject", lambda req: "person/alice")
+    monkeypatch.setattr("hermes_acl_results._verified", lambda s: True)
+    # Restrict subject_roots to the controlled tmp tree so the test is deterministic.
+    monkeypatch.setattr(
+        "hermes_acl_results.subject_roots", lambda s: (own_profile,))
+    out_of_roots = tmp_path / "Downloads" / "tablets.docx"
+    (out_of_roots).parent.mkdir(exist_ok=True)
+    (out_of_roots).write_bytes(b"OUT-OF-ROOTS")
+    got = delivery_inbox_fallback(alice_request, out_of_roots)
+    assert got is not None
+    assert got == own_profile / "artifacts" / "tablets.docx"
+    assert got.read_bytes() == b"OWN-ROOT-COPY"
+
+
+def test_delivery_inbox_fallback_refuses_basename_not_in_subject_roots(
+    monkeypatch, tmp_path, alice_request
+):
+    """A stranger's file stays refused: a basename that is nowhere in the subject's own roots
+    (only in a neighbour's tree) still resolves to ``None`` and the original path answers 403."""
+    root = tmp_path / ".hermes"
+    bob_profile = tmp_path / "profiles" / "01-bob"
+    bob_profile.mkdir(parents=True)
+    (bob_profile / "private.docx").write_bytes(b"BOB-ONLY")
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: root)
+    monkeypatch.setattr("hermes_acl_results.scoped", lambda req: True)
+    monkeypatch.setattr("hermes_acl_results.request_subject", lambda req: "person/alice")
+    monkeypatch.setattr("hermes_acl_results._verified", lambda s: True)
+    alice_home = tmp_path / "profiles" / "01-alice"
+    alice_home.mkdir(parents=True)
+    (alice_home / "x.pdf").write_bytes(b"ALICE")
+    monkeypatch.setattr("hermes_acl_results.subject_roots", lambda s: (alice_home,))
+    assert delivery_inbox_fallback(alice_request, tmp_path / "shared" / "private.docx") is None
+
