@@ -771,6 +771,36 @@ class _Collector:
                 "task": task, "board": slug, "categories": categories,
                 "owner_policy": self.owner_policy}
 
+    def _platform_supports_passive_delivery(self, platform: str) -> bool:
+        """Whether ``platform`` has an adapter that can deliver without a turn.
+
+        The owner policy suppresses a summary-only completion on the premise that a final
+        deliverable reaches the chat passively (text + files). An adapter that declares
+        ``supports_async_delivery = False`` (desktop ``local``, ``api_server``) has no such
+        path: its ``send`` is a no-op and attachments are refused by the transport, so the
+        wake self-post is the ONLY delivery. Applying the summary-only suppression there
+        dropped every closed card out of the owner's desktop chats — 2026-12-05 change,
+        591 completions over the following days, zero notifications.
+
+        An unknown adapter (no row for this platform in any served map) answers ``True``:
+        the shipped policy keeps its configured behaviour instead of guessing.
+        """
+        from gateway.wake import adapter_supports_push
+
+        wanted = (platform or "").strip().lower()
+        candidates: list[tuple] = []
+        adapters = getattr(self.runner, "adapters", None)
+        if isinstance(adapters, dict):
+            candidates.extend(adapters.items())
+        for per_platform in (getattr(self.runner, "_profile_adapters", None) or {}).values():
+            if isinstance(per_platform, dict):
+                candidates.extend(per_platform.items())
+        for key, adapter in candidates:
+            name = getattr(key, "value", key)
+            if str(name).strip().lower() == wanted and adapter is not None:
+                return adapter_supports_push(adapter)
+        return True
+
     def _apply_owner_policy(self, conn: Any, sub: dict, platform: str, events: list):
         """Keep only owner-facing events for a covered platform; journal every drop.
 
@@ -813,7 +843,12 @@ class _Collector:
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
-                suppress_summary_only=self.owner_policy.suppress_summary_only_completion,
+                # A chat with no passive delivery cannot show a text-only completion any
+                # other way: suppressing the summary there hides the card's whole result.
+                suppress_summary_only=(
+                    self.owner_policy.suppress_summary_only_completion
+                    and self._platform_supports_passive_delivery(platform)
+                ),
             )
             if category is None:
                 # Journal the dropped artifact basenames too, so the owner digest can name
@@ -1180,11 +1215,18 @@ class _KanbanNotification:
         task, sub = self.task, self.sub
         self.wake_kinds = {ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
         if self.policy_active:
-            # Only a decision justifies spending a turn of the creator's session: a final
-            # deliverable is delivered passively (text + files), and service events never
-            # reached this point at all. Without this, every suppressed-looking event still
-            # produced a second message — the agent's own reply to the wake.
-            self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) == CLASS_NEEDS_ATTENTION}
+            # A decision always justifies a turn of the creator's session, and a final
+            # deliverable is delivered passively (text + files). Service events never reached
+            # this point at all. Without this, every suppressed-looking event still produced
+            # a second message — the agent's own reply to the wake.
+            #
+            # A non-push adapter has no passive path (its ``send`` is a no-op and the transport
+            # refuses attachments), so there the wake IS the delivery: dropping the final class
+            # here is what made a closed card invisible in the owner's desktop chat.
+            allowed = {CLASS_NEEDS_ATTENTION} if self.is_push_adapter else {
+                CLASS_NEEDS_ATTENTION, CLASS_FINAL_ARTIFACT,
+            }
+            self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) in allowed}
         self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
         # The batch's own high-water mark: the same claimed events name the same wake, so a retry
         # after a lost acknowledgement admits nothing new. Each wake group (diagnostic split) has
