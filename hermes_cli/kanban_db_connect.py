@@ -669,12 +669,15 @@ def _open_configured(path: Path, under_lock) -> tuple[sqlite3.Connection, Any]:
         with _INIT_LOCK:
             # WAL doesn't work on network filesystems; the helper falls back to
             # DELETE with one ERROR log (see hermes_state_wal._WAL_INCOMPAT_MARKERS).
-            from hermes_state_wal import apply_wal_with_fallback
+            from hermes_state_wal import apply_database_pragmas, apply_wal_with_fallback
             apply_wal_with_fallback(conn, db_label=f"kanban.db ({path.name})")
-            # FULL (not NORMAL): fsync before each checkpoint to narrow the
-            # crash window that can leave a b-tree page header torn.
-            conn.execute("PRAGMA synchronous=FULL")
-            conn.execute("PRAGMA wal_autocheckpoint=100")
+            # Reuse the state-DB durability rule: on WAL this defaults to
+            # synchronous=NORMAL (non-Darwin) and wal_autocheckpoint from
+            # database.wal_autocheckpoint (default 4000 pages), so a busy board
+            # stops fsyncing per commit and stops re-checkpointing the same WAL
+            # pages every ~100 pages. The owner has accepted power-loss loss of
+            # the last few committed seconds for WAL stores; the board follows.
+            apply_database_pragmas(conn, db_label=f"kanban.db ({path.name})")
             # Bound the WAL file: the periodic explicit checkpoint is PASSIVE
             # (never truncates), so SQLite trims -wal to this limit on the
             # writer's natural post-checkpoint reset.
