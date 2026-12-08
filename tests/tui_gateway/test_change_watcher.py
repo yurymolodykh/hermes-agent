@@ -7,6 +7,7 @@ once, the sessions floor coalesces a write burst but keeps its trailing edge,
 and the pet signature only moves for a *renderable* pet.
 """
 
+import contextlib
 import os
 import sqlite3
 import time
@@ -29,6 +30,12 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
+    # Persistent per-store readers are process-wide; drop them between tests so a closed tmp
+    # path's connection is never reused and no descriptor leaks across the 30+ cases.
+    for entry in getattr(server, "_session_db_readers", {}).values():
+        with contextlib.suppress(Exception):
+            entry[0].close()
+    monkeypatch.setattr(server, "_session_db_readers", {}, raising=False)
 
     events = []
     monkeypatch.setattr(
@@ -543,3 +550,54 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
         assert "/workspace-only" in sc.get_skill_commands()
     finally:
         reset_session_cwd(token)
+
+
+def test_session_row_change_detected_on_the_next_pass(watcher_home):
+    """#113915 rejected fix + this one: a rename committed by ANOTHER process must wake the
+    sidebar on the very next watch pass (≤2 s), including while the WAL mtime stays racy.
+
+    Reproduces the acceptance failure of the rate-limited-open variant: after the seeding pass,
+    every real row change below was missed because the cache had been told "nothing moved".
+    """
+    home, events = watcher_home
+    db = home / "state.db"
+    _seed_store(db)
+    server._broadcast_watched_changes(now=0.0)  # seed the baseline silently
+
+    for i, sql in enumerate([
+        "INSERT INTO sessions VALUES ('s2', 'new', 2, 0, 2, NULL)",
+        "UPDATE sessions SET title = 'renamed' WHERE id = 's1'",
+        "UPDATE sessions SET message_count = 4 WHERE id = 's1'",
+        "DELETE FROM sessions WHERE id = 's1'",
+    ]):
+        events.clear()
+        _write(db, sql)
+        server._broadcast_watched_changes(now=10.0 * (i + 1))
+        assert ("sessions.changed", {}) in events, f"change #{i} not detected: {sql}"
+
+
+def test_watch_pass_does_not_reopen_the_store(watcher_home, monkeypatch):
+    """A pass over an unchanged store must not open state.db again.
+
+    A WAL-mode ``mode=ro`` open/close fires CLOSE_WRITE on ``-wal`` AND ``-shm`` (measured), so
+    the watcher holds ONE read-only connection per store and gates the row digest on
+    ``PRAGMA data_version``. Ten passes over an idle store ⇒ zero new connects.
+    """
+    import sqlite3
+
+    home, _events = watcher_home
+    db = home / "state.db"
+    _seed_store(db)
+    server._broadcast_watched_changes(now=0.0)  # first sighting opens the one reader
+
+    opens = {"n": 0}
+    real_connect = sqlite3.connect
+
+    def counting_connect(*a, **k):
+        opens["n"] += 1
+        return real_connect(*a, **k)
+
+    monkeypatch.setattr(sqlite3, "connect", counting_connect)
+    for tick in range(10):
+        server._broadcast_watched_changes(now=1.0 * tick)
+    assert opens["n"] == 0, "watch pass reopened state.db on an idle store"

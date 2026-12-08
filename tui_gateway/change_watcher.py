@@ -4,6 +4,7 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -196,10 +197,80 @@ _SESSION_SIGNATURE_FIELDS = (
     "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name",
     "archived", "pinned", "hidden", "last_read_at", "handoff_state",
 )
-# path -> (database/WAL mtime, session-table digest). The mtime guard keeps the
-# normal 0.5 s watch pass stat-only; SQLite is read only after another process
-# actually commits (and for ``utils.RACY_MTIME_WINDOW_NS`` after it, see _settled_mtime).
-_sessions_db_sig_cache: dict[str, tuple[object, tuple | None]] = {}
+# path -> (data_version, session-table digest) of the LAST digest computed over that path's
+# persistent reader. ``PRAGMA data_version`` moves on every commit another connection makes and
+# costs no I/O, so the digest is recomputed only when someone actually wrote — never per pass.
+_sessions_db_sig_cache: dict[str, tuple[int, tuple | None]] = {}
+
+# path -> (connection, (st_dev, st_ino)). ONE read-only connection per store, opened on first
+# sighting and reused for the life of the process. A WAL-mode ``mode=ro`` open/close emits
+# CLOSE_WRITE on state.db-wal AND on state.db-shm (measured), so re-opening on every 0.5 s pass
+# is the churn this watcher must not cause; a connection held open emits nothing between
+# queries. An idle (no open transaction) reader does NOT pin the WAL — a TRUNCATE checkpoint
+# from the writer still resets it — and the file identity is re-checked before every use so a
+# store replaced out of band (snapshot restore, mv) is never read from the old inode.
+_session_db_readers: dict[str, tuple] = {}
+
+
+def _close_session_db_reader(cache_key: str) -> None:
+    """Drop a persistent reader (a failed/closed connection must never be reused)."""
+    entry = _session_db_readers.pop(cache_key, None)
+    if entry is not None:
+        with contextlib.suppress(Exception):
+            entry[0].close()
+    _sessions_db_sig_cache.pop(cache_key, None)
+
+
+def _session_db_reader(db_path: Path, cache_key: str):
+    """The live read-only connection for ``db_path`` and its file identity, or (None, None).
+
+    Reused across passes: only the first sighting (or a store whose inode changed) opens one.
+    Not registered as a "live" connection on purpose — it is an idle read-only handle with no
+    open transaction, exactly like the dashboard's spare pooled readers, so it neither holds a
+    POSIX lock a raw probe could cancel nor blocks a VACUUM/checkpoint.
+    """
+    import sqlite3
+
+    from hermes_state_holders import read_only_db_uri
+
+    try:
+        st = db_path.stat()
+        identity = (st.st_dev, st.st_ino)
+    except OSError:
+        return None, None
+    entry = _session_db_readers.get(cache_key)
+    if entry is not None and entry[1] == identity:
+        try:
+            entry[0].execute("SELECT 1").fetchone()
+            return entry[0], identity
+        except Exception:
+            _close_session_db_reader(cache_key)  # a dead handle is never reused
+    else:
+        _close_session_db_reader(cache_key)
+    try:
+        conn = sqlite3.connect(read_only_db_uri(db_path), uri=True, timeout=0.05)
+    except Exception:
+        return None, None
+    _session_db_readers[cache_key] = (conn, identity)
+    return conn, identity
+
+
+def _session_db_unreadable_sig(db_path: Path, cache_key: str, mtime):
+    """Signature when the store cannot be read at all (corrupt, being replaced, locked).
+
+    A transient unreadable moment after a good read must keep the last digest: digest →
+    mtime → digest would broadcast twice for nothing. The handle is dropped so the next
+    pass re-opens (the file may have been replaced whole).
+    """
+    cached = _sessions_db_sig_cache.get(cache_key)
+    _close_session_db_reader(cache_key)
+    if cached is not None and cached[1] is not None and cached[1][0] != "mtime-fallback":
+        _sessions_db_sig_cache[cache_key] = cached
+        return cached[1]
+    signature = ("mtime-fallback", mtime)
+    _sessions_db_sig_cache[cache_key] = (0, signature)
+
+    return signature
 
 
 def _session_db_content_sig(db_path: Path):
@@ -207,29 +278,38 @@ def _session_db_content_sig(db_path: Path):
 
     ``gateway_heartbeats`` shares state.db and writes every minute. Using the
     database mtime directly therefore emits sessions.changed while no session
-    changed (#98005). Cache behind the DB/WAL mtime, then inspect only the
-    sessions columns that drive Desktop projections. Legacy stores safely use
-    the subset of columns they have.
+    changed (#98005). Gate the row digest on ``PRAGMA data_version`` of a persistent
+    read-only connection instead: it moves on every foreign commit (heartbeats
+    included, so the digest re-runs and finds the same rows → no broadcast) and costs
+    no I/O, so the watch pass never opens the database a second time. Legacy stores
+    safely use the subset of columns they have.
     """
-    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
     cache_key = str(db_path)
-    cached = _sessions_db_sig_cache.get(cache_key)
-
-    if cached is not None and cached[0] == mtime:
-        return cached[1]
     if not db_path.exists():
-        _sessions_db_sig_cache[cache_key] = (mtime, None)
+        _close_session_db_reader(cache_key)
+        _sessions_db_sig_cache[cache_key] = (0, None)
 
         return None
 
-    conn = None
+    conn, _identity = _session_db_reader(db_path, cache_key)
+    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    if conn is None:
+        # No readable connection (permissions, a store being replaced): keep the old
+        # mtime contract so any move still wakes the sidebar.
+        return ("mtime-fallback", mtime)
+
+    try:
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+    except Exception:
+        return _session_db_unreadable_sig(db_path, cache_key, mtime)
+
+    cached = _sessions_db_sig_cache.get(cache_key)
+    if cached is not None and cached[0] == version:
+        return cached[1]
+
     try:
         import hashlib
-        from hermes_state import _connect_tracked_db
-        from hermes_state_holders import read_only_db_uri
 
-        conn = _connect_tracked_db(read_only_db_uri(db_path), tracking_path=db_path,
-                                   uri=True, timeout=0.05)
         available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
         fields = tuple(field for field in _SESSION_SIGNATURE_FIELDS if field in available)
         if not fields:
@@ -246,33 +326,26 @@ def _session_db_content_sig(db_path: Path):
                 digest.update(b"\0")
             signature = (fields, digest.digest())
     except Exception:
-        # A busy/locked read after a good one keeps the last digest and leaves the cached mtime
-        # stale so the next pass re-reads: digest -> mtime -> digest would broadcast twice.
+        # A busy/locked read after a good one keeps the last digest and leaves the cache
+        # keyed by an older version so the next pass re-reads: digest -> mtime -> digest
+        # would broadcast twice.
+        _close_session_db_reader(cache_key)
         if cached is not None and cached[1] is not None and cached[1][0] != "mtime-fallback":
             return cached[1]
         signature = ("mtime-fallback", mtime)
-    finally:
-        if conn is not None:
-            conn.close()
+        _sessions_db_sig_cache[cache_key] = (version, signature)
 
-    _sessions_db_sig_cache[cache_key] = (_settled_mtime(mtime), signature)
+        return signature
+
+    _sessions_db_sig_cache[cache_key] = (version, signature)
 
     return signature
 
 
-# Filesystem timestamps come from a coarse clock (~4 ms ticks; whole seconds on some filesystems) and
-# SQLite commits in place, so a commit landing in the tick of a read leaves the DB/WAL mtime unchanged.
-# A digest read while the mtime is that fresh must not become a cache hit ("racily clean", as in git's
-# index): it is cached under a key no mtime equals, so the next tick re-reads the rows.
-_RACY_MTIME = object()
-
-
-def _settled_mtime(mtime):
-    """``mtime`` when it is old enough to trust as a cache key, else a never-matching sentinel."""
-    from utils import mtime_is_racy  # function-local: bodies are rebound onto server.py's globals
-    if mtime is None or mtime_is_racy(mtime):
-        return _RACY_MTIME
-    return mtime
+# Filesystem timestamps come from a coarse clock (~4 ms ticks; whole seconds on some filesystems).
+# The row digest is no longer keyed by mtime (``PRAGMA data_version`` is exact and free), but a
+# store whose rows cannot be read still falls back to the WAL/db mtime so any move wakes the
+# sidebar instead of never broadcasting.
 
 
 def _sessions_sig():

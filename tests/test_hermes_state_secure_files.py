@@ -53,10 +53,21 @@ def test_secure_state_db_files_tightens_over_permissive_sidecars(sidecars):
 
 
 @pytest.mark.platforms("linux")
-def test_secure_state_db_files_skips_missing_sidecars(sidecars):
-    """Only files that exist are touched; no chmod on a path that is absent."""
-    (sidecars.parent / "state.db").chmod(0o600)
+def test_secure_state_db_files_skips_missing_sidecars(tmp_path):
+    """Only files that exist are touched; the absent sidecars are never chmod'ed.
+
+    The fixture must model the real shape: ``state.db`` alone, no ``-wal``/``-shm``. (The
+    original fixture created all three with ordinary modes and only tightened ``state.db``, so
+    the two existing sidecars legitimately needed 2 chmods and the "0 calls" assertion
+    contradicted its own setup.)
+    """
+    db = tmp_path / "state.db"
+    db.write_bytes(b"x")
+    db.chmod(0o600)
 
     with mock.patch("hermes_state.os.chmod", wraps=os.chmod) as chmod:
-        _secure_state_db_files(sidecars)
+        _secure_state_db_files(db)
         assert chmod.call_count == 0
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+    assert not (tmp_path / "state.db-wal").exists()
+    assert not (tmp_path / "state.db-shm").exists()
