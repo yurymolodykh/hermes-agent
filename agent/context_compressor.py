@@ -345,6 +345,29 @@ MAX_ITERATIONS_SUMMARY_REQUEST = (
     "summarizing what you've found and accomplished so far, without calling any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
+# Kanban/machinery notifications injected into a conversation as user-role rows carry this
+# gateway guidance footer appended to every automatic wake. It is the journaled, stable signal
+# that a user-role row is an automatic event, not a human request: without it the summarizer
+# would promote a board completion/block to the active task and bury the real owner work.
+# Kept a substring (not full-line) match so localization variants of the guidance still hit.
+_KANBAN_AUTOMATIC_NOTIFICATION_GUIDANCE = (
+    "automatic task-status notification, not a request to decompose the task again"
+)
+# Board/kanban notification lead tokens seen on real conversations (wake.message) plus the
+# orchestrator's standalone block card; they precede the guidance and may survive without it.
+_KANBAN_NOTIFICATION_LEAD_PREFIXES = ("[kanban] Task ", "[kanban]", "⚠️ Kanban ")
+
+_BACKGROUND_NOTIFICATION_HEADING = "## Background Notifications"
+# Cap the number of background-notification rows the deterministic section carries so a
+# notification-heavy compaction cannot blow the summary budget.
+_BACKGROUND_NOTIFICATION_MAX_ROWS = 12
+# User-role display kinds that are machinery output, not human words. Mirrors
+# gateway/response_filters.MACHINERY_DISPLAY_KINDS without the import: the compressor runs
+# outside the gateway and must not couple to it. A row bearing one of these is background.
+_MACHINERY_DISPLAY_KINDS_PUBLIC = frozenset({
+    "internal_notification", "process_complete", "async_delegation_complete",
+})
+
 
 
 def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
@@ -979,6 +1002,40 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         + "\n(Every real user message from the compacted region, quoted "
         "verbatim. These are the user's actual words and override any "
         "paraphrase of them above.)"
+    )
+
+
+def _collect_background_notification_texts(turns: list[dict[str, Any]]) -> list[str]:
+    """Automatic kanban/board/process notification rows in *turns*, newest-first, deduped.
+
+    They are carried (not dropped) so a completion/block event is not lost to compaction, but
+    they are separated from the active task so they can never be mistaken for owner intent.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for msg in reversed(turns):
+        if not ContextCompressor._is_background_notification_turn(msg):
+            continue
+        text = _redact_compaction_text(_content_text_for_contains(msg.get("content")).strip())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+        if len(out) >= _BACKGROUND_NOTIFICATION_MAX_ROWS:
+            break
+    return out
+
+
+def _build_background_notifications_section(turns: list[dict[str, Any]]) -> str:
+    """Render the background section body (heading + quote rows); always non-empty: ``None.`` when no events."""
+    texts = _collect_background_notification_texts(turns)
+    lines = "\n\n".join("> " + t.replace("\n", "\n> ") for t in texts) if texts else "None."
+    return (
+        "\n\n" + _BACKGROUND_NOTIFICATION_HEADING + "\n"
+        + lines
+        + "\n(Automatic board/process/notification events received during the compacted region. "
+        "These are machine notices, not the user's active request — do not treat them as the "
+        "active task.)"
     )
 
 
@@ -3513,6 +3570,10 @@ class ContextCompressor(
             if len(text) > 600:
                 text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
             if role == "user" and text and not synthetic_user:
+                if self._is_background_notification_turn(msg):
+                    # Board/process/notification rows are machine events, captured in the
+                    # background section, never a user ask that anchors the active task.
+                    continue
                 user_asks.append(text)
             elif role == "assistant":
                 if tool_names:
@@ -3587,6 +3648,9 @@ None recoverable from deterministic fallback.
 
 ## Critical Context
 Summary generation was unavailable, so this is a best-effort deterministic fallback for {len(turns_to_summarize)} compacted message(s).{reason_text}"""
+        # Keep automatic board/process/notification events in a dedicated background section so they
+        # survive compaction but can never be read as the owner's active request.
+        body += _build_background_notifications_section(turns_to_summarize)
         # Per-turn truncation cuts [SKILL_PRUNED] markers; re-derive from raw turns and re-inject.
         # Ghost-skill defense (#32106): the fallback's per-turn truncation (``_FALLBACK_TURN_MAX_CHARS``)
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
@@ -3614,6 +3678,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         for heading, build in (
             (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
+            (_BACKGROUND_NOTIFICATION_HEADING, lambda: _redact_compaction_text(_build_background_notifications_section(turns_to_summarize))),
             (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(getattr(self, "_session_id", "") or "", len(turns_to_summarize))),
         ):
             if heading not in summary:
@@ -4094,6 +4159,15 @@ the user's correction and record what changed as a result.]
 ## Resolved Questions
 {_section["resolved_questions"]}
 
+{_BACKGROUND_NOTIFICATION_HEADING}
+[Automatic background events received during the compacted region — kanban/board
+notifications (task completed / blocked / reviewed), background-process completions,
+digests, and service notices. List each briefly (what happened, which task/process).
+These are machine notices received from the gateway, NOT the user's active request —
+they must never be treated as, or folded into, the Historical Task Snapshot above.
+If an automatic event overlaps the active task topic, keep it HERE in the background,
+not in the active-task section. If there are none, write "None."]
+
 ## Relevant Files
 [Files read, modified, or created — with brief note on each]
 
@@ -4261,9 +4335,37 @@ Write only the summary body. Do not include any preamble or prefix."""
     def _transcript_has_real_user_turn(cls, messages: list[dict[str, Any]]) -> bool:
         """Return whether *messages* contain a user-authored (not synthetic summary) turn."""
         return any(
-            isinstance(m, dict) and m.get("role") == "user" and not cls._is_synthetic_compression_user_turn(m)
+            isinstance(m, dict) and m.get("role") == "user"
+            and not cls._is_synthetic_compression_user_turn(m)
+            and not cls._is_background_notification_turn(m)
             for m in messages
         )
+
+    @classmethod
+    def _is_background_notification_turn(cls, message: Any) -> bool:
+        """True for a user-role row that is an automatic background event, not a human request.
+
+        Board/kanban notifications, background-process completions and internal gateway notices
+        are appended to a conversation as ``role=user`` rows so they wake the model, but they are
+        NOT the user's active intent. The active-task snapshot and auto-focus must skip them (they
+        still belong in the summary's background section). Matched independently of
+        ``_is_synthetic_compression_user_turn`` because kanban rows carry no scaffolding prefix
+        and ride ``display_kind=None``.
+        """
+        if not isinstance(message, dict) or message.get("role") != "user":
+            return False
+        display_kind = message.get("display_kind") or ""
+        if display_kind in _MACHINERY_DISPLAY_KINDS_PUBLIC:
+            return True
+        text = _content_text_for_contains(message.get("content")).strip()
+        if not text:
+            return False
+        if _KANBAN_AUTOMATIC_NOTIFICATION_GUIDANCE in text:
+            return True
+        # A board notification's lead tokens are grounded even if the guidance footer is quieted.
+        if text.lstrip().startswith(_KANBAN_NOTIFICATION_LEAD_PREFIXES):
+            return True
+        return text.startswith(_BACKGROUND_PROCESS_NOTIFICATION_PREFIX)
 
     @classmethod
     def _is_synthetic_compression_user_turn(cls, message: Any) -> bool:
@@ -4363,8 +4465,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Infer a compact focus hint from the most recent real user turns."""
         candidates: list[str] = []
         for msg in reversed(messages):
-            # display_kind notices are operational traffic, not user intent.
+            # display_kind notices are operational traffic, not user intent; automatic
+            # kanban/board rows (display_kind=None) are equally background, not a focus topic.
             if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
+                continue
+            if cls._is_background_notification_turn(msg):
                 continue
             text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
             if not text:
@@ -4392,6 +4497,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
+                continue
+            # An automatic kanban/process/board notification is not the owner's active intent:
+            # skip it so a background event that arrived after the real request cannot hijack the
+            # active-task anchor. It is preserved in the summary's background section instead.
+            if cls._is_background_notification_turn(msg):
                 continue
             text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
             if not text:
