@@ -44,6 +44,45 @@ from hermes_agent.compat.moves import MOVES as _COMPAT_MOVES
 # In-repo code must use current module names; an old name fails here instead of being aliased.
 sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 
+# ── In-checkout test-root guard (t_3005422d) ────────────────────────────────
+# A card *worktree* has no .venv of its own, so pytest there runs on the shared
+# install's interpreter. That install carries a setuptools editable install whose
+# meta-path finder pins every top-level hermes package to a FIXED absolute path
+# — normally the main checkout. Unless the worktree is prepended to PYTHONPATH
+# (which outranks that finder through sys.path first), pytest in a worktree
+# silently imports the MAIN modules: a green run then exercises main, not the
+# branch, and proves nothing about it. Refuse loudly instead of quietly testing
+# the wrong checkout. Skip bytecode writes so probing never touches either tree.
+sys.dont_write_bytecode = True
+
+_TEST_CHECKOUT_ROOT = Path(__file__).resolve().parent.parent
+_MISMATCHED_IMPORTS = []
+for _probe_name in ("cron", "hermes_cli", "hermes_constants"):
+    try:
+        _probe_mod = importlib.import_module(_probe_name)
+    except Exception:
+        continue  # probe not importable -> not a signal about the wrong checkout
+    _probe_file = getattr(_probe_mod, "__file__", None)
+    if _probe_file and not Path(_probe_file).resolve().is_relative_to(_TEST_CHECKOUT_ROOT):
+        _MISMATCHED_IMPORTS.append((_probe_name, str(_probe_file)))
+sys.dont_write_bytecode = False
+
+if _MISMATCHED_IMPORTS:
+    _fmt = "".join(
+        f"\n    {name:16}-> {path!s}" for name, path in _MISMATCHED_IMPORTS
+    )
+    raise RuntimeError(
+        "TEST CHECKOUT MISMATCH (test-root guard): in-repo modules are loading "
+        "from a DIFFERENT checkout than the one holding these tests.\n"
+        f"    tests live in : {_TEST_CHECKOUT_ROOT}\n"
+        f"    imported from:{_fmt}"
+        "\nPrepend this checkout to PYTHONPATH so the branch under test is the "
+        "one actually imported, e.g.\n"
+        f"    PYTHONPATH={_TEST_CHECKOUT_ROOT} <interpreter> -m pytest ...\n"
+        "A green run without it silently tests that OTHER checkout and proves "
+        "nothing about this branch."
+    )
+
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
 # clone; a whole local suite run spent ~48 CPU-minutes there). Seed the shape a shallow
