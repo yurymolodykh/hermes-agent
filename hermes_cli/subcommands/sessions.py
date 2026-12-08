@@ -294,6 +294,41 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         "--report", type=Path, help="JSON report path (defaults to <output>.recovery.json)")
 
     sessions_subparsers.add_parser("stats", help="Show session store statistics")
+
+    # ── retention archive (per-owner 2026-12-08: history > 60 days lives in a sidecar) ──
+    sessions_archive_messages = sessions_subparsers.add_parser(
+        "archive-messages",
+        help="Move messages older than the retention window into the archive store (not deleted)")
+    sessions_archive_messages.add_argument(
+        "--days", default=None, metavar="DAYS",
+        help="Retention window in days (or a duration like '2d'/'1w'/'1m'); default 60")
+    _flag(sessions_archive_messages, "--dry-run", help="Report what would move without writing")
+
+    sessions_archive_restore = sessions_subparsers.add_parser(
+        "archive-restore",
+        help="Restore archived messages back into the working store (rollback)")
+    sessions_archive_restore.add_argument(
+        "--period", default=None, metavar="PERIOD",
+        help="Restore one archive period (e.g. 2026-10)")
+    _flag(sessions_archive_restore, "--all", help="Restore every archived period")
+
+    sessions_archive_search = sessions_subparsers.add_parser(
+        "archive-search", help="Search the archive store; results are marked as archival")
+    sessions_archive_search.add_argument("query", help="Search text (full-text over archived messages)")
+    sessions_archive_search.add_argument("--limit", type=int, default=20, help="Max results")
+
+    sessions_subparsers.add_parser(
+        "archive-status", help="Show archive store size/count and the maintenance journal")
+
+    sessions_archive_maintenance = sessions_subparsers.add_parser(
+        "archive-maintenance",
+        help="Monthly retention maintenance: archive rows past retention, with a journal")
+    sessions_archive_maintenance.add_argument(
+        "--days", default=None, metavar="DAYS",
+        help="Retention window in days (default 60)")
+    _flag(sessions_archive_maintenance, "--apply",
+         help="Move the old messages (default: dry-run report)")
+
     _add_rename_and_discard(sessions_subparsers)
 
     sessions_pin = sessions_subparsers.add_parser(
