@@ -340,8 +340,73 @@ class TestToolchainIsReachable:
                               net_mode="deny")
         spec_path = policy.write_spec(spec)
         result = subprocess.run([*native.shim_argv(spec_path), "cat", str(allowed)],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=60, check=False)
         assert "VISIBLE-42" in result.stdout, (result.stdout, result.stderr)
+
+
+class TestGitWorktreeWriteRoots:
+    """A git LINKED WORKTREE keeps its service files OUTSIDE the working tree: the copy's own
+    service dir (``<shared>/.git/worktrees/<name>``) and the shared repo's objects/refs/logs.
+    Without them ``git add``/``git commit`` in the card's own copy dies with a permitted-path
+    refusal (measured 08.12.2026: ``cannot lock ref 'HEAD': …/refs/heads/<branch>.lock:
+    Permission denied``); the shared WORKING tree and other worktrees must stay closed.
+    """
+
+    @pytest.fixture
+    def worktree(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=False)
+        (repo / "f").write_text("base")
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b",
+                        "-c", "user.name=x", "add", "f"], check=False)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b",
+                        "-c", "user.name=x", "commit", "-qm", "base"], check=False)
+        wt = tmp_path / "card"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(wt), "-b",
+                        "wt/card"], check=False)
+        return repo, wt
+
+    def test_a_linked_worktree_gets_its_own_service_dirs_writable(self, worktree):
+        repo, wt = worktree
+        own = str(repo / ".git" / "worktrees" / "card")
+        grants = _grants(policy.build_terminal_spec(workspace=str(wt)))
+        for expect in (own, str(repo / ".git" / "objects"),
+                      str(repo / ".git" / "refs"), str(repo / ".git" / "logs")):
+            perms = grants.get(expect, "")
+            assert "w" in perms, f"{expect} must be writable for the copy's commit: {grants}"
+
+    def test_the_own_service_dirs_come_from_the_link_file(self, worktree):
+        repo, wt = worktree
+        roots = policy._git_worktree_write_roots(str(wt))
+        own = str(repo / ".git" / "worktrees" / "card")
+        assert own in roots, f"the copy's own service dir {own} must be granted: {roots}"
+        assert str(wt / ".git") not in roots, "the working-tree .git link file must not be a root"
+        # A LINKED worktree's service dir is exactly its own worktree subdir + the shared
+        # objects/refs/logs — never the working directory.
+        for r in roots:
+            assert "worktrees" in r or r.endswith("/.git/objects") or r.endswith("/.git/refs") \
+                or r.endswith("/.git/logs"), r
+
+    def test_the_shared_working_tree_and_other_worktrees_stay_closed(self, worktree, tmp_path):
+        repo, wt = worktree
+        other = tmp_path / "other"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(other), "-b",
+                        "wt/other"], check=False)
+        roots = policy._git_worktree_write_roots(str(wt))
+        root_strs = set(roots)
+        assert str(repo) not in root_strs, "the shared WORKING tree must stay closed"
+        other_gitdir = str(repo / ".git" / "worktrees" / "other")
+        assert other_gitdir not in root_strs, "another worktree's service dir must stay closed"
+
+    def test_a_plain_repo_adds_no_extra_write_roots(self, tmp_path):
+        repo = tmp_path / "plain"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=False)
+        assert policy._git_worktree_write_roots(str(repo)) == []
+
+    def test_a_non_git_workspace_adds_no_write_roots(self, tmp_path):
+        assert policy._git_worktree_write_roots(str(tmp_path / "plaindir")) == []
 
 
 class TestTheResolverIsReachable:
