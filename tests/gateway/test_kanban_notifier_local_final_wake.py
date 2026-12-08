@@ -79,34 +79,50 @@ def _notification(*, push: bool, passive: bool, kinds, delivery_mode=None, servi
     note.title = "карточка"
     note.board_slug = "default"
     note.sub = {"task_id": "t_test", "chat_id": "local-session", "platform": "local"}
+    note.platform_str = "local"
+    note.runner = SimpleNamespace(session_store=None)
     if delivery_mode:
         note.sub["delivery_mode"] = delivery_mode
     note.wake_agent = True
     note.wake_handoff = None
     note.wake_review_detail = None
+    note.suppressed_foreign_kinds = set()
+    note.passive_final_kinds = set()
     note.policy_active = True
     note.is_push_adapter = push
     note.delivers_passively = passive
     return note
 
 
-def test_final_completion_wakes_a_chat_with_no_passive_delivery():
+def _set_origin(monkeypatch, platform="local", chat="local-session"):
+    """Point ``_session_origin_chat`` at a fixed origin (the desktop creating conversation)."""
+    monkeypatch.setattr(n, "_session_origin_chat", lambda *a, **k: (platform, chat))
+
+
+def test_final_completion_is_passive_on_a_chat_with_no_passive_delivery():
+    """A final deliverable must NOT wake a chat whose send() is a no-op (desktop local): it is
+    recorded as a passive display row instead, so it appears without a turn. This is the core of
+    the 'обсуждаем диск, гермес отвечает про чужую карточку' fix."""
     note = _notification(push=True, passive=False, kinds=["completed"])
     note.build_wake_text()
-    assert "completed" in note.wake_kinds
-    assert note.session_key == "local-session"
+    assert "completed" not in note.wake_kinds
+    assert "completed" in note.passive_final_kinds
+    assert note.passive_session_key == "local-session"
 
 
-def test_final_completion_wakes_a_non_push_chat():
+def test_final_completion_is_passive_on_a_non_push_chat():
     note = _notification(push=False, passive=False, kinds=["completed"])
     note.build_wake_text()
-    assert "completed" in note.wake_kinds
+    assert "completed" not in note.wake_kinds
+    assert "completed" in note.passive_final_kinds
 
 
 def test_final_completion_still_stays_passive_on_a_passive_chat():
     note = _notification(push=True, passive=True, kinds=["completed"])
     note.build_wake_text()
     assert "completed" not in note.wake_kinds
+    # A passive channel delivers via send(), so nothing is queued for a passive display row.
+    assert "completed" not in note.passive_final_kinds
 
 
 def test_service_events_never_wake_a_chat_without_passive_delivery():
@@ -116,10 +132,77 @@ def test_service_events_never_wake_a_chat_without_passive_delivery():
     assert note.wake_kinds == set()
 
 
-def test_a_decision_still_wakes_a_chat_without_passive_delivery():
+def test_a_decision_wakes_a_chat_that_created_the_card(monkeypatch):
+    """A blocked card created in THIS desktop chat still wakes a turn for it."""
+    _set_origin(monkeypatch, platform="local", chat="local-session")
     note = _notification(push=True, passive=False, kinds=["blocked"])
     note.build_wake_text()
     assert "blocked" in note.wake_kinds
+    assert "blocked" not in note.passive_final_kinds
+
+
+def test_a_decision_does_not_wake_a_chat_that_did_not_create_the_card(monkeypatch):
+    """A blocked card created in ANOTHER desktop chat must not wake this live conversation."""
+    _set_origin(monkeypatch, platform="local", chat="other-chat")
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.build_wake_text()
+    assert "blocked" not in note.wake_kinds
+    # The dropped decision is accounted as SUPPRESSED, never mistaken for a delivery.
+    assert "blocked" in note.suppressed_foreign_kinds
+
+
+def test_a_decision_does_not_wake_on_an_unresolvable_origin(monkeypatch):
+    """A card whose creating session this gateway cannot resolve (a foreign worker's) must not
+    wake the live conversation either — fail-closed, so no foreign card runs a turn here."""
+    _set_origin(monkeypatch, platform="", chat="")
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.build_wake_text()
+    assert "blocked" not in note.wake_kinds
+
+
+def test_a_decision_does_not_wake_when_the_card_no_longer_needs_attention(monkeypatch):
+    """A blocked/needs-input decision must not wake if, at delivery time, the card has moved out
+    of the attention state (closed, resumed). This is the 08.12 complaint: three blocked cards
+    woke the owner's chat AFTER they were already closed. The skip is accounted, not silent."""
+    _set_origin(monkeypatch, platform="local", chat="local-session")
+    monkeypatch.setattr(n._KanbanNotification, "_current_card_status", lambda self: "done")
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.build_wake_text()
+    assert "blocked" not in note.wake_kinds
+    assert "blocked" in note.stale_decision_kinds
+    assert "blocked" not in note.passive_final_kinds
+
+
+def test_a_decision_still_wakes_when_the_card_is_still_blocked(monkeypatch):
+    """The stale gate must not suppress a decision the owner can still act on: a card still in a
+    needs-attention status keeps waking its creating conversation."""
+    _set_origin(monkeypatch, platform="local", chat="local-session")
+    monkeypatch.setattr(n._KanbanNotification, "_current_card_status", lambda self: "blocked")
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.build_wake_text()
+    assert "blocked" in note.wake_kinds
+    assert "blocked" not in note.stale_decision_kinds
+
+
+def test_a_decision_not_stale_when_current_status_is_unreadable(monkeypatch):
+    """Unknown current status is treated as 'no evidence': the decision is delivered, never
+    suppressed against an unreadable board — the same fail-open rule as the closed-card stale gate."""
+    _set_origin(monkeypatch, platform="local", chat="local-session")
+    monkeypatch.setattr(n._KanbanNotification, "_current_card_status", lambda self: None)
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.build_wake_text()
+    assert "blocked" in note.wake_kinds
+    assert "blocked" not in note.stale_decision_kinds
+
+
+def test_a_foreign_final_still_lands_passively_but_never_wakes(monkeypatch):
+    """A completed card of ANOTHER chat still shows passively (text visible in the app) but never
+    runs a turn in this live conversation."""
+    _set_origin(monkeypatch, platform="local", chat="other-chat")
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.build_wake_text()
+    assert "completed" not in note.wake_kinds
+    assert "completed" in note.passive_final_kinds
 
 
 def test_live_local_adapter_declares_no_passive_delivery():

@@ -80,6 +80,12 @@ TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "st
 # Kinds that hand a decision back to the origin, which must take a turn.
 # status/archived/unblocked are bookkeeping.
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
+# Statuses where a card still genuinely awaits the OWNER's attention. A decision event
+# (blocked / needs_input / block_loop / sticky give-up) is only actionable while the card is in
+# one of these. If by delivery time it has moved on — resumed to ready/running/todo/scheduled,
+# or closed to done/archived — the decision is a stale echo of a state that no longer holds and
+# must not wake the live conversation (a full agent turn about a card nobody is waiting on).
+_ATTENTION_CARD_STATUSES = frozenset({"blocked", "triage", "review"})
 
 
 def wake_event_key(task_id: str, events) -> str:
@@ -1098,6 +1104,11 @@ class _KanbanNotification:
         self.delivers_passively = True
         self.wake_kinds: set = set()
         self.wake_board_metadata: dict = {}
+        # Decision kinds that are no longer actionable by delivery time (the card moved out of a
+        # needs-attention status before the notifier got to it). Journaled as suppressed so a skip
+        # is never mistaken for a delivery.
+        self.stale_decision_kinds: set = set()
+        self._current_status: Optional[str] = None
         # Owner delivery policy: set by the collector for covered platforms only.
         # Absent → ``enabled=False`` → every path below behaves exactly as before.
         self.categories: dict = d.get("categories") or {}
@@ -1173,18 +1184,110 @@ class _KanbanNotification:
     # -- formatting --
 
     def _category_for_kind(self, kind: str) -> Optional[str]:
-        """Owner category of a claimed event kind (policy platforms only)."""
+        """Owner category of a claimed event kind.
+        
+        Policy channels are pre-classified at claim time (``self.categories``). A channel the
+        policy does not cover (desktop ``local``) is classified here by the same rule, so a
+        ``final`` vs ``decision`` vs ``service`` split applies there too — that is what lets a
+        final be delivered passively and only a decision wake.
+        """
         for ev in self.d["events"]:
             if ev.kind == kind:
                 category = self.event_category(ev)
                 if category:
                     return category
+                return self._classify_kind(ev)
         return None
+
+    def _classify_kind(self, ev: Any) -> Optional[str]:
+        """``decision`` / ``final`` / ``None`` for an event not pre-classified by the owner policy."""
+        from gateway.owner_delivery_policy import classify_kanban_event
+        category, _reason = classify_kanban_event(kind=ev.kind, payload=getattr(ev, "payload", None))
+        return category
+
+    def _decision_is_foreign(self) -> bool:
+        """Whether THIS chat is NOT the card's creating conversation, for a decision wake.
+
+        A channel with no passive delivery (desktop ``local``) is not pre-filtered by the
+        owner policy's ``foreign_recipient`` gate, so without this a blocked card created in
+        another conversation — or created in a worker session this gateway cannot resolve —
+        wakes the LIVE conversation about somebody else's card. Fail-closed: an unresolvable
+        or cross-chat origin cannot prove this chat is the creator, so it must not wake.
+        """
+        task = self.task
+        origin_platform, origin_chat = _session_origin_chat(
+            self.runner, self.sub.get("notifier_profile"),
+            getattr(task, "session_id", None) if task is not None else None,
+        )
+        if foreign_recipient(
+            origin_platform=origin_platform, origin_chat_id=origin_chat,
+            target_platform=self.platform_str, target_chat_id=str(self.sub.get("chat_id") or ""),
+        ):
+            return True
+        return (origin_platform or "").strip().lower() != self.platform_str
+
+    def _passive_final_text(self) -> str:
+        """The rendered final-event message recorded into a no-passive-delivery chat (desktop).
+
+        Independent of ``synth`` (which only exists when a decision wakes): this is what the
+        chat shows passively for the completed/final events of this batch.
+        """
+        task, sub = self.task, self.sub
+        title = self.title
+        status = t("gateway.kanban.wake.status_default")
+        msg = t(
+            "gateway.kanban.wake.message",
+            task_id=sub["task_id"], status=status, title=title,
+            assignee=task.assignee if task else "", board=self.board_slug,
+        )
+        return msg + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def event_category(self, ev: Any) -> Optional[str]:
         """``decision`` / ``final`` / ``None`` for ``ev`` as classified at claim time."""
         entry = self.categories.get(getattr(ev, "id", None))
         return entry[0] if entry else None
+
+    def _current_card_status(self) -> Optional[str]:
+        """Re-read the card's CURRENT status at delivery time; None = unknown (never suppresses).
+
+        A decision event is claimed against a snapshot of the card, but the notifier can lag
+        (drain, restart, a busy queue): a "blocked / needs your input" event may reach the chat
+        AFTER the card was already resumed or closed. At that point the decision is a stale echo
+        — it must not wake the live conversation. Best-effort read: an unreadable board returns
+        None, and None is treated as "no evidence", i.e. the decision is delivered (never a
+        suppressed-on-an-unreadable-store false negative).
+        """
+        try:
+            conn = _kbc().connect(board=self.board_slug)
+        except Exception:
+            return None
+        try:
+            from hermes_cli.kanban_db import get_task
+            task = get_task(conn, self.task_id)
+            status = str(getattr(task, "status", "") or "").strip()
+            return status or None
+        except Exception:
+            return None
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    def _stale_decision_kinds_for(self, current_status: Optional[str]) -> set:
+        """Decision kinds whose card no longer needs the owner by delivery time.
+
+        Only the needs-attention (decision) class is re-verified — a final deliverable stays
+        delivered regardless of the card's later status, and service kinds are silent here anyway.
+        A decision is actionable only while the card is still in an attention status; anything else
+        (resumed, requeued, closed) makes it stale. No card state readable → not stale.
+        """
+        if not current_status:
+            return set()
+        if current_status in _ATTENTION_CARD_STATUSES:
+            return set()
+        return {
+            k for k in self.wake_kinds
+            if self._category_for_kind(k) == CLASS_NEEDS_ATTENTION
+        }
 
     def format_event(self, ev: Any) -> Optional[str]:
         """Render one event; accumulates wake handoff/review detail. None → silent kind."""
@@ -1221,21 +1324,52 @@ class _KanbanNotification:
         """Set ``wake_kinds`` / ``session_key`` / ``synth`` for the wake paths."""
         task, sub = self.task, self.sub
         self.wake_kinds = {ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
-        if self.policy_active:
-            # A decision always justifies a turn of the creator's session, and a final
-            # deliverable is delivered passively (text + files). Service events never reached
-            # this point at all. Without this, every suppressed-looking event still produced
-            # a second message — the agent's own reply to the wake.
-            #
-            # A non-push adapter OR one whose send() is a no-op has no passive path: the wake IS the
-            # delivery, so dropping the final class here is what made a closed card invisible in
-            # the owner's desktop chat. The test is the TRANSPORT's ability to send without a turn
-            # (``delivers_passively``), never the platform name and never push-capability — the
-            # desktop channel pushes fine yet never sends.
-            allowed = {CLASS_NEEDS_ATTENTION} if self.delivers_passively else {
-                CLASS_NEEDS_ATTENTION, CLASS_FINAL_ARTIFACT,
-            }
+        # The final/decision/service split applies to the owner-policy channels AND to channels that
+        # cannot deliver passively (desktop local). A decision (blocked/needs-attention) is the one
+        # thing that justifies a turn of the creator's session. A final deliverable is delivered
+        # PASSIVELY everywhere: on a passive channel it is text+files via send(); on a channel
+        # whose send() is a no-op (desktop local) it is recorded as a passive display row
+        # (``persist_kanban_passive_delivery``), NOT a wake — a wake there would put the card's
+        # event into the live conversation as a user reply. Service events never reached this point
+        # on policy channels and are classified silent here on channels they do.
+        #
+        # A passive channel the owner policy does not cover (e.g. a non-telegram messaging route)
+        # keeps its pre-policy behaviour byte-for-byte: every wake kind wakes.
+        if self.policy_active or not self.delivers_passively:
+            allowed = {CLASS_NEEDS_ATTENTION}
             self.wake_kinds = {k for k in self.wake_kinds if self._category_for_kind(k) in allowed}
+        # A channel without passive delivery must only wake for the card it provably created; a
+        # foreign or unresolvable origin must not wake the live conversation about somebody
+        # else's card. Passive channels are already foreign-filtered upstream
+        # (``_apply_owner_policy``), so this gate is scoped to them alone — their behaviour is
+        # unchanged.
+        self.suppressed_foreign_kinds = set()
+        if not self.delivers_passively:
+            # A decision from a non-creator chat is SUPPRESSED, not delivered: account it so the
+            # observability count can tell a skip from a success.
+            self.suppressed_foreign_kinds = {
+                k for k in self.wake_kinds if self._decision_is_foreign()
+            }
+            self.wake_kinds = {k for k in self.wake_kinds if not self._decision_is_foreign()}
+        self.passive_final_kinds = set()
+        self.passive_session_key = ""
+        if not self.delivers_passively:
+            # The final events this batch carries that a passive channel would have delivered via
+            # send() and this one must record as a passive display row instead. They are kept
+            # out of ``wake_kinds`` (above) so no turn runs for them.
+            self.passive_final_kinds = {
+                k for k in ({ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS})
+                if self._category_for_kind(k) == CLASS_FINAL_ARTIFACT
+            }
+            self.passive_session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
+        # A decision (blocked / needs your input) is only actionable while the card STILL needs the
+        # owner. The notifier can lag the card: an event claimed on a snapshot may reach the chat
+        # after the card was resumed or closed, and waking then starts a full agent turn about a
+        # stale state. Re-read the card's current status and drop (and journal) decisions that no
+        # longer hold. Unknown status never suppresses.
+        self._current_status = self._current_card_status()
+        self.stale_decision_kinds = self._stale_decision_kinds_for(self._current_status)
+        self.wake_kinds = {k for k in self.wake_kinds if k not in self.stale_decision_kinds}
         self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
         # The batch's own high-water mark: the same claimed events name the same wake, so a retry
         # after a lost acknowledgement admits nothing new. Each wake group (diagnostic split) has
@@ -1520,6 +1654,39 @@ class _KanbanNotification:
                 for ev in events:
                     self.format_event(ev)
                 self.build_wake_text()
+                if self.suppressed_foreign_kinds:
+                    from gateway.owner_delivery_policy import record_suppressed
+                    for k in sorted(self.suppressed_foreign_kinds):
+                        record_suppressed(task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                                          chat_id=str(self.sub.get("chat_id") or ""),
+                                          reason=f"foreign_creator:{self.platform_str}:{self.sub.get('chat_id') or ''}")
+                if self.stale_decision_kinds:
+                    # Journal the skipped stale decisions with the status that outlived them, so a
+                    # pause is never mistaken for a successful delivery (the 08.12 blocked-after-close
+                    # complaint: three blocked cards woke the owner's chat after they were already
+                    # closed). Unknown current status is never suppressed, so this only ever records
+                    # a verified move-past-attention.
+                    from gateway.owner_delivery_policy import record_suppressed
+                    for k in sorted(self.stale_decision_kinds):
+                        record_suppressed(task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                                          chat_id=str(self.sub.get("chat_id") or ""),
+                                          reason=f"stale:decision:status={self._current_status or ''}")
+                if self.passive_final_kinds:
+                    # A channel with no passive send (desktop local): record the final event as a
+                    # passive display row so the chat shows it WITHOUT running a turn. A failed
+                    # write must rewind the claim (raises), never be counted as delivered.
+                    from gateway.owner_delivery_policy import record_delivered
+                    from gateway.wake import persist_kanban_passive_delivery
+                    if not self.passive_session_key:
+                        raise RuntimeError(
+                            f"kanban notifier: no session to deliver final event of {self.task_id} passively")
+                    await persist_kanban_passive_delivery(
+                        self.runner, text=self._passive_final_text(), session_id=self.passive_session_key,
+                        notify_category="diagnostic" if self.wake_diagnostic else "result",
+                    )
+                    for k in sorted(self.passive_final_kinds):
+                        record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                                         chat_id=str(self.sub.get("chat_id") or ""), reason="passive_local:final")
                 if self.wake_kinds:
                     wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}
