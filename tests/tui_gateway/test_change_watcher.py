@@ -543,3 +543,50 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
         assert "/workspace-only" in sc.get_skill_commands()
     finally:
         reset_session_cwd(token)
+
+
+def test_racy_store_sig_open_is_rate_limited(watcher_home, monkeypatch):
+    """#113915: a profile whose ``-wal`` stays continuously fresh keeps the mtime cache
+    racy (the _RACY_MTIME sentinel never matches), so the SQLite open used to run on every
+    0.5 s pass. The rate limiter caps it to one open per racy window, cutting the redundant
+    ``-wal`` CLOSE_WRITE opens while still converging on the settled fast path."""
+    import hermes_state
+    import tui_gateway.change_watcher as cw
+
+    home, _events = watcher_home
+    db = home / "state.db"
+    _seed_store(db)
+
+    opens = {"n": 0}
+    real_open = hermes_state._connect_tracked_db
+
+    def counting_open(*a, **k):
+        opens["n"] += 1
+        return real_open(*a, **k)
+
+    monkeypatch.setattr("hermes_state._connect_tracked_db", counting_open)
+    # _session_db_content_sig does ``from hermes_state import _connect_tracked_db`` at call
+    # time and reads its mtime/stamp caches from change_watcher's module globals.
+    monkeypatch.setattr(cw, "_sessions_db_sig_cache", {})
+    monkeypatch.setattr(cw, "_db_sig_open_times", {})
+
+    from utils import RACY_MTIME_WINDOW_NS
+    now = {"v": time.time_ns()}
+    monkeypatch.setattr("tui_gateway.change_watcher.time.time_ns", lambda: now["v"])
+
+    # First ever open: no prior stamp -> physical SQLite open.
+    sig1 = cw._session_db_content_sig(db)
+    first_n = opens["n"]
+    assert first_n >= 1
+
+    # Same racy mtime, still inside the racy window -> reuses without a fresh open.
+    sig2 = cw._session_db_content_sig(db)
+    assert opens["n"] == first_n, "redundant SQLite open inside the racy window"
+    assert sig2 == sig1
+
+    # Advance past the racy window (still a fresh/racy mtime) -> a new open is allowed.
+    now["v"] = now["v"] + RACY_MTIME_WINDOW_NS + 1_000_000_000
+    cw._db_sig_open_times[str(db)] = 0  # force the limiter to clear the window
+    sig3 = cw._session_db_content_sig(db)
+    assert opens["n"] > first_n, "expected a fresh open after the racy window"
+    assert sig3 == sig2  # rows unchanged -> same digest

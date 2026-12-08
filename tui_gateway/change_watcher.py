@@ -4,6 +4,7 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -202,6 +203,40 @@ _SESSION_SIGNATURE_FIELDS = (
 _sessions_db_sig_cache: dict[str, tuple[object, tuple | None]] = {}
 
 
+def _db_sig_open_rate_limit(db_path: Path, cache_key: str,
+                           cached: tuple[object, tuple | None] | None) -> bool:
+    """True if the last SQLite open for *db_path* is still inside the racy window.
+
+    The racy-mtime sentinel defeats the mtime cache: a profile whose ``-wal`` is
+    written continuously (the gateway's held SessionDB keeps committing to it)
+    returns the never-matching ``_RACY_MTIME`` on every pass, so
+    :func:`_session_db_content_sig` would open + close state.db every 0.5 s tick
+    forever (#113915). The whole point of the racy window is to re-check for a
+    commit that landed in the same timestamp tick; re-checking inside it from a
+    *previous* open is redundant work that still produces a ``-wal``
+    CLOSE_WRITE. Rate-limit the SQLite open to one per racy window: exactly the
+    staleness the watcher already tolerates (``_CHANGE_BROADCAST_FLOOR_S`` is 2 s
+    for ``sessions.changed``). ``cached`` non-None and mtime still racy means the
+    DB is being actively written, so reusing the last digest is sound — a fresh
+    commit is picked up once the window elapses or, if a *different* mtime
+    finally settles, on the settled fast path.
+    """
+    from utils import mtime_is_racy, RACY_MTIME_WINDOW_NS  # function-local: bodies rebound onto server.py's globals
+
+    if cached is None or cached[0] is not _RACY_MTIME:
+        return False
+    try:
+        last = _db_sig_open_times.get(cache_key)
+        return last is not None and time.time_ns() - last < RACY_MTIME_WINDOW_NS
+    except Exception:
+        return False
+
+
+#: Last ``time.time_ns()`` a profile's state.db was actually opened by
+#: :func:`_session_db_content_sig` (per cache key); consumed by the rate limiter above.
+_db_sig_open_times: dict[str, int] = {}
+
+
 def _session_db_content_sig(db_path: Path):
     """Digest list/transcript-relevant session rows, excluding unrelated tables.
 
@@ -221,7 +256,12 @@ def _session_db_content_sig(db_path: Path):
         _sessions_db_sig_cache[cache_key] = (mtime, None)
 
         return None
-
+    if _db_sig_open_rate_limit(db_path, cache_key, cached):
+        # Racy mtime + an open earlier in this same window: skip the redundant
+        # SQLite open that would fire a ``-wal`` CLOSE_WRITE with no new data.
+        if cached is not None and cached[1] is not None:
+            return cached[1]
+    _db_sig_open_times[cache_key] = time.time_ns()  # stamp the open the limiter throttles
     conn = None
     try:
         import hashlib
