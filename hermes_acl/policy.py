@@ -234,12 +234,12 @@ def _home_toolchain_roots() -> list[tuple[str, str]]:
         return out
     for pattern in _HOME_TOOLCHAIN:
         candidate = os.path.realpath(
-            os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
+            os.path.join(home, pattern.removeprefix("~/")))
         if os.path.isdir(candidate) and (candidate, "rx") not in out:
             out.append((candidate, "rx"))
     for pattern in _HOME_FILES:
         candidate = os.path.realpath(
-            os.path.join(home, pattern[2:] if pattern.startswith("~/") else pattern))
+            os.path.join(home, pattern.removeprefix("~/")))
         if os.path.isfile(candidate) and (candidate, "r") not in out:
             out.append((candidate, "r"))
     return out
@@ -302,6 +302,66 @@ def _inside(path: str, parent: str) -> bool:
     return path == parent or path.startswith(parent + "/")
 
 
+#: Service subdirectories of a git LINKED WORKTREE's shared repository that the COPY itself
+#: writes on ``git add`` / ``git commit``. The working directory of the repository and other
+#: worktrees are NOT in this set: granting the shared ``.git`` as a whole, or the repository
+#: itself, would open every other copy. Named narrowly — the branch ref and reflog belong to
+#: THIS copy, so only ``objects``/``refs``/``logs`` are granted, never the working tree.
+_GIT_COMMON_WRITE_DIRS = ("objects", "refs", "logs")
+
+
+def _git_worktree_write_roots(workspace: Optional[str]) -> list[str]:
+    """The ``rw`` roots a git linked worktree needs EXTRA to the working tree: the copy's own
+    service dir and the shared repo's object/ref/log stores.
+
+    A linked worktree (``git worktree add``) keeps a ``.git`` FILE — not a directory — whose
+    ``gitdir:`` line names THIS copy's own service directory (the shared repo's
+    ``.git/worktrees/<name>``), where ``index``, ``HEAD`` and the per-copy lock files live. That
+    directory lies OUTSIDE the working tree and so outside its ``rw`` root, which is why a
+    confined ``git add``/``git commit`` died there (measured 08.12.2026: ``cannot lock ref
+    'HEAD': …/refs/heads/<branch>.lock: Permission denied``). Read each copy's link file, never
+    guess the path. A plain repository keeps ``.git`` as a DIRECTORY inside the working tree, so
+    its service files are already under the workspace's own ``rw`` root and nothing extra is
+    needed.
+    """
+    if not workspace:
+        return []
+    try:
+        real_ws = os.path.realpath(workspace)
+        link = os.path.join(real_ws, ".git")
+    except OSError:
+        return []
+    if os.path.isdir(link):
+        return []  # plain repository: .git is a directory under the workspace already
+    if not os.path.isfile(link):
+        return []  # not a git checkout at all
+    try:
+        text = open(link, encoding="utf-8", errors="surrogateescape").read(1024)
+    except OSError:
+        return []
+    gitdir = next((line.split(":", 1)[1].strip() for line in text.splitlines()
+                  if line.startswith("gitdir:")), None)
+    if not gitdir:
+        return []
+    own_dir = gitdir if os.path.isabs(gitdir) else os.path.join(real_ws, gitdir)
+    own_dir = os.path.realpath(own_dir)
+    common = None
+    try:
+        commondir_path = os.path.join(own_dir, "commondir")
+        if os.path.isfile(commondir_path):
+            raw = open(commondir_path, encoding="utf-8", errors="surrogateescape").read(1024).strip()
+            if raw:
+                common = raw if os.path.isabs(raw) else os.path.join(own_dir, raw)
+                common = os.path.realpath(common)
+    except OSError:
+        common = None
+    roots = [own_dir]
+    if common:
+        for sub in _GIT_COMMON_WRITE_DIRS:
+            roots.append(os.path.join(common, sub))
+    return roots
+
+
 def _writable_roots(workspace: Optional[str], extra: Iterable[str] = ()) -> list[str]:
     """The ``rw`` roots for one child: its workspace, its temp dir, and any explicit extra.
 
@@ -340,6 +400,14 @@ def _writable_roots(workspace: Optional[str], extra: Iterable[str] = ()) -> list
                 "need scratch space should use the workspace.", home, real)
             continue
         if real not in roots:
+            roots.append(real)
+    # A workspace that is a git LINKED WORKTREE keeps its service files OUTSIDE the working
+    # tree (in the shared repository's ``.git/worktrees/<name>`` and its objects/refs/logs), so
+    # the ``rw`` on the working directory alone refuses any ``git add``/``git commit``. Add THIS
+    # copy's service dirs — read from the copy's own link file, never guessed — while the shared
+    # WORKING tree and other worktrees stay closed.
+    for real in _git_worktree_write_roots(workspace):
+        if real.startswith("/") and real not in _NEVER_RW and real not in roots:
             roots.append(real)
     return roots
 
