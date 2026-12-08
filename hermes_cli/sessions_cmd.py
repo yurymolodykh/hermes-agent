@@ -1380,6 +1380,31 @@ _PRE_DB_HANDLERS = {
     "adopt": _cmd_adopt,  # native resumes on the owner; reads its own store read-only
 }
 _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
+def _cmd_archive_messages(db, args):
+    from hermes_cli.session_archive_cmd import _cmd_archive_messages as run
+    return run(db, args)
+
+
+def _cmd_archive_restore(db, args):
+    from hermes_cli.session_archive_cmd import _cmd_archive_restore as run
+    return run(db, args)
+
+
+def _cmd_archive_search(db, args):
+    from hermes_cli.session_archive_cmd import _cmd_archive_search as run
+    return run(db, args)
+
+
+def _cmd_archive_status(db, args):
+    from hermes_cli.session_archive_cmd import _cmd_archive_status as run
+    return run(db, args)
+
+
+def _cmd_archive_maintenance(db, args):
+    from hermes_cli.session_archive_cmd import _cmd_archive_maintenance as run
+    return run(db, args)
+
+
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
@@ -1388,6 +1413,9 @@ _DB_HANDLERS = {
     "clean-markers": _cmd_clean_markers, "optimize-storage": _cmd_optimize_storage,
     "repair-routing": _cmd_repair_routing, "repair-prompts": _cmd_repair_prompts, "stats": _cmd_stats,
     "refresh-prompts": _cmd_refresh_prompts,
+    "archive-messages": _cmd_archive_messages, "archive-restore": _cmd_archive_restore,
+    "archive-search": _cmd_archive_search, "archive-status": _cmd_archive_status,
+    "archive-maintenance": _cmd_archive_maintenance,
 }
 
 
