@@ -302,6 +302,14 @@ def _secure_state_db_files(db_path: Path, *, create_main: bool = False) -> None:
             continue
         if not stat.S_ISREG(st.st_mode):
             continue
+        # Skip already-0600 files: re-running chmod(2) on the same mode still bumps
+        # the inode ctime (a cross-watch/ATTRIB event on every writable open) but
+        # changes nothing. The gateway opens each served profile's state.db writable
+        # periodically, so an unconditional chmod made every idle profile's sidecars
+        # churn ctime on every such open — silent, but real wake-up traffic for the
+        # host's watchers and, on rotation, the WAL framework.
+        if stat.S_IMODE(st.st_mode) == 0o600:
+            continue
         os.chmod(path, 0o600)
 
 
