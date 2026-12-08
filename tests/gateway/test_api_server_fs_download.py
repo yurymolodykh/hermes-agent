@@ -331,6 +331,32 @@ async def test_a_profile_query_matching_the_prefix_is_accepted(tmp_path, monkeyp
         await test_client.close()
 
 
+@pytest.mark.asyncio
+async def test_download_serves_the_recipients_inbox_copy_when_the_raw_path_is_out_of_roots(
+    client, home, monkeypatch,
+):
+    """The route remaps an out-of-roots path onto the request's own delivery-inbox copy (t_27fa804a).
+
+    The plugged seam is the PANEL's ``_download_inbox_fallback`` — already proven for the cookie
+    browser click. Here we swap it for a stub that returns an inbox copy and assert the download
+    serves THOSE bytes, i.e. the api_server route really consults the fallback before the guard.
+    """
+    from hermes_cli.web_routers import files as panel
+
+    out_of_roots = home / "scratch" / "Учётные_данные.docx"
+    out_of_roots.parent.mkdir()
+    inbox_copy = home / "delivery" / "person_owner" / out_of_roots.name
+    inbox_copy.parent.mkdir(parents=True)
+    inbox_copy.write_bytes(b"INBOX-BYTES")
+
+    monkeypatch.setattr(panel, "_download_inbox_fallback", lambda request, target: inbox_copy)
+
+    response = await client.get(
+        "/api/fs/download", params={"path": str(out_of_roots)}, headers=AUTH)
+    assert response.status == 200
+    assert await response.read() == b"INBOX-BYTES"
+
+
 def test_the_platform_serves_the_download_under_a_profile_prefix(home):
     """Every native route is mirrored under ``/p/<profile>/`` by ``connect()``; the paths this
     module registers must therefore be plain (the prefix is added around them)."""
