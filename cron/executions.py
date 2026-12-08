@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -82,12 +83,33 @@ def _connect() -> sqlite3.Connection:
 
     path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    # Journal/synchronous/pragma settings that drive write reduction live in _initialize_schema;
+    # this connection no longer forces synchronous=FULL the way the ledger used to.
+    return open_db(
+        path,
+        db_label="cron/executions.db",
+        synchronous_full=False,
+        initialize=_initialize_schema,
+    )
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
     from hermes_cli.sqlite_util import add_column_if_missing
 
+    # State-DB WAL settings, not the ledger's old synchronous=FULL. On non-Darwin, WAL-mode
+    # connections use synchronous=NORMAL (the state.db rule, _apply_wal_default_synchronous) so a
+    # commit no longer fsyncs the WAL every time — FULL turned every ledger commit into a full
+    # fsync, the dominant write-amplification cost on a busy store. NORMAL is only legal in WAL
+    # mode (in the DELETE-mode fallback NORMAL can corrupt committed txn on power loss, so keep
+    # SQLite's default there), and macOS stays FULL because Darwin fsync does not order writes.
+    if (
+        sys.platform != "darwin"
+        and conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    ):
+        conn.execute("PRAGMA synchronous=NORMAL")
+    # State-DB WAL sizing (same 4000-page default as state.db): checkpoints the WAL into the main
+    # file less often, reducing -shm/-wal/main-file churn on a store opened per ledger op.
+    conn.execute("PRAGMA wal_autocheckpoint=4000")
     conn.execute(
         f"""CREATE TABLE IF NOT EXISTS executions (
              id TEXT PRIMARY KEY,
