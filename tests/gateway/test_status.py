@@ -1472,6 +1472,51 @@ class TestActiveAgentsTurnBoundaryWrite:
         assert rec["gateway_state"] == "running"
 
 
+class TestActiveAgentsChurnGuard:
+    """The count-change guard on ``_persist_active_agents``: the per-turn write of the active-work
+    count must be skipped when the count did not change, so a steady gateway does not hop
+    ``gateway_state.json`` on every turn boundary. A change (turn start/end) still lands at once."""
+
+    def _make_runner(self, monkeypatch):
+        from gateway.run_agent_cache import GatewayAgentCacheMixin
+        from gateway import run as run_mod
+
+        calls = []
+
+        class _R(GatewayAgentCacheMixin):
+            count = 4
+
+            def _active_work_count(self):
+                return self.count
+
+            def _running_agent_items(self):
+                return []
+
+        runner = _R()
+        monkeypatch.setattr(run_mod, "_write_runtime_status_quiet", lambda **kw: calls.append(kw))
+        return runner, calls
+
+    def test_same_count_does_not_rewrite(self, monkeypatch):
+        runner, calls = self._make_runner(monkeypatch)
+        runner._persist_active_agents_last_count = None
+        runner._persist_active_agents()
+        assert len(calls) == 1
+        # Same count again — the write is skipped (the churn fix).
+        runner._persist_active_agents()
+        runner._persist_active_agents()
+        assert len(calls) == 1
+
+    def test_changed_count_rewrites(self, monkeypatch):
+        runner, calls = self._make_runner(monkeypatch)
+        runner._persist_active_agents_last_count = None
+        runner._persist_active_agents()
+        runner.count = 5
+        runner._persist_active_agents()
+        assert len(calls) == 2
+        assert calls[0]["active_agents"] == 4
+        assert calls[1]["active_agents"] == 5
+
+
 class TestGatewayBusyDerivation:
     """Pure contract for derive_gateway_busy / derive_gateway_drainable — the
     single shared definition both /api/status and /health/detailed consume."""

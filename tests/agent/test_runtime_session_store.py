@@ -148,3 +148,32 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
             store._outbox_owner.close()
     finally:
         db.close()
+
+
+def test_save_skips_byte_identical_rewrite(tmp_path):
+    """Churn guard on ``_save``: rewriting the journal when its durable content is byte-identical
+    to what is already on disk is a no-op. Skipping is safe by construction (the durable queue
+    already holds exactly those bytes), and it stops redundant fsync hop of ``pending.json`` from
+    writers that re-save the current state. A real content change still lands at once.
+
+    A write is observed by the inode: ``_save`` writes atomically via temp file + replace, so a
+    real write swaps the inode, while a skipped no-op leaves it untouched. Inode is an atomic,
+    wall-clock-free signal (no timing-based pacing)."""
+    store = RuntimeSessionStore(lambda *a, **k: {}, {'session_id': 's'}, tmp_path / 'private')
+    try:
+        path = store.path
+        assert path.exists()  # initial journal written on construction
+        first_inode = os.stat(path).st_ino
+        # Identical byte content -> the write is skipped, file untouched (same inode).
+        store._save(dict(store.journal))
+        assert os.stat(path).st_ino == first_inode
+        # A real change -> the journal is rewritten via temp+replace (inode changes).
+        changed = dict(store.journal)
+        changed['next_sequence'] = int(changed['next_sequence']) + 1
+        store._save(changed)
+        assert os.stat(path).st_ino != first_inode
+        # And still parseable / intact.
+        assert json.loads(path.read_text())['pending'] == []
+    finally:
+        store._outbox_owner.close()
+

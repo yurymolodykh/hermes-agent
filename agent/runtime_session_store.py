@@ -512,6 +512,17 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         if len(encoded) > self.max_bytes:
             self.failure = 'outbox_full'
             raise WorkerPersistenceError(self.failure)
+        # No-op guard: do not rewrite the journal when the durable content is byte-identical to what
+        # is already on disk. This is the whole point of the churn fix — writers that call _save
+        # with an unchanged queue (e.g. a drain that re-lands exactly on the current state) must not
+        # hop the file (and its fsync). Skipping is safe by construction: if the bytes are identical,
+        # the durable queue already holds exactly what we would write, so nothing is lost by not
+        # rewriting. The one deliberate, durable write per real queue mutation is preserved.
+        try:
+            if self.path.exists() and self.path.read_bytes() == encoded:
+                return
+        except OSError:
+            pass
         from utils import atomic_write_bytes
         # Owner-only journal (the dir is 0700 too); the rename and its directory entry are durable.
         atomic_write_bytes(self.path, encoded, tmp_prefix='.pending-', mode=0o600, fsync_dir=True)
