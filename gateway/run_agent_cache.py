@@ -47,6 +47,12 @@ def _tuple_agent(entry: Any) -> Any:
 class GatewayAgentCacheMixin:
     """Agent cache, session model overrides, turn leases, run generations and conversation-scope reset for GatewayRunner."""
 
+    # Last ``active_agents`` value this process persisted to ``gateway_state.json``; class-level
+    # default so partial test runners (``object.__new__`` + a few attrs) can call
+    # ``_persist_active_agents`` without an instance init. ``_persist_active_agents`` skips the disk
+    # write when the live count matches this cached (see its churn-guard note).
+    _persist_active_agents_last_count: Optional[int] = None
+
     @classmethod
     def _extract_cache_busting_config(cls, user_config: dict | None) -> dict:
         """Values that must bust the cached agent, as a flat dict keyed by 'section.key'. ``user_config``
@@ -298,9 +304,19 @@ class GatewayAgentCacheMixin:
         """Persist the live in-flight agent count to ``gateway_state.json`` at every turn boundary.
         Passes ONLY ``active_agents`` so the read-merge-write keeps lifecycle state (gateway_state=None
         would clobber it). Best-effort: a failed write must never disrupt a turn. The running-turn
-        set also feeds the day's peak of chats running at once (in memory, see shared_metrics_busy)."""
+        set also feeds the day's peak of chats running at once (in memory, see shared_metrics_busy).
+
+        Churn guard: the disk write happens only when the active-work count CHANGED since the last
+        write this process emitted. Rewriting ``gateway_state.json`` with an identical
+        ``active_agents`` on every turn boundary was hopping the file on the housekeeping heartbeat
+        cadence even while the number of active turns stood still (flagged churn hotspot). The
+        counter lives on the instance so a zero-change boundary no longer rewrites the file; a
+        change (turn start/end) still lands immediately so the dashboard readout stays current."""
         from gateway.run import _write_runtime_status_quiet
-        _write_runtime_status_quiet(active_agents=self._active_work_count())
+        count = self._active_work_count()
+        if count != self._persist_active_agents_last_count:
+            self._persist_active_agents_last_count = count
+            _write_runtime_status_quiet(active_agents=count)
         observe_running_chats(key for key, _ in self._running_agent_items())
 
     def _release_running_agent_state(

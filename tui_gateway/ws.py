@@ -25,9 +25,12 @@ from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allo
 _log = logging.getLogger(__name__)
 
 # Scale-to-zero: tell the (separate) gateway process a dashboard/desktop/TUI client is attached via
-# the mtime of a marker file it reads in its idle predicate (gateway/scale_to_zero.py). Clients ping
-# every 15s; one write per 5s per process is plenty.
-_DASHBOARD_CLIENT_TOUCH_MIN_INTERVAL_S = 5.0
+# the mtime of a marker file it reads in its idle predicate (gateway/scale_to_zero.py). The marker is
+# a presence stamp, not a telemetry feed — its content is just a timestamp, so there is no information
+# in rewriting it more often than a client-set change. One write per minute per process keeps the
+# "attached / detached" state fresh for scale-to-zero (its idle predicate allows up to a couple
+# minutes of staleness) while no longer hopping the file on every inbound frame.
+_DASHBOARD_CLIENT_TOUCH_MIN_INTERVAL_S = 60.0
 _dashboard_client_touched_at = 0.0
 _dashboard_client_touch_lock = threading.Lock()
 # The touch is file I/O and every caller sits on the event loop, where a slow disk stalls every

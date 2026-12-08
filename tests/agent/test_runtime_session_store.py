@@ -148,3 +148,31 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
             store._outbox_owner.close()
     finally:
         db.close()
+
+
+def test_save_skips_byte_identical_rewrite(tmp_path):
+    """Churn guard on ``_save``: rewriting the journal when its durable content is byte-identical
+    to what is already on disk is a no-op. Skipping is safe by construction (the durable queue
+    already holds exactly those bytes), and it stops redundant fsync hop of ``pending.json`` from
+    writers that re-save the current state. A real content change still lands at once."""
+    import time
+
+    store = RuntimeSessionStore(lambda *a, **k: {}, {'session_id': 's'}, tmp_path / 'private')
+    try:
+        path = store.path
+        assert path.exists()  # initial journal written on construction
+        first_mtime = os.path.getmtime(path)
+        time.sleep(0.02)
+        # Identical byte content -> the write is skipped, mtime untouched.
+        store._save(dict(store.journal))
+        assert os.path.getmtime(path) == first_mtime
+        # A real change -> the journal is rewritten.
+        changed = dict(store.journal)
+        changed['next_sequence'] = int(changed['next_sequence']) + 1
+        store._save(changed)
+        assert os.path.getmtime(path) != first_mtime
+        # And still parseable / intact.
+        assert json.loads(path.read_text())['pending'] == []
+    finally:
+        store._outbox_owner.close()
+
