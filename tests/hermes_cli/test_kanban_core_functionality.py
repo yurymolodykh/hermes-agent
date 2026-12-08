@@ -50,6 +50,28 @@ def kanban_home(tmp_path, monkeypatch):
     return home
 
 
+@pytest.mark.platforms("linux")
+def test_connect_applies_state_db_durability_rule(kanban_home):
+    """The board reuses the state-DB WAL durability rule: non-Darwin WAL
+    connections run synchronous=NORMAL (no per-commit fsync) and
+    wal_autocheckpoint at the configured threshold (default 4000 pages)
+    instead of FULL + 100, so a busy board stops fsyncing per commit and
+    stops re-checkpointing the same WAL pages every ~100 pages. The owner
+    has accepted power-loss loss of the last committed seconds for WAL
+    stores; the board follows the same rule (acceptance criterion 1)."""
+    conn = kbc.connect()
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        # macos stays FULL by design (see hermes_state_wal); this test is
+        # gated to Linux where the rule lowers to NORMAL.
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+        # The configured threshold (DEFAULT_CONFIG wal_autocheckpoint=4000)
+        # replaces the old hardcoded 100.
+        assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 4000
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Idempotency key
 # ---------------------------------------------------------------------------
