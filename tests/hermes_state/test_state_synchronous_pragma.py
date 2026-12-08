@@ -123,14 +123,23 @@ class TestAppliedFromConfig:
         finally:
             conn.close()
 
-    def test_unset_leaves_the_level_alone(self, tmp_path, monkeypatch):
-        """No config key must mean no write -- this is the default path."""
+    @pytest.mark.platforms("linux")
+    def test_unset_defaults_to_normal_on_wal(self, tmp_path, monkeypatch):
+        """No config key on WAL means NORMAL, not a silent FULL.
+
+        The shipped default lowers the level on non-Darwin WAL connections: FULL's
+        per-commit fsync of the WAL turns into repeated re-writes of the same pages on a
+        busy state.db, and NORMAL keeps WAL crash-consistency (a power cut can drop the
+        WAL tail, never corrupt the database). Owner decision 2026-12-08: losing the last
+        seconds on power loss is acceptable. An explicit ``database.synchronous`` still
+        wins over this default -- see test_full_reaches_the_connection.
+        """
         _config(monkeypatch, {"wal_autocheckpoint": 1000})
         conn = _wal_conn(tmp_path)
         try:
             conn.execute("PRAGMA synchronous=0")
             apply_database_pragmas(conn, db_label="state.db")
-            assert _level(conn) == 0
+            assert _level(conn) == 1
             assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 1000
         finally:
             conn.close()
