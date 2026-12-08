@@ -368,19 +368,27 @@ def delivery_inbox_fallback(request: Any, target: Any) -> Optional[Path]:
     roots = subject_roots(subject)
     if not roots:
         return None
+    candidates: set[Path] = set()
     for root in roots:
         resolved = _real(root)
         if resolved is None or not resolved.is_dir():
             continue
         try:
-            hit = next((p for p in resolved.rglob(name) if p.is_file()), None)
+            hits = (p for p in resolved.rglob(name) if p.is_file())
         except OSError:
             continue
-        if hit is None:
-            continue
-        candidate = _real(hit)
-        if candidate is not None and candidate.is_file() and _within(roots, candidate):
-            return candidate
+        for hit in hits:
+            candidate = _real(hit)
+            if (
+                candidate is not None
+                and candidate.is_file()
+                and _within(roots, candidate)
+            ):
+                # A same-named file may live in several of the subject's own roots;
+                # picking one silently would hand out an arbitrary copy (t_8f822292).
+                candidates.add(candidate)
+    if len(candidates) == 1:
+        return next(iter(candidates))
     return None
 
 

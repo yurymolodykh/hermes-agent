@@ -166,3 +166,60 @@ def test_delivery_inbox_fallback_refuses_basename_not_in_subject_roots(
     monkeypatch.setattr("hermes_acl_results.subject_roots", lambda s: (alice_home,))
     assert delivery_inbox_fallback(alice_request, tmp_path / "shared" / "private.docx") is None
 
+
+def test_delivery_inbox_fallback_refuses_when_same_name_in_two_own_roots(
+    monkeypatch, tmp_path, alice_request
+):
+    """A same-named file in TWO of the subject's OWN roots is an ambiguity, not a handover.
+
+    Two distinct copies of ``report.docx`` (one in the delivery inbox, one in the profile
+    home) both satisfy ``same-named file in the subject's own roots``. Picking the first
+    found silently would hand out whatever copy the root order happens to surface first —
+    worse than an honest refusal. The subject's own copy is not uniquely addressable, so the
+    fallback declines (``None``) and the original path answers 403 (t_8f822292).
+    """
+    root = tmp_path / ".hermes"
+    inbox = root / "delivery" / "person_alice"
+    inbox.mkdir(parents=True)
+    (inbox / "report.docx").write_bytes(b"INBOX-VERSION")
+    home = tmp_path / "profiles" / "01-alice"
+    (home / "Downloads").mkdir(parents=True)
+    (home / "Downloads" / "report.docx").write_bytes(b"HOME-VERSION")
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: root)
+    monkeypatch.setattr("hermes_acl_results.scoped", lambda req: True)
+    monkeypatch.setattr("hermes_acl_results.request_subject", lambda req: "person/alice")
+    monkeypatch.setattr("hermes_acl_results._verified", lambda s: True)
+    # Both copies are in the subject's OWN roots, in either order.
+    roots = (inbox, home)
+    monkeypatch.setattr("hermes_acl_results.subject_roots", lambda s: roots)
+    target = tmp_path / "Downloads" / "report.docx"
+    assert delivery_inbox_fallback(alice_request, target) is None
+    # Order must not matter: the pair is ambiguous either way, so it still refuses.
+    monkeypatch.setattr("hermes_acl_results.subject_roots", lambda s: (home, inbox))
+    assert delivery_inbox_fallback(alice_request, target) is None
+
+
+def test_delivery_inbox_fallback_serves_unique_same_name_across_own_roots(
+    monkeypatch, tmp_path, alice_request
+):
+    """Exactly one same-named copy across all the subject's own roots is served.
+
+    With a single candidate the subject's intent is unambiguous, so the fallback still hands
+    it out even though it sits in a non-inbox own root (t_8f822292).
+    """
+    root = tmp_path / ".hermes"
+    inbox = root / "delivery" / "person_alice"
+    inbox.mkdir(parents=True)
+    (inbox / "report.docx").write_bytes(b"INBOX-VERSION")
+    home = tmp_path / "profiles" / "01-alice"
+    home.mkdir(parents=True)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: root)
+    monkeypatch.setattr("hermes_acl_results.scoped", lambda req: True)
+    monkeypatch.setattr("hermes_acl_results.request_subject", lambda req: "person/alice")
+    monkeypatch.setattr("hermes_acl_results._verified", lambda s: True)
+    monkeypatch.setattr("hermes_acl_results.subject_roots", lambda s: (home, inbox))
+    target = tmp_path / "Downloads" / "report.docx"
+    got = delivery_inbox_fallback(alice_request, target)
+    assert got == inbox / "report.docx"
+    assert got.read_bytes() == b"INBOX-VERSION"
+
