@@ -203,6 +203,79 @@ class TestNetworkPolicy:
         assert policy.net_allow() == [("connect", 8787), ("connect", 443)]
 
 
+class TestSharedRwDirs:
+    """``acl.shim.rw_dirs`` — a profile can grant ONE shared dir ``rw`` without the whole tree.
+
+    The shared knowledge base is a single directory a worker must write to that is neither its
+    workspace nor an infra root. The grant must land on that one path (plus traversal-only
+    ancestors) and must never widen into the parent tree or the memory home.
+    """
+
+    def test_a_listed_rw_dir_is_writable_and_its_parents_get_traversal_only(self, home, tmp_path,
+                                                                           monkeypatch):
+        # The shared tree sits BESIDE the profile home (memory home = tmp_path/home), never
+        # inside it — exactly where a live shared knowledge base lives. Pin the OS temp root to a
+        # sibling so the temp grant (and therefore these shared ancestors) is not refused for
+        # containing the memory home.
+        shared = tmp_path / "srv" / "shared" / "knowledge_base"
+        shared.mkdir(parents=True)
+        monkeypatch.setattr(policy, "_acl_rw_dirs", lambda: [str(shared)], raising=False)
+        monkeypatch.setattr(policy.tempfile, "gettempdir", lambda: str(tmp_path / "scratch2"))
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        perms = _grants(spec)
+        assert "w" in perms.get(str(shared), ""), perms
+
+    def test_ancestors_of_the_rw_dir_are_traversal_only_never_readable(self, home, tmp_path,
+                                                                      monkeypatch):
+        shared = tmp_path / "srv" / "shared" / "knowledge_base"
+        shared.mkdir(parents=True)
+        monkeypatch.setattr(policy, "_acl_rw_dirs", lambda: [str(shared)], raising=False)
+        monkeypatch.setattr(policy.tempfile, "gettempdir", lambda: str(tmp_path / "scratch2"))
+        spec = policy.build_terminal_spec(workspace=str(tmp_path / "ws"))
+        perms = _grants(spec)
+        for ancestor in (tmp_path / "srv", tmp_path / "srv" / "shared"):
+            entry = perms.get(str(ancestor), "")
+            assert "r" not in entry and "w" not in entry, (
+                f"ancestor {ancestor} of an rw_dir must stay traversal-only ({entry})")
+            assert "x" in entry, (
+                f"ancestor {ancestor} of an rw_dir must be traversable to reach it (got {entry!r})")
+        assert "w" in perms.get(str(tmp_path / "srv" / "shared" / "knowledge_base"), ""), perms
+
+    def test_an_rw_dir_containing_the_memory_home_is_not_granted(self, tmp_path, monkeypatch):
+        # HERMES_HOME lives under the very tree the operator tried to hand out -> must be dropped.
+        fake_tmp = tmp_path / "skills"
+        home = fake_tmp / "profiles" / "01-bob"
+        (home / "memories" / "u" / "tg:bob").mkdir(parents=True)
+        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home, raising=False)
+        monkeypatch.setattr(policy, "_acl_rw_dirs", lambda: [str(fake_tmp)], raising=False)
+        spec = policy.build_terminal_spec(workspace=str(fake_tmp / "ws"))
+        granted = _grants(spec).get(str(fake_tmp), "")
+        assert "w" not in granted and "r" not in granted, (
+            f"rw_dir that contains HERMES_HOME must not be granted recursively; got {granted!r}")
+
+    def test_rw_dirs_reads_profile_then_root(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.config.get_config_path", lambda: "/tmp/prof/config.yaml",
+                            raising=False)
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: "/tmp/root",
+                            raising=False)
+
+        def _layered(path):
+            if str(path).startswith("/tmp/root"):
+                return {"acl": {"shim": {"rw_dirs": ["/srv/kb"]}}}
+            return {"acl": {"shim": {"rw_dirs": ["/prof/kb"]}}}
+
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", _layered,
+                            raising=False)
+        assert policy._acl_rw_dirs() == ["/prof/kb"]
+
+        def _root_only(path):
+            return {"acl": {"shim": {"rw_dirs": ["/srv/kb"]}}} if str(path).startswith("/tmp/root") else {}
+
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", _root_only,
+                            raising=False)
+        assert policy._acl_rw_dirs() == ["/srv/kb"]
+
+
 class TestTheBoundaryActuallyHolds:
     """The one test that measures instead of asserting about grants."""
 
