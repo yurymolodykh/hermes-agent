@@ -424,8 +424,23 @@ def _discover(db, query: str, role_filter: Optional[list[str]], limit: int, sort
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.get("source") or "") in _DEMOTED_SESSION_SOURCES)
+    # The live store's FTS no longer carries archived rows, so a phrase that only lives in the
+    # archive would otherwise vanish silently. Ask the archive how many of its rows match and
+    # surface that as an explicit note so thin live results are never mistaken for ground truth
+    # (best-effort: a broken archive annotates 0 and changes nothing). The live slot is the
+    # search path, so a match count from the archive never ranks into `results` — it only tells.
+    try:
+        archive_matches = db.search_archive_matches_count(query)
+    except Exception:  # health: allow BLE001 -- the comment above; a failing archive must not break live search
+        archive_matches = 0
     # See #19434.
     if not raw_results and not title_result:
+        if archive_matches > 0:
+            return _discover_payload(db, query, detail, [], archive_matches=archive_matches, message=(
+                f"No matching sessions found in the live store. {archive_matches} match(es) are in the "
+                "archive (>60 days old) — run `hermes sessions archive-search <query>` to see them. "
+                "FTS5 ANDs all terms by default — broaden with OR (`alpha OR beta`), exact-match with "
+                "quoted phrases, exclude with NOT, or prefix-match with `deploy*`."))
         return _discover_payload(db, query, detail, [], message=(
             "No matching sessions found. FTS5 ANDs all terms by default — "
             "broaden with OR (`alpha OR beta`), exact-match with quoted "
@@ -475,6 +490,16 @@ def _discover(db, query: str, role_filter: Optional[list[str]], limit: int, sort
             results.append(entry)
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], link_profile)
+    if archive_matches > 0:
+        return _discover_payload(db, query, detail, results, sessions_searched=len(seen_sessions),
+                                 archive_matches=archive_matches, archive_note=(
+            f"{archive_matches} more match(es) are in the archive (>60 days old) and not in these "
+            f"live results — run `hermes sessions archive-search {query}` to see them."), link_hint=(
+        "When referring the user to a session, write its `link` value "
+        "verbatim inline mid-sentence (it renders as a titled link) — never "
+        "as markdown, in backticks, on its own line, or next to the "
+        "title/id/date. To read more around a compact result, scroll: "
+        "session_search(session_id=..., around_message_id=match_message_id)."))
     return _discover_payload(db, query, detail, results, sessions_searched=len(seen_sessions), link_hint=(
         "When referring the user to a session, write its `link` value "
         "verbatim inline mid-sentence (it renders as a titled link) — never "
