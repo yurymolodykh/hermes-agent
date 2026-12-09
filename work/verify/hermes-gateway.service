@@ -1,0 +1,11 @@
+[Unit]
+Description=Hermes gateway (копія для systemd-analyze verify — t_c41db8b3)
+
+[Service]
+ExecStart=/home/hermes/.hermes/hermes-agent/.hermes/bin/hermes gateway run
+ExecStartPre=/usr/bin/python3 /home/hermes/workspaces/01-orchestrator/ops/bin/code-activation-gate.py --check-start
+ExecReload=/usr/bin/python3 /home/hermes/workspaces/01-orchestrator/ops/bin/code-activation-gate.py
+Restart=always
+RestartForceExitStatus=75
+SuccessExitStatus=75
+KillMode=mixed
