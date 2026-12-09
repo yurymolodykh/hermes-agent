@@ -287,7 +287,6 @@ def test_the_hard_fuse_is_not_shorter_than_the_soft_run_budget():
         )
 
 
-
 def test_a_fuse_below_the_notice_point_is_the_defect_this_guards(monkeypatch):
     """Sensitivity: the guard above must actually go red on the shipped 7200 s fuse.
 
@@ -323,3 +322,51 @@ def test_bold_section_label_ends_the_acceptance_section():
         "- [ ] не считается третьим\n- [ ] не считается четвёртым\n"
     )
     assert count_acceptance_items(body) == 4
+
+
+def test_input_paths_are_not_proof_surfaces():
+    """A card that writes two files but cites several inputs is not split for inputs.
+
+    Regression (t_efaf2f35): the gate counted input locators (ВХОД/ЛОКАТОРЫ/ИСТОЧНИКИ)
+    as proof surfaces, so a two-file card with four read-only sources was refused with
+    verdict=split. Only the paths a card must write or prove (ВЫХОД, поверхности
+    записи, критерии) count.
+    """
+    from agent.kanban_card_sizing import count_proof_surfaces
+
+    body = (
+        "## ВХОД\n"
+        "- `inputs/sample_A.md`\n"
+        "- `inputs/registry_B.yaml`\n"
+        "- `inputs/plan_C.json`\n"
+        "- `inputs/annex_D.md` (в `cache/scratch` профиля)\n"
+        "## Работы\n"
+        "- собрать файлы из раздела ВЫХОД\n"
+        "## Критерии приёмки\n"
+        "1. скрипт печатает число записей.\n"
+        "## ВЫХОД\n"
+        "- `/home/hermes/.hermes/profiles/02-x/cache/scratch/policies/REGISTRY.md`\n"
+        "- `/home/hermes/.hermes/profiles/02-x/cache/scratch/policies/policy_registry_check.py`\n"
+    )
+    assert count_proof_surfaces(body) == 2
+
+
+def test_relative_and_absolute_path_of_one_file_is_one_surface():
+    """The same file written once absolutely and once relatively counts as one surface.
+
+    Regression (t_efaf2f35): `durable/policies/REGISTRY.md` was counted next to the
+    absolute path of the same file — one file became two surfaces and a sound card was
+    split. Relative paths resolve to HERMES_HOME; `~` to the home dir.
+    """
+    from agent.kanban_card_sizing import count_proof_surfaces, _normalize_surface
+
+    assert _normalize_surface("durable/policies/REGISTRY.md") == \
+        "/home/hermes/.hermes/durable/policies/REGISTRY.md"
+    body = (
+        "## Критерии приёмки\n"
+        "1. реестр собран.\n"
+        "## ВЫХОД\n"
+        "- `/home/hermes/.hermes/durable/policies/REGISTRY.md`\n"
+        "- `durable/policies/REGISTRY.md`\n"
+    )
+    assert count_proof_surfaces(body) == 1

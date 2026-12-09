@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -141,12 +142,16 @@ _ITEM = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 SIZE_OVERRIDE_MARKER = "РАЗМЕР-ОБОСНОВАНИЕ:"
 REBUILD_MARKER = "ПЕРЕСБОРКА:"
 
-# Independent proof surfaces: distinct file paths a card names as evidence.
-# Paths arrive both bare and in backticks/quotes — a card that writes
-# `/home/x/a.py` without markup names the same surface as `…`, and the
-# hyphen in a real directory name (hermes-agent) must not stop the match.
+# Independent proof surfaces: distinct file paths a card must WRITE or PROVE. The body
+# is split into titled sections first, and only write/prove sections contribute
+# surfaces — «ВЫХОД», «поверхности записи», критерии приёмки. Input locators
+# («ВХОД», «ЛОКАТОРЫ», «ИСТОЧНИКИ») and narrative (ЗАЧЕМ, Работы, Ограничения,
+# Бюджет) never produce a surface: a card that writes two files but cites five
+# sources must not be split for inputs it only reads. Paths arrive both bare and in
+# backticks/quotes — `/home/x/a.py` without markup names the same surface as `…`,
+# and the hyphen in a real directory name (hermes-agent) must not stop the match.
 _SURFACE_PATH = re.compile(
-    r"""[`"']?((?:~|\.{0,2})/[^`"'\s,;:()\[\]]{1,140}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']?"""
+    r"""[`"']?([~/.]?[^`"'\s,;:()\[\]]*/[^`"'\s,;:()\[\]]{0,140}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']?"""
 )
 # Merging a moving head and re-running a full suite: the work that made the looping
 # card loop, and the one axis an acceptance-item count can never see.
@@ -154,17 +159,56 @@ _INTEGRATION = re.compile(
     r"(?i)(?:\bmerge\b|слияни|слить|влит|собрать дерево|сборк[аиу]|run_tests"
     r"|полный набор тестов|full test suite)"
 )
+#: Корень, от которого разрешаются относительные пути в теле: платформенный
+#: `~/.hermes` (durable/, hermes-agent/, skills/ лежат под ним), а ``~``/``~user`` —
+#: домашняя папка. Один и тот же файл, названный абсолютным и относительным путём,
+#: обязан счесться одной поверхностью, а не двумя.
+_SURFACE_ROOT = os.path.expanduser("~/.hermes")
+#: Явный маркер поверхностей записи: строка «ПОВЕРХНОСТИ ЗАПИСИ: …» перечисляет
+#: поверхности и перекрывает весь остальной разбор — считаются только её пути.
+SURFACES_MARKER_RE = re.compile(r"(?im)^\s*ПОВЕРХНОСТИ[ _]ЗАПИСИ\s*:\s*(.+?)\s*$")
+#: Разделы, чьи пути карточка обязана записать или доказать. Всё остальное — вход.
+_SURFACE_SECTION_RE = re.compile(
+    r"(?i)(?:\bвыход\b|\bповерхности[ _]записи\b|\bприёмк\w*|\bприемк\w*|\bкритерии\b)"
+)
+_SECTION_HEADING_RE = re.compile(r"(?m)^\s*#{1,6}\s+([^\n#]+?)\s*$")
+
+
+def _normalize_surface(raw: str) -> str:
+    """One canonical absolute form of a path token, for dedup across spellings."""
+    p = raw.strip().strip("`\"'")
+    if p.startswith("~"):
+        p = os.path.expanduser(p)
+    elif not p.startswith("/"):
+        p = os.path.join(_SURFACE_ROOT, p)
+    return os.path.normpath(p)
+
+
+def _proof_region(body: str) -> str:
+    """Concatenation of the body's write/prove sections (or the explicit marker)."""
+    marker = SURFACES_MARKER_RE.search(body)
+    if marker:
+        return marker.group(1)
+    headings = list(_SECTION_HEADING_RE.finditer(body))
+    pieces: list[str] = []
+    for i, m in enumerate(headings):
+        if not _SURFACE_SECTION_RE.search(m.group(1)):
+            continue
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(body)
+        pieces.append(body[m.end():end])
+    return "\n".join(pieces)
 
 
 def count_proof_surfaces(body: Optional[str]) -> int:
-    """Distinct evidence surfaces a card names (file paths), 0 when it names none.
+    """Distinct evidence surfaces a card must WRITE or PROVE, 0 when it names none.
 
     Separate from ``count_acceptance_items`` on purpose: item count says how many
     claims a card makes, surfaces say how many independent places must be touched and
     proven. A six-item card naming one file is cheaper than a three-item card naming
-    four, and the item axis alone cannot tell them apart.
+    four, and the item axis alone cannot tell them apart. Only the paths the card is
+    obliged to write or prove count (see ``_proof_region``); input locators do not.
     """
-    return len({m.group(1) for m in _SURFACE_PATH.finditer(body or "")})
+    return len({_normalize_surface(m.group(1)) for m in _SURFACE_PATH.finditer(_proof_region(body or ""))})
 
 
 def has_integration_work(body: Optional[str]) -> bool:
@@ -172,7 +216,7 @@ def has_integration_work(body: Optional[str]) -> bool:
     return bool(_INTEGRATION.search(body or ""))
 
 
-def sizing_verdict(estimate: "CardSizeEstimate", body: Optional[str]) -> str:
+def sizing_verdict(estimate: CardSizeEstimate, body: Optional[str]) -> str:
     """``ok`` | ``trim`` | ``split`` | ``override`` — the gate's decision for a card.
 
     ``override`` wins whenever the body carries ``РАЗМЕР-ОБОСНОВАНИЕ:``: the point of
@@ -445,13 +489,13 @@ __all__ = [
     "assignee_iteration_budget",
     "count_acceptance_items",
     "count_proof_surfaces",
-    "has_integration_work",
-    "sizing_verdict",
     "default_wall_seconds",
     "estimate_card",
     "estimate_iterations",
     "estimate_minutes",
     "estimate_minutes_median",
+    "has_integration_work",
+    "sizing_verdict",
     "sizing_warning",
     "wall_minutes",
 ]

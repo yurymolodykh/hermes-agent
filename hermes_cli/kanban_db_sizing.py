@@ -51,6 +51,11 @@ REFUSAL_BLOCK_REASON = "size_gate"
 # refusal tag" is the invariant that makes a silent delay greppable, so a resolved card
 # must stop matching the tag while keeping the history of what was refused.
 STALE_TAG = "**гейт размера: снято**"
+# The event the automatic triage refiner (``kanban_specify``) leaves when it rewrites a
+# card's body (``specified``). A body the refiner wrote is judged at write time
+# (``gate_refiner_body``), so promoting it later is not a second, after-the-fact gate of
+# the same body — the mirror of ``RETURNED_EVENT_KINDS`` for the refiner path.
+REFINER_EVENT_KIND = "specified"
 
 _SIZING_COMMENT_SQL = (
     "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE ? LIMIT 1"
@@ -186,6 +191,22 @@ def refusal_for_body(body: Optional[str]) -> Optional[str]:
         return None
 
 
+def gate_refiner_body(body: Optional[str]) -> Optional[str]:
+    """Why the automatic refiner's rewritten body must NOT be written as-is, or None.
+
+    This is the gate-before-write seam (П3, t_efaf2f35): the refiner gets the gate's
+    reason for its *proposed* body *before* ``specify_triage_task`` records it, never
+    after. A refiner rewrite that only reformulates the same composition of work returns
+    None (the current counting, which reads write/surfaces sections only, does not count
+    input locators), so the card stays in work; a rewrite that genuinely changes the
+    composition and crosses a threshold is refused here, at author time, instead of the
+    card being written and then ``blocked`` one dispatcher tick later. Alias of
+    ``refusal_for_body`` for the refiner path; kept as its own name so the authoring
+    judgement reads at the write site. Fail-open: a broken estimate stays silent.
+    """
+    return refusal_for_body(body)
+
+
 def _gate_row(conn: sqlite3.Connection, task_id: str):
     return conn.execute(
         "SELECT assignee, body, status, created_at FROM tasks WHERE id = ?", (task_id,),
@@ -264,6 +285,32 @@ def returned_to_work(conn: sqlite3.Connection, task_id: str) -> bool:
     ).fetchone() is not None
 
 
+def refiner_rewrote_body(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the automatic refiner (``specified``) recorded a *body* rewrite.
+
+    The triage refiner fleshes a one-liner into a full spec through
+    ``specify_triage_task``; that path gates the proposed body *before* writing it
+    (``gate_refiner_body``). A card whose body the refiner rewrote is therefore already
+    judged at author time — exactly the ``returned_to_work`` principle — so promoting it
+    is not a second, after-the-fact gate of the same body. A rewrite that only
+    reformulates an unchanged composition (input locators are not surfaces) must not land
+    in ``blocked`` one dispatcher tick later (t_efaf2f35).
+    """
+    payload = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = ? "
+        "ORDER BY id DESC LIMIT 1", (task_id, REFINER_EVENT_KIND),
+    ).fetchone()
+    if not payload:
+        return False
+    try:
+        import json
+
+        fields = (json.loads(payload["payload"] or "{}") or {}).get("changed_fields") or []
+    except Exception:
+        return False
+    return "body" in fields
+
+
 def gate_on_promotion(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     """Причина не допускать ``task_id`` в ``ready``, или None.
 
@@ -272,8 +319,14 @@ def gate_on_promotion(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     (постановка + правка автором — там по-прежнему ``promotion_refusal``/``recheck_after_edit``),
     а продвижение карточки, которую разбор уже возвратил в работу, не должно блокировать
     готовую работу. Пороги и строгость не меняются.
+
+    ``refiner_rewrote_body`` — тот же принцип для автоматического доработчика (``specified``):
+    его тело судится до записи (``gate_refiner_body``), и повторный гейт на продвижении не
+    переблокирует карточку, чей состав работ не менялся (t_efaf2f35).
     """
     if returned_to_work(conn, task_id):
+        return None
+    if refiner_rewrote_body(conn, task_id):
         return None
     return promotion_refusal(conn, task_id)
 
@@ -523,12 +576,14 @@ def recheck_after_edit(conn: sqlite3.Connection, task_id: str) -> bool:
 __all__ = [
     "GATE_COMMENT_TAG",
     "GATE_SINCE",
+    "REFINER_EVENT_KIND",
     "REFUSAL_BLOCK_KIND",
     "REFUSAL_BLOCK_REASON",
     "SIZING_COMMENT_TAG",
     "STALE_TAG",
     "comment_body",
     "gate_on_promotion",
+    "gate_refiner_body",
     "has_sizing_comment",
     "note_if_ready",
     "note_promotion",
@@ -538,6 +593,7 @@ __all__ = [
     "promotion_note",
     "promotion_refusal",
     "recheck_after_edit",
+    "refiner_rewrote_body",
     "refusal_body",
     "release_if_fits",
     "returned_to_work",
