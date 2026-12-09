@@ -40,6 +40,8 @@ _TRUTHY = {"1", "true", "yes", "on"}
 # connect and inbound frame. Folded into the inbound clock so an open client holds the box awake —
 # otherwise it suspends under the client, whose reconnect re-pokes the wake URL and the instance
 # flaps every ~60s. Deliberately NO staleness cutoff: is_idle decides whether the mtime is recent.
+# An ephemeral marker (RAM by default; see gateway/ephemeral_state.py) — the pre-08.12 disk layout
+# ``<HERMES_HOME>/state/dashboard_clients.heartbeat`` remains the fallback and the explicit opt-out.
 DASHBOARD_CLIENT_HEARTBEAT_REL = os.path.join("state", "dashboard_clients.heartbeat")
 
 
@@ -93,11 +95,13 @@ def dashboard_client_heartbeat_path(hermes_home: Optional[os.PathLike | str] = N
     """Path of the dashboard-client liveness marker under the process's own HERMES_HOME.
 
     One marker per process, never per profile scope: the gateway's idle watcher reads it with no
-    override, so a socket served in a secondary profile's scope must stamp the same file."""
-    if hermes_home is None:
-        from hermes_constants import get_process_hermes_home
-        hermes_home = get_process_hermes_home()
-    return Path(hermes_home) / DASHBOARD_CLIENT_HEARTBEAT_REL
+    override, so a socket served in a secondary profile's scope must stamp the same file. The file
+    itself is ephemeral — RAM by default (:mod:`gateway.ephemeral_state`), the disk ``state/`` path
+    when the runtime dir is unavailable or the owner opted back to disk.
+    """
+    from gateway.ephemeral_state import MARKER_DASHBOARD_CLIENT, marker_path
+
+    return marker_path(MARKER_DASHBOARD_CLIENT, Path(hermes_home) if hermes_home is not None else None)
 
 
 def touch_dashboard_client_heartbeat(path: Optional[os.PathLike | str] = None) -> bool:

@@ -2254,6 +2254,11 @@ DEFAULT_CONFIG = {
         },
     },
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
+        # Where the gateway's EPHEMERAL presence markers live (dashboard_clients.heartbeat,
+        # gateway.heartbeat, gateway.lifecycle.json): "" = <runtime dir>/hermes-state in RAM
+        # (/run/user/<uid>, lost on reboot by design), an absolute path = that directory,
+        # "disk" = the pre-08.12 <HERMES_HOME>/state layout. Queues and databases are unaffected.
+        "ephemeral_state_dir": "",  # also HERMES_EPHEMERAL_STATE_DIR (env wins)
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).
         "signal_interrupt_grace_timeout": 1,

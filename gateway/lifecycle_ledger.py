@@ -37,8 +37,15 @@ def _home_path(home: Optional[Path], *relative: str) -> Path:
 
 
 def get_lifecycle_sentinel_path(home: Optional[Path] = None) -> Path:
-    """Return ``<HERMES_HOME>/state/gateway.lifecycle.json``."""
-    return _home_path(home, "state", "gateway.lifecycle.json")
+    """Return the lifecycle sentinel path — an ephemeral marker, so RAM by default.
+
+    ``<HERMES_HOME>/state/gateway.lifecycle.json`` on disk, or ``<runtime>/hermes-state/…`` when the
+    process serves the account's native home (see :mod:`gateway.ephemeral_state`). The sentinel only
+    says "this life is running/exited"; losing it on reboot costs one "clean boot" verdict.
+    """
+    from gateway.ephemeral_state import MARKER_LIFECYCLE_SENTINEL, marker_path
+
+    return marker_path(MARKER_LIFECYCLE_SENTINEL, home)
 
 
 def _now_iso() -> str:
@@ -86,11 +93,8 @@ def _write_sentinel(payload: dict[str, Any], home: Optional[Path]) -> None:
     try:
         from utils import atomic_json_write
 
-        path = get_lifecycle_sentinel_path(home)
-        from hermes_constants import mkdir_under_hermes_home
-
-        mkdir_under_hermes_home(path.parent)
-        atomic_json_write(path, payload, indent=None)
+        # The marker directory (tmpfs runtime dir when in RAM) is created by the writer itself.
+        atomic_json_write(get_lifecycle_sentinel_path(home), payload, indent=None)
     except Exception:
         logger.debug("Failed to write lifecycle sentinel", exc_info=True)
 

@@ -187,7 +187,15 @@ def _home(home: Optional[Path]) -> Path:
 
 
 def get_loop_heartbeat_path(home: Optional[Path] = None) -> Path:
-    return _home(home).joinpath(*_HEARTBEAT_RELATIVE)
+    """Loop-liveness heartbeat — an ephemeral marker, so RAM by default.
+
+    ``<HERMES_HOME>/state/gateway.heartbeat`` on disk, or ``<runtime>/hermes-state/gateway.heartbeat``
+    when the process serves the account's native home (:mod:`gateway.ephemeral_state`). Supervisors
+    only read freshness, so losing the file at reboot costs nothing.
+    """
+    from gateway.ephemeral_state import MARKER_GATEWAY_HEARTBEAT, marker_path
+
+    return marker_path(MARKER_GATEWAY_HEARTBEAT, home)
 
 
 def get_loop_tick_socket_path(home: Optional[Path] = None, pid: Optional[int] = None) -> Path:
