@@ -224,7 +224,7 @@ def test_legacy_human_date_marker_is_read_in_msk(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="old park", assignee="a", created_by="test")
         kb.schedule_task(conn, tid, reason="waiting")
-        kb.add_comment(conn, tid, "operator", "вернуться 25.11 04:40 МСК")
+        kb.add_comment(conn, tid, "operator", "СРОК: вернуться 25.11 04:40 МСК")
         epoch = kbsch.resolve_deadline(conn, tid)
         assert epoch is not None
         assert kbsch.format_local(epoch).startswith("2026-11-25 04:40")
@@ -248,6 +248,55 @@ def test_card_without_column_but_with_marker_is_woken(kanban_home):
         woken = kbsch.wake_due_tasks(conn, now=int(time.time()))
         assert tid in woken
         assert _row(conn, tid)["status"] == "ready"
+
+
+def test_date_in_free_text_comment_is_not_a_deadline(kanban_home):
+    """A date-time buried in free text (замер/журнал) must NOT set a wake deadline.
+
+    Regression for incident t_ee640a36: a worker's phrase "живой замер 09.12.2026
+    09:56 МСК" on a card parked with ``scheduled_until=NULL`` used to be read as the
+    wake deadline, so the dispatcher woke a card that had no real deadline. Now only
+    a marker line (``СРОК:`` / ``Отложено до`` / ``SCHEDULED_UNTIL``) carries it —
+    the same rule as the warden ``ops/bin/ops-card-wake.py``.
+    """
+    with kbc.connect() as conn:
+        now = int(time.time())
+        tid = kb.create_task(conn, title="old park", assignee="a", created_by="test")
+        kb.schedule_task(conn, tid, reason="waiting")
+        kb.add_comment(conn, tid, "operator", "живой замер 09.12.2026 09:56 МСК")
+        assert kbsch.legacy_deadline_from_comments(conn, tid, now=now) is None
+        # The deadline-less parked card is never woken by the tick.
+        assert kbsch.wake_due_tasks(conn, now=now + 3600) == []
+        assert _row(conn, tid)["status"] == "scheduled"
+
+
+def test_explicit_marker_in_past_still_reads_as_deadline(kanban_home):
+    """A ``СРОК:`` marker line in the past still reads as a deadline (safety net alive)."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="old park", assignee="a", created_by="test")
+        kb.schedule_task(conn, tid, reason="waiting")
+        now = int(time.time())
+        past = now - 120
+        past_local = kbsch.format_local(past)
+        date_part, time_part = past_local.split(" ")[:2]
+        hh, mm = time_part.split(":")
+        kb.add_comment(conn, tid, "operator", f"СРОК: {date_part[5:].replace('-', '.')} {hh}:{mm} МСК")
+        epoch = kbsch.legacy_deadline_from_comments(conn, tid, now=now)
+        assert epoch is not None and epoch <= now
+        woken = kbsch.wake_due_tasks(conn, now=now)
+        assert tid in woken
+        assert _row(conn, tid)["status"] == "ready"
+
+
+def test_future_column_deadline_wins_over_comment_text(kanban_home):
+    """A real future ``scheduled_until`` is taken from the column, never from prose."""
+    with kbc.connect() as conn:
+        future = int(time.time()) + 7200
+        tid = _park(conn, until=future)
+        kb.add_comment(conn, tid, "operator", "живой замер 09.12.2026 09:56 МСК")
+        assert kbsch.resolve_deadline(conn, tid) == future
+        assert kbsch.wake_due_tasks(conn, now=future - 1) == []
+        assert _row(conn, tid)["status"] == "scheduled"
 
 
 # ---------------------------------------------------------------------------

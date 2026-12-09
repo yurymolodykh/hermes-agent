@@ -40,9 +40,16 @@ from typing import Any, Iterable, Optional
 _UNTIL_RE = re.compile(
     r"SCHEDULED_UNTIL\s*[=:]\s*(?P<value>[0-9T:+\-. Z/]{8,40})", re.IGNORECASE
 )
-# ``25.11 04:40`` / ``25.11.2026 04:40 МСК`` in a title or note — date-time in MSK.
+# ``25.11 04:40`` / ``25.11.2026 04:40 МСК`` — date-time in MSK inside a LEGACY marker line.
 _HUMAN_RE = re.compile(
     r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})(?:\.(?P<y>\d{4}))?\s+(?P<hh>\d{1,2}):(?P<mm>\d{2})"
+)
+# A legacy wake deadline is read ONLY from a marker line: ``СРОК: …`` / ``СРОК= …``,
+# ``Отложено до …``, ``SCHEDULED_UNTIL …`` (same rule as the warden
+# ``ops/bin/ops-card-wake.py``, commit 7b690b9). A date-time buried in free text
+# (замер, журнал) does NOT carry a deadline.
+_LEGACY_MARKER_RE = re.compile(
+    r"\b(?:срок\s*[:=]|отложено\s+до|SCHEDULED_UNTIL)", re.IGNORECASE
 )
 
 # How many trailing comments to scan for a legacy marker. A card's own note is
@@ -115,8 +122,14 @@ def legacy_deadline_from_comments(
 ) -> Optional[int]:
     """Deadline parsed out of the card's own notes, for cards parked before the column.
 
-    Compatibility only: an explicit ``SCHEDULED_UNTIL=`` marker wins, then a
-    ``DD.MM HH:MM`` (optionally ``.YYYY``) date written in the profile timezone.
+    Compatibility only, and only ever from an explicit marker: ``SCHEDULED_UNTIL=...``
+    (ISO or epoch) wins, then a ``DD.MM HH:MM`` (optionally ``.YYYY``) date written on
+    a marker line — ``СРОК: ...``, ``СРОК= ...``, ``Отложено до ...``, ``SCHEDULED_UNTIL ...``.
+    A date-time that appears in free text (a замер, a журнал entry) does NOT carry a
+    wake deadline — the agreed platform rule, mirrored from the warden
+    ``ops/bin/ops-card-wake.py`` (commit 7b690b9), so the dispatcher and the warden
+    wake the same set of cards.
+
     A date without a year is read in the current year, or the next one when that
     would put it in the past by more than half a year — a card parked on 31.12 for
     "05.01" is waiting for the coming January, not for ten months ago.
@@ -135,27 +148,30 @@ def legacy_deadline_from_comments(
     current = int(now if now is not None else time.time())
     tz = profile_tz()
     for row in rows:
-        hit = _HUMAN_RE.search(row["body"] or "")
-        if not hit:
-            continue
-        year = int(hit.group("y")) if hit.group("y") else datetime.fromtimestamp(
-            current, tz if tz is not None else timezone.utc
-        ).year
-        try:
-            dt = datetime(
-                year, int(hit.group("m")), int(hit.group("d")),
-                int(hit.group("hh")), int(hit.group("mm")),
-                tzinfo=tz if tz is not None else datetime.now().astimezone().tzinfo,
-            )
-        except ValueError:
-            continue
-        epoch = int(dt.timestamp())
-        if not hit.group("y") and epoch < current - 180 * 86400:
+        for line in (row["body"] or "").splitlines():
+            if not _LEGACY_MARKER_RE.search(line):
+                continue
+            hit = _HUMAN_RE.search(line)
+            if not hit:
+                continue
+            year = int(hit.group("y")) if hit.group("y") else datetime.fromtimestamp(
+                current, tz if tz is not None else timezone.utc
+            ).year
             try:
-                epoch = int(dt.replace(year=year + 1).timestamp())
+                dt = datetime(
+                    year, int(hit.group("m")), int(hit.group("d")),
+                    int(hit.group("hh")), int(hit.group("mm")),
+                    tzinfo=tz if tz is not None else datetime.now().astimezone().tzinfo,
+                )
             except ValueError:
                 continue
-        return epoch
+            epoch = int(dt.timestamp())
+            if not hit.group("y") and epoch < current - 180 * 86400:
+                try:
+                    epoch = int(dt.replace(year=year + 1).timestamp())
+                except ValueError:
+                    continue
+            return epoch
     return None
 
 
