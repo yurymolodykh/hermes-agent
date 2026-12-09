@@ -7,8 +7,10 @@ command restores, and search answers over the archive while marking results as a
 
 from __future__ import annotations
 
+import io
 import sqlite3
 import time
+from contextlib import redirect_stdout
 
 import pytest
 
@@ -124,3 +126,33 @@ def test_restore_recreates_pruned_parent_session(store):
     rr = db.restore_archive_messages(all_periods=True)
     assert rr["ok"] and rr["restored"] == 3
     assert db._conn.execute("SELECT 1 FROM sessions WHERE id='s1'").fetchone() is not None
+
+
+def test_dry_run_reports_candidate_count(store):
+    """`sessions archive-messages --dry-run` must print the real candidate count,
+    not 0 — the count comes from `candidates`, not `archived` (which dry-run keeps 0)."""
+    db, _now = store
+    real = db.archive_messages_to_store(older_than_s=RETENTION_DAYS_DEFAULT * 86400, dry_run=True)
+    assert real["candidates"] == 3
+
+    from hermes_cli.session_archive_cmd import _cmd_archive_messages
+
+    class _A:
+        days = RETENTION_DAYS_DEFAULT
+        dry_run = True
+        period = None
+        all = False
+        query = None
+        limit = 20
+        apply = False
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = _cmd_archive_messages(db, _A())
+    out = buf.getvalue()
+    assert rc is None or rc == 0
+    assert "Would archive 3 message(s)" in out, out
+    assert "Would archive 0" not in out, out
+    # dry-run never writes: nothing moved, no archive store created
+    assert db.archive_status()["exists"] is False
+    assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 5

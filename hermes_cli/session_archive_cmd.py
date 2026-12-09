@@ -48,7 +48,7 @@ def _cmd_archive_messages(db, args):
     dry_run = bool(getattr(args, "dry_run", False))
     report = db.archive_messages_to_store(older_than_s=_parse_days(args) * 86400, dry_run=dry_run)
     verb = "Would archive" if dry_run else "Archived"
-    n = report.get("archived", 0)
+    n = report.get("candidates", 0) if dry_run else report.get("archived", 0)
     if dry_run:
         print(f"{verb} {n} message(s) older than the retention window "
               f"({_parse_days(args)} days, period {report.get('period')}).")
