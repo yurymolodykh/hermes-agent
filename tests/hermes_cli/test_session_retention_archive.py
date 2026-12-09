@@ -124,3 +124,32 @@ def test_restore_recreates_pruned_parent_session(store):
     rr = db.restore_archive_messages(all_periods=True)
     assert rr["ok"] and rr["restored"] == 3
     assert db._conn.execute("SELECT 1 FROM sessions WHERE id='s1'").fetchone() is not None
+
+
+def test_cli_dry_run_prints_candidate_count_not_archived(store, capsys):
+    """The `--dry-run` surface prints the *candidate* count (the store returns `candidates`,
+    with `archived` pinned to 0), not the always-zero `archived` field (defect t_f830824c)."""
+    import argparse
+
+    from hermes_cli.session_archive_cmd import _cmd_archive_messages
+
+    db, _now = store
+    _cmd_archive_messages(db, argparse.Namespace(days=RETENTION_DAYS_DEFAULT, dry_run=True))
+    out = capsys.readouterr().out
+    assert "Would archive 3 message(s)" in out
+    assert "60 days" in out  # retention default window echoed back
+    assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 5
+
+
+def test_cli_real_archive_still_prints_archived_and_sizes(store, capsys):
+    """The real archive path keeps printing the actually-moved count and before/after sizes."""
+    import argparse
+
+    from hermes_cli.session_archive_cmd import _cmd_archive_messages
+
+    db, _now = store
+    _cmd_archive_messages(db, argparse.Namespace(days=RETENTION_DAYS_DEFAULT, dry_run=False))
+    out = capsys.readouterr().out
+    assert "Archived 3 message(s) into archive" in out
+    assert "Working store size:" in out
+    assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2
