@@ -303,6 +303,17 @@ def _is_compression_edge(child: dict, parent: dict) -> bool:
         and started_at >= parent_ended_at)
 
 
+def _archive_match_note(db, query: str):
+    """Count archive matches for the LAST live-search note; ``None`` when nothing is archived."""
+    try:
+        n = db.search_archive_matches_count((query or "").strip())
+    except Exception:  # health: allow BLE001 -- live search must never fail on an unreadable archive
+        return None
+    return None if not n else {"count": n,
+                              "text": f"{n} more match(es) are in the archive (>60 days old) — "
+                                      f"run `hermes sessions archive-search {query.strip()}` to see them."}
+
+
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     request: Request,
@@ -503,7 +514,8 @@ async def search_sessions(
                     add_lineage_result(
                         sid, hit_payload(row, preview or f"Session title matched: {q.strip()}",
                                          None, row.get("started_at")))
-            return {"results": list(seen.values())}
+            return {"results": list(seen.values()),
+                    "archive_matches": _archive_match_note(db, q)}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
         return await asyncio.to_thread(_with_db, profile, _search, read_only=True)

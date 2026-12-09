@@ -514,6 +514,41 @@ class SessionRetentionArchiveMixin:
         ]
         return {"archived": True, "results": results, "archive_path": str(archive_path), "query": query}
 
+    def search_archive_matches_count(self, query: str) -> int:
+        """Count archive rows matching ``query``, for the LIVE search path.
+
+        The live store's FTS no longer contains archived rows, so a live search on a phrase
+        that only lives in the archive would silently return nothing. The live search surface
+        calls this to tell the user that some matches only exist in the archive. Best-effort
+        and fail-open: no archive store or an FTS error yields 0 (the live path must never
+        break or leak on an unreadable archive — it only annotates its own answer)."""
+        archive_path = self.archive_db_path(self._archive_home())
+        if not archive_path.exists():
+            return 0
+        try:
+            acon = sqlite3.connect(str(archive_path))
+            try:
+                self._ensure_archive_schema(acon)
+                try:
+                    count = acon.execute(
+                        "SELECT COUNT(*) FROM archived_messages_fts WHERE archived_messages_fts MATCH ?",
+                        (query,),
+                    ).fetchone()[0]
+                except sqlite3.OperationalError:
+                    # FTS5 unavailable or rejected syntax: fall back to a LIKE scan so the
+                    # live path still reports archive hits, matching archive search's fallback.
+                    like = f"%{query}%"
+                    count = acon.execute(
+                        "SELECT COUNT(*) FROM archived_messages_fts "
+                        "WHERE content LIKE ? OR tool_name LIKE ?",
+                        (like, like),
+                    ).fetchone()[0]
+            finally:
+                acon.close()
+            return int(count or 0)
+        except Exception:  # health: allow BLE001 -- best-effort annotation; never fault the live search on a broken archive
+            return 0
+
     # ── status / journal ──────────────────────────────────────────────────
 
     def archive_status(self) -> dict:
