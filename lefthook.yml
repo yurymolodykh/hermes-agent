@@ -3,6 +3,12 @@ pre-commit:
     - name: guard card artifacts
       run: just artifact-guard
 
+    - name: secret scan (no provider keys, tokens, private keys, conn strings)
+      # Сканирует подготовленные файлы на признаки секретов; исключения — только
+      # явные пути тестовых образцов (scripts/secret_scan_testdata/). Значение ключа
+      # не печатается, только путь:строка:тип.
+      run: python3 scripts/secret_scan.py -- {staged_files}
+
     - name: lint python
       glob: "*.py" # glob filter
       run: just ruff {staged_files}
