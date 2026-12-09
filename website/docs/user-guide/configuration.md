@@ -109,6 +109,27 @@ MCP servers, builds) keep glibc's default. An explicit `MALLOC_ARENA_MAX` (or
 before launch or set in the profile's `.env`. Set the value to `0`, `false`, or `null` to keep
 glibc's default. Other platforms ignore it.
 
+## Gateway Presence Markers (RAM)
+
+Three gateway files are pure presence markers — `dashboard_clients.heartbeat` (a dashboard/desktop
+client is attached), `gateway.heartbeat` (the event loop is alive) and `gateway.lifecycle.json`
+(this gateway life is running). They are rewritten constantly on an otherwise idle box and carry no
+data that survives a reboot, so they live in memory by default:
+
+```yaml
+gateway:
+  # "" (default) = <runtime dir>/hermes-state in RAM — /run/user/<uid>/hermes-state on Linux,
+  # lost on reboot by design; an absolute path = that directory; "disk" = <HERMES_HOME>/state.
+  ephemeral_state_dir: ""
+```
+
+`HERMES_EPHEMERAL_STATE_DIR` sets the same value for one process and wins over `config.yaml`. With
+no usable per-user runtime directory (`/run/user/<uid>` missing in containers without logind,
+Windows, a foreign `XDG_RUNTIME_DIR`, a custom non-native `HERMES_HOME`) the markers fall back to
+`<HERMES_HOME>/state`. Nothing else moves: `pending.json` queues, databases and logs keep their
+disk paths. Wiping the runtime directory only ages the markers — the gateway recreates them at its
+next write, and a panel simply shows "no clients" until a client connects again.
+
 ## Database Settings
 
 The `database:` section controls how Hermes opens its SQLite state database
