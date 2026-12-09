@@ -22,18 +22,15 @@ import re
 import sys
 from pathlib import Path
 
-# Тип -> регулярное выражение. Только высоко-специфичные признаки, чтобы не
-# блокировать чистый код (нет голых password=... по шаблону ключ=значение).
+# Единый источник набора признаков — scripts/secret_patterns.py. Держим копию
+# ТОЛЬКО в этом модуле-источнике; проверка доставки (check_deliverable.py)
+# импортирует тот же набор, а тест на совпадение наборов уверяет, что обе
+# стороны не разошлись. Каталог скрипта в sys.path при запуске python3 script.py.
+from secret_patterns import SECRET_PATTERNS
+
+# Компилируем строки-признаки в re.Pattern для scan_file.
 PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("aws-access-key", re.compile(r"AKIA[0-9A-Z]{16}")),
-    ("github-pat", re.compile(r"ghp_[0-9A-Za-z]{36}")),
-    ("provider-api-key", re.compile(r"\bsk-[A-Za-z0-9]{20,}")),
-    ("slack-token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
-    ("private-key-block", re.compile(r"-{5}BEGIN(?: [A-Z0-9 ]+)? PRIVATE KEY-{5}")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{5,}")),
-    ("conn-string-with-credentials",
-     re.compile(r"(?:mysql|postgres|postgresql|mongodb|redis|amqp|sftp)://[^\s/'\":]+:[^\s/'\"@]+@")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
+    (name, re.compile(rx)) for name, rx in SECRET_PATTERNS
 ]
 
 # Явные пути тестовых образцов — единственные исключения (кроме пустых/бинарных).
