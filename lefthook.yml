@@ -9,6 +9,12 @@ pre-commit:
       # не печатается, только путь:строка:тип.
       run: python3 scripts/secret_scan.py -- {staged_files}
 
+    - name: secret samples are glued (no whole-line secret literal)
+      # Образцы в scripts/secret_scan_testdata/ должны храниться склейкой частей —
+      # ни одна строка не совпадает с единым набором признаков secret_patterns.py.
+      # Падает, если в каталог образцов попала цельная строка-литерал (ПОЛИТИКИ-3).
+      run: python3 scripts/secret_samples_check.py
+
     - name: lint python
       glob: "*.py" # glob filter
       run: just ruff {staged_files}
