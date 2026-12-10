@@ -138,6 +138,49 @@ def net_allow() -> list[tuple[str, int]]:
     return out
 
 
+def _acl_rw_dirs():
+    """``acl.shim.rw_dirs`` — additional shared ``rw`` roots for a confined child's terminal.
+
+    Unlike ``net_allow`` this is read PROFILE-SCOPED first, then inherited from the ROOT
+    ``config.yaml`` as a fallback (same resolution as :func:`_acl_net_rows`). ``net_allow`` is
+    scoped to the root because the network boundary is one deployment decision; a filesystem
+    grant, by contrast, is meaningful per profile — an operator who wants exactly ONE profile to
+    reach a shared directory states it in that profile's ``config.yaml``. Values are absolute
+    paths. The policy still guards each entry (see ``_writable_roots``): a listing whose real
+    path is deny-listed, or that contains the memory home, is dropped rather than granted.
+    """
+    def _from(path):
+        try:
+            from hermes_cli.config_effective import load_user_config_effective
+            node = load_user_config_effective(path)
+        except Exception:
+            return None
+        for key in ("acl", "shim", "rw_dirs"):
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+        return node
+
+    try:
+        from hermes_cli.config import get_config_path
+        own = _from(get_config_path())
+        if own is not None:
+            return own
+        from hermes_constants import get_default_hermes_root
+        root_config = Path(get_default_hermes_root()) / "config.yaml"
+        if str(root_config) != str(get_config_path()):
+            inherited = _from(root_config)
+            if inherited is not None:
+                return inherited
+    except Exception:
+        logger.debug("acl shim: root config unresolvable for rw_dirs", exc_info=True)
+    try:
+        from hermes_cli.config import cfg_get, load_config
+        return cfg_get(load_config(), "acl", "shim", "rw_dirs", default=None)
+    except Exception:
+        return None
+
+
 def _code_roots() -> list[str]:
     """The interpreter prefix and the repo it runs — the child cannot import without them."""
     roots: list[str] = []
@@ -468,7 +511,7 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
             fs.append((path, perms))
             known.append(path)
 
-    rw_roots = _writable_roots(workspace, extra_rw)
+    rw_roots = _writable_roots(workspace, [*extra_rw, *(_acl_rw_dirs() or [])])
     # The caller's OWN profile home: READ-ONLY. Its scripts (``bin/*.py``), ``phone.json`` and
     # ``SOUL.md`` are the person's own files, and a terminal refused on its own journal sends the
     # operator hunting a permissions bug that does not exist. It is ``r`` and never ``rw``: a
