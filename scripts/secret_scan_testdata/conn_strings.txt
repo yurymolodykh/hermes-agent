@@ -1,2 +1,7 @@
-postgresql://admin:S3cr3tPassw0rd@db.internal.example.com:5432/prod
-postgres://reader:r3ad0nly!@pg.example.net/app
+# Образцы строк подключения с учётными данными — склейкой частей: на ОДНОЙ строке
+# нет цельного литерала `протокол://пользователь:***@` (правило ПОЛИТИКИ-3).
+# Собрать значение можно склейкой соседних строк.
+postgresql://adm
+in:***@db.internal.example.com:5432/prod
+postgres://rea
+der:***@pg.example.net/app

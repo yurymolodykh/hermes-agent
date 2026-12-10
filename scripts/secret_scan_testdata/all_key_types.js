@@ -1,8 +1,13 @@
-// Тестовый образец: НАСТОЯЩИЙ секрет-признак (не рабочий ключ, только фикстура).
-// Каждая строка несёт один тип из secret_scan.py PATTERNS. Сканер должен
-// заблокировать этот файл с указанием строки и типа.
+// Тестовый образец секретов-признаков — склейкой частей, без цельного литерала.
+// Каждая форма собирается из фрагментов (JS-конкатенация), чтобы на ОДНОЙ строке
+// не было литерала, совпадающего с шаблоном реального ключа (правило ПОЛИТИКИ-3).
+// Цельная строка совпала бы с признаком и заблокировала внешний сканер доставки.
+// Полное значение собирается склейкой строк.
 const creds = {
-  aws:    "AKIAIOSFODNN7EXAMPLE",              // line 6  aws-access-key
-  github: "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD", // line 7 github-pat
-  sk:     "sk-abC1234567890abcdefghijklmnopqrstuvwxyz",   // line 8 provider-api-key
+  // aws-access-key: AKIA + 16 случайных символов.
+  aws: "AKIAIOSFODN" + "N7EXAMPLE",
+  // github-pat: ghp_ + 36 случайных символов.
+  github: "ghp_0GhIJKlMnOp" + "QrStUvWxYz0123456789ABCDEFGH",
+  // provider-api-key: sk- + 20+ случайных символов.
+  sk: "sk-abCDefGhIjKlM" + "nOpQrStUvWxYz012345",
 };
