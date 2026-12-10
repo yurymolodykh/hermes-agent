@@ -126,12 +126,14 @@ class HostedRoomRuntime:
         unavailable_retry_min_seconds: float = 1.0, unavailable_retry_max_seconds: float = 30.0,
         room_activity: Callable[[str], bool] | None = None,
         wake_grant_seconds: float = 30.0, sleep_log_interval_seconds: float = 1800.0,
+        idle_backoff_seconds: float = 30.0,
         process_generation: str | None = None) -> None:
         positive = dict(
             lease_ttl_seconds=lease_ttl_seconds, poll_interval_seconds=poll_interval_seconds,
             active_poll_interval_seconds=active_poll_interval_seconds,
             turn_timeout_seconds=turn_timeout_seconds,
-            indeterminate_defer_seconds=indeterminate_defer_seconds)
+            indeterminate_defer_seconds=indeterminate_defer_seconds,
+            idle_backoff_seconds=idle_backoff_seconds)
         for name, value in positive.items():
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
@@ -152,6 +154,7 @@ class HostedRoomRuntime:
         for name, value in positive.items():
             setattr(self, name, float(value))
         self.max_concurrent_rooms = max_concurrent_rooms
+        self.idle_backoff_seconds = float(idle_backoff_seconds)  # setattr-loop also validates positivity
         self.unavailable_retry_min_seconds, self.unavailable_retry_max_seconds = (
             float(unavailable_retry_min_seconds), float(unavailable_retry_max_seconds))
         self.process_generation = process_generation or uuid.uuid4().hex
@@ -642,8 +645,9 @@ class HostedRoomRuntime:
             while not self._stop.is_set():
                 # Clear before work so a write racing the cycle forces a follow-up pass.
                 self._wake.clear()
+                work_seen = False
                 try:
-                    self._run_cycle()
+                    work_seen = self._run_cycle() or bool(self._room_threads)
                 except Exception as exc:  # keep independent rooms serviceable
                     self._record_error(f"worker cycle failed: {exc}")
                 if self.maintain is not None:
@@ -657,7 +661,14 @@ class HostedRoomRuntime:
                 if now - self._sleep_logged_at >= self.sleep_log_interval_seconds:
                     self._sleep_logged_at = now
                     self._sleep_sentinel_log(now=now)
-                self._wake.wait(self.poll_interval_seconds)
+                # On-demand: when no owned room needs service and nothing was woken, back off for a
+                # long interval instead of polling every ``poll_interval_seconds``. ``wakeup()`` (a
+                # new room, an inbound message or a task admission) sets ``self._wake``, which makes
+                # the wait return immediately, so on-demand responsiveness is unaffected; the long
+                # backoff still re-scans periodically so a room created outside the wake path is
+                # discovered promptly.
+                wait = self.poll_interval_seconds if work_seen else self.idle_backoff_seconds
+                self._wake.wait(wait)
         finally:
             while True:
                 with self._status_lock:
@@ -668,33 +679,34 @@ class HostedRoomRuntime:
                     room_thread.join(self.active_poll_interval_seconds)
             self._release_idle_leases()
 
-    def _run_cycle(self) -> None:
+    def _run_cycle(self) -> bool:
+        """Serve one worker cycle; returns True when an owned room needs prompt re-polling."""
         with self._status_lock:
             supervisor = self._thread
         if threading.current_thread() is not supervisor:
             for binding in tuple(self._rooms_provider()):
                 if self._stop.is_set():
-                    return
+                    return True
                 self._run_room_once(binding)
-            return
+            return True
         with self._status_lock:
             self._room_threads = {
                 room_id: t for room_id, t in self._room_threads.items() if t.is_alive()}
             available = self.max_concurrent_rooms - len(self._room_threads)
             active_rooms = set(self._room_threads)
         if available <= 0:
-            return
+            return True
         now = self.clock()
         bindings = [
             b for b in tuple(self._rooms_provider())
             if self._room_is_active(b, now=now)]
         if not bindings:
-            return
+            return False
         start = self._room_schedule_cursor % len(bindings)
         self._room_schedule_cursor = (start + 1) % len(bindings)
         for binding in bindings[start:] + bindings[:start]:
             if self._stop.is_set() or available <= 0:
-                return
+                return True
             if binding.room_id in active_rooms:
                 continue
             room_thread = threading.Thread(
@@ -705,6 +717,7 @@ class HostedRoomRuntime:
             active_rooms.add(binding.room_id)
             available -= 1
             room_thread.start()
+        return True
 
     def _run_room_once(self, binding: HostedRoomBinding) -> None:
         try:
