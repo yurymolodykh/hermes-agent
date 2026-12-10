@@ -285,16 +285,20 @@ def test_the_same_three_deaths_as_timeouts_still_trip_the_gate(kanban_home: Path
 
 
 def test_the_quota_count_travels_with_the_route_event(kanban_home: Path) -> None:
-    """A tripped card still reports how many quota deaths it survived."""
+    """A tripped card still reports how many quota deaths it survived.
+
+    The quota wave comes BEFORE the real attempts here, so the tripping (latest) run is the
+    card's own work — provider deaths in remote history still ride along in the event, but
+    they no longer GET the card to the gate by themselves (see the skip test below).
+    """
     import json
 
     with kbc.connect() as conn:
         tid = kb.create_task(
             conn, title="mixed history", assignee="03-software-engineer", created_by="operator-01",
         )
-        _incident(conn, tid)  # 3 real attempts
-        _quota_deaths(conn, tid, count=2)
-
+        _quota_deaths(conn, tid, count=2)  # first: a quota wave …
+        _incident(conn, tid)              # … then the card's own 3 real attempts (latest run)
         stats = kbl.lifetime_stats(conn, tid)
         assert stats["runs"] == kbl.RUNS_LIMIT, "quota deaths must not inflate the count"
         assert stats["rate_limited"] == 2
@@ -309,6 +313,109 @@ def test_the_quota_count_travels_with_the_route_event(kanban_home: Path) -> None
         assert payload["stats"]["runs"] == kbl.RUNS_LIMIT
         analysis_of = _events(conn, escalation.analysis_card, "analysis_of")
         assert json.loads(analysis_of[0]["payload"])["rate_limited"] == 2
+
+
+def test_a_provider_refusal_as_the_latest_run_skips_the_razbor(kanban_home: Path) -> None:
+    """Task 2: a card whose LATEST run died on the provider is not sent to разбор.
+
+    The 10.12 incident: 640 rate-limited runs, the разборs answered "external blocker".
+    Even a card with three real attempts must not open a разбор at the exact moment its own
+    last run hit the quota / lost its worker — the разбор would only hit the same wall. It is
+    skipped (``analysis_skipped`` event), stays in the queue and its attempt counters are
+    untouched.
+    """
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="real work then a quota wall", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        _incident(conn, tid)           # 3 real attempts
+        _quota_deaths(conn, tid)       # then the provider quenches (latest run = rate_limited)
+        runs_before = conn.execute(
+            "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ?", (tid,),
+        ).fetchone()["n"]
+
+        escalation = kbl.escalate_if_stuck(conn, tid)
+
+        assert escalation is None, "the latest run was a quota wall — no разбор while it lasts"
+        card = kb.get_task(conn, tid)
+        assert card is not None and card.status == "ready", "the card returns to the queue"
+        # Attempt counters untouched: no new task_runs row was written by the gate.
+        runs_after = conn.execute(
+            "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ?", (tid,),
+        ).fetchone()["n"]
+        assert runs_after == runs_before
+
+        skipped = _events(conn, tid, "analysis_skipped")
+        assert len(skipped) == 1, "the skip and its reason are journaled"
+        payload = json.loads(skipped[0]["payload"])
+        assert payload["skip"] == "provider_refusal"
+        assert payload["last_outcome"] == "rate_limited"
+
+
+def test_a_worker_lost_latest_run_skips_the_razbor(kanban_home: Path) -> None:
+    """Task 2, network axis: a lost worker (``interrupted``) as the latest run also skips."""
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="lost worker", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _incident(conn, tid)
+        _quota_deaths(conn, tid, outcome="interrupted")  # worker lost = transport, not work
+
+        assert kbl.escalate_if_stuck(conn, tid) is None
+        skipped = _events(conn, tid, "analysis_skipped")
+        assert json.loads(skipped[0]["payload"])["skip"] == "provider_refusal"
+        assert json.loads(skipped[0]["payload"])["last_outcome"] == "interrupted"
+
+
+def test_a_razbor_card_never_gets_a_child_razbor(kanban_home: Path) -> None:
+    """Task 1 / AC3: a карточка-разбор is a leaf — глубина stays 1 even on real timeouts.
+
+    The 10.12 cascade ``t_536a5c73`` → ``t_642fd0cc`` → ``t_636066cc`` grew because a разбор
+    that itself timed out (real runs, not quota) was routed to an analysis of its own. The
+    ``analysis_of`` event (metadata) marks it as a разбор, so it is skipped with a depth guard
+    instead.
+    """
+    import json
+
+    with kbc.connect() as conn:
+        stuck = kb.create_task(
+            conn, title="stuck", assignee="03-software-engineer", created_by="operator-01",
+        )
+        first = kbl.escalate_if_stuck(conn, stuck)
+        assert first is not None and first.analysis_card
+        razbor = first.analysis_card
+        # The разбор itself times out on REAL work (three real attempts, not quota).
+        _incident(conn, razbor)
+        assert kbl.lifetime_stats(conn, razbor)["runs"] >= kbl.RUNS_LIMIT
+
+        escalation = kbl.escalate_if_stuck(conn, razbor)
+
+        assert escalation is None, "a разбор never gets a child разбор (глубина 1)"
+        assert _events(conn, razbor, "routed_to_analysis") == []
+        skipped = _events(conn, razbor, "analysis_skipped")
+        assert len(skipped) == 1
+        assert json.loads(skipped[0]["payload"])["skip"] == "analysis_card"
+
+
+def test_the_depth_guard_also_recognizes_a_title_fallback(kanban_home: Path) -> None:
+    """The prerecord name is metadata; a legacy карточка named 'Разбор застрявшей …'
+    (before the ``analysis_of`` event) is still depth-capped so old rows cannot cascade."""
+    import json
+
+    with kbc.connect() as conn:
+        razbor = kb.create_task(
+            conn, title="Разбор застрявшей карточки t_old: legacy", assignee="01-orchestrator",
+            created_by="operator-01",
+        )
+        _incident(conn, razbor)  # 3 real timeouts, no analysis_of event
+        assert kbl._is_analysis_card(conn, razbor) is True
+        assert kbl.escalate_if_stuck(conn, razbor) is None
+        assert json.loads(_events(conn, razbor, "analysis_skipped")[0]["payload"])["skip"] == "analysis_card"
 
 
 def test_a_quota_wall_on_the_analysis_card_does_not_spawn_a_second_analysis(

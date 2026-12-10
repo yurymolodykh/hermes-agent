@@ -286,10 +286,89 @@ def _triage_comment_body(stats: dict, reason: str, rounds: int) -> str:
 
 def _last_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
     return conn.execute(
-        "SELECT outcome, error, profile, ended_at FROM task_runs WHERE task_id = ? "
+        "SELECT outcome, error, profile, ended_at, metadata FROM task_runs WHERE task_id = ? "
         "ORDER BY started_at DESC, id DESC LIMIT 1",
         (task_id,),
     ).fetchone()
+
+
+# The run outcomes that mean the *provider / transport / host* refused the attempt, not the
+# card. ``lifetime_stats`` already leaves them out of the ``runs`` count; this is the same
+# axis applied to the *latest* run so the gate does not send a card to разбор at the exact
+# moment the provider is failing (the разбор would only hit the same wall). Mirrors the
+# infrastructure set the breaker exempts in ``kanban_auto_continue``.
+_PROVIDER_REFUSAL_OUTCOMES = frozenset({
+    "rate_limited", "interrupted", "owner_lost", "persisted_without_ack",
+    "key_slot_wait", "code_skew", "spawn_failed",
+})
+
+# The title prefix every разбор card carries (``_record_analysis``), used only as a fallback
+# when the ``analysis_of`` event marker is absent; the event is the primary signal.
+_ANALYSIS_TITLE_PREFIX = "Разбор застрявшей"
+
+
+def _is_analysis_card(conn: sqlite3.Connection, task_id: str) -> bool:
+    """A карточка-разбор is a leaf in the разбор graph, never a parent of another one.
+
+    Detected by the ``analysis_of`` event the routing writes (metadata), not by its body
+    text: a разбор's body quotes the stuck card, so body matching would tag doppelgangers.
+    The title prefix is only a fallback for cards that predate the event.
+    """
+    marker = conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'analysis_of' LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if marker is not None:
+        return True
+    row = conn.execute("SELECT title FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    title = (row["title"] if row else "") or ""
+    return title.lstrip().startswith(_ANALYSIS_TITLE_PREFIX)
+
+
+def _last_run_is_provider_refusal(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the card's most recent run died on the provider/transport, not the work.
+
+    ``outcome`` is the durable signal (``rate_limited``, ``interrupted`` for a lost
+    worker, ``owner_lost``, ``persisted_without_ack``, a host ``spawn_failed``…); the
+    ``metadata.infrastructure`` flag is the same claim for runs that predate named
+    outcomes. A refusal at the *latest* attempt means the разбор would open under the
+    same wall — pointless work, so the gate backs off instead.
+    """
+    last = _last_run(conn, task_id)
+    if last is None:
+        return False
+    outcome = (last["outcome"] or "")
+    if outcome in _PROVIDER_REFUSAL_OUTCOMES:
+        return True
+    metadata = last["metadata"]
+    try:
+        import json
+
+        return bool(json.loads(metadata or "{}").get("infrastructure"))
+    except Exception:  # health: allow BLE001 -- a malformed metadata never escalates a card
+        return False
+
+
+def _note_skipped(
+    conn: sqlite3.Connection, task_id: str, skip: str, author: str, reason: Optional[str],
+) -> None:
+    """Record why the gate declined to create a разбор, without touching the card's lane.
+
+    ``skip`` is one of ``"analysis_card"`` (глубина 1) or ``"provider_refusal"``. The card
+    stays in its lane (back to the queue) and the attempt counters are untouched; the event
+    is the journal AC1 reads to see *which* of the skip reasons applied.
+    """
+    from hermes_cli.kanban_db import _append_event
+
+    last = _last_run(conn, task_id)
+    _append_event(
+        conn, task_id, "analysis_skipped",
+        {
+            "skip": skip,
+            "reason": reason,
+            "last_outcome": (last["outcome"] if last else None),
+        },
+    )
 
 
 def analysis_body(
@@ -494,6 +573,24 @@ def escalate_if_stuck(
         # it sits in ``todo`` and the parent's completion is what reactivates it. Without
         # this the gate would create one analysis card per tick for the same offence.
         if open_analysis_parent(conn, task_id) is not None:
+            return None
+
+        # Глубина 1: a карточка-разбор is a leaf in the разбор graph and must never get a
+        # child разбор of its own. The 10.12 incident shows what depth costs: ``t_536a5c73``
+        # → ``t_642fd0cc`` → ``t_636066cc``, a fresh full run at every level under provider
+        # load, each answering "external blocker". The card stays in its lane; only its own
+        # rounds counter (``max_rounds``) may later send it to a human.
+        if _is_analysis_card(conn, task_id):
+            _note_skipped(conn, task_id, "analysis_card", author, reason)
+            return None
+
+        # Пропуск при отказе провайдера: the card's most recent run died on the provider /
+        # transport (quota, a lost worker, a host refusal). Opening a разбор now would only
+        # grant it the same wall — the card returns to the queue and its attempt counters are
+        # untouched, so the refusal does not consume a budget. The reason travels in the
+        # ``analysis_skipped`` event (routed again once the provider recovers).
+        if _last_run_is_provider_refusal(conn, task_id):
+            _note_skipped(conn, task_id, "provider_refusal", author, reason)
             return None
 
         rounds = int(stats.get("analysis_rounds") or 0)
