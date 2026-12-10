@@ -2162,6 +2162,11 @@ DEFAULT_CONFIG = {
             # Tools replaced by the bridge by default. This list intentionally includes cold,
             # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
             # tool eager. The runtime fallback in tools/tool_search.py derives from this value.
+            # Membership is measured, not guessed: tools below 0.1 % of 233 094 calls across all
+            # profiles (10.11-10.12.2026). Hot tools (terminal, execute_code, read_file, patch,
+            # write_file, search_files, kanban_show/create/comment/complete, web_search,
+            # browser_exec, skill_view, web_extract, clarify) must stay eager — deferring
+            # ``clarify`` alone collapsed structured-clarify use from 18/18 to 7/18 (A/B).
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault",
@@ -2169,7 +2174,21 @@ DEFAULT_CONFIG = {
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
                 "show_tip", "desktop_project", "close_terminal",
                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
+                # Cold typed-in-once tools: <0.1 % of measured calls, large schemas.
+                "text_to_speech", "manage_connections", "memory",
+                "skill_manage", "skills_list", "delegate_task",
+                "ap_verified_fact", "upgreat_graph",
+                # Board tools below the measured 0.1 % line (the hot board tools —
+                # show/list/comment/create/complete/block — stay eager on purpose).
+                "kanban_attach", "kanban_attach_url", "kanban_attachments",
+                "kanban_heartbeat", "kanban_link", "kanban_request_changes",
+                "kanban_request_review", "kanban_schedule", "kanban_unblock",
             ],
+            # Additive layer on top of ``defer``: a profile that needs extra cold tools names
+            # them here and keeps inheriting every future addition to the list above. Union,
+            # never a replacement — ``defer`` stays the replace-everything knob for pinning.
+            "defer_extra": [],
+
         },
         # Remote connector discovery/lifecycle through the Nous tool gateway.
         # The flag is the user's off switch; availability additionally requires

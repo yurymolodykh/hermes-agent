@@ -52,10 +52,15 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Additive layer: unioned with whatever ``defer_tools`` resolved to (curated default or an
+    # explicit replacement). Lets a profile extend the shared list without freezing a copy of it.
+    defer_extra: frozenset = frozenset()
 
     @property
     def effective_defer_tools(self) -> frozenset:
-        return _DEFAULT_DEFERRED_TOOLS if self.defer_tools is None else self.defer_tools
+        base = _DEFAULT_DEFERRED_TOOLS if self.defer_tools is None else self.defer_tools
+        return base | self.defer_extra if self.defer_extra else base
+
 
     @classmethod
     def from_raw(cls, raw: Any) -> ToolSearchConfig:
@@ -73,6 +78,13 @@ class ToolSearchConfig:
                 "(e.g. [todo_list, computer_use]; [] keeps every tool eager) - "
                 "using the curated default set.", defer_raw)
             defer_raw = None
+        extra_raw = raw.get("defer_extra")
+        if extra_raw is not None and not isinstance(extra_raw, (list, tuple, set)):
+            logger.warning(
+                "tools.tool_search.defer_extra is %r, expected a YAML list of tool names "
+                "(it is unioned with the resolved defer set; [] adds nothing) - ignoring it.",
+                extra_raw)
+            extra_raw = None
         return cls(
             enabled=_tri_state(raw.get("enabled", "auto")),
             threshold_pct=max(0.0, min(100.0, _safe_float(raw.get("threshold_pct"), 5.0))),
@@ -82,7 +94,9 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            defer_extra=(frozenset(str(n).strip() for n in extra_raw if str(n).strip())
+                         if isinstance(extra_raw, (list, tuple, set)) else frozenset()))
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
