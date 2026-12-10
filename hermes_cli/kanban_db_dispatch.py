@@ -35,6 +35,8 @@ from hermes_cli import kanban_db_load_gate as _kbgate
 from hermes_cli import kanban_db_provider_slots as _kbslots
 from hermes_cli import kanban_db_schedule as _kbschedule
 from hermes_cli import kanban_db_worker_env as _kbenv
+from hermes_cli import kanban_run_progress as _krp
+from hermes_cli import kanban_db_idle_reclaim as _kbir
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 
 if TYPE_CHECKING:
@@ -237,6 +239,10 @@ class DispatchResult:
     """``task_runs`` ids closed because the run was still open on a task that is
     no longer ``running`` and whose worker is gone. These rows were counting
     against ``kanban.max_in_progress`` without a live worker behind them."""
+    useless_reclaimed: list[tuple[str, str]] = field(default_factory=list)
+    """``(task_id, reason)`` pairs parked by ``reclaim_useless_runs``: attempts that
+    took no step or kept failing on the model transport. Closed early instead of
+    burning their wall, blocked as ``capability``."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -1062,6 +1068,15 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
                 killed = _sigkill(kill, pid)
 
         error = f"elapsed {int(elapsed)}s > limit {limit}s"
+        run_id = _kb._opt_int(_kb._row_get(row, "current_run_id"))
+        # Evidence for the breaker: a wall reached WITHOUT a single tool call is not the
+        # card's work being slow, it is the attempt never starting (10.12.2026: four such
+        # walls in a row on one card). That shape must park the card instead of
+        # auto-continuing into a fifth wall — the counter still moves either way.
+        try:
+            tool_progress = _krp.had_tool_progress(row["workspace_path"], run_id)
+        except Exception:
+            tool_progress = None
         with _kb.write_txn(conn):
             # Again under the write lock, after the kill wait: an interpreter that bound
             # meanwhile is invisible to the pid/claim CAS below. Host-local by the filter above.
@@ -1103,7 +1118,10 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
                 failure_limit=failure_limit,
                 release_claim=False,
                 end_run=False,
-                event_payload_extra={"pid": pid, "sigkill": killed, "retry_status": retry_status},
+                event_payload_extra={
+                    "pid": pid, "sigkill": killed, "retry_status": retry_status,
+                    "tool_progress": tool_progress,
+                },
             )
             _release_dead_card_key(tid)  # killed worker: no atexit release
             # The leader is gone and the run closed as ``timed_out``/``gave_up``; its setsid session
@@ -3101,6 +3119,10 @@ def _run_reclaim_phase(
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
     result.key_slot_wait.extend(getattr(detect_crashed_workers, "_last_key_slot_wait", []))
     result.timed_out = enforce_max_runtime(conn, failure_limit=failure_limit)
+    # Before the wall: an attempt that took no step, or keeps dying on the model
+    # transport, is cheaper to park now than to wait out (10.12.2026: four 90-minute
+    # walls on one card, zero tool calls). The wall stays for a run that works slowly.
+    result.useless_reclaimed = _kbir.reclaim_useless_runs(conn, board=board)
     # Last: every other sweep above only looks at tasks in ``running``. A run left
     # open on a card that already left ``running`` is invisible to all of them and
     # holds a capacity slot forever (dozens of "owner refused" crashes traced to it).

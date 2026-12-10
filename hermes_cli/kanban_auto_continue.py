@@ -36,6 +36,7 @@ keep their existing sticky behaviour — they are not a pure counter trip.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -83,6 +84,30 @@ _ELIGIBLE_OUTCOMES = frozenset({"timed_out", "crashed", "reclaimed"})
 
 # Reason stamped on the block when every split generation is spent.
 EXHAUSTED_REASON = "auto_continue_exhausted"
+
+# Outcomes that are the platform's condition, not the card's: a quota wall and a dropped
+# execution are requeued elsewhere without charging a failure, so reaching the breaker
+# with one of them means a different path overrode that policy.
+_TRANSPORT_OR_QUOTA_OUTCOMES = frozenset({"rate_limited", "worker_lost"})
+
+# Payload ``reason`` values written by the useless-run reclaim (``kanban_db_idle_reclaim``).
+_TRANSPORT_OR_QUOTA_REASONS = frozenset({"transport_errors", "no_progress"})
+
+#: ``block_kind`` per non-eligible trip reason: what a human has to do about it.
+#: ``capability`` = the platform/transport failed (nothing to fix in the card);
+#: ``needs_input`` = the card itself needs a decision.
+_BLOCK_KIND_BY_REASON = {
+    "transport_or_quota": "capability",
+    "timeout_without_progress": "needs_input",
+}
+
+# Textual evidence of a model-transport / quota cause inside a stored error string.
+_TRANSPORT_OR_QUOTA_TEXT = re.compile(
+    r"APIConnectionError|Connection error|ConnectError|ConnectionResetError"
+    r"|RemoteProtocolError|ReadTimeout|ConnectTimeout|APITimeoutError|ReadError"
+    r"|max_retries_exhausted|rate[ _]?limit(ed)?|\b429\b|quota",
+    re.IGNORECASE,
+)
 
 # Events that carry the automation's own state for one card.
 _STATE_EVENTS = ("auto_continued", "auto_split", "auto_split_queued", "unblocked")
@@ -174,12 +199,49 @@ def ineligible_reason(outcome: str, extra: Optional[dict]) -> Optional[str]:
         return "systemic"
     if extra.get("infrastructure"):
         return "infrastructure"
+    # A transport or quota cause is not the card's work: the attempt never got the
+    # model's answer, so neither another run nor a split can change the outcome, and
+    # subdividing a one-line card over a dropped connection is noise (10.12.2026: a
+    # one-line edit was split into "edit / test / report" after four APIConnectionError
+    # walls). Park it typed instead — the reason is one line for the human.
+    if is_transport_or_quota_cause(extra, outcome):
+        return "transport_or_quota"
     if outcome not in _ELIGIBLE_OUTCOMES:
         # ``spawn_failed`` (workspace resolution, host refused the spawn) and
         # ``blocked`` are not the card's own budget: neither continuing nor
         # splitting can help a host that will not start the worker.
         return f"outcome:{outcome}"
     return None
+
+
+def is_transport_or_quota_cause(extra: Optional[dict], outcome: Optional[str] = None) -> bool:
+    """True when the trip's cause is the model transport / quota, not the card.
+
+    The evidence can arrive three ways, and all three are checked because the paths
+    that produce them differ: an explicit payload marker (a useless-run reclaim), the
+    stored error text (a crash whose log named the exception) and the run outcome
+    itself (``rate_limited``/``worker_lost`` are platform requeues).
+    """
+    extra = extra or {}
+    if str(extra.get("reason") or "") in _TRANSPORT_OR_QUOTA_REASONS:
+        return True
+    if extra.get("transport_errors") or extra.get("rate_limited") or extra.get("worker_lost"):
+        return True
+    if outcome in _TRANSPORT_OR_QUOTA_OUTCOMES:
+        return True
+    text = " ".join(
+        str(extra.get(key) or "") for key in ("error", "detail", "last_failure_error")
+    )
+    return bool(text.strip()) and bool(_TRANSPORT_OR_QUOTA_TEXT.search(text))
+
+
+def _timed_out_without_progress(outcome: str, extra: Optional[dict]) -> bool:
+    """A wall reached with NO tool call in the attempt (positive evidence only).
+
+    ``tool_progress`` is ``False`` only when the attempt's own anchor says so; absent
+    (``None``) never parks a card — an unknown must not be read as idle.
+    """
+    return outcome == "timed_out" and (extra or {}).get("tool_progress") is False
 
 
 @dataclass
@@ -217,7 +279,11 @@ def plan_after_failure(
     blocked_cause = ineligible_reason(outcome, extra)
     if blocked_cause is not None:
         return FailurePlan("block", blocked_cause)
-
+    if _timed_out_without_progress(outcome, extra):
+        # A wall reached with no tool call at all is the 10.12.2026 shape: the attempt
+        # never started. Auto-continuing buys another full wall for the same nothing, and
+        # subdividing a card that never ran is pure noise — a human is told instead.
+        return FailurePlan("block", "timeout_without_progress")
     base = {
         "trigger_outcome": outcome,
         "failures": failures,
@@ -468,18 +534,19 @@ def commit_exhausted(
     not that the card hit an external wall.
     """
     from hermes_cli import kanban_db as _kb
+    block_kind = _BLOCK_KIND_BY_REASON.get(plan.reason, "needs_input")
     conn.execute(
-        "UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
+        "UPDATE tasks SET status = 'blocked', block_kind = ?, "
         "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
         + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
            "worker_started_at = NULL, " if release_claim else "")
         + "consecutive_failures = ?, last_failure_error = ? "
         "WHERE id = ? AND status IN ('running', 'ready', 'review')",
-        (failures, error, task_id),
+        (block_kind, failures, error, task_id),
     )
     _kb._append_event(
         conn, task_id, "blocked",
-        {"kind": "needs_input", "reason": EXHAUSTED_REASON,
+        {"kind": block_kind, "reason": plan.reason,
          "error": error[:300], "retry_status": retry_status, **plan.payload},
     )
 
@@ -507,16 +574,21 @@ def apply_trip(
     if plan.mode == "block" and plan.reason != EXHAUSTED_REASON:
         # The caller's own block (disabled, infrastructure, terminal provider,
         # force_trip): keep the legacy transition and its ``gave_up`` event.
+        # ``block_kind`` is stated, not defaulted: a transport/quota trip is the
+        # platform's wall (``capability``), a timeout with no step is the card's
+        # (``needs_input``).
+        block_kind = _BLOCK_KIND_BY_REASON.get(plan.reason, "needs_input")
         conn.execute(
-            "UPDATE tasks SET status = 'blocked', "
+            "UPDATE tasks SET status = 'blocked', block_kind = ?, "
+            "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
                "worker_started_at = NULL, " if release_claim else "")
             + "consecutive_failures = ?, last_failure_error = ? "
             "WHERE id = ? AND status IN ('running', 'ready', 'review')",
-            (failures, error, task_id),
+            (block_kind, failures, error, task_id),
         )
         payload = {**base, "error": error, "retry_status": retry_status,
-                   "auto_continue_blocked": plan.reason}
+                   "kind": block_kind, "auto_continue_blocked": plan.reason}
         run_id = None
         if end_run:
             run_id = _kb._end_run(

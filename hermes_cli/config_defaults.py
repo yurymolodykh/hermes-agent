@@ -1976,6 +1976,14 @@ DEFAULT_CONFIG = {
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,
+        # Wall clock (seconds) below which a run is never judged "doing nothing" — a slow first
+        # model call, a cold local model or a big prompt all take minutes before the first tool
+        # call. Past it (and only past it), a run with NO tool call registered yet, or with this
+        # many consecutive model-connection failures, is closed at once as ``blocked``/
+        # ``capability`` instead of burning the whole wall (10.12.2026: four 90-minute runs that
+        # never took a step, all ``APIConnectionError``). The wall stays as the backstop.
+        "idle_no_tool_seconds": 600,
+        "idle_connection_errors": 5,
         # Worker stdout/stderr log rotation at spawn time (2 MiB + one backup). Raise to keep more
         # early failure evidence from long-running workers.
         "worker_log_rotate_bytes": 2 * 1024 * 1024,
