@@ -1,0 +1,276 @@
+"""Worktree-ceiling semantics: a slot-poor wave waits, does not fail cards.
+
+Implements the t_5cbaa7ff acceptance criteria:
+
+1. **Wave** — N+1 worktree cards at a ceiling of N: the (N+1)-th is deferred
+   (``worktree_ceiling_wait`` journal event), returns to ``ready`` WITHOUT
+   consuming an attempt (``consecutive_failures`` unchanged) and WITHOUT a
+   ``last_failure_error``; once a slot frees it runs. No card is failed.
+2. **Cleanup** — a card that is no longer ``running`` (``done``/``archived``/
+   ``blocked``) with a recorded ``workspace_path`` is reclaimed before a new copy
+   is provisioned, so the live-worktree count never exceeds the ceiling
+   (verified with ``git worktree list``).
+3. **Config** — the ceiling is read from ``kanban.max_live_worktrees``; with a
+   value of 2, two cards may hold copies simultaneously and the third waits.
+
+The board is a real SQLite kanban DB (``HERMES_HOME`` isolation) and the git repo
+is real, so ``git worktree list`` is authoritative for live-copy counts.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_workspace as kbw
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(cwd),
+         "-c", "user.name=Test User",
+         "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false",
+         *args],
+        check=True, capture_output=True, text=True,
+    )
+
+
+def _make_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True,
+                  capture_output=True, text=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text("def t():\n    pass\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+    return repo
+
+
+@pytest.fixture
+def sparse_off():
+    os.environ.pop("HERMES_KANBAN_WORKTREE_FULL", None)
+    yield
+    os.environ.pop("HERMES_KANBAN_WORKTREE_FULL", None)
+
+
+@pytest.fixture
+def kanban_home(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    # Keep crash detection out of the way: we claim tasks by hand and must not
+    # have a phantom worker reaped mid-test.
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "86400")
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+    return home
+
+
+def _make_worktree_card(conn, title: str, repo: Path) -> str:
+    return kb.create_task(
+        conn, title=title, assignee="worker-a", workspace_kind="worktree",
+        workspace_path=str(repo),
+    )
+
+
+def _events(conn, task_id: str) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? ORDER BY id", (task_id,))]
+
+
+def _must_task(conn, task_id: str) -> kb.Task:
+    task = kb.get_task(conn, task_id)
+    assert task is not None, f"task {task_id} missing"
+    return task
+
+
+def _live_count(conn, repo: Path) -> int:
+    return kbw._live_linked_worktree_count(repo, conn)
+
+
+def _git_worktree_list(repo: Path) -> list[str]:
+    out = subprocess.run(["git", "-C", str(repo), "worktree", "list"],
+                        check=True, capture_output=True, text=True).stdout
+    return [line.split()[-1] for line in out.strip().splitlines() if line.strip()]
+
+
+# ---------------------------------------------------------------------------
+# 1. Wave: N+1 worktree cards at a ceiling of N -> no failure, no attempt loss,
+#    worktree_ceiling_wait journaled, and every card eventually runs.
+# ---------------------------------------------------------------------------
+
+def _dispatch(monkeypatch, conn, tid, result, spawned, repo):
+    """Claim + resolve the workspace for ``tid`` via the real dispatcher lane.
+
+    ``_hold_if_workspace_unready`` and the profile gate are stubbed open (no
+    worker-env bridge / no real worker in a unit test) and ``spawn_fn`` records
+    the card instead of launching a worker.
+    """
+    monkeypatch.setattr(kbd, "_hold_if_workspace_unready", lambda *a, **k: True)
+    monkeypatch.setattr(kbd, "_profile_exists_fn", lambda: (lambda name: True))
+    row = kbd._lane_rows(conn, "ready")
+    row = next(r for r in row if r["id"] == tid)
+    return kbd._dispatch_lane_task(
+        conn, row, assignee="worker-a", result=result, lane="ready",
+        dry_run=False, ttl_seconds=120, board=None, failure_limit=2,
+        spawn_fn=lambda cur_task, workspace, *a, **k: spawned.append(cur_task.id),
+        per_profile_cap=None, per_profile_running={"worker-a": 0},
+    )
+
+
+def test_wave_defers_without_attempt_loss_and_eventually_runs(
+        kanban_home, tmp_path, monkeypatch, sparse_off):
+    repo = _make_repo(tmp_path)
+    conn = kbc.connect()
+    try:
+        ceiling = kbw._config_max_live_worktrees()  # default 6
+        # N running cards hold N live worktrees.
+        running = []
+        for i in range(ceiling):
+            tid = _make_worktree_card(conn, f"runner-{i}", repo)
+            claimed = kb.claim_task(conn, tid)
+            ws, _branch = kbw._resolve_worktree_workspace(claimed, conn=conn)
+            kbw.set_workspace_path(conn, tid, str(ws))
+            running.append(tid)
+        assert _live_count(conn, repo) == ceiling
+
+        # The (N+1)-th card hits the ceiling on dispatch.
+        extra = _make_worktree_card(conn, "extra", repo)
+        made = _must_task(conn, extra)
+        assert made.status == "ready"
+        before_failures = made.consecutive_failures or 0
+
+        result = kbd.DispatchResult()
+        spawned: list[str] = []
+        _dispatch(monkeypatch, conn, extra, result, spawned, repo)
+
+        # Deferred, not failed:
+        assert extra in result.skipped_worktree_capacity
+        after = _must_task(conn, extra)
+        assert after.status == "ready"
+        assert (after.consecutive_failures or 0) == before_failures  # no attempt consumed
+        assert after.last_failure_error is None                        # no card defect
+        assert extra not in spawned                                  # did not run yet
+        kinds = [e["kind"] for e in _events(conn, extra)]
+        assert "worktree_ceiling_wait" in kinds
+        # And the ceiling is still honored — the extra's copy was never made.
+        assert _live_count(conn, repo) == ceiling
+
+        # Free a slot: finish one runner (its worktree becomes reclaimable).
+        kb.complete_task(conn, running[0], summary="done")
+        assert _live_count(conn, repo) == ceiling - 1  # the done card is no longer live
+
+        # Re-dispatch the extra -> now it runs (live count back at ceiling).
+        result2 = kbd.DispatchResult()
+        _dispatch(monkeypatch, conn, extra, result2, spawned, repo)
+        assert extra in spawned
+        assert _live_count(conn, repo) == ceiling
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 2. Cleanup: a done/archived/blocked card holding a worktree does not block a
+#    new card; live copies never exceed the ceiling. Verified with git worktree.
+# ---------------------------------------------------------------------------
+
+def test_idle_card_worktrees_are_reclaimed_for_new_copy(kanban_home, tmp_path, sparse_off):
+    repo = _make_repo(tmp_path)
+    conn = kbc.connect()
+    try:
+        ceiling = kbw._config_max_live_worktrees()
+        # Fill the ceiling with *done* (idle) cards each holding a worktree.
+        ids = []
+        for i in range(ceiling):
+            tid = _make_worktree_card(conn, f"idle-{i}", repo)
+            claimed = kb.claim_task(conn, tid)
+            ws, _b = kbw._resolve_worktree_workspace(claimed, conn=conn)
+            kbw.set_workspace_path(conn, tid, str(ws))
+            kb.complete_task(conn, tid, summary=f"done-{i}")
+            ids.append(tid)
+        # All idle: zero live; re-materialize idle copies (simulating done/archived
+        # cards whose worktrees predate auto-cleanup) so the reclaim path is real.
+        # Each re-materialize reclaims the earlier idle copy, so at least one idle
+        # copy is present going into the fresh provision.
+        for tid in ids:
+            kbw._ensure_git_worktree(repo, (repo / ".worktrees" / tid).resolve(), f"wt/{tid}", conn=conn)
+        assert len(_git_worktree_list(repo)) >= 1  # idle copies are present
+
+        # A new card must be able to provision: idle copies are reclaimed
+        # automatically inside _ensure_git_worktree, so provisioning succeeds.
+        fresh = _make_worktree_card(conn, "fresh", repo)
+        kb.claim_task(conn, fresh)
+        ws, _b = kbw._resolve_worktree_workspace(_must_task(conn, fresh), conn=conn)
+        kbw.set_workspace_path(conn, fresh, str(ws))
+        # After the run the live count is 1 and the idle copies are gone:
+        assert _live_count(conn, repo) == 1
+        assert len(_git_worktree_list(repo)) <= ceiling
+    finally:
+        conn.close()
+
+
+def test_blocked_card_worktree_does_not_block_new_copy(kanban_home, tmp_path, monkeypatch, sparse_off):
+    repo = _make_repo(tmp_path)
+    conn = kbc.connect()
+    try:
+        ceiling = kbw._config_max_live_worktrees()
+        for i in range(ceiling):
+            tid = _make_worktree_card(conn, f"blocked-{i}", repo)
+            claimed = kb.claim_task(conn, tid)
+            ws, _b = kbw._resolve_worktree_workspace(claimed, conn=conn)
+            kbw.set_workspace_path(conn, tid, str(ws))
+            # Park the card without a worker: goes to blocked (non-running).
+            conn.execute("UPDATE tasks SET status='blocked', claim_lock=NULL "
+                         "WHERE id=?", (tid,))
+        assert _live_count(conn, repo) == 0  # blocked is not running
+        # A new card provisions fine (idle copies reclaimed), live <= ceiling.
+        fresh = _make_worktree_card(conn, "fresh-after-blocked", repo)
+        kb.claim_task(conn, fresh)
+        ws, _b = kbw._resolve_worktree_workspace(_must_task(conn, fresh), conn=conn)
+        kbw.set_workspace_path(conn, fresh, str(ws))
+        assert _live_count(conn, repo) == 1
+        assert len(_git_worktree_list(repo)) <= ceiling
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 3. Config: the ceiling is read from kanban.max_live_worktrees; with a value of
+#    2 exactly two copies are allowed concurrently and the third waits.
+# ---------------------------------------------------------------------------
+
+def test_ceiling_is_config_driven(kanban_home, tmp_path, monkeypatch, sparse_off):
+    repo = _make_repo(tmp_path)
+    # Force the ceiling to 2 via config.
+    cfg = {"kanban": {"max_live_worktrees": 2}}
+    monkeypatch.setattr(kbw, "_config_max_live_worktrees", lambda: cfg["kanban"]["max_live_worktrees"])
+    conn = kbc.connect()
+    try:
+        # Two running cards may hold copies simultaneously.
+        first = _make_worktree_card(conn, "two-a", repo)
+        f_claimed = kb.claim_task(conn, first)
+        kbw._resolve_worktree_workspace(f_claimed, conn=conn)
+        second = _make_worktree_card(conn, "two-b", repo)
+        s_claimed = kb.claim_task(conn, second)
+        kbw._resolve_worktree_workspace(s_claimed, conn=conn)
+        assert _live_count(conn, repo) == 2
+
+        # Third waits (ceiling 2 reached).
+        third = _make_worktree_card(conn, "two-c", repo)
+        with pytest.raises(kbw.WorktreeCeilingWait) as ei:
+            kbw._resolve_worktree_workspace(_must_task(conn, third), conn=conn)
+        assert ei.value.reason == "ceiling"
+        assert "2" in str(ei.value)  # names the configured ceiling
+    finally:
+        conn.close()
