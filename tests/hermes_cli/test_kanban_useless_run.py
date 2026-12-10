@@ -131,6 +131,52 @@ def test_run_without_a_single_tool_call_is_parked_before_its_wall(conn, board, t
     assert payload["tool_progress"] is False
 
 
+def test_the_reclaim_phase_parks_it_end_to_end(conn, board, tmp_path, monkeypatch):
+    """The real tick phase (not just the helper) parks the run: integration evidence.
+
+    The worker pid is this test process (alive, fingerprint agreed), so every
+    earlier sweep correctly leaves it alone — which is exactly the production shape:
+    a LIVE worker that simply never got past its first model call.
+    """
+    import os
+
+    tid = _running_card(
+        conn, tmp_path, started_ago=krp.idle_no_tool_seconds() + 60,
+        workspace_state={"last_tool": None},
+    )
+    # ``_running_card`` sets a dead pid (990_001) via ``_set_worker_pid``, whose
+    # ``worker_pid IS NULL`` guard makes a second call a no-op — so the card must
+    # adopt THIS live process by direct write, with its own restart-stable
+    # fingerprint, or the crashed-worker sweep (which runs earlier in the phase)
+    # would book it ``crashed`` before the useless-run reclaim ever sees it.
+    fp = kbd._process_fingerprint(os.getpid())
+    run_id = conn.execute("SELECT current_run_id FROM tasks WHERE id = ?", (tid,)).fetchone()[0]
+    conn.execute(
+        "UPDATE tasks SET worker_pid = ?, worker_started_at = ? WHERE id = ?",
+        (os.getpid(), fp, tid),
+    )
+    conn.execute(
+        "UPDATE task_runs SET worker_pid = ?, worker_started_at = ? WHERE id = ?",
+        (os.getpid(), fp, run_id),
+    )
+    monkeypatch.setattr(kbi, "_db", lambda: kb)
+    monkeypatch.setattr(kbd, "_kill_fn", lambda signal_fn: None)  # never signal ourselves
+
+    result = kbd.DispatchResult()
+    kbd._run_reclaim_phase(
+        conn, result,
+        stale_timeout_seconds=10_000,      # far above the idle age: the wall cannot fire
+        failure_limit=2,
+        reconcile_orphans=False,
+        board=None,
+    )
+
+    assert (tid, "no_progress") in result.useless_reclaimed, result.useless_reclaimed
+    row = _row(conn, tid)
+    assert row["status"] == "blocked" and row["block_kind"] == "capability"
+    assert tid not in result.timed_out, "closed by the idle sweep, NOT by the wall"
+
+
 def test_a_healthy_run_past_the_grace_is_left_alone(conn, board, tmp_path):
     """The grace is a floor, not a trigger: a run that DID step is never parked."""
     tid = _running_card(
