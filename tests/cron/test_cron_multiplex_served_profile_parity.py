@@ -24,13 +24,16 @@ def two_homes(tmp_path, monkeypatch):
         (home / "cron").mkdir(parents=True)
     (root / ".env").write_text(
         "HERMES_CRON_TIMEOUT=111\nHERMES_MODEL=default-model\nTERMINAL_ENV=docker\n"
-        "TERMINAL_DOCKER_IMAGE=default-only-image\nHERMES_LANGUAGE=en\n")
+        "TERMINAL_DOCKER_IMAGE=default-only-image\nHERMES_LANGUAGE=en\n"
+        "NO_PROXY=api.nti.kts.tech,127.0.0.1,localhost\nno_proxy=api.nti.kts.tech,127.0.0.1,localhost\n")
     (alpha / ".env").write_text("HERMES_CRON_TIMEOUT=222\nHERMES_LANGUAGE=zh\n")
     # The launch (default) profile's .env is what the multiplexer process loaded into os.environ.
     monkeypatch.setenv("HERMES_HOME", str(root))
     for key, val in (("HERMES_CRON_TIMEOUT", "111"), ("HERMES_MODEL", "default-model"),
                      ("TERMINAL_ENV", "docker"), ("TERMINAL_DOCKER_IMAGE", "default-only-image"),
-                     ("HERMES_LANGUAGE", "en")):
+                     ("HERMES_LANGUAGE", "en"),
+                     ("NO_PROXY", "api.nti.kts.tech,127.0.0.1,localhost"),
+                     ("no_proxy", "api.nti.kts.tech,127.0.0.1,localhost")):
         monkeypatch.setenv(key, val)
     set_multiplex_active(True)
     home_token = set_hermes_home_override(str(alpha))
@@ -92,6 +95,12 @@ def test_child_env_for_served_profile_drops_launch_profile_settings(two_homes):
         assert key not in env, key
     assert env["HERMES_HOME"] == str(alpha)
     assert "PATH" in env
+    # NO_PROXY / no_proxy are network policy shared with the launch profile (it carries the
+    # full bypass list from the unit file / launch env), so they must survive the residue strip —
+    # a routed child that keeps HTTP_PROXY/HTTPS_PROXY but an empty NO_PROXY dials every KB call
+    # through the proxy and drops it (api.nti.kts.tech is bypassed via NO_PROXY).
+    assert env["NO_PROXY"] == "api.nti.kts.tech,127.0.0.1,localhost"
+    assert env["no_proxy"] == "api.nti.kts.tech,127.0.0.1,localhost"
 
     # No-op when the scope IS the launch profile (standalone / default profile's own children).
     reset_hermes_home_override(set_hermes_home_override(None))

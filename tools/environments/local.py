@@ -563,11 +563,19 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None) -
     from hermes_cli.config_backend import deployment_env_names
     from hermes_cli.env_loader import launch_dotenv_keys, managed_dotenv_keys, source_supplied_names
     managed_names = {key.upper() for key in managed_dotenv_keys()} | set(deployment_env_names())
+    # Proxy-bypass vars are network policy, not profile residue — the same global treatment HTTP_PROXY/
+    # HTTPS_PROXY already get (they arrive from the unit file, not the launch .env). When a profile's
+    # .env also defines NO_PROXY/no_proxy it would otherwise land in residue, be stripped, and the routed
+    # child inherited the proxy with an EMPTY bypass list — routing the KB endpoint (api.nti.kts.tech, which
+    # IS in NO_PROXY) through the dead proxy and failing every call. Exclude both casings from residue so the
+    # child inherits the COMPLETE, merged list (systemd unit + launch env), never a partial one.
+    _PROXY_BYPASS_NAMES = frozenset(("NO_PROXY", "no_proxy"))
     residue_names = {
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
-        if not _is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
+        if (not _is_global_env(key.upper()) or key.upper().startswith("TERMINAL_"))
+        and key.upper() not in _PROXY_BYPASS_NAMES} - managed_names
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]
     # Authorization gates are the one residue a name list cannot see: a unit-file ``Environment=``
