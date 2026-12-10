@@ -37,28 +37,54 @@ def _db():
     return _kb
 
 
+def _worker_home(assignee: Optional[str]) -> Optional[str]:
+    """HERMES_HOME of the profile that RUNS this card, resolved as the spawn resolves it.
+
+    The worker process is spawned with ``env["HERMES_HOME"] = resolve_profile_env(assignee)``
+    (``kanban_db_dispatch._default_spawn``) and drains its stderr into
+    ``<assignee-home>/logs/managed-worker.log``. A multiplexed tick runs in an empty
+    context, so its own ``get_hermes_home()`` is the LAUNCH profile's home — reading that
+    file is how the transport branch stayed unreachable on the live path (D3). Fall back
+    to the tick's own home when the assignee cannot be resolved (unassigned card, or an
+    isolated fixture with no profile directory): same behaviour as before, count 0.
+    """
+    home: Optional[str] = None
+    if assignee:
+        try:
+            from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
+
+            home = str(resolve_profile_env(normalize_profile_name(assignee)))
+        except (ImportError, FileNotFoundError, ValueError, TypeError, OSError):
+            home = None
+    if home is None:
+        try:
+            from hermes_constants import get_hermes_home
+
+            home = str(get_hermes_home())
+        except Exception:
+            home = None
+    return home
+
+
 def _evidence(
     task_id: str,
     workspace: Optional[str],
     run_id: Optional[int],
     board: Optional[str],
     worker_pid: Optional[int],
+    assignee: Optional[str] = None,
 ) -> tuple[Optional[bool], int]:
     """``(tool_progress, trailing_transport_errors)`` for this attempt (never raises).
 
     Transport failures live in the per-profile ``<home>/logs/managed-worker.log``
     (``<kanban-root>/kanban/logs/<task>.log`` is the submitter's, which never sees the
-    model's ``API call failed …`` lines), each line tagged ``[pid N]``. Read THAT file,
+    model's ``API call failed …`` lines), each line tagged ``[pid N]``. The home is the
+    ASSIGNEE profile's, not the tick process's (``_worker_home``). Read THAT file,
     narrowed to this attempt's ``worker_pid``, so one worker's outage parks only its own
     run. A missing log (or an absent pid) degrades to 0 — \"no evidence\", never \"idle\".
     """
     progress = _krp.had_tool_progress(workspace, run_id)
-    try:
-        from hermes_constants import get_hermes_home
-
-        profile_home = str(get_hermes_home())
-    except Exception:
-        profile_home = None
+    profile_home = _worker_home(assignee)
     log_text = _krp.read_managed_worker_log_tail(profile_home, tail_bytes=_krp.LOG_TAIL_BYTES)
     return progress, _krp.count_trailing_transport_errors(
         log_text, pid=worker_pid,
@@ -84,7 +110,7 @@ def reclaim_useless_runs(
     now = time.time() if now is None else float(now)
     host_prefix = _db()._host_prefix()
     rows = conn.execute(
-        "SELECT t.id, t.worker_pid, t.worker_started_at, t.claim_lock, t.workspace_path, "
+        "SELECT t.id, t.assignee, t.worker_pid, t.worker_started_at, t.claim_lock, t.workspace_path, "
         "       t.current_run_id, COALESCE(r.started_at, t.started_at) AS active_started_at "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
@@ -105,6 +131,7 @@ def reclaim_useless_runs(
         run_id = _db()._opt_int(_db()._row_get(row, "current_run_id"))
         progress, transport_errors = _evidence(
             tid, row["workspace_path"], run_id, board, worker_pid=row["worker_pid"],
+            assignee=_db()._row_get(row, "assignee"),
         )
         verdict = _krp.classify_useless_run(
             run_id=run_id,

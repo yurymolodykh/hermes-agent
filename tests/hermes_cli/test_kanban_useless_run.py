@@ -30,6 +30,7 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_idle_reclaim as kbi
 from hermes_cli import kanban_run_progress as krp
+from hermes_cli.profiles import resolve_profile_env
 
 WALL = 5400  # the production wall; the parked run must end far below it
 
@@ -231,6 +232,50 @@ def test_consecutive_connection_errors_park_the_run_with_the_cause(conn, board, 
     row = _row(conn, tid)
     assert row["status"] == "blocked" and row["block_kind"] == "capability"
     assert "connection failed" in (row["last_failure_error"] or "")
+    assert _payload(conn, tid, "blocked")["transport_errors"] == failures
+
+
+def test_transport_reads_the_assignee_home_not_the_tick_home(conn, board, tmp_path, monkeypatch):
+    """A multiplexed tick's home is NOT the worker's: read the log where the worker writes.
+
+    The gateway tick runs in an empty context, so ``get_hermes_home()`` there is the LAUNCH
+    profile's home. The worker for an assigned card is spawned with
+    ``HERMES_HOME = resolve_profile_env(assignee)`` and drains its stderr into
+    ``<assignee-home>/logs/managed-worker.log``. A reader that trusts the tick's own home
+    sees no log at all and can never fire the transport branch (the live-path defect this
+    test pins): tick home and assignee home differ, the log exists only under the assignee.
+    """
+    # Tick home == the fixture's ``<tmp>/.hermes``; the assignee profile lives under its
+    # ``profiles/`` root, so resolving the name yields a DIFFERENT home.
+    assignee_home = board / "profiles" / "worker"
+    assignee_home.mkdir(parents=True)
+    (assignee_home / "config.yaml").write_text("kanban: {}\n", encoding="utf-8")
+    assert Path(resolve_profile_env("worker")) == assignee_home, \
+        "the assignee home must resolve away from the tick home"
+    assert assignee_home != board
+
+    tid = _running_card(
+        conn, tmp_path, started_ago=krp.idle_no_tool_seconds() + 60,
+        workspace_state={"last_tool": None},
+    )
+    pid = conn.execute("SELECT worker_pid FROM tasks WHERE id = ?", (tid,)).fetchone()[0]
+    failures = krp.idle_connection_errors()
+    log_lines = [
+        f"[pid {pid}] ⚠️  Attempt {i}/{failures} failed: Connection error."
+        for i in range(1, failures + 1)
+    ]
+    (assignee_home / "logs").mkdir(parents=True, exist_ok=True)
+    (assignee_home / "logs" / "managed-worker.log").write_text(
+        "\n".join(log_lines) + "\n", encoding="utf-8",
+    )
+    # No log under the tick home (``board``): that is the live multiplex shape.
+    assert not (board / "logs" / "managed-worker.log").exists()
+
+    parked = kbi.reclaim_useless_runs(conn, now=time.time())
+
+    assert parked == [(tid, "transport_errors")], parked
+    row = _row(conn, tid)
+    assert row["status"] == "blocked" and row["block_kind"] == "capability"
     assert _payload(conn, tid, "blocked")["transport_errors"] == failures
 
 
