@@ -164,8 +164,8 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     after it trips within three runs.
 
     ``machine_seconds`` is the wall clock the card has actually consumed: the sum of
-    ``ended_at - started_at`` over the same runs (open runs and clock skew contribute
-    zero, never a negative).
+    ``ended_at - started_at`` over the same runs the ``runs`` axis counts (infrastructure
+    deaths are excluded — open runs and clock skew contribute zero, never a negative).
     """
     from hermes_cli.kanban_db_sizing import GATE_SINCE
 
@@ -192,7 +192,9 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
         "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns, "
         "SUM(CASE WHEN outcome = 'rate_limited' THEN 1 ELSE 0 END) AS rate_limited, "
-        "SUM(CASE WHEN ended_at IS NOT NULL AND ended_at > started_at "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait') "
+        "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
+        "THEN 0 WHEN ended_at IS NOT NULL AND ended_at > started_at "
         "THEN ended_at - started_at ELSE 0 END) AS machine_seconds, "
         "COUNT(*) AS analysis_rounds "
         "FROM task_runs WHERE task_id = ? AND started_at >= ?",

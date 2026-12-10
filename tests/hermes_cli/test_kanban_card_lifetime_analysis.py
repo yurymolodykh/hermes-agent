@@ -202,6 +202,72 @@ def test_machine_hours_alone_route_to_analysis_with_a_split_instruction(kanban_h
         assert kb.get_task(conn, tid).status == "todo"
 
 
+def _fat_runs(conn, task_id: str, *, outcome: str, seconds: int, metadata: dict | None = None,
+              base: int = 4_000) -> None:
+    """Write two long ``seconds``-long runs with the given outcome (e.g. 3 h each)."""
+    now = int(time.time())
+    m = None if metadata is None else __import__("json").dumps(metadata)
+    for i in range(2):
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+            " ended_at, metadata) VALUES (?, ?, 'failed', ?, ?, ?, ?)",
+            (task_id, "03-software-engineer", outcome, now - base + i * 100,
+             now - base + i * 100 + seconds, m),
+        )
+    conn.commit()
+
+
+def test_quota_and_transport_deaths_are_not_machine_volume(kanban_home: Path) -> None:
+    """AC «квота не объём» обе стороны.
+
+    Two 3-hour runs that died on the infrastructure axis (``rate_limited``, ``blocked``,
+    ``key_slot_wait``, ``spawn_failed``, or ``metadata.infrastructure = 1``) must not count
+    toward ``machine_seconds`` — the card's shape was never measured. The identical card
+    whose two runs show real work (no infrastructure outcome) DOES trip the machine-hour
+    gate. Both values are printed and asserted so the escape is visible both ways.
+    """
+    three_hours = 3 * 3600
+
+    with kbc.connect() as conn:
+        # Direction 1: two rate_limited runs of 3 h each → zero machine volume, no trip.
+        quota = kb.create_task(
+            conn, title="quota, not volume", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _fat_runs(conn, quota, outcome="rate_limited", seconds=three_hours)
+        q_stats = kbl.lifetime_stats(conn, quota)
+        print(f"[квота-не-объём] quota card machine_seconds={q_stats['machine_seconds']}")
+        assert q_stats["runs"] == 0
+        assert q_stats["machine_seconds"] == 0, "rate_limited deaths are not machine volume"
+
+        # Also on the metadata axis: two runs marked infrastructure died long after start.
+        infra = kb.create_task(
+            conn, title="host refusal", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _fat_runs(conn, infra, outcome="completed", seconds=three_hours, metadata={"infrastructure": 1})
+        i_stats = kbl.lifetime_stats(conn, infra)
+        print(f"[квота-не-объём] infrastructure metadata card machine_seconds={i_stats['machine_seconds']}")
+        assert i_stats["runs"] == 0
+        assert i_stats["machine_seconds"] == 0, "infrastructure-metadata deaths are not machine volume"
+
+        assert kbl.escalate_if_stuck(conn, quota) is None, "no разбор for a quota wall"
+        assert kb.get_task(conn, quota).status == "ready"
+        assert _events(conn, quota, "routed_to_analysis") == []
+
+        # Direction 2: the same card shape with real (non-infrastructure) runs trips the gate.
+        real = kb.create_task(
+            conn, title="real 6 machine-hours", assignee="03-software-engineer", created_by="operator-01",
+        )
+        _fat_runs(conn, real, outcome="completed", seconds=three_hours)
+        r_stats = kbl.lifetime_stats(conn, real)
+        print(f"[квота-не-объём] real-work card machine_seconds={r_stats['machine_seconds']}")
+        assert r_stats["runs"] == 2
+        assert r_stats["machine_seconds"] == 2 * three_hours
+        assert r_stats["machine_seconds"] >= kbl.CARD_MAX_MACHINE_HOURS * 3600
+
+        escalation = kbl.escalate_if_stuck(conn, real)
+        assert escalation is not None and escalation.kind == "analysis", escalation
+
+
 def test_the_dispatcher_routes_the_incident_card_and_spawns_no_fourth_run(
     kanban_home: Path, all_assignees_spawnable,
 ) -> None:
