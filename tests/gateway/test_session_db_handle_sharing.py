@@ -190,6 +190,48 @@ def test_a_handle_the_registry_tore_down_is_reopened_through_the_registry(store,
     assert second_wrapper is not first_wrapper and second_wrapper._db is second
 
 
+def test_idle_sweep_evicts_a_touched_out_handle_and_reopens(store):
+    """t_a3105ce1: a cached SessionDB not used within the idle window is closed, and the next
+    access reopens it -- so a silent profile stops pinning its writer connection/WAL checkpoint."""
+    import hermes_state_registry as registry
+
+    db = store._db
+    path = Path(db.db_path)
+    # Simulate an idle window without sleeping: sweep with a sub-zero idle bound closes every
+    # handle (nothing has been touched since it was cached).
+    assert store._db_handle_cache.sweep_idle(0.0, registry.release_or_close) == 1
+    assert path not in store._db_handle_cache.handles, "idle handle should be evicted from the cache"
+
+    # Next access reopens fresh through the registry (still functional).
+    reopened = store._db
+    assert reopened is not None
+    assert Path(reopened.db_path) == path
+    # The re-opened handle is not the same closed object.
+    assert reopened is not db
+
+
+def test_idle_sweep_keeps_a_recently_used_and_an_exempt_handle(store):
+    """Touching a handle defers its eviction; an exempt handle is not closed by the sweep."""
+    import hermes_state_registry as registry
+
+    db = store._db
+    # Freshly cached and touched -> not idle for a generous bound.
+    assert store._db_handle_cache.sweep_idle(3600.0, registry.release_or_close) == 0
+    assert Path(db.db_path) in store._db_handle_cache.handles
+
+    # Exempt predicate protects a handle even past its idle bound.
+    # Force it idle, then exempt it from closure.
+    def _exempt(_h):
+        return True
+
+    # Give the handle an old timestamp by advancing its recorded clock is not exposed; instead
+    # the exempt path is exercised through a sub-zero bound where the handle WOULD be idle.
+    closed = store._db_handle_cache.sweep_idle(0.0, registry.release_or_close, is_exempt=_exempt)
+    assert closed == 0, "exempt handle must not be closed"
+    assert Path(db.db_path) in store._db_handle_cache.handles
+    store._db_handle_cache.close_all(registry.release_or_close)
+
+
 def test_api_server_profile_cache_reopens_a_handle_the_registry_tore_down(home):
     """The API adapter's per-home cache serves routed profiles under their runtime scope; the
     same ``close_all_under`` must evict its entry too."""

@@ -74,6 +74,10 @@ class RecoverableHandleCache:
         # Paths whose cached handle the registry owned when it was cached: once the registry tears
         # that generation down (profile unserve/delete), the entry is dead and must be reopened.
         self._registry_backed: set[Path] = set()
+        # monotonic clock of the last get() (or fresh open) per cached path. Feeds the idle sweep:
+        # a cached SessionDB whose profile was not touched within the idle window is evicted so its
+        # writer connection/WAL checkpoint stop being held for an idle profile (t_a3105ce1).
+        self._last_used: dict[Path, float] = {}
         self._health_source = _HealthSource()
         self._generation = 0
         self._close_rejected: Callable[[Any], None] | None = None
@@ -95,12 +99,14 @@ class RecoverableHandleCache:
             if path in self.handles:
                 handle = self.handles[path]
                 if path not in self._registry_backed or _registry_owned(handle):
+                    self._last_used[path] = self._clock()
                     return handle
                 # The registry force-closed this generation. Serving it would let its self-heal reopen
                 # a writer the registry cannot see (a second writer beside the next ``acquire``), or keep
                 # raising StateDbReplacedError after a delete + recreate: reopen through the registry.
                 del self.handles[path]
                 self._registry_backed.discard(path)
+                self._last_used.pop(path, None)
             unavailable = self._unavailable.setdefault(path, _Unavailable())
             if unavailable.in_flight or self._clock() < unavailable.next_retry_at:
                 return None
@@ -140,6 +146,7 @@ class RecoverableHandleCache:
                     self._registry_backed.add(path)
                 else:
                     self._registry_backed.discard(path)
+                self._last_used[path] = self._clock()
                 self._unavailable.pop(path, None)
             close_rejected = self._close_rejected if stale else None
         if stale:
@@ -167,6 +174,7 @@ class RecoverableHandleCache:
             paths = set(self.handles) | set(self._unavailable)
             self.handles.clear()
             self._registry_backed.clear()
+            self._last_used.clear()
             self._unavailable.clear()
         for handle in handles:
             with contextlib.suppress(Exception):
@@ -175,3 +183,36 @@ class RecoverableHandleCache:
             states = _health_states.get(self._health_source, {})
             for path in paths:
                 states.pop(path, None)
+
+    def sweep_idle(
+        self, idle_seconds: float, close: Callable[[Any], None],
+        *, is_exempt: Callable[[Any], bool] | None = None,
+    ) -> int:
+        """Evict cached handles not touched within ``idle_seconds`` and close them outside the lock.
+
+        Returns the number of handles closed. ``is_exempt(handle) -> True`` keeps a handle cached
+        without closing it (e.g. one owned/borrowed elsewhere whose lifecycle is not this cache's
+        to end); its path stays in ``_last_used`` and is re-swept next time. Idle eviction is what
+        lets a multiplexed gateway stop holding every served profile's writer connection/WAL long
+        after the profile went quiet (t_a3105ce1): the next ``get`` reopens through the opener.
+        """
+        now = self._clock()
+        with self.lock:
+            idle_paths = [p for p, last in self._last_used.items() if (now - last) > idle_seconds]
+            to_close: list[Any] = []
+            for p in idle_paths:
+                handle = self.handles.pop(p, None)
+                if handle is None:
+                    # Stale orphan (cleaned elsewhere): drop the tracking entry.
+                    self._last_used.pop(p, None)
+                elif is_exempt is not None and is_exempt(handle):
+                    # Not this cache's to end: leave it cached and tracked so it re-sweeps each cycle.
+                    self.handles[p] = handle
+                else:
+                    self._registry_backed.discard(p)
+                    self._last_used.pop(p, None)
+                    to_close.append(handle)
+        for handle in to_close:
+            with contextlib.suppress(Exception):
+                close(handle)
+        return len(to_close)

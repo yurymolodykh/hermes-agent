@@ -3525,6 +3525,21 @@ class GatewayRunner(
     def _session_db(self, value) -> None:
         self._session_db_pinned = value
 
+    def _close_session_db_handle(self, db) -> None:
+        """Close one per-profile AsyncSessionDB handle; borrowed (store-swept) handles are skipped."""
+        if getattr(db, "__dict__", {}).get("_hermes_borrowed_handle"):
+            return
+        inner = getattr(db, "_db", db)
+        if inner is None or not hasattr(inner, "close"):
+            return
+        # Shared instances no-op on close() (the registry owns the lifecycle). Release the refcount
+        # instead (#90837).
+        from hermes_state_registry import release_or_close
+        try:
+            release_or_close(inner)
+        except Exception as exc:
+            logger.debug("SessionDB close error during handle sweep: %s", exc)
+
     def close_all_session_db_handles(self) -> None:
         """Close every per-profile AsyncSessionDB this runner opened.
 
@@ -3533,21 +3548,23 @@ class GatewayRunner(
 
         See #98573.
         """
-        def _close(db) -> None:
-            if getattr(db, "__dict__", {}).get("_hermes_borrowed_handle"):
-                return
-            inner = getattr(db, "_db", db)
-            if inner is None or not hasattr(inner, "close"):
-                return
-            # Shared instances no-op on close() (the registry owns the lifecycle). Release the refcount
-            # instead (#90837).
-            from hermes_state_registry import release_or_close
-            try:
-                release_or_close(inner)
-            except Exception as exc:
-                logger.debug("SessionDB close error during handle sweep: %s", exc)
+        self._session_db_handle_cache.close_all(self._close_session_db_handle)
 
-        self._session_db_handle_cache.close_all(_close)
+    def _borrowed_session_db_handle(self, db) -> bool:
+        """True when *db* is a wrapper BORROWED from ``session_store`` (the store owns its lifecycle)."""
+        return bool(getattr(db, "__dict__", {}).get("_hermes_borrowed_handle"))
+
+    def sweep_idle_session_db_handles(self, idle_seconds: float) -> int:
+        """Evict per-profile AsyncSessionDB handles unused for ``idle_seconds`` (borrowed skipped).
+
+        Idle profiles stop pinning their writer connection/WAL checkpoint; the next access reopens
+        through the registry (see t_a3105ce1). Returns the number of handles closed.
+        """
+        cache = getattr(self, "_session_db_handle_cache", None)
+        if not cache:
+            return 0
+        return cache.sweep_idle(idle_seconds, self._close_session_db_handle,
+                                is_exempt=self._borrowed_session_db_handle)
 
     def _wire_teams_pipeline_runtime(self) -> None:
         """Bind the Teams meeting pipeline runtime to Graph webhook ingress (no-op if adapter/plugin off)."""
@@ -4439,6 +4456,32 @@ def _housekeeping_checkpoint_prune() -> None:
     auto_prune_from_config()
 
 
+# Idle window before a served profile's SessionDB is closed (15 min). t_a3105ce1: a multiplexed
+# gateway otherwise holds every profile's writer connection + WAL checkpoint open for its whole
+# lifetime once the profile has had a turn; first access to a silent profile gets +2-10s reopen.
+_SESSION_DB_IDLE_SWEEP_SECONDS = 15 * 60
+
+
+def _housekeeping_session_db_idle_sweep(runner=None) -> None:
+    """Close cached SessionDB handles of profiles silent for > 15 min (runner cache + store cache).
+
+    Runs unscoped (NOT ``profile_scoped_chore``): it must see every cached path at once, regardless
+    of the currently-scoped profile, so an idle profile's writer connection and WAL checkpoint are
+    released while the active profile (touched continuously) stays open. Reopens lazily on the next
+    access via the per-path handle caches.
+    """
+    if runner is None:
+        return
+    closed = getattr(runner, "sweep_idle_session_db_handles", None)
+    if callable(closed):
+        closed(_SESSION_DB_IDLE_SWEEP_SECONDS)
+    store = getattr(runner, "session_store", None)
+    cache = getattr(store, "_db_handle_cache", None)
+    if cache is not None and hasattr(cache, "sweep_idle"):
+        from hermes_state_registry import release_or_close
+        cache.sweep_idle(_SESSION_DB_IDLE_SWEEP_SECONDS, release_or_close)
+
+
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
     """Drain each profile's worker queue through its matching live adapters. A credential-less satellite
     profile (no bot of its own) drains through the primary's adapters routed by its own profile routes."""
@@ -4517,7 +4560,10 @@ def _start_gateway_housekeeping(
         # store was ever maintained while every other profile grew without limit (09 at 154 MB
         # against its own 150 MB cap, no ``.last_prune`` anywhere but the launch home).
         # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
-        (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune))]
+        (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune)),
+        # Idle SessionDB close: every 60 s close cached writer connections for profiles silent > 15 min
+        # so the gateway stops pinning every served profile's state.db (see t_a3105ce1). Unscoped.
+        (1, "SessionDB idle sweep", lambda runner=runner: _housekeeping_session_db_idle_sweep(runner))]
 
     # Between ticks the queue file is watched so a worker's send goes out when it is queued,
     # not up to ``interval`` later (#117307); the tick's drain above remains the fallback.
