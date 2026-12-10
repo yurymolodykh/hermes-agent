@@ -99,6 +99,17 @@ def main() -> int:
     print(f"check_deliver: позитив RC={deliv_pos_rc} (нужно 1), негатив RC={deliv_neg_rc} (нужно 0) -> {'OK' if s2 else 'FAIL'}")
     ok = ok and s1 and s2 and positives == len(POSITIVE) and negatives == len(NEGATIVE)
 
+    # Критерий образцов (ПОЛИТИКИ-3): живой каталог образцов не должен содержать
+    # цельной строки-литерала (проверка образцов = scripts/secret_samples_check.py).
+    samples = REPO / "scripts" / "secret_samples_check.py"
+    rc_s = subprocess.run(
+        [sys.executable, str(samples), str(REPO / "scripts" / "secret_scan_testdata")],
+        capture_output=True, text=True, check=False,
+    ).returncode
+    s3 = rc_s == 0
+    print(f"secret_samples_check: цельных строк-образцов RC={rc_s} (нужно 0) -> {'OK' if s3 else 'FAIL'}")
+    ok = ok and s3
+
     print(f"образцов: положительных поймано {positives}/{len(POSITIVE)}, "
           f"отрицательных не поймано {negatives}/{len(NEGATIVE)}")
     print("ИТОГ:", "OK" if ok else "FAIL")
