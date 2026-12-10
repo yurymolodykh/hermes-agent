@@ -285,3 +285,44 @@ def test_ceiling_is_config_driven(kanban_home, tmp_path, monkeypatch, sparse_off
         assert "2" in str(ei.value)  # names the configured ceiling
     finally:
         conn.close()
+
+
+def test_ceiling_is_read_from_config_yaml(kanban_home, sparse_off):
+    """``kanban.max_live_worktrees`` in a real ``config.yaml`` is what the reader
+    resolves — no monkeypatched reader, no module constant in the way."""
+    cfg_path = kanban_home / "config.yaml"
+    cfg_path.write_text("kanban:\n  max_live_worktrees: 2\n  min_free_disk_bytes: 0\n",
+                        encoding="utf-8")
+    assert kbw._config_max_live_worktrees() == 2
+    assert kbw._config_min_free_disk_bytes() == 0
+
+    # Unset -> the documented default of 6; an invalid value falls back to it too.
+    cfg_path.write_text("kanban:\n  max_live_worktrees: 0\n", encoding="utf-8")
+    assert kbw._config_max_live_worktrees() == 6
+
+
+def test_disk_floor_defers_with_disk_message(kanban_home, tmp_path, sparse_off):
+    """A free-disk floor above the real free space defers provisioning with a
+    *disk* reason and a message about the disk, not about the card."""
+    import shutil
+
+    repo = _make_repo(tmp_path)
+    free = shutil.disk_usage(str(tmp_path)).free
+    (kanban_home / "config.yaml").write_text(
+        f"kanban:\n  max_live_worktrees: 6\n  min_free_disk_bytes: {free * 4 + 1024}\n",
+        encoding="utf-8",
+    )
+    conn = kbc.connect()
+    try:
+        tid = _make_worktree_card(conn, "disk-wait", repo)
+        kb.claim_task(conn, tid)
+        with pytest.raises(kbw.WorktreeCeilingWait) as ei:
+            kbw._resolve_worktree_workspace(_must_task(conn, tid), conn=conn)
+        assert ei.value.reason == "disk"
+        msg = str(ei.value)
+        assert "kanban.min_free_disk_bytes" in msg and "disk" in msg.lower()
+        # Nothing was materialized for the waiting card.
+        wt_root = repo / ".worktrees"
+        assert not (wt_root / tid).exists()
+    finally:
+        conn.close()
