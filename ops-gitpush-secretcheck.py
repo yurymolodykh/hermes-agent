@@ -48,17 +48,33 @@ from pathlib import Path
 # hermes-agent, поэтому путь к скриптам платформы добавляется в sys.path.
 
 
-def _platform_scripts_dir() -> Path:
-    """Каталог scripts/ дерева hermes-agent (по умолчанию — боевой путь).
+#: Боевой каталог набора признаков — последний рубеж, когда рядом с модулем
+#: каталога scripts/ нет (каталог доставки профиля: модуль лежит там без scripts/).
+PRODUCTION_SCRIPTS_DIR = Path("/home/hermes/.hermes/hermes-agent/scripts")
 
-    Переопределяется переменной окружения SECRET_PATTERNS_DIR для приёмки на
-    подставном окружении; если каталога нет — модуль продолжает работать, но
-    предохранитель сообщит об отсутствии набора, а не упадёт.
+
+def _platform_scripts_dir() -> Path:
+    """Каталог scripts/, в котором РЕАЛЬНО лежит secret_patterns.py.
+
+    Порядок поиска:
+      1. явная переменная SECRET_PATTERNS_DIR — только если в ней есть файл набора;
+      2. ``scripts/`` рядом с самим модулем (дерево hermes-agent);
+      3. боевой каталог ``/home/hermes/.hermes/hermes-agent/scripts``.
+
+    Проверяется наличие ФАЙЛА набора, а не каталога: пустая переменная давала
+    ``Path("") == Path(".")`` и ``.is_dir() == True``, поэтому возвращался текущий
+    каталог, где ``secret_patterns.py`` нет, и набор «недоступен» на живой голове
+    (карточка t_6077a057). Пустое значение переменной — это НЕ задание каталога.
     """
-    from_env = Path(os.environ.get("SECRET_PATTERNS_DIR") or "").expanduser()
-    if from_env.is_dir():
-        return from_env
-    return Path("/home/hermes/.hermes/hermes-agent/scripts")
+    raw = (os.environ.get("SECRET_PATTERNS_DIR") or "").strip()
+    if raw:
+        from_env = Path(raw).expanduser()
+        if (from_env / "secret_patterns.py").is_file():
+            return from_env
+    beside_module = Path(__file__).resolve().parent / "scripts"
+    if (beside_module / "secret_patterns.py").is_file():
+        return beside_module
+    return PRODUCTION_SCRIPTS_DIR
 
 
 def load_secret_patterns() -> list[tuple[str, re.Pattern]] | None:
@@ -232,6 +248,26 @@ def _run_selftest() -> int:
     patterns = load_secret_patterns()
     check(patterns is not None and len(patterns) > 0,
           "единый набор признаков загружен из secret_patterns.py")
+
+    # --- критерий t_6077a057: пустая/чужая переменная не подменяет каталог набора ---
+    # ``Path("") == Path(".")`` и ``.is_dir()`` истинно: старая версия возвращала
+    # текущий каталог, набор не находился, и живой предохранитель молча пропускал
+    # отправку. Проверяется именно путь, а не «получилось загрузить».
+    saved = os.environ.get("SECRET_PATTERNS_DIR")
+    try:
+        os.environ["SECRET_PATTERNS_DIR"] = ""
+        empty_dir = _platform_scripts_dir()
+        check((empty_dir / "secret_patterns.py").is_file(),
+              f"пустая SECRET_PATTERNS_DIR -> каталог с набором ({empty_dir})")
+        os.environ["SECRET_PATTERNS_DIR"] = "/nonexistent-t6077-patterns"
+        missing_dir = _platform_scripts_dir()
+        check((missing_dir / "secret_patterns.py").is_file(),
+              f"несуществующая SECRET_PATTERNS_DIR -> откат на каталог с набором ({missing_dir})")
+    finally:
+        if saved is None:
+            os.environ.pop("SECRET_PATTERNS_DIR", None)
+        else:
+            os.environ["SECRET_PATTERNS_DIR"] = saved
 
     # --- критерий 2: разбор ответов (без сети) ---
     kind1, _ = classify_push_failure(1,
