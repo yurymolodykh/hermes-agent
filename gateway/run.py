@@ -4480,6 +4480,52 @@ def _housekeeping_session_db_idle_sweep(runner=None) -> None:
     if cache is not None and hasattr(cache, "sweep_idle"):
         from hermes_state_registry import release_or_close
         cache.sweep_idle(_SESSION_DB_IDLE_SWEEP_SECONDS, release_or_close)
+    # Registry-level backstop: a profile's shared SessionDB generation can be held by a raw
+    # acquire()/borrow path the two per-path handle caches never track, so an idle profile's
+    # writer connection + WAL survive the cache sweeps above (t_7a9f32bd). Close every idle
+    # single-holder served-profile generation we own; the next access reopens it lazily. Always
+    # keep the launch home's state.db, shared-state.db and the currently-active profile home.
+    # ``_multiplex_profile_homes`` is configuration-only (no I/O), so it is safe on the tick thread.
+    homes = _multiplex_profile_homes(getattr(runner, "config", None))
+    if not homes:
+        return
+    from hermes_state_registry import sweep_idle_under
+    # Only the LAUNCH profile (the process's own, which the unscoped sweep is running for) and the
+    # shared routing store must never be idle-closed; every OTHER served profile is exactly the
+    # target — close its state.db handle once it is idle, reopen lazily on the next access.
+    keep = set()
+    try:
+        from hermes_constants import get_hermes_home
+        launch = Path(get_hermes_home())
+    except Exception:
+        launch = None
+    if launch is not None:
+        keep.add(launch / "state.db")
+        keep.add(launch / "shared-state.db")
+    # The profile homes live under <hermes-home root>/profiles; sweep that whole directory but
+    # never the launch/shared/active stores inside it.
+    profiles_dir = _profiles_root_for(homes)
+    if profiles_dir is None:
+        return
+    try:
+        sweep_idle_under(profiles_dir, _SESSION_DB_IDLE_SWEEP_SECONDS, keep_paths=keep)
+    except Exception as exc:
+        logger.debug("SessionDB idle registry sweep failed: %s", exc)
+
+
+def _profiles_root_for(homes) -> Optional[Path]:
+    """The common ``profiles`` directory shared by *homes* (each home is ``profiles/<name>``)."""
+    if not homes:
+        return None
+    # ``<root>/profiles/<name>`` → the container is the parent of each home only when they share it.
+    candidates = set()
+    for _name, home in homes:
+        if not home:
+            return None
+        candidates.add(Path(home).parent)
+    if len(candidates) == 1:
+        return candidates.pop()
+    return None
 
 
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:

@@ -34,6 +34,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterator, List, Optional, Tuple
 
@@ -396,6 +397,51 @@ def close_all_under(directory: str | Path) -> int:
                 _generations.pop(generation.path, None)
             _retired.pop(id(generation.db), None)
     return _teardown_swept_generations(generations, teardown_barriers, active_teardowns)
+
+
+def sweep_idle_under(directory: str | Path, idle_seconds: float, keep_paths=()) -> int:
+    """Close live shared SessionDB generations under *directory* that have sat idle for
+    ``idle_seconds``, keeping ``keep_paths`` (launch/shared/active profiles) open.
+
+    A multiplexed gateway opens one shared SessionDB per served profile and caches it, and
+    those handles are what pin each profile's writer connection + WAL checkpoint long after the
+    profile went quiet; the handle-cache sweep covers handles the caches track, but a profile's
+    handle can be held by a raw ``acquire()``/borrow path the cache sweep never reaches, so the
+    15-min idle close (t_a3105ce1) left every silent profile's state.db open forever. This closes
+    any single-holder idle generation we own; the next ``acquire()`` reopens it lazily (lazy
+    reopen is exactly what the handle caches do, so function is preserved). Returns the number
+    of generations closed. No-op for generations with more than one holder (genuinely in use)
+    and for paths we must keep. Safe to run on a live gateway: teardown is serialised by the
+    per-path lifecycle mutex and settled outside ``_lock``, ``close_all`` semantics apply.
+    """
+    try:
+        root = Path(directory).expanduser().resolve()
+    except OSError:
+        root = Path(directory).expanduser()
+    keep = {Path(p).expanduser().resolve() for p in keep_paths}
+    now = time.time()
+    with _lock:
+        targets: list[_Generation] = []
+        for path, generation in list(_generations.items()):
+            if generation.retired or generation.refcount != 1:
+                continue
+            if path in keep:
+                continue
+            if not _path_is_under(path, root):
+                continue
+            try:
+                if (now - path.stat().st_mtime) <= idle_seconds:
+                    continue
+            except OSError:
+                continue
+            _generations.pop(path, None)
+            targets.append(generation)
+        barriers: dict[Path, _TeardownBarrier] = {}
+        for generation in targets:
+            barriers[generation.path] = _admit_teardown_locked(generation.path)
+        for generation in targets:
+            generation.retired = True
+    return _teardown_swept_generations(targets, barriers, active_teardowns=[])
 
 
 def other_generations_for_path(
