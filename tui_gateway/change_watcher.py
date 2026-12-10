@@ -5,6 +5,9 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 from __future__ import annotations
 
 import contextlib
+import os
+import threading
+import time
 from pathlib import Path
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -501,6 +504,166 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
 _skin_watcher_started = False
 
 
+# ---------------------------------------------------------------------------
+# inotify event source (#114041): wake the watcher on real OS file events instead of a
+# fixed 0.5 s sleep, so an idle observer stops burning the signature walk. The signature
+# pass stays the source of truth: an event only *wakes* (and can *force* a full recheck on
+# queue overflow); when inotify is unavailable or a critical path cannot be subscribed the
+# loop falls back to the plain timer poll (backup), never crashing.
+#
+# Events are an over-approximation on purpose: a move under any watched directory marks a
+# pass due, and the per-event interval/floor gates still decide *what* broadcasts. A written
+# file is caught by its parent-dir watch before its own; a file whose parent cannot be
+# watched keeps the interval poll as its completeness backstop.
+_INOTIFY_FALLBACK_S = 2.0  # idle floor when inotify is healthy: re-check at most this often
+_FALLBACK_POLL_S = 0.5  # backup cadence when inotify is unavailable (prior behaviour)
+
+# Watch these stable, existence-independent roots (parents of the concrete change files plus
+# the change directories), so CREATE/DELETE/MOVE/MODIFY of a file under them is seen even
+# before the file itself exists. Relative to each watched profile home.
+_INOTIFY_RELATIVE_DIRS = (
+    "",            # home: config.yaml, state.db(+wal), projects.db(+wal), gateway_state.json, skins/
+    "cron",
+    "pairing",
+    "platforms/pairing",
+    "profiles",
+    "bot_relay/outbox",
+    "skills",
+)
+_INOTIFY_MASK = (
+    0x00000002     # IN_MODIFY
+    | 0x00000004   # IN_ATTRIB
+    | 0x00000008   # IN_CLOSE_WRITE
+    | 0x00000040   # IN_MOVED_FROM
+    | 0x00000080   # IN_MOVED_TO
+    | 0x00000100   # IN_CREATE
+    | 0x00000200   # IN_DELETE
+    | 0x00000400   # IN_DELETE_SELF
+    | 0x00000800   # IN_MOVE_SELF
+)
+_IN_Q_OVERFLOW = 0x00004000
+
+
+class _InotifyHandle:
+    """A single inotify instance for the watcher, or a live sentinel that reports
+    ``available=False`` when the platform lacks inotify / the fd cannot be created.
+
+    Pure of server state: the watch set is built from a list of paths the caller passes.
+    """
+
+    def __init__(self, paths: tuple[str, ...] = ()) -> None:
+        self.fd = self._open()
+        if self.fd is None:
+            self.available = False
+            self._watched = 0
+            return
+        self.available = True
+        self._libc = _inotify_libc()
+        self._watched = 0
+        for path in paths:
+            self.add(path)
+
+    @staticmethod
+    def _open() -> int | None:
+        import ctypes
+        try:
+            libc = _inotify_libc()
+            fd = libc.inotify_init1(0x800)  # O_NONBLOCK
+            if fd < 0:
+                return None
+            return fd
+        except Exception:
+            return None
+
+    def add(self, path: str) -> None:
+        if not self.available:
+            return
+        try:
+            wd = self._libc.inotify_add_watch(self.fd, os.fsencode(path), _INOTIFY_MASK)
+            if wd >= 0:
+                self._watched += 1
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self.available:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.available = False
+
+    def wait(self, timeout: float) -> str:
+        """Block up to ``timeout`` seconds. Returns ``"event"``, ``"overflow"`` or ``"timeout"``."""
+        if not self.available:
+            time.sleep(timeout)
+            return "timeout"
+        import select
+        try:
+            if not select.select([self.fd], [], [], timeout)[0]:
+                return "timeout"
+            overflow = self._drain()
+            return "overflow" if overflow else "event"
+        except (OSError, ValueError):
+            # fd closed/EBADF under us: degrade to the backup poll, not a crash.
+            return "timeout"
+
+    def _drain(self) -> bool:
+        """Read and discard queued events; True when the queue overran (events were lost),
+        which forces the caller to recompute everything rather than trust a partial hint."""
+        import struct
+        overflow = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return overflow
+            except OSError:
+                return False
+            if not data:
+                return overflow
+            i = 0
+            while i + 16 <= len(data):
+                _wd, _mask, _cookie, _len = struct.unpack("iIII", data[i:i + 16])
+                if _mask & _IN_Q_OVERFLOW:
+                    overflow = True
+                i += 16 + _len
+
+
+def _inotify_libc():
+    import ctypes
+    import sys
+    if sys.platform != "linux":
+        return None
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.inotify_init1.restype = ctypes.c_int
+    libc.inotify_init1.argtypes = [ctypes.c_int]
+    libc.inotify_add_watch.restype = ctypes.c_int
+    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    return libc
+
+
+def _watcher_paths() -> tuple[str, ...]:
+    """The stable directory roots the watcher must observe, relative to the watcher home.
+    Built from scratch each call (cheap; only on (re)watch)."""
+    home = str(_watcher_home())
+    return tuple(os.path.join(home, rel) for rel in _INOTIFY_RELATIVE_DIRS)
+
+
+_watcher_inotify: _InotifyHandle | None = None
+_watcher_inotify_inited = False
+
+
+def _watcher_inotify_acquire() -> _InotifyHandle | None:
+    """Process-wide inotify handle for the watcher, or None when unavailable (falls back to poll)."""
+    global _watcher_inotify, _watcher_inotify_inited
+    if _watcher_inotify_inited and _watcher_inotify is None:
+        return None  # already proved unavailable this process
+    if _watcher_inotify is None:
+        handle = _InotifyHandle(_watcher_paths())
+        _watcher_inotify = handle if handle.available else None
+        _watcher_inotify_inited = True
+    return _watcher_inotify
+
+
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
@@ -511,10 +674,16 @@ def _ensure_skin_watcher() -> None:
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:
+        handle = _watcher_inotify_acquire()
         while True:
-            time.sleep(0.5)
+            wake = handle.wait(_INOTIFY_FALLBACK_S if handle is not None else _FALLBACK_POLL_S)
+            if wake == "overflow":
+                # The event queue overran: event pacing was lost, so recompute every
+                # signature rather than trust a partial hint — nothing may be missed.
+                _change_checked_at.clear()
             _broadcast_skin_if_changed()
-            _broadcast_watched_changes()
+            if wake != "timeout" or handle is None:
+                _broadcast_watched_changes()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
 
