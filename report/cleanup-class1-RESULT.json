@@ -1,0 +1,224 @@
+{
+ "freed_real_bytes": 3705765888,
+ "before": 4315504640,
+ "after": 609738752,
+ "deleted": [
+  {
+   "project": "archeo-ai",
+   "deleted": "archeo-ai.20261207T120136682061.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261207T120136682061.snap",
+   "apparent_bytes": 65466368,
+   "kept": "archeo-ai.20261210T033022713597.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "archeo-ai",
+   "deleted": "archeo-ai.20261207T120639475299.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261207T120639475299.snap",
+   "apparent_bytes": 65462272,
+   "kept": "archeo-ai.20261210T033022713597.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "archeo-ai",
+   "deleted": "archeo-ai.20261208T033025531924.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261208T033025531924.snap",
+   "apparent_bytes": 65462272,
+   "kept": "archeo-ai.20261210T033022713597.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "archeo-ai",
+   "deleted": "archeo-ai.20261209T033029146155.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261209T033029146155.snap",
+   "apparent_bytes": 70488064,
+   "kept": "archeo-ai.20261210T033022713597.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "early-medieval-town",
+   "deleted": "early-medieval-town.20261207T120139370990.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261207T120139370990.snap",
+   "apparent_bytes": 3817472,
+   "kept": "early-medieval-town.20261210T033023218033.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "early-medieval-town",
+   "deleted": "early-medieval-town.20261207T120640200912.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261207T120640200912.snap",
+   "apparent_bytes": 3817472,
+   "kept": "early-medieval-town.20261210T033023218033.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "early-medieval-town",
+   "deleted": "early-medieval-town.20261208T033026062018.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261208T033026062018.snap",
+   "apparent_bytes": 3817472,
+   "kept": "early-medieval-town.20261210T033023218033.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "early-medieval-town",
+   "deleted": "early-medieval-town.20261209T033029730920.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261209T033029730920.snap",
+   "apparent_bytes": 3817472,
+   "kept": "early-medieval-town.20261210T033023218033.snap",
+   "ts": "2026-12-10T18:51:36+0300"
+  },
+  {
+   "project": "hermes-config",
+   "deleted": "hermes-config.20261207T120044802624.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120044802624.snap",
+   "apparent_bytes": 71839744,
+   "kept": "hermes-config.20261210T033015616838.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "hermes-config",
+   "deleted": "hermes-config.20261207T120355297461.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120355297461.snap",
+   "apparent_bytes": 71835648,
+   "kept": "hermes-config.20261210T033015616838.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "hermes-config",
+   "deleted": "hermes-config.20261207T120622007332.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120622007332.snap",
+   "apparent_bytes": 71835648,
+   "kept": "hermes-config.20261210T033015616838.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "hermes-config",
+   "deleted": "hermes-config.20261208T033014804495.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261208T033014804495.snap",
+   "apparent_bytes": 71835648,
+   "kept": "hermes-config.20261210T033015616838.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "hermes-config",
+   "deleted": "hermes-config.20261209T033016453909.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261209T033016453909.snap",
+   "apparent_bytes": 71835648,
+   "kept": "hermes-config.20261210T033015616838.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "orchestrator-workspace",
+   "deleted": "orchestrator-workspace.20261207T120139725144.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261207T120139725144.snap",
+   "apparent_bytes": 7753728,
+   "kept": "orchestrator-workspace.20261210T033023378146.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "orchestrator-workspace",
+   "deleted": "orchestrator-workspace.20261207T120640391901.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261207T120640391901.snap",
+   "apparent_bytes": 7753728,
+   "kept": "orchestrator-workspace.20261210T033023378146.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "orchestrator-workspace",
+   "deleted": "orchestrator-workspace.20261208T033026293176.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261208T033026293176.snap",
+   "apparent_bytes": 8273920,
+   "kept": "orchestrator-workspace.20261210T033023378146.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "orchestrator-workspace",
+   "deleted": "orchestrator-workspace.20261209T033029927972.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261209T033029927972.snap",
+   "apparent_bytes": 8507392,
+   "kept": "orchestrator-workspace.20261210T033023378146.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "systemd-user-units",
+   "deleted": "systemd-user-units.20261207T120146770984.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120146770984.snap",
+   "apparent_bytes": 1007616,
+   "kept": "systemd-user-units.20261210T033026598015.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "systemd-user-units",
+   "deleted": "systemd-user-units.20261207T120341094793.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120341094793.snap",
+   "apparent_bytes": 1003520,
+   "kept": "systemd-user-units.20261210T033026598015.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "systemd-user-units",
+   "deleted": "systemd-user-units.20261207T120643589223.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120643589223.snap",
+   "apparent_bytes": 1019904,
+   "kept": "systemd-user-units.20261210T033026598015.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "systemd-user-units",
+   "deleted": "systemd-user-units.20261208T033029554531.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261208T033029554531.snap",
+   "apparent_bytes": 1077248,
+   "kept": "systemd-user-units.20261210T033026598015.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "systemd-user-units",
+   "deleted": "systemd-user-units.20261209T033033151659.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261209T033033151659.snap",
+   "apparent_bytes": 1150976,
+   "kept": "systemd-user-units.20261210T033026598015.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "vleo-economics",
+   "deleted": "vleo-economics.20261207T120106028582.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261207T120106028582.snap",
+   "apparent_bytes": 1307287552,
+   "kept": "vleo-economics.20261210T033018024518.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "vleo-economics",
+   "deleted": "vleo-economics.20261207T120624220729.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261207T120624220729.snap",
+   "apparent_bytes": 1307295744,
+   "kept": "vleo-economics.20261210T033018024518.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "vleo-economics",
+   "deleted": "vleo-economics.20261208T033017304316.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261208T033017304316.snap",
+   "apparent_bytes": 1307656192,
+   "kept": "vleo-economics.20261210T033018024518.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "vleo-economics",
+   "deleted": "vleo-economics.20261209T033019527397.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261209T033019527397.snap",
+   "apparent_bytes": 1308311552,
+   "kept": "vleo-economics.20261210T033018024518.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  },
+  {
+   "project": "vleo-economics",
+   "deleted": "vleo-economics.20261209T175356177092.snap",
+   "path": "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261209T175356177092.snap",
+   "apparent_bytes": 397590528,
+   "kept": "vleo-economics.20261210T033018024518.snap",
+   "ts": "2026-12-10T18:51:37+0300"
+  }
+ ],
+ "ts": "2026-12-10T18:51:37+0300"
+}

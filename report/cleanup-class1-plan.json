@@ -1,0 +1,68 @@
+{
+ "baseline_snapshots_du": 4315504640,
+ "plan": [
+  {
+   "proj": "archeo-ai",
+   "keep": "archeo-ai.20261210T033022713597.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261207T120136682061.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261207T120639475299.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261208T033025531924.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/archeo-ai/archeo-ai.20261209T033029146155.snap"
+   ]
+  },
+  {
+   "proj": "early-medieval-town",
+   "keep": "early-medieval-town.20261210T033023218033.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261207T120139370990.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261207T120640200912.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261208T033026062018.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/early-medieval-town/early-medieval-town.20261209T033029730920.snap"
+   ]
+  },
+  {
+   "proj": "hermes-config",
+   "keep": "hermes-config.20261210T033015616838.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120044802624.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120355297461.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261207T120622007332.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261208T033014804495.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/hermes-config/hermes-config.20261209T033016453909.snap"
+   ]
+  },
+  {
+   "proj": "orchestrator-workspace",
+   "keep": "orchestrator-workspace.20261210T033023378146.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261207T120139725144.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261207T120640391901.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261208T033026293176.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/orchestrator-workspace/orchestrator-workspace.20261209T033029927972.snap"
+   ]
+  },
+  {
+   "proj": "systemd-user-units",
+   "keep": "systemd-user-units.20261210T033026598015.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120146770984.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120341094793.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261207T120643589223.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261208T033029554531.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/systemd-user-units/systemd-user-units.20261209T033033151659.snap"
+   ]
+  },
+  {
+   "proj": "vleo-economics",
+   "keep": "vleo-economics.20261210T033018024518.snap",
+   "delete": [
+    "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261207T120106028582.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261207T120624220729.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261208T033017304316.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261209T033019527397.snap",
+    "/home/hermes/.hermes/backups-managed/.snapshots/vleo-economics/vleo-economics.20261209T175356177092.snap"
+   ]
+  }
+ ]
+}

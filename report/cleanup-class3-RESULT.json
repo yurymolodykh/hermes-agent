@@ -1,0 +1,26 @@
+[
+ {
+  "file": "kanban-watch.jsonl",
+  "gzipped_to": "/home/hermes/workspaces/01-orchestrator/ops/logs/kanban-watch.jsonl.20261210-rotate.gz",
+  "bytes_preserved": 36677901,
+  "now_size": 0
+ },
+ {
+  "file": "health.jsonl",
+  "gzipped_to": "/home/hermes/workspaces/01-orchestrator/ops/logs/health.jsonl.20261210-rotate.gz",
+  "bytes_preserved": 22289690,
+  "now_size": 0
+ },
+ {
+  "file": "gitpush.jsonl",
+  "gzipped_to": "/home/hermes/workspaces/01-orchestrator/ops/logs/gitpush.jsonl.20261210-rotate.gz",
+  "bytes_preserved": 16639247,
+  "now_size": 0
+ },
+ {
+  "file": "gateway-watch.jsonl",
+  "gzipped_to": "/home/hermes/workspaces/01-orchestrator/ops/logs/gateway-watch.jsonl.20261210-rotate.gz",
+  "bytes_preserved": 14621369,
+  "now_size": 0
+ }
+]

@@ -1,0 +1,1730 @@
+{
+ "ts": "2026-12-10T18:47:53+0300",
+ "df": {
+  "raw": "\u0424\u0430\u0439\u043b.\u0441\u0438\u0441\u0442\u0435\u043c\u0430          \u0420\u0430\u0437\u043c\u0435\u0440 \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u043e  \u0414\u043e\u0441\u0442 \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u043e% C\u043c\u043e\u043d\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043e \u0432\n/dev/mapper/data-root   225G         148G   66G           70% /\n"
+ },
+ "class3_ops_logs": {
+  "dir": "/home/hermes/workspaces/01-orchestrator/ops/logs",
+  "total_bytes": 136585119,
+  "files": [
+   {
+    "file": ".gitkeep",
+    "size": 0
+   },
+   {
+    "file": "acl-bindings.jsonl",
+    "size": 111845
+   },
+   {
+    "file": "alerts.log",
+    "size": 7517694
+   },
+   {
+    "file": "alerts.log.bak-before-dryrun-cleanup",
+    "size": 584516
+   },
+   {
+    "file": "artifact-delivery.jsonl",
+    "size": 2343625
+   },
+   {
+    "file": "autocommit.jsonl",
+    "size": 3887866
+   },
+   {
+    "file": "backup-prune.jsonl",
+    "size": 13521
+   },
+   {
+    "file": "backup-verify.jsonl",
+    "size": 311752
+   },
+   {
+    "file": "backup.jsonl",
+    "size": 264126
+   },
+   {
+    "file": "card-merge.jsonl",
+    "size": 108077
+   },
+   {
+    "file": "card-wake.jsonl",
+    "size": 246423
+   },
+   {
+    "file": "card_wake.jsonl",
+    "size": 348
+   },
+   {
+    "file": "close-stale-sessions.jsonl",
+    "size": 591477
+   },
+   {
+    "file": "code-activate.jsonl",
+    "size": 906843
+   },
+   {
+    "file": "code-activate.testpollution.jsonl",
+    "size": 5820
+   },
+   {
+    "file": "cron-retry.jsonl",
+    "size": 3174729
+   },
+   {
+    "file": "daily-check.jsonl",
+    "size": 294550
+   },
+   {
+    "file": "daily.jsonl",
+    "size": 145414
+   },
+   {
+    "file": "db-accept.jsonl",
+    "size": 2298546
+   },
+   {
+    "file": "db-check.jsonl",
+    "size": 189456
+   },
+   {
+    "file": "db-slim-vacuum.jsonl",
+    "size": 6436
+   },
+   {
+    "file": "db-slim.jsonl",
+    "size": 62700
+   },
+   {
+    "file": "db.jsonl",
+    "size": 2156153
+   },
+   {
+    "file": "dbg.jsonl",
+    "size": 2206
+   },
+   {
+    "file": "dbsnap.jsonl",
+    "size": 25394
+   },
+   {
+    "file": "deadman.jsonl",
+    "size": 1866254
+   },
+   {
+    "file": "deploy-wave2-20261126T032053.log",
+    "size": 662
+   },
+   {
+    "file": "deploy-wave2-20261126T073356.log",
+    "size": 857
+   },
+   {
+    "file": "deploy-wave2-20261126T073410.log",
+    "size": 351
+   },
+   {
+    "file": "deploy-wave2-20261126T073411.log",
+    "size": 346
+   },
+   {
+    "file": "deploy-wave2-20261126T075143.log",
+    "size": 3743
+   },
+   {
+    "file": "deploy-wave2-20261126T075203.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T075220.log",
+    "size": 3490
+   },
+   {
+    "file": "deploy-wave2-20261126T075842.log",
+    "size": 3490
+   },
+   {
+    "file": "deploy-wave2-20261126T080057.log",
+    "size": 3490
+   },
+   {
+    "file": "deploy-wave2-20261126T080243.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T101948.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T102017.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T102025.log",
+    "size": 3521
+   },
+   {
+    "file": "deploy-wave2-20261126T103420.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T103811.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T110552.log",
+    "size": 734
+   },
+   {
+    "file": "deploy-wave2-20261126T110811.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111150.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111305.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111350.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111401.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111431.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T111621.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T111826.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112650.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112721.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112833.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T112834.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T112839.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112853.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112859.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112900.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112901.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112902.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112903.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112916.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112923.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112929.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112936.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T112942.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113013.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113019.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113026.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113032.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113039.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113048.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113057.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113104.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113111.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113117.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113123.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113130.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113137.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113144.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113151.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113204.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113210.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113217.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113223.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113229.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113236.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113242.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113250.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113257.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113303.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113310.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113316.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113322.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113329.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113335.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113341.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113348.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113354.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113401.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113407.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113633.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113711.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113742.log",
+    "size": 20754
+   },
+   {
+    "file": "deploy-wave2-20261126T113827.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113850.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T113852.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113903.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113904.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113917.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113922.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113923.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113929.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113930.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113936.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113937.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113944.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113945.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T113952.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T113953.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114002.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114003.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114010.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114011.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114018.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114044.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114055.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114103.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114110.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114117.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114124.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114204.log",
+    "size": 3459
+   },
+   {
+    "file": "deploy-wave2-20261126T114222.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114223.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114229.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114231.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114237.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114238.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114245.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114247.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114254.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114255.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114302.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114303.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114310.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114311.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114318.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114319.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114327.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114328.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114335.log",
+    "size": 3878
+   },
+   {
+    "file": "deploy-wave2-20261126T114336.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114436.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114501.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114509.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114519.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114530.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114537.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114544.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114600.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114624.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114819.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114946.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T114947.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T114949.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T115109.log",
+    "size": 434
+   },
+   {
+    "file": "deploy-wave2-20261126T115120.log",
+    "size": 481
+   },
+   {
+    "file": "deploy-wave2-20261126T115130.log",
+    "size": 300
+   },
+   {
+    "file": "deploy-wave2-20261126T115145.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T115152.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T115159.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T115709.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T115948.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T120007.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261126T122104.log",
+    "size": 300
+   },
+   {
+    "file": "deploy-wave2-20261126T123534.log",
+    "size": 428
+   },
+   {
+    "file": "deploy-wave2-20261126T123829.log",
+    "size": 3889
+   },
+   {
+    "file": "deploy-wave2-20261127T165340.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T171134.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T171229.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T171432.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T172158.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T172601.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T172637.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T172748.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T173226.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T173244.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T173724.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T173850.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T174213.log",
+    "size": 3920
+   },
+   {
+    "file": "deploy-wave2-20261127T175058.log",
+    "size": 3886
+   },
+   {
+    "file": "deploy-wave2-20261127T175757.log",
+    "size": 3886
+   },
+   {
+    "file": "deploy-wave2-20261127T175835.log",
+    "size": 3886
+   },
+   {
+    "file": "deploy-wave2-20261205T174155.log",
+    "size": 475
+   },
+   {
+    "file": "desktop-alerts.log",
+    "size": 373
+   },
+   {
+    "file": "disk-alert.jsonl",
+    "size": 15699
+   },
+   {
+    "file": "disk-wear.jsonl",
+    "size": 3143
+   },
+   {
+    "file": "disk.jsonl",
+    "size": 412413
+   },
+   {
+    "file": "failtest.jsonl",
+    "size": 356
+   },
+   {
+    "file": "fsck-hermes-agent.jsonl",
+    "size": 10372
+   },
+   {
+    "file": "fsck-hybrid-propulsion-economics.jsonl",
+    "size": 14242
+   },
+   {
+    "file": "fsck-ops.jsonl",
+    "size": 12612
+   },
+   {
+    "file": "fsck-vleo-economics.jsonl",
+    "size": 13126
+   },
+   {
+    "file": "fsck.jsonl",
+    "size": 80602
+   },
+   {
+    "file": "gateway-watch.jsonl",
+    "size": 14620595
+   },
+   {
+    "file": "git-health.jsonl",
+    "size": 8195
+   },
+   {
+    "file": "git-mirror.jsonl",
+    "size": 396978
+   },
+   {
+    "file": "git-prune.jsonl",
+    "size": 7799
+   },
+   {
+    "file": "gitpush.jsonl",
+    "size": 16639247
+   },
+   {
+    "file": "health.jsonl",
+    "size": 22288711
+   },
+   {
+    "file": "kanban-adjudicate.jsonl",
+    "size": 2191563
+   },
+   {
+    "file": "kanban-adjudicate.log",
+    "size": 191843
+   },
+   {
+    "file": "kanban-prune.jsonl",
+    "size": 1225
+   },
+   {
+    "file": "kanban-watch.jsonl",
+    "size": 36676889
+   },
+   {
+    "file": "logrotate.jsonl",
+    "size": 48910
+   },
+   {
+    "file": "notify-delivery.jsonl",
+    "size": 73335
+   },
+   {
+    "file": "notify-drain.jsonl",
+    "size": 540
+   },
+   {
+    "file": "notify.jsonl",
+    "size": 103686
+   },
+   {
+    "file": "ops-alert.jsonl",
+    "size": 4008534
+   },
+   {
+    "file": "ops-cron-preflight.jsonl",
+    "size": 10769
+   },
+   {
+    "file": "ops-deploy.jsonl",
+    "size": 11111
+   },
+   {
+    "file": "ops-health.jsonl",
+    "size": 197
+   },
+   {
+    "file": "ops-kill.jsonl",
+    "size": 400165
+   },
+   {
+    "file": "ops-tailscale.jsonl",
+    "size": 1673
+   },
+   {
+    "file": "orphan-tools.jsonl",
+    "size": 519
+   },
+   {
+    "file": "orphan-watch.jsonl",
+    "size": 1875810
+   },
+   {
+    "file": "preview-cleanup.jsonl",
+    "size": 565858
+   },
+   {
+    "file": "pulse.jsonl",
+    "size": 12783
+   },
+   {
+    "file": "quiet-window-20261124T052411.log",
+    "size": 38792
+   },
+   {
+    "file": "quiet-window-20261124T173715.log",
+    "size": 5581
+   },
+   {
+    "file": "reap-test-live.jsonl",
+    "size": 6582
+   },
+   {
+    "file": "reap-test-r1a.jsonl",
+    "size": 8943
+   },
+   {
+    "file": "reap-test-r1b.jsonl",
+    "size": 11780
+   },
+   {
+    "file": "reap-test-r2.jsonl",
+    "size": 9350
+   },
+   {
+    "file": "reap-test-r2c.jsonl",
+    "size": 12620
+   },
+   {
+    "file": "reap-test-r3.jsonl",
+    "size": 9884
+   },
+   {
+    "file": "reap-test-r3l.jsonl",
+    "size": 9943
+   },
+   {
+    "file": "reap-test-r3u.jsonl",
+    "size": 11815
+   },
+   {
+    "file": "reap-test-r4c.jsonl",
+    "size": 10125
+   },
+   {
+    "file": "reap-test-r4l.jsonl",
+    "size": 8759
+   },
+   {
+    "file": "reap-test-r4p.jsonl",
+    "size": 12627
+   },
+   {
+    "file": "reap-test-r5k.jsonl",
+    "size": 10308
+   },
+   {
+    "file": "reap-test-r5m.jsonl",
+    "size": 14461
+   },
+   {
+    "file": "reap-test-r5n.jsonl",
+    "size": 4877
+   },
+   {
+    "file": "reap.jsonl",
+    "size": 839949
+   },
+   {
+    "file": "sci-ingest.jsonl",
+    "size": 1926429
+   },
+   {
+    "file": "search-probe.jsonl",
+    "size": 12038
+   },
+   {
+    "file": "secretsnap.jsonl",
+    "size": 18592
+   },
+   {
+    "file": "snapshot-incr.jsonl",
+    "size": 18257
+   },
+   {
+    "file": "strix-watch.jsonl",
+    "size": 107782
+   },
+   {
+    "file": "tailscale.jsonl",
+    "size": 4998578
+   },
+   {
+    "file": "web-extract-check.jsonl",
+    "size": 117734
+   },
+   {
+    "file": "weekly-hermes-improvement-review.jsonl",
+    "size": 392
+   },
+   {
+    "file": "worktree-gc.jsonl",
+    "size": 28060
+   },
+   {
+    "file": "zzprobe.jsonl",
+    "size": 1180
+   }
+  ]
+ },
+ "class3_hermes_logs": {
+  "dir": "/home/hermes/.hermes/logs",
+  "total_bytes": 101809785,
+  "files": [
+   {
+    "file": "gateway-capfix-restart.log",
+    "size": 477
+   },
+   {
+    "file": "watch-t_0c104f18.log",
+    "size": 56
+   },
+   {
+    "file": "persist-fix-window.log",
+    "size": 534
+   },
+   {
+    "file": "quiet-deploy-t_5af360b6.log",
+    "size": 1002
+   },
+   {
+    "file": "rag-incremental-summary.jsonl.1",
+    "size": 76507
+   },
+   {
+    "file": "scratch-prune.log.4.gz",
+    "size": 1470
+   },
+   {
+    "file": "worker-call-speed.jsonl.20261130T022427.gz",
+    "size": 410
+   },
+   {
+    "file": "gw-restart-request.log",
+    "size": 95
+   },
+   {
+    "file": "gateway.log.4.gz",
+    "size": 97856
+   },
+   {
+    "file": "tui_gateway_crash.log.1",
+    "size": 4794
+   },
+   {
+    "file": "gui.log.3.gz",
+    "size": 390
+   },
+   {
+    "file": "_probe",
+    "size": 3
+   },
+   {
+    "file": "gateway-shutdown-diag.log.2.gz",
+    "size": 1300
+   },
+   {
+    "file": "copy-guard.jsonl.2.gz",
+    "size": 188906
+   },
+   {
+    "file": "deploy-t_c4a7c8e0.report.json",
+    "size": 1859
+   },
+   {
+    "file": "disk-prune.log",
+    "size": 737330
+   },
+   {
+    "file": "gateway.log.3",
+    "size": 5242686
+   },
+   {
+    "file": "gui.log",
+    "size": 0
+   },
+   {
+    "file": "worker-call-speed.jsonl.1",
+    "size": 14508318
+   },
+   {
+    "file": "t587a130c-restart-verify.log",
+    "size": 790
+   },
+   {
+    "file": "ollama.log",
+    "size": 66337
+   },
+   {
+    "file": "gateway.log",
+    "size": 118888
+   },
+   {
+    "file": "cua-desktop-transitions.log",
+    "size": 1115
+   },
+   {
+    "file": "agent.log.2",
+    "size": 5242607
+   },
+   {
+    "file": "agent.log.3",
+    "size": 5242776
+   },
+   {
+    "file": "quiet-deploy-t_7a6e8032.log",
+    "size": 3184
+   },
+   {
+    "file": "deploy-t_c4a7c8e0.report.json.ok",
+    "size": 1
+   },
+   {
+    "file": "gui.log.1",
+    "size": 681
+   },
+   {
+    "file": "persist-fix-window.done",
+    "size": 25
+   },
+   {
+    "file": "gateway-reload-20261208-152436.log",
+    "size": 20219
+   },
+   {
+    "file": "maintenance-window-watch.log",
+    "size": 26508
+   },
+   {
+    "file": "quiet-deploy-t_30b89c61.log",
+    "size": 5025
+   },
+   {
+    "file": "default-plugins.log",
+    "size": 307
+   },
+   {
+    "file": "card-tree-guard.log",
+    "size": 798009
+   },
+   {
+    "file": "kanban-dispatch-backstop.log",
+    "size": 4341
+   },
+   {
+    "file": "card-tree-guard.log.prerollout",
+    "size": 53573
+   },
+   {
+    "file": "t513-openfd-probe.log",
+    "size": 32000
+   },
+   {
+    "file": "deploy-t_9bebc873.log",
+    "size": 6574
+   },
+   {
+    "file": "kanban-prune-20261207T141255.log",
+    "size": 1489
+   },
+   {
+    "file": "dashboard-auth.log",
+    "size": 3221
+   },
+   {
+    "file": "agent.log.4.gz",
+    "size": 124523
+   },
+   {
+    "file": "agent.log.3.gz",
+    "size": 150231
+   },
+   {
+    "file": "state-db-maintenance.log",
+    "size": 547814
+   },
+   {
+    "file": "gui.log.4.gz",
+    "size": 1348
+   },
+   {
+    "file": "checkpoints-prune.log",
+    "size": 162766
+   },
+   {
+    "file": "scratch-prune.log",
+    "size": 1853
+   },
+   {
+    "file": "gateway-restart.log.1",
+    "size": 1549
+   },
+   {
+    "file": "gateway-exit-diag.log.2.gz",
+    "size": 1053
+   },
+   {
+    "file": "dashboard.log",
+    "size": 75
+   },
+   {
+    "file": "gateway-reload-20261208-180853.log",
+    "size": 1965
+   },
+   {
+    "file": "gateway-shutdown-diag.log.3.gz",
+    "size": 2902
+   },
+   {
+    "file": "gateway-reload-20261208-173401.log",
+    "size": 1349
+   },
+   {
+    "file": "disk-reclaim.log",
+    "size": 1308323
+   },
+   {
+    "file": "wal-truncate.log",
+    "size": 138510
+   },
+   {
+    "file": "skill-library-guard.jsonl",
+    "size": 0
+   },
+   {
+    "file": "disk-prune.log.1",
+    "size": 7341130
+   },
+   {
+    "file": "agent.log.1",
+    "size": 1554520
+   },
+   {
+    "file": "gateway-reload-20261208-173535.log",
+    "size": 1747
+   },
+   {
+    "file": "kanban-dispatch-tick.log",
+    "size": 83993
+   },
+   {
+    "file": "errors.log.2.gz",
+    "size": 33565
+   },
+   {
+    "file": "disk-prune-refusals.json",
+    "size": 64699
+   },
+   {
+    "file": "state-db-quiet-reclaim.log",
+    "size": 5441
+   },
+   {
+    "file": "gateway.log.1",
+    "size": 80274
+   },
+   {
+    "file": "post-restart-check.log",
+    "size": 1607
+   },
+   {
+    "file": "gateway-exit-diag.log",
+    "size": 1173
+   },
+   {
+    "file": "gateway-shutdown-diag.log.4.gz",
+    "size": 3963
+   },
+   {
+    "file": "quiet-deploy-lockfix.log",
+    "size": 6193
+   },
+   {
+    "file": "skill-library-guard.jsonl.1",
+    "size": 251321
+   },
+   {
+    "file": "dashboard-auth.log.1",
+    "size": 9439
+   },
+   {
+    "file": "agent.log.2.gz",
+    "size": 34425
+   },
+   {
+    "file": "disk-prune.lock",
+    "size": 0
+   },
+   {
+    "file": "dashboard-auth.log.4.gz",
+    "size": 605
+   },
+   {
+    "file": "gateway-shutdown-diag.log.1",
+    "size": 5706
+   },
+   {
+    "file": "gateway.log.2",
+    "size": 5242574
+   },
+   {
+    "file": "gateway-restart.log.2.gz",
+    "size": 218
+   },
+   {
+    "file": "managed-worker.log",
+    "size": 4177
+   },
+   {
+    "file": "gateway.log.3.gz",
+    "size": 70050
+   },
+   {
+    "file": "copy-guard.jsonl",
+    "size": 17935535
+   },
+   {
+    "file": "delivery-policy-suppressed.log",
+    "size": 438548
+   },
+   {
+    "file": "gateway-reload-20261208-182157.log",
+    "size": 1845
+   },
+   {
+    "file": "state-db-maintenance.lock",
+    "size": 0
+   },
+   {
+    "file": "scratch-prune.log.2.gz",
+    "size": 2192
+   },
+   {
+    "file": "probe-junk.log",
+    "size": 1259
+   },
+   {
+    "file": "kanban-prune-20261207T145945.log",
+    "size": 2165
+   },
+   {
+    "file": "quiet-verify-t_30b89c61.log",
+    "size": 793
+   },
+   {
+    "file": "scratch-prune.log.1",
+    "size": 62959
+   },
+   {
+    "file": "gateway-exit-diag.log.3.gz",
+    "size": 1075
+   },
+   {
+    "file": "gateway_faulthandler.log",
+    "size": 0
+   },
+   {
+    "file": "keypool-fix-window.log",
+    "size": 501
+   },
+   {
+    "file": "quiet-deploy-t_30b89c61.report.json",
+    "size": 566
+   },
+   {
+    "file": "gateway-exit-diag.log.4.gz",
+    "size": 618
+   },
+   {
+    "file": "rag-incremental-journal.jsonl",
+    "size": 9239
+   },
+   {
+    "file": "worker-call-speed.jsonl.20261205T022557.gz",
+    "size": 2209478
+   },
+   {
+    "file": "cua-desktop.last-activity",
+    "size": 0
+   },
+   {
+    "file": "quiet-verify-t_30b89c61.report.json",
+    "size": 372
+   },
+   {
+    "file": "errors.log.3.gz",
+    "size": 44759
+   },
+   {
+    "file": "gateway-restart.log.3.gz",
+    "size": 203
+   },
+   {
+    "file": "notify-delivery.jsonl",
+    "size": 0
+   },
+   {
+    "file": "gateway-reload-20261208-181415.log",
+    "size": 1898
+   },
+   {
+    "file": "quiet-deploy-p0gate.report.json",
+    "size": 914
+   },
+   {
+    "file": "gui.log.2.gz",
+    "size": 360
+   },
+   {
+    "file": "gateway-restart.log.4.gz",
+    "size": 1206
+   },
+   {
+    "file": "deploy-t_c4a7c8e0.log",
+    "size": 22955
+   },
+   {
+    "file": "telegram-restore-20261122-133204.log",
+    "size": 559
+   },
+   {
+    "file": "git-state-backup.log",
+    "size": 11108
+   },
+   {
+    "file": "kanban-prune-20261207T121241.log",
+    "size": 562
+   },
+   {
+    "file": "errors.log.1",
+    "size": 313193
+   },
+   {
+    "file": "errors.log.4.gz",
+    "size": 43425
+   },
+   {
+    "file": "notify-delivery.jsonl.1",
+    "size": 624
+   },
+   {
+    "file": "keypool-window.csv",
+    "size": 1736
+   },
+   {
+    "file": "gateway-exit-diag.log.1",
+    "size": 588
+   },
+   {
+    "file": "maintenance-window-watch.pid",
+    "size": 7
+   },
+   {
+    "file": "dashboard-auth.log.2.gz",
+    "size": 930
+   },
+   {
+    "file": "rag-incremental-journal.jsonl.1",
+    "size": 271081
+   },
+   {
+    "file": "errors.log.2",
+    "size": 2096734
+   },
+   {
+    "file": "gateway.log-20261117_pre-ops1",
+    "size": 307113
+   },
+   {
+    "file": "gateway-shutdown-diag.log",
+    "size": 11254
+   },
+   {
+    "file": "errors.log",
+    "size": 275999
+   },
+   {
+    "file": "gateway-stdio.log",
+    "size": 0
+   },
+   {
+    "file": "card-publish-gate.log",
+    "size": 1364
+   },
+   {
+    "file": "copy-guard.jsonl.20261208T124932.gz",
+    "size": 583755
+   },
+   {
+    "file": "tui_gateway_crash.log",
+    "size": 0
+   },
+   {
+    "file": "agent.log",
+    "size": 1210566
+   },
+   {
+    "file": "gateway.log.2.gz",
+    "size": 6216
+   },
+   {
+    "file": "dashboard-auth.log.3.gz",
+    "size": 615
+   },
+   {
+    "file": "copy-guard.jsonl.20261208T204954.gz",
+    "size": 474252
+   },
+   {
+    "file": "scratch-prune.log.3.gz",
+    "size": 895
+   },
+   {
+    "file": "rag-incremental-summary.jsonl",
+    "size": 1922
+   },
+   {
+    "file": "copy-guard.jsonl.1",
+    "size": 21083055
+   },
+   {
+    "file": "gateway-stdio.log.1",
+    "size": 729
+   },
+   {
+    "file": "worker-call-speed.jsonl",
+    "size": 4552381
+   },
+   {
+    "file": "quiet-deploy-p0gate.log",
+    "size": 2410
+   },
+   {
+    "file": "gateway-reload-last.json",
+    "size": 624
+   },
+   {
+    "file": "gateway-restart.log",
+    "size": 0
+   },
+   {
+    "file": "curator/20261129-123801/REPORT.md",
+    "size": 796
+   },
+   {
+    "file": "curator/20261129-123801/run.json",
+    "size": 849
+   },
+   {
+    "file": "curator/20261206-130633/REPORT.md",
+    "size": 796
+   },
+   {
+    "file": "curator/20261206-130633/run.json",
+    "size": 849
+   },
+   {
+    "file": "curator/20261122-123730/REPORT.md",
+    "size": 3678
+   },
+   {
+    "file": "curator/20261122-123730/run.json",
+    "size": 7073
+   },
+   {
+    "file": "process-results/proc_1be4c58d7d1c.json",
+    "size": 2209
+   },
+   {
+    "file": "process-results/proc_9f54c6735f6d.json",
+    "size": 1065
+   },
+   {
+    "file": "process-results/proc_d3791f0409dd.json",
+    "size": 1419
+   },
+   {
+    "file": "process-results/proc_3f3ef231c892.json",
+    "size": 1667
+   },
+   {
+    "file": "process-results/proc_240fceaddca6.json",
+    "size": 1054
+   },
+   {
+    "file": "process-results/proc_73171da03f3b.json",
+    "size": 1303
+   },
+   {
+    "file": "process-results/proc_d1bf67ee7c74.json",
+    "size": 1972
+   },
+   {
+    "file": "process-results/proc_79a1b55210ee.json",
+    "size": 5346
+   },
+   {
+    "file": "process-results/proc_8ae25c7ba27b.json",
+    "size": 2927
+   },
+   {
+    "file": "process-results/proc_93ba2c323972.json",
+    "size": 3259
+   },
+   {
+    "file": "process-results/proc_de1e0c1c649e.json",
+    "size": 1368
+   },
+   {
+    "file": "update_receipts/pm_20261210T110928Z-plugin-check-942823-95b70641a8f240b8848df4da8437a93a.json",
+    "size": 4155
+   },
+   {
+    "file": "update_receipts/pm_20261204T110515Z-plugin-check-113783-b83bdba65d7948d4b4c2eeb788268719.json",
+    "size": 3366
+   },
+   {
+    "file": "update_receipts/pm_20261130T032901Z-sync-2901814-39649699f8b542f79704b17534282b59.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261129T155944Z-sync-1772264-062d5c11a6524d659621a03512bd3e5e.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261130T000738Z-sync-2562445-c503ea51ddcc42d4930f98edfb4c6518.json",
+    "size": 380
+   },
+   {
+    "file": "update_receipts/pm_20261209T110841Z-plugin-check-3397672-771ccf2ece674db5932b0f34110f9c66.json",
+    "size": 4155
+   },
+   {
+    "file": "update_receipts/pm_20261130T001755Z-sync-2590176-146beeaa12fc4944af6f9bdce2f0aeb8.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261205T110553Z-plugin-check-2770581-999f65bcbc40437a956d67e0afe43b1a.json",
+    "size": 3366
+   },
+   {
+    "file": "update_receipts/pm_20261203T110329Z-plugin-check-1266373-cc3ea80639824314a8bad4df5e25eed8.json",
+    "size": 3115
+   },
+   {
+    "file": "update_receipts/pm_20261204T104706Z-sync-384193-5eb034150f4642c4aeb76fdbed275073.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261130T110050Z-plugin-check-3331842-7c209550cc214fe7b1b87131eb1dc02e.json",
+    "size": 3115
+   },
+   {
+    "file": "update_receipts/.pm-write.lock",
+    "size": 0
+   },
+   {
+    "file": "update_receipts/pm_20261201T110137Z-plugin-check-1158482-ce3d8c69b6a04f6884200af865817a98.json",
+    "size": 3115
+   },
+   {
+    "file": "update_receipts/pm_20261206T110632Z-plugin-check-2107855-9a4def8260d7483da57c633d8e842bb3.json",
+    "size": 3366
+   },
+   {
+    "file": "update_receipts/pm_20261129T160533Z-sync-1780781-356d7c6d610f4673bba52ab84056088c.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261129T160705Z-sync-1785352-14cb4b5388d94201a77740e136f8b30d.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261207T110732Z-plugin-check-3803163-b64bade0e82c400983df787ca69dcfb1.json",
+    "size": 3366
+   },
+   {
+    "file": "update_receipts/pm_20261208T110809Z-plugin-check-1004966-50fa3573865147a3ada7a2760ecb04a0.json",
+    "size": 3625
+   },
+   {
+    "file": "update_receipts/pm_20261202T110227Z-plugin-check-3109702-85ced1c804ef45dabc4f0c2e5f3fd17d.json",
+    "size": 3115
+   },
+   {
+    "file": "update_receipts/pm_20261201T223727Z-sync-2148116-b03b85d2e25a4ba9a06c809a9d7c1f45.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/pm_20261130T001838Z-sync-2592238-8caa0641de1c471c99759293be493248.json",
+    "size": 485
+   },
+   {
+    "file": "update_receipts/latest.json",
+    "size": 4155
+   }
+  ]
+ }
+}
