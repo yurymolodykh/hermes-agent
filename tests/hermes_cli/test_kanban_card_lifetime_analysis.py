@@ -37,13 +37,23 @@ def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(kbs, "GATE_SINCE", 0)
+    # Config isolation: these tests describe the gate's own contract, so the host's
+    # ``kanban`` section must not decide what they see. A host that runs with
+    # ``analysis_max_rounds: 0`` (the 10.12 emergency brake) would otherwise turn every
+    # expected разбор into a triage and fail the suite for an unrelated reason.
+    monkeypatch.setattr(kbl, "_kanban_section", lambda: {"analysis_max_rounds": 2})
     kb.init_db()
     return home
 
 
 def _incident(conn, task_id: str, *, starts: int = 3, budget: int = 2, returns: int = 1,
-              seconds: tuple[int, ...] = (60, 60, 60)) -> None:
-    """Write the run history of ``t_d5be3b9a``: N runs, K budget stops, R review returns."""
+              seconds: tuple[int, ...] = (60, 60, 60), base: int = 10_000) -> None:
+    """Write the run history of ``t_d5be3b9a``: N runs, K budget stops, R review returns.
+
+    ``base`` positions the runs in the past (seconds before now). The gate decides
+    "latest run" by ``started_at``, so a test that mixes two histories fixes the order
+    through these bases instead of relying on insert order.
+    """
     now = int(time.time())
     for i in range(starts):
         outcome = "timed_out" if i < budget else ("changes_requested" if i < budget + returns else "completed")
@@ -52,7 +62,7 @@ def _incident(conn, task_id: str, *, starts: int = 3, budget: int = 2, returns: 
             "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
             " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (task_id, "03-software-engineer", "failed" if i < budget else "done", outcome,
-             now - 10_000 + i * 100, now - 10_000 + i * 100 + seconds[i % len(seconds)],
+             now - base + i * 100, now - base + i * 100 + seconds[i % len(seconds)],
              error),
         )
     conn.commit()
@@ -229,7 +239,8 @@ def test_the_dispatcher_routes_the_incident_card_and_spawns_no_fourth_run(
         assert spawns.count(tid) == 0
 
 
-def _quota_deaths(conn, task_id: str, *, count: int = 3, outcome: str = "rate_limited") -> None:
+def _quota_deaths(conn, task_id: str, *, count: int = 3, outcome: str = "rate_limited",
+                  base: int = 5_000) -> None:
     """Write ``count`` runs that died almost instantly with *outcome*."""
     now = int(time.time())
     for i in range(count):
@@ -241,7 +252,7 @@ def _quota_deaths(conn, task_id: str, *, count: int = 3, outcome: str = "rate_li
             "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
             " ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (task_id, "03-software-engineer", "rate_limited" if outcome == "rate_limited" else "failed",
-             outcome, now - 5_000 + i * 10, now - 5_000 + i * 10 + 1, error),
+             outcome, now - base + i * 10, now - base + i * 10 + 1, error),
         )
     conn.commit()
 
@@ -297,8 +308,8 @@ def test_the_quota_count_travels_with_the_route_event(kanban_home: Path) -> None
         tid = kb.create_task(
             conn, title="mixed history", assignee="03-software-engineer", created_by="operator-01",
         )
-        _quota_deaths(conn, tid, count=2)  # first: a quota wave …
-        _incident(conn, tid)              # … then the card's own 3 real attempts (latest run)
+        _quota_deaths(conn, tid, count=2, base=20_000)  # first: a quota wave (remote past) …
+        _incident(conn, tid)                            # … then the card's own 3 real attempts (latest run)
         stats = kbl.lifetime_stats(conn, tid)
         assert stats["runs"] == kbl.RUNS_LIMIT, "quota deaths must not inflate the count"
         assert stats["rate_limited"] == 2
@@ -386,6 +397,7 @@ def test_a_razbor_card_never_gets_a_child_razbor(kanban_home: Path) -> None:
         stuck = kb.create_task(
             conn, title="stuck", assignee="03-software-engineer", created_by="operator-01",
         )
+        _incident(conn, stuck)  # it really is stuck: 3 attempts, 2 budget stops, 1 review return
         first = kbl.escalate_if_stuck(conn, stuck)
         assert first is not None and first.analysis_card
         razbor = first.analysis_card
