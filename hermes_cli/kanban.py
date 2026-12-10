@@ -1003,9 +1003,28 @@ def _cmd_attach_rm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _linked_analysis_target(env_tid: Optional[str]) -> Optional[str]:
+    """For a worker whose own card is a card-разбора (own ``analysis_of`` event),
+    the one stuck card it may additionally act on; else None. Fails closed on
+    any read error so a non-analysis worker's scope never widens."""
+    if not env_tid:
+        return None
+    try:
+        with kbc.connect_closing() as conn:
+            return kb.analysis_target_id(conn, env_tid)
+    except Exception:
+        return None
+
+
 def _worker_run_id_for(task_id: str) -> Optional[int]:
     env_tid = os.environ.get("HERMES_KANBAN_TASK")
     if env_tid and env_tid != task_id:
+        # A card-разбора may additionally act on exactly the one stuck card its
+        # own ``analysis_of`` event names; that foreign card has no run id in
+        # this worker's env, so no run-ownership CAS applies (same as the
+        # foreign-child_id path in _cmd_link). Every other foreign task refused.
+        if _linked_analysis_target(env_tid) == task_id:
+            return None
         raise ValueError(f"worker is scoped to task {env_tid}; refusing to mutate {task_id}")
     raw = os.environ.get("HERMES_KANBAN_RUN_ID")
     if os.environ.get("HERMES_KANBAN_TASK") != task_id or not raw:

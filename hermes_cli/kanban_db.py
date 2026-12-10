@@ -2223,6 +2223,22 @@ def list_events(conn: sqlite3.Connection, task_id: str) -> list[Event]:
     return [Event.from_row(r) for r in _task_rows(conn, "task_events", task_id, "created_at ASC, id ASC")]
 
 
+def analysis_target_id(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """The stuck card ``task_id`` (an analysis/routing card) was spawned to
+    analyse, from its ``analysis_of`` event's ``analysis_of`` payload field, else
+    None. This is the one foreign card a card-разбор may additionally mutate;
+    every other card stays out of scope. Returns None for any non-analysis card
+    so the ordinary ownership check is untouched."""
+    for ev in list_events(conn, task_id):
+        if ev.kind == "analysis_of":
+            payload = ev.payload or {}
+            if isinstance(payload, dict):
+                target = payload.get("analysis_of")
+                if isinstance(target, str) and target:
+                    return target
+    return None
+
+
 def _insert_comment(
     conn: sqlite3.Connection, task_id: str, author: str, body: str, created_at: int,
 ) -> None:

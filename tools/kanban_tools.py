@@ -241,6 +241,21 @@ def _worker_run_id(task_id: str) -> Optional[int]:
         return None
 
 
+def _linked_analysis_target(env_tid: Optional[str]) -> Optional[str]:
+    """For a dispatcher-spawned worker whose own card is an analysis/routing card
+    (``analysis_of`` event with a payload ``analysis_of`` target), return that one
+    foreign card it may also mutate. None for every ordinary worker, so a
+    non-analysis worker's ownership scope is unchanged. Best-effort: any DB read
+    failure returns None (fails closed — the mutation is refused)."""
+    if not env_tid:
+        return None
+    try:
+        with _board(None, quiet_close=True) as (kb, conn):
+            return kb.analysis_target_id(conn, env_tid)
+    except Exception:
+        return None
+
+
 def _stamp_worker_session_metadata(task_id: str, metadata: Optional[dict]) -> Optional[dict]:
     """Add trusted worker session id metadata for this worker's own task."""
     session_id = _own_task_env(task_id, "HERMES_SESSION_ID")
@@ -252,12 +267,20 @@ def _enforce_worker_task_ownership(tid: str) -> None:
     prompt-injected ``task_id`` must not corrupt sibling/cross-tenant runs.
     Orchestrators (toolset enabled, no env task) legitimately route child tasks.
 
+    The ONE exception: a card-разбора (a card whose own ``analysis_of`` event
+    names a stuck card) may also mutate exactly that linked stuck card, so the
+    разбор can carry out the prescribed actions on the card it was routed to.
+    Any other foreign task — and every foreign task for ordinary workers —
+    stays refused.
+
     Tools like ``kanban_complete`` / ``kanban_block`` / ``kanban_heartbeat`` mutate run-lifecycle state, so
     a buggy or prompt-injected worker that passed an explicit ``task_id`` for some other task could corrupt
     sibling or cross-tenant runs (see #19534).
     """
     env_tid = os.environ.get("HERMES_KANBAN_TASK")
     if env_tid and tid != env_tid:
+        if _linked_analysis_target(env_tid) == tid:
+            return
         raise _Reject(
             f"worker is scoped to task {env_tid}; refusing to mutate {tid}. Use kanban_comment "
             f"to hand off information to other tasks, or kanban_create to spawn follow-up work.")
@@ -286,6 +309,7 @@ def _worker_guard(tool_name: str, args: dict) -> str:
         tool_name in _RUN_LIFECYCLE_TOOLS
         and os.environ.get("HERMES_KANBAN_TASK")
         and _worker_run_id(tid) is None
+        and _linked_analysis_target(os.environ.get("HERMES_KANBAN_TASK")) != tid
     ):
         raise _Reject(
             f"{tool_name} refused: this worker cannot resolve its "
