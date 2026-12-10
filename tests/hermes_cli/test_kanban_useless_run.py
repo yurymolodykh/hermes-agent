@@ -200,16 +200,25 @@ def test_an_anchor_from_an_earlier_attempt_proves_nothing(conn, board, tmp_path)
 
 
 def test_consecutive_connection_errors_park_the_run_with_the_cause(conn, board, tmp_path, monkeypatch):
-    """M model-connection failures in a row: the transport is the wall, not the card."""
+    """M model-connection failures in a row: the transport is the wall, not the card.
+
+    Feeds the REAL seam — a log in the live ``<home>/logs/managed-worker.log`` format
+    (every line gateway-tagged ``[pid N]``, human ``Attempt k/m failed: Connection error.``),
+    read by ``_evidence`` itself. No ``_evidence`` monkeypatch: this is the writer->reader
+    seam the round-1 review found uncovered.
+    """
     tid = _running_card(
         conn, tmp_path, started_ago=krp.idle_no_tool_seconds() + 60,
         workspace_state={"last_tool": None},
     )
+    pid = conn.execute("SELECT worker_pid FROM tasks WHERE id = ?", (tid,)).fetchone()[0]
     failures = krp.idle_connection_errors()
-    log = "\n".join(
-        f"API call failed (attempt {i}/3) error_type=APIConnectionError" for i in range(1, failures + 1)
+    log_lines = [f"[pid {pid}] ⚠️  Attempt {i}/2 failed: Connection error."
+                for i in (1, 2)] * (failures // 2 + 1)
+    (tmp_path / ".hermes" / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".hermes" / "logs" / "managed-worker.log").write_text(
+        "\n".join(log_lines) + "\n", encoding="utf-8",
     )
-    monkeypatch.setattr(kbi, "_evidence", lambda *a, **k: (False, krp.count_trailing_transport_errors(log)))
 
     parked = kbi.reclaim_useless_runs(conn, now=time.time())
 

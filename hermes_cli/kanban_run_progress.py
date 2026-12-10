@@ -49,6 +49,11 @@ _ATTEMPT_FAILED = re.compile(
 )
 _ATTEMPT_FAILED_HUMAN = re.compile(r"Attempt \d+/\d+ failed:", re.IGNORECASE)
 
+#: The owner-prefixed line the gateway writes to ``<home>/logs/managed-worker.log``
+#: (``gateway.session_managed_worker_log`` writes ``[pid N] <line>`` for every line),
+#: so a reclaim read can narrow to THIS attempt's worker and not another's.
+_PID_PREFIX = re.compile(r"^\[pid (\d+)\]")
+
 #: Exception classes that mean "the transport dropped", not "the provider refused us".
 #: Deliberately a closed set: a 401/402/403 is a credential/quota wall with its own
 #: path (``terminal_provider``), and flattening the two would hide the fixable one.
@@ -117,6 +122,42 @@ def read_progress_state(workspace: Optional[str | Path]) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+#: Relative location of the per-profile sink for managed-worker stderr
+#: (``gateway.session_managed_worker_log.LOG_NAME``).
+MANAGED_WORKER_LOG_REL = Path("logs") / "managed-worker.log"
+
+
+def read_managed_worker_log_tail(
+    profile_home: Optional[str | Path], tail_bytes: Optional[int] = None
+) -> Optional[str]:
+    """Tail of ``<profile_home>/logs/managed-worker.log``; ``None`` when absent/unreadable.
+
+    Best-effort like ``read_progress_state``: a missing/private log degrades to ``None``
+    (\"no evidence\"), never to \"the run is idle\". Every line carries a ``[pid N]``
+    prefix owned by the gateway, so the caller narrows with ``count_trailing_transport_errors``'s
+    ``pid`` filter rather than trusting whole-file text.
+    """
+    if not profile_home:
+        return None
+    path = Path(profile_home).expanduser() / MANAGED_WORKER_LOG_REL
+    try:
+        if not path.exists():
+            return None
+        if tail_bytes is None:
+            return path.read_text(encoding="utf-8", errors="replace")
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > tail_bytes:
+                f.seek(size - tail_bytes)
+                # Skip the partial first line unless the window has no newline at all.
+                probe = f.tell()
+                if not f.readline().endswith(b"\n") and f.tell() >= size:
+                    f.seek(probe)
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def had_tool_progress(workspace: Optional[str | Path], run_id: Optional[int]) -> Optional[bool]:
     """Whether THIS run has made a tool call yet.
 
@@ -138,17 +179,27 @@ def had_tool_progress(workspace: Optional[str | Path], run_id: Optional[int]) ->
     return bool(state.get("last_tool"))
 
 
-def count_trailing_transport_errors(log_text: Optional[str]) -> int:
+def count_trailing_transport_errors(log_text: Optional[str], *, pid: Optional[int] = None) -> int:
     """How many model attempts inside ``log_text`` failed on the transport.
 
     The log is append-only across re-runs, so only the newest attempt reading is
     meaningful: the count restarts at the newest successful tool/stream marker that
     follows a failure, which keeps one old outage from condemning a healthy run.
+
+    When ``pid`` is given, only lines the gateway tagged ``[pid <pid>]`` are judged
+    (``<home>/logs/managed-worker.log`` tags every line with the worker's pid), so
+    this attempt reads only its own worker's failures and not a sibling's. The human
+    form (``Attempt k/m failed: Connection error.``) carries no ``error_type=`` tag,
+    so it is counted when the failure text itself names a transport error.
     """
     if not log_text:
         return 0
     seen = 0
     for line in log_text.splitlines():
+        if pid is not None:
+            match = _PID_PREFIX.match(line)
+            if match is None or int(match.group(1)) != pid:
+                continue  # another worker's line is irrelevant to THIS worker
         match = _ATTEMPT_FAILED.search(line)
         if match is not None:
             if match.group("type") in TRANSPORT_ERROR_TYPES:
@@ -157,6 +208,10 @@ def count_trailing_transport_errors(log_text: Optional[str]) -> int:
             # a 401 between two connection errors means the class changed.
             continue
         if _ATTEMPT_FAILED_HUMAN.search(line):
+            # Human form carries no ``error_type=`` tag; count it only when the
+            # rendered failure text names a transport (the live managed-worker.log
+            # shape: ``Attempt k/m failed: Connection error.``), otherwise reset.
+            seen = seen + 1 if is_transport_error(line) else 0
             continue
         if "Tool " in line or "tool completed" in line or "receiving stream response" in line:
             # Real work after the failures: the stretch is over.
@@ -253,6 +308,7 @@ __all__ = [
     "idle_no_tool_seconds",
     "is_quota_error",
     "is_transport_error",
+    "read_managed_worker_log_tail",
     "read_progress_state",
     "run_evidence",
 ]

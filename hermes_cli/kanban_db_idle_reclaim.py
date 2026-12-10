@@ -38,15 +38,31 @@ def _db():
 
 
 def _evidence(
-    task_id: str, workspace: Optional[str], run_id: Optional[int], board: Optional[str],
+    task_id: str,
+    workspace: Optional[str],
+    run_id: Optional[int],
+    board: Optional[str],
+    worker_pid: Optional[int],
 ) -> tuple[Optional[bool], int]:
-    """``(tool_progress, trailing_transport_errors)`` for this attempt (never raises)."""
+    """``(tool_progress, trailing_transport_errors)`` for this attempt (never raises).
+
+    Transport failures live in the per-profile ``<home>/logs/managed-worker.log``
+    (``<kanban-root>/kanban/logs/<task>.log`` is the submitter's, which never sees the
+    model's ``API call failed …`` lines), each line tagged ``[pid N]``. Read THAT file,
+    narrowed to this attempt's ``worker_pid``, so one worker's outage parks only its own
+    run. A missing log (or an absent pid) degrades to 0 — \"no evidence\", never \"idle\".
+    """
     progress = _krp.had_tool_progress(workspace, run_id)
-    # ``read_worker_log`` already answers ``None`` for a missing/unreadable file.
-    log_text = _db().read_worker_log(
-        task_id, tail_bytes=_krp.LOG_TAIL_BYTES, board=board,
+    try:
+        from hermes_constants import get_hermes_home
+
+        profile_home = str(get_hermes_home())
+    except Exception:
+        profile_home = None
+    log_text = _krp.read_managed_worker_log_tail(profile_home, tail_bytes=_krp.LOG_TAIL_BYTES)
+    return progress, _krp.count_trailing_transport_errors(
+        log_text, pid=worker_pid,
     )
-    return progress, _krp.count_trailing_transport_errors(log_text)
 
 
 def reclaim_useless_runs(
@@ -87,7 +103,9 @@ def reclaim_useless_runs(
             continue
         tid = row["id"]
         run_id = _db()._opt_int(_db()._row_get(row, "current_run_id"))
-        progress, transport_errors = _evidence(tid, row["workspace_path"], run_id, board)
+        progress, transport_errors = _evidence(
+            tid, row["workspace_path"], run_id, board, worker_pid=row["worker_pid"],
+        )
         verdict = _krp.classify_useless_run(
             run_id=run_id,
             started_at=started_at,
