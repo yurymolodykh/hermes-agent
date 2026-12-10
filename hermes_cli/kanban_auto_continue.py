@@ -574,19 +574,30 @@ def apply_trip(
     if plan.mode == "block" and plan.reason != EXHAUSTED_REASON:
         # The caller's own block (disabled, infrastructure, terminal provider,
         # force_trip): keep the legacy transition and its ``gave_up`` event.
-        # ``block_kind`` is stated, not defaulted: a transport/quota trip is the
-        # platform's wall (``capability``), a timeout with no step is the card's
-        # (``needs_input``).
-        block_kind = _BLOCK_KIND_BY_REASON.get(plan.reason, "needs_input")
-        conn.execute(
-            "UPDATE tasks SET status = 'blocked', block_kind = ?, "
-            "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
-            + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
-               "worker_started_at = NULL, " if release_claim else "")
-            + "consecutive_failures = ?, last_failure_error = ? "
-            "WHERE id = ? AND status IN ('running', 'ready', 'review')",
-            (block_kind, failures, error, task_id),
-        )
+        # Only the two reasons this card added carry an explicit ``block_kind``; every
+        # other legacy block stays UNTYPED on purpose, so the supervisor can classify
+        # it in place later (``block_task`` #117363). Stamping a kind here would take
+        # that decision away from it.
+        block_kind = _BLOCK_KIND_BY_REASON.get(plan.reason)
+        if block_kind is not None:
+            conn.execute(
+                "UPDATE tasks SET status = 'blocked', block_kind = ?, "
+                "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
+                + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+                   "worker_started_at = NULL, " if release_claim else "")
+                + "consecutive_failures = ?, last_failure_error = ? "
+                "WHERE id = ? AND status IN ('running', 'ready', 'review')",
+                (block_kind, failures, error, task_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE tasks SET status = 'blocked', "
+                + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+                   "worker_started_at = NULL, " if release_claim else "")
+                + "consecutive_failures = ?, last_failure_error = ? "
+                "WHERE id = ? AND status IN ('running', 'ready', 'review')",
+                (failures, error, task_id),
+            )
         payload = {**base, "error": error, "retry_status": retry_status,
                    "kind": block_kind, "auto_continue_blocked": plan.reason}
         run_id = None
