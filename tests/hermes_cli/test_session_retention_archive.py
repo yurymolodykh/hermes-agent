@@ -126,6 +126,78 @@ def test_restore_recreates_pruned_parent_session(store):
     assert db._conn.execute("SELECT 1 FROM sessions WHERE id='s1'").fetchone() is not None
 
 
+def test_restore_of_two_pruned_sessions_sharing_a_title_placeholder(tmp_path):
+    """Two pruned sessions must BOTH come back (defect t_8b3c7682).
+
+    `sessions.title` sits under a partial UNIQUE index (idx_sessions_title_unique), so two LIVE
+    sessions can never share a title. But when retention prunes both session rows, the restore
+    placeholder for each used a fixed label, so the second placeholder was silently swallowed by
+    INSERT OR IGNORE -> its session row never existed -> the restore died with
+    `FOREIGN KEY constraint failed`. Each placeholder now embeds its own session_id, so both
+    distinct sessions restore in a row.
+    """
+    db = SessionDB(db_path=tmp_path / "state.db")
+    now = time.time()
+    for sid, title in (("sv1", "Plan Review Alpha"), ("sv2", "Plan Review Beta")):
+        db.create_session(sid, source="cli")
+        with db._lock:
+            db._conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
+            db._conn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                (sid, "user", f"old note {sid}", now - 70 * 86400),
+            )
+            db._conn.commit()
+    rep = db.archive_messages_to_store(older_than_s=RETENTION_DAYS_DEFAULT * 86400)
+    assert rep["archived"] == 2
+    # prune BOTH sessions entirely, as retention does for sessions at 90 days
+    with db._lock:
+        for sid in ("sv1", "sv2"):
+            db._conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
+            db._conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+        db._conn.commit()
+    rr = db.restore_archive_messages(all_periods=True)
+    assert rr["ok"] and rr["restored"] == 2
+    assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2
+    titles = {r[0]: r[1] for r in db._conn.execute(
+        "SELECT id, title FROM sessions WHERE id IN ('sv1','sv2')").fetchall()}
+    assert set(titles) == {"sv1", "sv2"}
+    assert titles["sv1"] != titles["sv2"]
+
+
+def test_archive_failure_never_deletes(tmp_path, monkeypatch):
+    """Retention order: a failed archive write must NOT delete any working-store row.
+
+    The retention chain archives BEFORE deleting; if the archive is unavailable (the write
+    raises), the rows must stay in place. This is the fail-closed guarantee the owner asked
+    for — data is never dropped without first landing in the archive.
+    """
+    import hermes_state_archive as hsa
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("s", source="cli")
+    now = time.time()
+    with db._lock:
+        db._conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+            ("s", "user", "ancient keeper", now - 80 * 86400),
+        )
+        db._conn.commit()
+
+    def _boom(*a, **k):
+        raise OSError("simulated unavailable archive (disk/perm)")
+
+    monkeypatch.setattr(hsa.SessionRetentionArchiveMixin, "_append_block", _boom)
+    before = db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    with pytest.raises(OSError):
+        db.archive_messages_to_store(older_than_s=RETENTION_DAYS_DEFAULT * 86400)
+    after = db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    assert after == before, "archive failure must not delete working rows"
+    assert db._conn.execute(
+        "SELECT content FROM messages WHERE id = (SELECT MAX(id) FROM messages)"
+    ).fetchone()[0] == "ancient keeper"
+
+
+
 def test_cli_dry_run_prints_candidate_count_not_archived(store, capsys):
     """The `--dry-run` surface prints the *candidate* count (the store returns `candidates`,
     with `archived` pinned to 0), not the always-zero `archived` field (defect t_f830824c)."""

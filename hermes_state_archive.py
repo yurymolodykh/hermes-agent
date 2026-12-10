@@ -463,7 +463,13 @@ class SessionRetentionArchiveMixin:
         if "hidden" in cols:
             values["hidden"] = 1
         if "title" in cols:
-            values["title"] = "Restored from message archive"
+            # `sessions.title` sits under a partial UNIQUE index (idx_sessions_title_unique,
+            # WHERE title IS NOT NULL). A fixed label would make the SECOND placeholder for a
+            # different pruned session collide on that index: INSERT OR IGNORE swallows it, the
+            # session row is never created, and the restore then dies with
+            # `FOREIGN KEY constraint failed`. session_id is the primary key, so embedding it
+            # keeps every placeholder distinct while staying human-readable for an operator.
+            values["title"] = f"Restored from message archive ({session_id})"
         names = ", ".join(values)
         marks = ", ".join("?" * len(values))
         self._conn.execute(f"INSERT OR IGNORE INTO sessions ({names}) VALUES ({marks})",
