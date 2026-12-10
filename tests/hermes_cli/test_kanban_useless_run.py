@@ -213,8 +213,13 @@ def test_consecutive_connection_errors_park_the_run_with_the_cause(conn, board, 
     )
     pid = conn.execute("SELECT worker_pid FROM tasks WHERE id = ?", (tid,)).fetchone()[0]
     failures = krp.idle_connection_errors()
-    log_lines = [f"[pid {pid}] ⚠️  Attempt {i}/2 failed: Connection error."
-                for i in (1, 2)] * (failures // 2 + 1)
+    # Exactly ``failures`` lines: each human-form ``Attempt k/m failed: …`` line the
+    # reader counts adds exactly one, so the recorded transport_errors equals the
+    # threshold and the ``== failures`` assertion below is exact, not off-by-N.
+    log_lines = [
+        f"[pid {pid}] ⚠️  Attempt {i}/{failures} failed: Connection error."
+        for i in range(1, failures + 1)
+    ]
     (tmp_path / ".hermes" / "logs").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".hermes" / "logs" / "managed-worker.log").write_text(
         "\n".join(log_lines) + "\n", encoding="utf-8",
