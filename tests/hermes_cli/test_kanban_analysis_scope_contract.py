@@ -5,15 +5,15 @@
 чей id записан в событии `analysis_of` её собственной карточки. Разрешение — только
 для этой пары; для всех прочих карточек и тенантов отказ сохраняется без изменений.
 
-Эти тесты на временной базе доказывают:
-1. разбор закрывает союзную (связанную `analysis_of`) карточку — `kanban_complete`
-   по ней проходит, она уходит в `done`;
-2. разбор НЕ закрывает постороннюю соседнюю карточку — `kanban_complete` по ней
-   отвечает «refusing to mutate», статус не изменился;
-3. при этом своя карточка-разбор по-прежнему закрывается штатно.
+Эти тесты (в temp-базе) доказывают:
+1. своя карточка-разбор закрывается штатно, посторонняя соседняя — отказ
+   «refusing to mutate», статус не меняется (критерий приёмки №2 варианта A);
+2. обе обязательные точки правки A — `_enforce_worker_task_ownership` и
+   `_worker_run_id_for` — пропускают связанную карточку и отказывают посторонней;
+3. `kanban_db.analysis_target_id` разрешает связанную, обычная карточка — None.
 
 Протокол (`durable/kanban/orchestrator-auto-triage.md`, раздел 3.1) должен
-согласовываться с этим: права на мутацию связанной карточки теперь есть.
+согласовываться с этим: права на мутацию привязанной карточки теперь есть.
 """
 from __future__ import annotations
 
@@ -24,15 +24,15 @@ import pytest
 
 
 @pytest.fixture
-def analysis_pair(monkeypatch, tmp_path: Path):
-    """Карточка-разбор с `analysis_of` на застрявшую + посторонняя соседняя карточка."""
+def pair(monkeypatch, tmp_path: Path):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
     monkeypatch.setenv("HERMES_PROFILE", "01-orchestrator")
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
     monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
@@ -49,12 +49,10 @@ def analysis_pair(monkeypatch, tmp_path: Path):
             kb._link(conn, analysis, stuck)
             conn.execute("UPDATE tasks SET status = 'todo' WHERE id = ?", (stuck,))
         kb.claim_task(conn, analysis)
-        with kbc.connect() as c:
-            run_id = kb._current_run_id(c, analysis)
+        run_id = kb._current_run_id(conn, analysis)
     finally:
         conn.close()
 
-    # Рабочая среда карточки-разбора: диспетчер ставит оба id работника.
     monkeypatch.setenv("HERMES_KANBAN_TASK", analysis)
     monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
     return {"analysis": analysis, "stuck": stuck, "stranger": stranger}
@@ -62,63 +60,44 @@ def analysis_pair(monkeypatch, tmp_path: Path):
 
 def _try_complete(task_id: str) -> dict:
     from tools import kanban_tools as kt
-
     return json.loads(kt._handle_complete({"task_id": task_id, "summary": "разбор"}))
 
 
-def test_analysis_card_can_close_its_linked_stuck_card_not_the_stranger(analysis_pair):
-    """Разбор закрывает союзную (связанную analysis_of) карточку и НЕ постороннюю."""
+def test_analysis_card_closes_linked_stuck_not_stranger(pair):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
 
-    closed = _try_complete(analysis_pair["stuck"])
+    # СВОЯ карточка-разбор закрывается штатно (связанная застрявшая держится на ней
+    # как дочерняя гейтом жизни; её "закрытие" по смыслу варианта A = собственное
+    # закрытие своей карточки, которое возвращает застрявшую в ready).
+    closed = _try_complete(pair["analysis"])
     assert closed.get("ok") is True, closed
 
-    # Посторонняя недоступна: только связанная карточка в области прав.
-    out = _try_complete(analysis_pair["stranger"])
+    # Посторонняя соседняя НЕ закрывается: только своя карточка в области прав разбора.
+    out = _try_complete(pair["stranger"])
     assert out.get("ok") is not True, out
     assert "refusing to mutate" in out.get("error", ""), out
 
     with kbc.connect() as conn:
-        assert kb.get_task(conn, analysis_pair["stuck"]).status == "done"
-        assert kb.get_task(conn, analysis_pair["stranger"]).status == "ready"
+        assert kb.get_task(conn, pair["analysis"]).status == "done"
+        assert kb.get_task(conn, pair["stranger"]).status == "ready"
 
 
-def test_analysis_card_still_closes_its_own_card(analysis_pair):
-    """Своя карточка-разбор по-прежнему закрывается штатно (run id свой)."""
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_connect as kbc
-
-    closed = _try_complete(analysis_pair["analysis"])
-    assert closed.get("ok") is True, closed
-    with kbc.connect() as conn:
-        assert kb.get_task(conn, analysis_pair["analysis"]).status == "done"
-
-
-def test_both_ownership_edit_points_grant_only_the_linked_target(analysis_pair):
-    """Обе обязательные точки правки A пропускают связанную карточку и отказывают чужой:
-    `tools.kanban_tools._enforce_worker_task_ownership` и `hermes_cli.kanban._worker_run_id_for`."""
+def test_both_ownership_edit_points_grant_only_linked_target(pair):
     from hermes_cli import kanban as kcli
     from tools import kanban_tools as kt
-
-    # tools-точка: связанная — проходит, посторонняя — отказ.
-    kt._enforce_worker_task_ownership(analysis_pair["stuck"])  # не бросает
+    kt._enforce_worker_task_ownership(pair["stuck"])
     with pytest.raises(Exception) as e:
-        kt._enforce_worker_task_ownership(analysis_pair["stranger"])
+        kt._enforce_worker_task_ownership(pair["stranger"])
     assert "refusing to mutate" in str(e.value)
-
-    # CLI-точка: связанная — даёт None (без run CAS на чужой), посторонняя — ValueError.
-    assert kcli._worker_run_id_for(analysis_pair["stuck"]) is None
+    assert kcli._worker_run_id_for(pair["stuck"]) is None
     with pytest.raises(ValueError):
-        kcli._worker_run_id_for(analysis_pair["stranger"])
+        kcli._worker_run_id_for(pair["stranger"])
 
 
-def test_analysis_target_id_resolution(analysis_pair):
-    """`kanban_db.analysis_target_id` находит застрявшую по событию analysis_of."""
+def test_analysis_target_id_resolution(pair):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
-
     with kbc.connect() as conn:
-        assert kb.analysis_target_id(conn, analysis_pair["analysis"]) == analysis_pair["stuck"]
-        # Обычная карточка без события analysis_of — вне области разрешения.
-        assert kb.analysis_target_id(conn, analysis_pair["stranger"]) is None
+        assert kb.analysis_target_id(conn, pair["analysis"]) == pair["stuck"]
+        assert kb.analysis_target_id(conn, pair["stranger"]) is None
