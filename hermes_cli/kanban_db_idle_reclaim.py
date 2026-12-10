@@ -42,12 +42,10 @@ def _evidence(
 ) -> tuple[Optional[bool], int]:
     """``(tool_progress, trailing_transport_errors)`` for this attempt (never raises)."""
     progress = _krp.had_tool_progress(workspace, run_id)
-    try:
-        log_text = _db().read_worker_log(
-            task_id, tail_bytes=_krp.LOG_TAIL_BYTES, board=board,
-        )
-    except Exception:
-        log_text = None
+    # ``read_worker_log`` already answers ``None`` for a missing/unreadable file.
+    log_text = _db().read_worker_log(
+        task_id, tail_bytes=_krp.LOG_TAIL_BYTES, board=board,
+    )
     return progress, _krp.count_trailing_transport_errors(log_text)
 
 

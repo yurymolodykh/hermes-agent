@@ -1073,10 +1073,8 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None,
         # card's work being slow, it is the attempt never starting (10.12.2026: four such
         # walls in a row on one card). That shape must park the card instead of
         # auto-continuing into a fifth wall — the counter still moves either way.
-        try:
-            tool_progress = _krp.had_tool_progress(row["workspace_path"], run_id)
-        except Exception:
-            tool_progress = None
+        # ``had_tool_progress`` answers ``None`` on any unreadable evidence, never raises.
+        tool_progress = _krp.had_tool_progress(row["workspace_path"], run_id)
         with _kb.write_txn(conn):
             # Again under the write lock, after the kill wait: an interpreter that bound
             # meanwhile is invisible to the pid/claim CAS below. Host-local by the filter above.

@@ -74,7 +74,11 @@ LOG_TAIL_BYTES = 16 * 1024
 
 
 def _cfg_int(name: str, default: int) -> int:
-    """``kanban.<name>`` from the live config, else ``default`` (never raises)."""
+    """``kanban.<name>`` from the live config, else ``default``.
+
+    A broken or absent config must never make the sweep crash: the caller is a tick
+    that would otherwise stop reclaiming every other card too.
+    """
     try:
         from hermes_cli.config import load_config_readonly
 
@@ -83,7 +87,7 @@ def _cfg_int(name: str, default: int) -> int:
         if value is None:
             return default
         parsed = int(value)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return default
     return parsed if parsed > 0 else default
 
