@@ -183,6 +183,70 @@ def push_fuse_refusal(repo: Path, branch: str, hits: list[dict]) -> str:
             f"(убрать реальное значение / заменить на фикстуру), затем повторить.")
 
 
+#: Переменная-ключ явного обхода предохранителя. Предохранитель — отказ ДО сети;
+#: без набора он НЕ должен молча пропускать отправку. Единственный разрешающий
+#: обход — явная ``OPS_GITPUSH_ALLOW_UNSCANNED=1``, и он пишет событие в журнал.
+FUSE_BYPASS_ENV = "OPS_GITPUSH_ALLOW_UNSCANNED"
+#: Имя журнального события явного обхода (карточка t_6077a057).
+FUSE_BYPASS_EVENT = "secret-fuse-bypassed"
+
+
+def secret_fuse(repo: Path, branch: str, base: str, head: str,
+                sc: list[tuple[str, re.Pattern]] | None = None) -> tuple[bool, str]:
+    """Решение предохранителя перед push: ``(разрешить?, сообщение)``.
+
+    Порядок (отказ ДО сети — смысл предохранителя):
+      * Набор признаков недоступен (``sc`` пуст) — по умолчанию **запрет**:
+        ``(False, ...)`` с инструкцией. Раньше такое разрешало отправку, и отказ
+        приходил от GitHub уже после неё (карточка t_6077a057).
+      * Обход — ТОЛЬКО ``OPS_GITPUSH_ALLOW_UNSCANNED=1``: ``(True, ...)`` с событием
+        ``secret-fuse-bypassed`` и записью в журнал.
+      * Набор загружен и в диапазоне ``base..head`` найдены признаки — ``(False, ...)``
+        с точным ``<путь>:<строка>`` (см. ``push_fuse_refusal``).
+      * Набор загружен и диапазон чист — ``(True, "")``.
+
+    ``base`` — верхушка удалённого (``push_range_base``), ``head`` — локальная
+    верхушка. Возвращаемый кортеж совместим с вызывающим кодом ``ops-gitpush.py``:
+    первый элемент — разрешать ли отправку.
+    """
+    if sc is None:
+        sc = load_secret_patterns()
+    if not sc:
+        if os.environ.get(FUSE_BYPASS_ENV) == "1":
+            _log_fuse_event(FUSE_BYPASS_EVENT,
+                           f"предохранитель обойдён явно ({FUSE_BYPASS_ENV}=1): отправка не проверена")
+            return True, (f"предохранитель обойдён по явному разрешению "
+                         f"({FUSE_BYPASS_ENV}=1) — сканирование не выполнялось")
+        return False, ("предохранитель не может проверить: набор признаков недоступен "
+                      "(secret_patterns.py не найден). Отправка НЕ выполнена. Почините загрузку "
+                      "набора: восстановите scripts/secret_patterns.py рядом с модулем или в "
+                      "/home/hermes/.hermes/hermes-agent/scripts, либо задайте "
+                      "SECRET_PATTERNS_DIR на каталог с набором. Осознанный обход — только "
+                      f"{FUSE_BYPASS_ENV}=1.")
+    hits = scan_rev_range(repo, base, head, sc)
+    if hits:
+        return False, push_fuse_refusal(repo, branch, hits)
+    return True, ""
+
+
+def _log_fuse_event(event: str, detail: str) -> None:
+    """Запись журнального события предохранителя (без зависимостей от ops-gitpush.py).
+
+    Использует тот же аппарат журнала, если он доступен (``log_event`` на случай
+    вызова из ops-gitpush.py), иначе не мешает работе: журнальная запись — не
+    критичный путь решения, сам отказ/обход возвращается в кортеже.
+    """
+    try:
+        from hermes_ops import log_event  # type: ignore
+        log_event(event, detail)
+    except Exception:
+        try:
+            import opslib  # type: ignore  # ops-gitpush.py кладёт opslib в sys.path
+            opslib.log_event(event, detail)
+        except Exception:
+            pass
+
+
 # ------------------------------------------------------------ разбор отказа push
 #
 # Отказ GitHub по защите секретов приходит из push-protection с текстом
@@ -268,6 +332,19 @@ def _run_selftest() -> int:
             os.environ.pop("SECRET_PATTERNS_DIR", None)
         else:
             os.environ["SECRET_PATTERNS_DIR"] = saved
+
+    # --- критерий 2 (t_6077a057): без набора — ОТКАЗ, обход только ALLOW_UNSCANNED ---
+    # Проверяем сам решающий выключатель secret_fuse на пустом наборе (sc=[] —
+    # «набор недоступен»), не завися от резервного каталога: пустой набор даёт
+    # (False, ...), а OPS_GITPUSH_ALLOW_UNSCANNED=1 — (True, ...) + событие.
+    deny, deny_msg = secret_fuse(Path("."), "main", _EMPTY_TREE, "HEAD", sc=[])
+    check(deny is False and "набор признаков недоступен" in deny_msg,
+          "пустой набор -> secret_fuse ЗАПРЕЩАЕТ отправку (False, ...)")
+    os.environ[FUSE_BYPASS_ENV] = "1"
+    allow, allow_msg = secret_fuse(Path("."), "main", _EMPTY_TREE, "HEAD", sc=[])
+    check(allow is True and "обойдён по явному разрешению" in allow_msg,
+          f"{FUSE_BYPASS_ENV}=1 -> secret_fuse разрешает (True, ...)")
+    os.environ.pop(FUSE_BYPASS_ENV, None)
 
     # --- критерий 2: разбор ответов (без сети) ---
     kind1, _ = classify_push_failure(1,
