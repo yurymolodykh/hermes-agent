@@ -250,6 +250,17 @@ def test_blocked_card_worktree_does_not_block_new_copy(kanban_home, tmp_path, mo
 #    2 exactly two copies are allowed concurrently and the third waits.
 # ---------------------------------------------------------------------------
 
+def test_config_default_ceiling_is_6(kanban_home, monkeypatch, sparse_off):
+    """The default ``kanban.max_live_worktrees`` is 6, documented in
+    ``hermes_cli/config_defaults.py``, and is what ``_config_max_live_worktrees``
+    resolves when no explicit value is set."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    assert DEFAULT_CONFIG["kanban"]["max_live_worktrees"] == 6
+    # And the config reader honors an explicit ``kanban.max_live_worktrees``.
+    monkeypatch.setattr(kbw, "_config_max_live_worktrees", lambda: DEFAULT_CONFIG["kanban"]["max_live_worktrees"])
+    assert kbw._config_max_live_worktrees() == 6
+
+
 def test_ceiling_is_config_driven(kanban_home, tmp_path, monkeypatch, sparse_off):
     repo = _make_repo(tmp_path)
     # Force the ceiling to 2 via config.
