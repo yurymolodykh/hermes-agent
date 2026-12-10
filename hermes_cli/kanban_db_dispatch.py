@@ -197,6 +197,12 @@ class DispatchResult:
     permission). The card stays ``ready`` and costs no failure: nothing about the
     card ran, only its environment was missing. See
     :mod:`hermes_cli.kanban_db_worker_env`."""
+    skipped_worktree_capacity: list[str] = field(default_factory=list)
+    """Claimed task ids deferred because card worktree provisioning hit a
+    scheduler-level bound (``kanban.max_live_worktrees`` ceiling or low free
+    disk). The card returns to ``ready``, consumes no attempt, records no
+    ``last_failure_error``, and journals ``worktree_ceiling_wait`` — a wave of
+    cards no longer burns retry budget on the worktree ceiling."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -2202,6 +2208,44 @@ def _note_capacity_wait(conn: sqlite3.Connection, task_id: str, bucket: str) -> 
         _kb._append_event(conn, task_id, "capacity_wait", {"reason": reason, "bucket": bucket})
 
 
+# Same throttle as ``_note_capacity_wait``: one ``worktree_ceiling_wait`` line per
+# window, so a full ceiling does not bury the journal with a line per card per tick.
+_WORKTREE_CEILING_WAIT_INTERVAL_SECONDS = 600
+
+
+def _defer_for_worktree_capacity(
+    conn: sqlite3.Connection, task_id: str, reason: str, run_id: Optional[int] = None,
+) -> None:
+    """Return a claimed card to its queue phase on a *capacity wait*.
+
+    Worktree provisioning is deferred (ceiling reached or disk low) — a
+    scheduler-level bound, not a card defect. The card's claim is released, its
+    run is closed with a neutral outcome, ``consecutive_failures`` is left
+    unchanged and ``last_failure_error`` untouched, and a ``worktree_ceiling_wait``
+    event names the reason on the card so ``hermes kanban tail`` shows why it
+    stayed ``ready``. The next tick re-claims and re-attempts it.
+    """
+    retry_status = _kb._retry_status_for_run(conn, task_id, run_id)
+    with _kb.write_txn(conn):
+        conn.execute(
+            "UPDATE tasks SET status = ?, claim_lock = NULL, claim_expires = NULL, "
+            "worker_pid = NULL, worker_started_at = NULL "
+            "WHERE id = ? AND status = 'running'",
+            (retry_status, task_id),
+        )
+        _kb._end_run(conn, task_id, outcome="worktree_wait", status=retry_status,
+                     error=None, metadata={"reason": reason})
+        last = conn.execute(
+            "SELECT created_at FROM task_events WHERE task_id = ? "
+            "AND kind = 'worktree_ceiling_wait' ORDER BY id DESC LIMIT 1", (task_id,),
+        ).fetchone()
+        if last is None or int(time.time()) - int(last["created_at"] or 0) >= _WORKTREE_CEILING_WAIT_INTERVAL_SECONDS:
+            _kb._append_event(
+                conn, task_id, "worktree_ceiling_wait",
+                {"reason": reason, "retry_status": retry_status},
+            )
+
+
 def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
     """Reset the unified consecutive-failures counter.
 
@@ -2908,6 +2952,19 @@ def _dispatch_lane_task(
             workspace, resolved_branch_name = _kbw._resolve_worktree_workspace(claimed, board=board, conn=conn)
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board, conn=conn)
+    except _kbw.WorktreeCeilingWait as exc:
+        # A scheduler-level bound (live-worktree ceiling reached, or free disk below
+        # the floor) — NOT a card defect. Return the card to its queue phase without
+        # consuming an attempt or recording a last_failure_error, and name the wait
+        # in its journal. The next tick re-claims and re-attempts it.
+        reason = getattr(exc, "reason", "ceiling")
+        _kb._log.warning(
+            "kanban dispatch: deferring %s: %s", task_id, exc,
+        )
+        run_id = _kb._current_run_id(conn, claimed.id)
+        _defer_for_worktree_capacity(conn, claimed.id, reason, run_id)
+        result.skipped_worktree_capacity.append(claimed.id)
+        return False
     except Exception as exc:
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",

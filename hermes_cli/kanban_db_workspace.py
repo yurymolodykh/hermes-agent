@@ -863,6 +863,75 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
 _MAX_LIVE_WORKTREES = 6
 _WORKTREE_FULL_ENV = "HERMES_KANBAN_WORKTREE_FULL"
 
+# Default threshold below which card worktree provisioning is deferred with a
+# clear *disk* message rather than a generic refusal. Overridable via
+# ``kanban.min_free_disk_bytes`` in config.yaml (``hermes_cli/config_defaults.py``).
+_MIN_FREE_DISK_BYTES = 20 * 1024 ** 3  # 20 GiB
+
+# A card worktree is "live" (counts against the ceiling) only while its card is
+# actually running. Every other state — closed, archived, blocked, waiting in the
+# queue — holds an idle copy that is reclaimed before a new one is created, so
+# the ceiling stays a disk bound and never a queue blocker. ``None``/unknown
+# counts as live: an unresolvable board must not let a new copy exceed the bound.
+_LIVE_WORKTREE_STATUSES = frozenset({"running"})
+
+
+class WorktreeCeilingWait(Exception):
+    """Card worktree provisioning is deferred, not a card defect.
+
+    Raised when another live copy would exceed ``kanban.max_live_worktrees``
+    (``reason="ceiling"``: peers still running) or free disk would drop below
+    ``kanban.min_free_disk_bytes`` (``reason="disk"``). Dispatch treats this as a
+    wait — the card returns to the queue, consumes no attempt and records no
+    ``last_failure_error``, and journals a ``worktree_ceiling_wait`` event, so a
+    burst of cards no longer burns attempts on a scheduler-level bound.
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _config_max_live_worktrees() -> int:
+    """Live-worktree ceiling from ``kanban.max_live_worktrees`` (default 6)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("max_live_worktrees")
+    except Exception:
+        return _MAX_LIVE_WORKTREES
+    try:
+        ival = int(raw)
+    except (TypeError, ValueError):
+        return _MAX_LIVE_WORKTREES
+    return ival if ival >= 1 else _MAX_LIVE_WORKTREES
+
+
+def _config_min_free_disk_bytes() -> int:
+    """``kanban.min_free_disk_bytes`` (default ``_MIN_FREE_DISK_BYTES``)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("min_free_disk_bytes")
+    except Exception:
+        return _MIN_FREE_DISK_BYTES
+    try:
+        ival = int(raw)
+    except (TypeError, ValueError):
+        return _MIN_FREE_DISK_BYTES
+    return ival if ival >= 0 else _MIN_FREE_DISK_BYTES
+
+
+def _card_has_live_worktree(status: Optional[str]) -> bool:
+    """True while a card's worktree may be in active use (running, or unknown)."""
+    return status is None or str(status) in _LIVE_WORKTREE_STATUSES
+
+
+def _free_disk_bytes_for(path: Path) -> int:
+    """Free bytes on the filesystem hosting ``path`` (0 when it cannot be read)."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 0
+
 # Top-level tracked directories excluded from a sparse card worktree. These are
 # the voluminous trees (the test suite is >8k files alone on hermes-agent) that
 # make up the bulk of every copy but are rarely needed to *write* code.
@@ -935,7 +1004,7 @@ def _apply_worktree_sparse(repo_root: Path, target: Path) -> None:
 
 def _live_linked_worktree_count(repo_root: Path, conn: Optional[sqlite3.Connection] = None) -> int:
     """Number of linked card worktrees under ``<repo>/.worktrees/`` with a live
-    (non-terminal) card, used to enforce ``_MAX_LIVE_WORKTREES``.
+    (currently ``running``) card, used to enforce the live-worktree ceiling.
 
     Unknown statuses count as live: the ceiling is a safety bound, and an
     unresolvable board must not let a new copy exceed it.
@@ -951,7 +1020,7 @@ def _live_linked_worktree_count(repo_root: Path, conn: Optional[sqlite3.Connecti
             status = _kb._task_status(conn, entry.name) if conn is not None else None
         except Exception:
             status = None
-        if status is None or status not in ("done", "archived", "failed", "cancelled"):
+        if _card_has_live_worktree(status):
             counter += 1
     return counter
 
@@ -959,13 +1028,16 @@ def _live_linked_worktree_count(repo_root: Path, conn: Optional[sqlite3.Connecti
 def _reclaim_terminal_card_worktrees(
     repo_root: Path, conn: Optional[sqlite3.Connection] = None
 ) -> int:
-    """Remove worktrees whose card is terminal AND holds no uncommitted/unpushed
-    work, so the ceiling is freed before a new copy is provisioned.
+    """Remove worktrees whose card holds no live work (anything but ``running``)
+    AND no uncommitted/unpushed work, so the ceiling is freed before a new copy
+    is provisioned.
 
     Reuses the same lossless guards as completion-time cleanup (clean tree and
     every commit reachable from a remote-tracking ref); any doubt keeps the
-    tree. Live (non-terminal) card worktrees are never touched. Returns the
-    number of worktrees removed.
+    tree. Cards that are actually running are never touched. Returns the number
+    of worktrees removed. An unresolvable status is treated as live (``None``),
+    matching ``_live_linked_worktree_count``, so an unknown board can never
+    cause a running card's tree to be removed.
     """
     wt_root = repo_root / ".worktrees"
     if not wt_root.is_dir():
@@ -978,7 +1050,7 @@ def _reclaim_terminal_card_worktrees(
             status = _kb._task_status(conn, entry.name) if conn is not None else None
         except Exception:
             status = None
-        if status not in ("done", "archived", "failed", "cancelled"):
+        if _card_has_live_worktree(status):
             continue  # live card — never touch
         if _is_linked_worktree_checkout(entry):
             _cleanup_worktree_workspace(entry.name, str(entry), f"wt/{entry.name}")
@@ -989,9 +1061,12 @@ def _reclaim_terminal_card_worktrees(
 def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, conn: Optional[sqlite3.Connection] = None) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``.
 
-    Refuses to create when the live linked-card ceiling (``_MAX_LIVE_WORKTREES``)
-    is already reached, and applies a sparse checkout (tests and heavy trees
-    excluded) unless ``HERMES_KANBAN_WORKTREE_FULL=1`` requests the full copy.
+    Before creating, worktrees whose card is no longer running are reclaimed and
+    the live-worktree ceiling (``kanban.max_live_worktrees``) and free disk
+    (``kanban.min_free_disk_bytes``) are enforced: exceeding either raises
+    :class:`WorktreeCeilingWait` — a *wait*, not a card defect. A sparse
+    checkout (tests and heavy trees excluded) is applied unless
+    ``HERMES_KANBAN_WORKTREE_FULL=1`` requests the full copy.
     """
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
@@ -999,12 +1074,25 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, conn: 
         return
     if not _worktree_full_requested():
         _reclaim_terminal_card_worktrees(repo_root, conn)
-    if not _worktree_full_requested() and _live_linked_worktree_count(repo_root, conn) >= _MAX_LIVE_WORKTREES:
-        raise RuntimeError(
-            f"refused to create card worktree for {target}: already "
-            f"{_MAX_LIVE_WORKTREES} live card worktrees (ceiling {_MAX_LIVE_WORKTREES}). "
-            f"Complete or archive finished cards, then re-run provisioning. Set "
-            f"{_WORKTREE_FULL_ENV}=1 only for sparse-off copies; it does not raise the ceiling."
+        max_live = _config_max_live_worktrees()
+        if _live_linked_worktree_count(repo_root, conn) >= max_live:
+            raise WorktreeCeilingWait(
+                "ceiling",
+                f"refused to create card worktree for {target}: already "
+                f"{max_live} live card worktrees (ceiling {max_live}); the card "
+                "will wait for a slot. Complete or archive finished cards or raise "
+                f"kanban.max_live_worktrees. {_WORKTREE_FULL_ENV}=1 only disables "
+                "the sparse copy; it does not raise the ceiling.",
+            )
+    # The disk bound guards every copy, full or sparse: a full checkout is the
+    # largest consumer, so an exhausted disk is reason to wait regardless.
+    min_free = _config_min_free_disk_bytes()
+    if min_free > 0 and _free_disk_bytes_for(repo_root) < min_free:
+        raise WorktreeCeilingWait(
+            "disk",
+            f"refused to create card worktree for {target}: free disk below "
+            f"kanban.min_free_disk_bytes ({min_free} bytes); the card will wait "
+            f"for disk space before provisioning.",
         )
     target.parent.mkdir(parents=True, exist_ok=True)
     if _git_branch_exists(repo_root, branch_name):

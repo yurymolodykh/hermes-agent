@@ -1961,6 +1961,18 @@ DEFAULT_CONFIG = {
         # poll makes the gate overshoot its ceiling by up to one interval, a faster one only adds
         # SQLite reads to a path that is already stopping.
         "restart_gate_poll_interval": 5,
+        # Worktree cards hold a linked git worktree under ``<repo>/.worktrees/<id>``. This is the
+        # ceiling on *concurrently live* copies — a card counts against it only while it is actually
+        # ``running``. A card that waits for a slot (ceiling reached or disk low) is deferred to the
+        # next tick WITHOUT consuming an attempt or recording a card failure (journal event
+        # ``worktree_ceiling_wait``); idle copies of non-running cards are reclaimed automatically
+        # before a new one is created, so this stays a disk bound, never a queue blocker. Raise it
+        # when many long-running cards legitimately need simultaneous copies.
+        "max_live_worktrees": 6,
+        # Free-disk floor (bytes) below which a new card worktree is deferred with a clear *disk*
+        # message instead of a generic refusal (same ``worktree_ceiling_wait`` wait semantics; disk
+        # frees up when running cards finish). 0 disables the disk check. Default 20 GiB.
+        "min_free_disk_bytes": 20 * 1024 * 1024 * 1024,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,

@@ -93,7 +93,7 @@ def test_explicit_full_request_includes_tests(tmp_path, sparse_off):
     assert (target / "tests" / "test_299.py").exists()
 
 
-def test_ceiling_refuses_new_copy_with_clear_message(tmp_path, sparse_off):
+def test_ceiling_deferrals_new_copy_with_clear_message(tmp_path, sparse_off):
     repo = _make_repo(tmp_path)
     # fill up to the ceiling (conn=None => every card worktree counts as live)
     for i in range(kbw._MAX_LIVE_WORKTREES):
@@ -101,11 +101,12 @@ def test_ceiling_refuses_new_copy_with_clear_message(tmp_path, sparse_off):
         kbw._ensure_git_worktree(repo, (repo / ".worktrees" / iid).resolve(),
                                 f"wt/{iid}", conn=None)
     assert kbw._live_linked_worktree_count(repo, None) >= kbw._MAX_LIVE_WORKTREES
-    with pytest.raises(RuntimeError) as ei:
+    with pytest.raises(kbw.WorktreeCeilingWait) as ei:
         kbw._ensure_git_worktree(repo, (repo / ".worktrees" / "t_deadbeef").resolve(),
                                 "wt/t_deadbeef", conn=None)
     msg = str(ei.value).lower()
-    assert "ceiling" in msg and "refused" in msg
+    assert "refused" in msg and "ceiling" in msg
+    assert ei.value.reason == "ceiling"
     assert not (repo / ".worktrees" / "t_deadbeef").exists()
 
 
