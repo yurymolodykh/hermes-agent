@@ -1913,6 +1913,13 @@ DEFAULT_CONFIG = {
         # Deliver Kanban subscriptions from this gateway; false stops the idle board probe.
         "notify_in_gateway": True,
         "owner_delivery_policy": owner_delivery_policy_default(),
+        # Tree-wide model pin: a task filed from a chat whose model is listed here is worked
+        # by cards that all run on that model (root card + every child a worker files), and
+        # those cards get their wall-clock fuse multiplied by ``time_multiplier``. Read from
+        # the SHARED root config so one entry covers every user and every profile (profiles
+        # do not inherit each other's config.yaml); a profile may override an entry for
+        # itself. Shape: {"<model>": {"provider": "<name>", "time_multiplier": 2}}.
+        "model_tree_pins": {},
         # Machine guards against silent work loss on code cards: a handoff must name a
         # commit a real repository holds, and a development profile's card never lands
         # in the disposable scratch directory (whose cleanup deletes the work).

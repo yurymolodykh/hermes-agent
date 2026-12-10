@@ -61,6 +61,18 @@ def build_kanban_policy(connection, params, config):
     for name, value in route:
         if value:
             params_policy[name] = value
+    # A pinned model that carries a multiplier in ``kanban.model_tree_pins`` was filed
+    # with a multiplied card fuse; the soft run budget must be lifted with it, or the
+    # worker wraps up at the profile's default budget well inside the card's wall.
+    try:
+        from hermes_cli import kanban_model_pins as _kmpins
+
+        _lifted = _kmpins.lifted_run_budget(
+            ((config or {}).get('agent') or {}).get('run_budget_seconds'), task.model_override)
+        if _lifted:
+            params_policy['run_budget'] = _lifted
+    except Exception:  # health: allow BLE001 -- a budget lift must never block a claim
+        pass
     private = {}
     policy = build_policy(params_policy, config, private_secrets=private)
     if policy.model is None:

@@ -1252,6 +1252,25 @@ def _handle_create(args: dict, **kw) -> str:
         if project_id is None and workspace_kind is None and workspace_path is None:
             if self_task is not None and self_task.project_id:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
+        # Tree-wide model pin (``kanban.model_tree_pins``): a chat set to a pinned model
+        # files a tree that runs on that model — the root card here, and every child a
+        # worker creates (it inherits the parent card's pin). The multiplied fuse is
+        # applied one layer down, in ``kanban_db.create_task``, for every surface. See
+        # ``hermes_cli.kanban_model_pins`` for the precedence. Fail-open: any trouble
+        # leaves the card exactly as it was.
+        try:
+            from hermes_cli import kanban_model_pins as _kmpins
+            _pin = _kmpins.resolve_card_pin(
+                model=model_override, provider=provider_override,
+                parent_model=(self_task.model_override if self_task else None),
+                parent_provider=(self_task.provider_override if self_task else None),
+                session_id=session_id,
+            )
+            if _pin:
+                model_override = _pin["model"]
+                provider_override = _pin["provider"] or provider_override
+        except Exception:  # health: allow BLE001 -- the pin must never block filing
+            logger.warning("kanban_create: model-tree pin skipped", exc_info=True)
         new_tid = kb.create_task(
             conn, title=str(title).strip(), body=body, assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),

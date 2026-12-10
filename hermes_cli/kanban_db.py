@@ -1477,6 +1477,17 @@ def create_task(
     # because nothing downstream reads this as a dispatcher-wide fallback.
     if max_runtime_seconds is None:
         max_runtime_seconds = DEFAULT_MAX_RUNTIME_SECONDS
+        # A card pinned to a model that carries ``time_multiplier`` in
+        # ``kanban.model_tree_pins`` gets that much more wall — the same single choke point
+        # for every surface (tool, CLI, dashboard), so the fuse never depends on who filed.
+        try:
+            from hermes_cli.kanban_model_pins import fuse_seconds
+
+            _fuse = fuse_seconds(model_override)
+            if _fuse:
+                max_runtime_seconds = _fuse
+        except Exception:  # health: allow BLE001 -- a bad pin table must not block filing
+            pass
     if not title or not title.strip():
         raise ValueError("title is required")
     # Fuse (t_e0c9e1ce, t_37c3fd9a): a card with NO author and no assignee any
