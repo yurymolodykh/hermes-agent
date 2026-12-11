@@ -163,6 +163,12 @@ DEFAULT_EXCLUDES = [
     # hundreds of MB of cache that are never project state.
     "chrome_cdp_profile/",
     "agent-browser-chrome-*/",
+    # Hermes agent profile runtime output: regenerable, parallel-deleted by cron retention,
+    # and never state a rollback should restore (config, scripts, memory are outside these).
+    "cron/output/",
+    "logs/",
+    "cache/",
+    "attachments/",
 ]
 
 # Git subprocess timeout (seconds).

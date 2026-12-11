@@ -202,10 +202,50 @@ def test_plain_git_add_failure_is_recorded_under_git_add(base, project, manager,
     assert len(notices) == 1
 
 
-# =========================================================================
-# The contract: ensure_checkpoint never raises, whatever the probe or a
-# partial install throws at it
-# =========================================================================
+def test_a_vanished_path_is_a_skip_and_the_snapshot_still_takes(
+    base, project, manager, notices,
+):
+    """A path that vanished mid-``git add`` must be dropped, not fatal: the snapshot
+    still takes and posts no warning, and the stale index entry is purged."""
+    volatile = project / "scratch_tmp"
+    cron_dir = volatile / "sess"
+    cron_dir.mkdir(parents=True)
+    (cron_dir / "run.md").write_text("v\n", encoding="utf-8")
+    (project / "main.py").write_text("print('hello')\n", encoding="utf-8")
+
+    # Seed: the volatile file is tracked, so the next ``git add`` will try to stat it.
+    assert manager.ensure_checkpoint(str(project), "seed") is True
+    store = _store(base)
+    index_file = _index_file(base, project)
+
+    # The retention path removes the file between git's list and its stat.
+    (cron_dir / "run.md").unlink()
+    real_err = "fatal: unable to stat 'scratch_tmp/sess/run.md': No such file or directory"
+
+    assert manager._restage_dropping_vanished(store, str(project), index_file, real_err) is True
+    # A vanished path is a skip, never a refusal: no failure, no warning on the channel.
+    assert manager.lock_report()["last_failure"] is None
+    assert "NOT being taken" not in "\n".join(notices)
+    assert len(notices) == 0
+
+    # The stale entry is gone from the index: it cannot re-trigger the same stat next pass.
+    _, cached, _ = checkpoints._run_git(
+        ["ls-files", "--cached"], store, str(project), index_file=index_file,
+    )
+    assert "scratch_tmp" not in cached
+
+
+def test_a_real_stage_error_stays_a_visible_failure(base, project, manager, notices):
+    """A refusal that is *not* a vanished path (permission denied) must stay visible."""
+    store = _store(base)
+    index_file = _index_file(base, project)
+    assert manager.ensure_checkpoint(str(project), "seed") is True
+    real_err = 'error: open("sub/secret.txt"): Permission denied\n' \
+              "fatal: unable to index file 'sub/secret.txt'"
+
+    # The exclusive permission case must NOT be swallowed as a silent vanish skip: the
+    # caller records it as a real refusal, so ``_restage_dropping_vanished`` returns False.
+    assert manager._restage_dropping_vanished(store, str(project), index_file, real_err) is False
 
 def test_a_probe_failure_that_is_not_an_oserror_still_never_raises(
     base, project, manager, notices, monkeypatch,

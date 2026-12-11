@@ -311,6 +311,74 @@ def index_lock_contention(stderr: str) -> Optional[str]:
     return match.group(0)
 
 
+# Git reports a file that disappeared between its directory walk and its stat as
+# ``fatal: unable to stat '<path>': No such file or directory`` (localised). A
+# quote inside a POSIX filename is escaped as ``'\''``; the split below never keys
+# on the error wording, only on the single-quoted '<path>' after "unable to stat".
+_VANISHED_PATH_RE = re.compile(r"unable to stat '((?:[^']|'\\'')*)'")
+
+
+def vanished_paths(stderr: str) -> list[str]:
+    """Worktree paths git could not stat (ENOENT) in a failed ``git add``.
+
+    These are paths that existed when the snapshot's path list was gathered but
+    were removed by a concurrent process (e.g. cron-output retention) before git
+    stat'ed them. Returns a de-duplicated list of the reported paths; ``[]`` when
+    the failure is anything else (permissions, a corrupt index), which must stay a
+    real failure.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _VANISHED_PATH_RE.finditer(stderr or ""):
+        raw = m.group(1).replace("'\\''", "'")
+        if raw and raw not in seen:
+            seen.add(raw)
+            out.append(raw)
+    return out
+
+
+def _exists_on_disk(working_dir: str, rel: str) -> bool:
+    """Whether *rel* still exists under *working_dir* (a silent skip gate).
+
+    A path git reported with ``unable to stat`` is only treated as *vanished*
+    when it is genuinely gone now: a permission or index error never reports a
+    path that still exists, so this keeps every real refusal a refusal.
+    """
+    try:
+        os.lstat(os.path.join(working_dir, rel))
+        return True
+    except OSError:
+        return False
+
+
+def _vanish_pathspec_file(vanished: list[str], base: Path, working_dir: str) -> Optional[str]:
+    """Write NUL-delimited literal excludes for the store and the vanished paths.
+
+    Returning the pathspec file's name for ``git add --pathspec-from-file=...``.
+    Mirrors ``tools.checkpoint_manager._write_oversize_pathspec`` so the store
+    self-exclusion rides in the same file (git refuses command-line pathspecs beside
+    ``--pathspec-from-file``). ``None`` if the file cannot be written to disk.
+    """
+    from tools.checkpoint_manager import _store_pathspecs
+    import tempfile
+    try:
+        fd, raw = tempfile.mkstemp(prefix="hermes-checkpoint-vanish-", suffix=".pathspec")
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            for rel in list(vanished) + _store_pathspecs(base, working_dir):
+                handle.write(os.fsencode(f":(exclude,top,literal){rel}"))
+                handle.write(b"\0")
+    except Exception:
+        try:
+            os.unlink(raw)
+        except OSError:
+            pass
+        return None
+    return raw
+
+
 def build_manager(
     enabled: bool = False,
     max_snapshots: int = 20,
@@ -456,6 +524,13 @@ class LockHygiene:
         if ok:
             return True, ""
         if index_lock_contention(err) is None:
+            # A path git discovered during its walk but which a concurrent process
+            # deleted before it stat'ed it aborts the whole ``git add -A``. Drop those
+            # vanished paths from the index (they no longer exist) and re-stage with
+            # them excluded, so one rotating cron-output file can't kill the snapshot.
+            # A vanished path is a skip, not a refusal: the snapshot still completes.
+            if self._restage_dropping_vanished(store, working_dir, index_file, err):
+                return True, ""
             self._record_failure(working_dir, "git add", err or "git add failed")
             return False, err
 
@@ -478,6 +553,56 @@ class LockHygiene:
             return True, ""
         self._record_failure(working_dir, "git add", err or "git add failed")
         return False, err
+
+    def _restage_dropping_vanished(
+        self, store: Path, working_dir: str, index_file: Path, err: str,
+    ) -> bool:
+        """Re-stage after a failed ``git add`` whose only trouble was vanished paths.
+
+        Returns ``True`` when git reported paths it could not stat and a re-run with
+        those paths excluded succeeded. The reported paths are purged from the index
+        first so the stale entries do not re-trigger the same stat on the next pass.
+        Any other failure (permission denied, a corrupt index) still returns ``False``
+        so the caller records it as a real, visible refusal.
+        """
+        from tools.checkpoint_manager import _GIT_TIMEOUT, _run_git, _unlink_quiet
+        vanished = [
+            p for p in vanished_paths(err)
+            if not _exists_on_disk(working_dir, p)
+        ]
+        if not vanished:
+            return False
+        try:
+            for p in vanished:
+                _run_git(
+                    ["update-index", "--force-remove", "--", p],
+                    store, working_dir,
+                    allowed_returncodes={1, 128},
+                    index_file=index_file,
+                )
+            specs = _vanish_pathspec_file(vanished, store.parent, working_dir)
+            if specs is None:
+                return False
+            try:
+                ok, _, _ = _run_git(
+                    ["add", "-A", f"--pathspec-from-file={specs}", "--pathspec-file-nul"],
+                    store, working_dir,
+                    timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                )
+            finally:
+                _unlink_quiet(Path(specs))
+            if ok:
+                journal_skip(
+                    Path(store).parent, stage="git add",
+                    working_dir=working_dir,
+                    reason="dropped {} path(s) that vanished during staging: {}".format(
+                        len(vanished), ", ".join(vanished[:5]),
+                    ),
+                )
+                return True
+        except OSError:
+            return False
+        return False
 
     def _nothing_to_snapshot(
         self, store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str],
