@@ -74,6 +74,10 @@ class OwnerDeliveryConfig:
     platforms: tuple[str, ...] = ("telegram",)
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
     suppress_summary_only_completion: bool = False
+    #: Owner rule 2026-12-11: a card's report must reach BOTH the chat it was born in
+    #: and the desktop chat the owner is working in right now. The notifier reads this
+    #: switch per tick (like ``enabled``), so flipping it is a live rollback.
+    mirror_to_owner_chat: bool = False
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -86,12 +90,14 @@ class OwnerDeliveryConfig:
         platforms = _string_tuple(raw.get("platforms"), cls.platforms)
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
         suppress_summary = raw.get("suppress_summary_only_completion", False)
+        mirror = raw.get("mirror_to_owner_chat", False)
         return cls(
             enabled=enabled,
             platforms=platforms,
             artifact_extensions=extensions,
             suppress_summary_only_completion=(
                 suppress_summary if isinstance(suppress_summary, bool) else False),
+            mirror_to_owner_chat=(mirror if isinstance(mirror, bool) else False),
         )
 
     def covers(self, platform: str) -> bool:
