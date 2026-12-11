@@ -6624,6 +6624,10 @@ def _build_call_kwargs(
             kwargs["_reasoning_config"] = dict(reasoning_config)
     # Conversation affinity (OpenCode relay, opt-in custom-provider header) — same key as the main
     # turn so compression/title/vision calls stay on the conversation's warm backend.
+    # SPIKE (fork/keep): side calls deliberately do NOT carry the keep/from headers — a title or
+    # compression request has a different history, so "keep" there would evict the conversation's
+    # own kept state (the engine releases a same-name keep it cannot start from). Only the main
+    # turn keeps/forks.
     from agent.opencode_affinity import merge_session_affinity_headers
     return merge_session_affinity_headers(kwargs, provider, base_url, _runtime_main_value("session_id") or None)
 
