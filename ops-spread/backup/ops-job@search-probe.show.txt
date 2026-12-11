@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 04:45:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 04:45:00 MSK }
+AccuracyUSec=3min
+RandomizedDelayUSec=4min
+Persistent=no
+Id=ops-job@search-probe.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

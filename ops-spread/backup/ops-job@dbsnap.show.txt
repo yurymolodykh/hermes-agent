@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 03:20:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 03:20:00 MSK }
+AccuracyUSec=2min
+RandomizedDelayUSec=20s
+Persistent=yes
+Id=ops-job@dbsnap.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled
