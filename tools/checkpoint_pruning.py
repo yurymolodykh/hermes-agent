@@ -252,26 +252,24 @@ class Pruner:
         return changed
 
     def enforce_size(self, cap_bytes: int) -> bool:
-        """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately."""
+        """Periodic size-cap prune. A snapshot cut only frees a byte when a following whole-pack
+        ``git gc`` prunes it out of the pack, and that repack is bounded to one per
+        ``repack_interval_seconds``. So: while the repack is throttled, cut nothing — every cut
+        now would hollow projects toward a single snapshot for space the next eligible repack
+        frees anyway (the review's 8,8 -> 1,1 data loss), and the honest answer is "not fitting
+        yet". When the repack is due, cut the oldest snapshot of the first project that still
+        has history, run that single allowed repack, and measure the post-repack pack.
+        A failed Git step raises immediately."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
-        self.reclaim()
-        if self.dir_size(self.store) <= cap_bytes:
-            return True
-        refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        # Keep the existing round-robin policy, remeasure after EACH rewrite.
-        # Twenty rounds bound maintenance when many large histories remain.
-        for _ in range(20):
-            changed = False
-            for ref in refs:
-                commits = self._commits(ref)
-                if len(commits) <= 1:
-                    continue
-                self._rewrite(ref, commits, commits[1:], gc=True)
-                changed = True
-                if self.dir_size(self.store) <= cap_bytes:
-                    return True
-            if not changed:
-                break
-        return False
+        if not self.gc_repack_eligible(self.store / REPACK_MARKER_NAME):
+            return False
+        for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():
+            commits = self._commits(ref)
+            if len(commits) <= 1:
+                continue
+            # One cut, then the one allowed repack; after it the pack cannot shrink again this
+            # pass, so the reachable set after this repack is the honest decision.
+            self._rewrite(ref, commits, commits[1:], gc=True)
+            return self.dir_size(self.store) <= cap_bytes
+        return self.dir_size(self.store) <= cap_bytes
