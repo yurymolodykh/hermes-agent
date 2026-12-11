@@ -40,7 +40,7 @@ def test_auto_maintenance_logs_a_size_cap_reclaim_without_dropping_entries(histo
     """
     import logging
 
-    base, project, _ = history
+    base, _project, _ = history
     store = checkpoints._store_path(base)
     caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
     assert checkpoints._dir_size_bytes(store) > 1024 * 1024
@@ -313,3 +313,53 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_reclaim_repacks_the_whole_pack_at_most_once_per_interval(history, monkeypatch):
+    """t_4a61a6e7: a whole-pack ``git gc`` (hundreds of MiB on a live checkpoint store) must
+    never run again within ``repack_interval_seconds``. The first ``reclaim`` repacks and
+    stamps the marker; the next is throttled (``.gc-pending`` kept so the work is reclaimed
+    later); once the marker ages past the interval it repacks again. The card's attribution
+    measured up to 12 whole-pack rewrites in 10 min under load; this is the regression that
+    bounds it to one per interval."""
+    from tools.checkpoint_pruning import REPACK_MARKER_NAME, REPACK_MIN_INTERVAL_SECONDS, Pruner
+    import time
+
+    base, _, _ = history
+    store = checkpoints._store_path(base)
+    gc_calls = []
+    original = checkpoints._run_git
+
+    def count_gc(args, *rest, **kwargs):
+        if args[0] == "gc":
+            gc_calls.append(args)
+        return original(args, *rest, **kwargs)
+
+    pruner = Pruner(checkpoints._run_git, store, str(base), checkpoints._GIT_TIMEOUT,
+                   checkpoints._dir_size_bytes, checkpoints._REFS_PREFIX,
+                   repack_interval_seconds=REPACK_MIN_INTERVAL_SECONDS)
+
+    marker = store / REPACK_MARKER_NAME
+    assert not marker.exists()
+    with monkeypatch.context() as mp:
+        mp.setattr(checkpoints, "_run_git", count_gc)
+        # Ensure there is something for gc to actually prune so a real repack happens.
+        loose = store / "garbage.bin"; loose.write_bytes(os.urandom(1_000_000))
+        ok, _, err = checkpoints._run_git(["hash-object", "-w", "-t", "blob", str(loose)], store, str(base))
+        assert ok, err
+        pruner.reclaim()
+    assert gc_calls == [["gc", "--prune=now", "--quiet"]]  # first reclaim repacks
+    assert marker.exists()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(checkpoints, "_run_git", count_gc)
+        pruner.reclaim()
+    assert len(gc_calls) == 1  # throttled: no second repack within the interval
+
+    with monkeypatch.context() as mp:
+        mp.setattr(checkpoints, "_run_git", count_gc)
+        import os as _os
+        at = float(time.time() - REPACK_MIN_INTERVAL_SECONDS - 60)
+        _os.utime(marker, (at, at))
+        pruner.reclaim()
+    assert len(gc_calls) == 2  # repacks again once the interval has elapsed

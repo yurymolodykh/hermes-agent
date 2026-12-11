@@ -18,6 +18,19 @@ class PruneError(RuntimeError):
 
 GC_PENDING_NAME = ".gc-pending"
 
+# Name of the per-store marker that bounds how often a whole-pack repack may rebuild
+# the pack. ``git gc`` rewrites the entire pack (~392 MiB for profile 02) regardless of
+# how many objects actually changed, so a repack on every over-cap overrun / gc-pending
+# drain amortizes into the write-budget leak the attribution measured (t_0a2b4be1 §3e:
+# up to 12 whole-pack rewrites in 10 min under load). The bound lives INSIDE ``reclaim()``
+# (not just at the 24h marker on the periodic caller), so no caller — the daily prune
+# cron, ``enforce_size``'s per-round loop, or an over-cap take — can repack more often
+# than ``REPACK_MIN_INTERVAL_SECONDS``. A throttled reclaim still expires the reflog and
+# leaves ``.gc-pending`` so the real (once-per-interval) repack reclaims the space later;
+# the cheap ref rewrite is never thickened.
+REPACK_MARKER_NAME = ".last-repack"
+REPACK_MIN_INTERVAL_SECONDS = 24 * 3600
+
 # How long a *snapshot* waits for the store lock before giving up. The holder is another
 # process's snapshot, and one snapshot is not atomic: measured on a 24k-file tree, a single
 # ``ensure_checkpoint`` holds the lock for ~15 s and ``git add -A`` alone is ~12 s of it. A second
@@ -129,6 +142,7 @@ class Pruner:
     timeout: int
     dir_size: Callable[[Path], int]
     refs_prefix: str
+    repack_interval_seconds: int = REPACK_MIN_INTERVAL_SECONDS
 
     def _git(self, args: list[str], **kwargs) -> str:
         ok, output, error = self.run_git(args, self.store, self.cwd, **kwargs)
@@ -137,17 +151,46 @@ class Pruner:
         return output
 
     def reclaim(self) -> None:
-        """Full ``git gc`` — tens of seconds on a GB store, so only the periodic prune calls it.
-        A ref rewrite that ran without it leaves a marker so the next prune reclaims."""
+        """Full ``git gc`` — tens of seconds on a GB store, at most once per
+        ``repack_interval_seconds``. A ref rewrite that ran without it leaves a marker
+        so the next eligible reclaim re-runs it. The interval is marker-bounded here (by
+        default 24 h), not just on the periodic caller, so a burst of over-cap visits can
+        never rewrite the whole pack more than once per day; a throttled call still
+        expires the reflog and leaves ``.gc-pending`` for the next eligible run."""
         self._git(["reflog", "expire", "--expire=now", "--all"])
+        marker = self.store / REPACK_MARKER_NAME
+        if not self.gc_repack_eligible(marker):
+            # Defer the expensive repack to the next eligible run. Keep (or set) the
+            # ``.gc-pending`` flag so a change that reached us still gets reclaimed by the
+            # next eligible reclaim; the cheap ref rewrite is never thickened.
+            self._mark_gc_pending()
+            return
         self._git(["gc", "--prune=now", "--quiet"], timeout=self.timeout * 3)
         # Bare stores must remain usable when gc packs all refs.
         for name in ("refs/heads", "branches"):
             (self.store / name).mkdir(parents=True, exist_ok=True)
         try:
+            self._write_repack_marker(marker)
+        except OSError:
+            pass
+        try:
             (self.store / GC_PENDING_NAME).unlink()
         except OSError:
             pass
+
+    def gc_repack_eligible(self, marker: Path) -> bool:
+        """True when a whole-pack repack is due: no marker yet, or the last one is older
+        than ``repack_interval_seconds``."""
+        if self.repack_interval_seconds <= 0:
+            return True
+        try:
+            last = float(marker.read_text(encoding="utf-8-sig").strip())
+        except (OSError, ValueError):
+            return True
+        return time.time() - last >= self.repack_interval_seconds
+
+    def _write_repack_marker(self, marker: Path) -> None:
+        marker.write_text(str(time.time()), encoding="utf-8")
 
     def gc_pending(self) -> bool:
         return (self.store / GC_PENDING_NAME).exists()
