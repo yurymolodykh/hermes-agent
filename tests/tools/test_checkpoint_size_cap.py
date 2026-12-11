@@ -40,7 +40,7 @@ def test_auto_maintenance_logs_a_size_cap_reclaim_without_dropping_entries(histo
     """
     import logging
 
-    base, project, _ = history
+    base, _project, _ = history
     store = checkpoints._store_path(base)
     caplog.set_level(logging.DEBUG, logger="tools.checkpoint_maintenance")
     assert checkpoints._dir_size_bytes(store) > 1024 * 1024
@@ -313,3 +313,105 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_reclaim_repacks_the_whole_pack_at_most_once_per_interval(history):
+    """t_4a61a6e7: a whole-pack ``git gc`` (hundreds of MiB on a live checkpoint store) must
+    never run again within ``repack_interval_seconds``. The first ``reclaim`` repacks and
+    stamps the marker; the next is throttled (``.gc-pending`` kept so the work is reclaimed
+    later); once the marker ages past the interval it repacks again. The card's attribution
+    measured up to 12 whole-pack rewrites in 10 min under load; this is the regression that
+    bounds it to one per interval."""
+    import time
+
+    from tools.checkpoint_pruning import REPACK_MARKER_NAME, REPACK_MIN_INTERVAL_SECONDS, Pruner
+
+    base, _, _ = history
+    store = checkpoints._store_path(base)
+    gc_calls = []
+    original = checkpoints._run_git
+
+    def count_gc(args, *rest, **kwargs):
+        if args[0] == "gc":
+            gc_calls.append(args)
+        return original(args, *rest, **kwargs)
+
+    # The spy must be handed to the constructor: ``Pruner`` is a frozen dataclass that
+    # captures ``run_git`` at construction, so monkeypatching the module attribute after
+    # the object exists leaves the original function bound and the counter empty
+    # (review round 1, defect D1).
+    pruner = Pruner(count_gc, store, str(base), checkpoints._GIT_TIMEOUT,
+                    checkpoints._dir_size_bytes, checkpoints._REFS_PREFIX,
+                    repack_interval_seconds=REPACK_MIN_INTERVAL_SECONDS)
+
+    marker = store / REPACK_MARKER_NAME
+    assert not marker.exists()
+    # Ensure there is something for gc to actually prune so a real repack happens.
+    loose = store / "garbage.bin"
+    loose.write_bytes(os.urandom(1_000_000))
+    ok, _, err = checkpoints._run_git(["hash-object", "-w", "-t", "blob", str(loose)], store, str(base))
+    assert ok, err
+    pruner.reclaim()
+    assert gc_calls == [["gc", "--prune=now", "--quiet"]]  # first reclaim repacks
+    assert marker.exists()
+
+    pruner.reclaim()
+    assert len(gc_calls) == 1  # throttled: no second repack within the interval
+
+    at = time.time() - REPACK_MIN_INTERVAL_SECONDS - 60
+    marker.write_text(str(at), encoding="utf-8")  # the code ages the marker by its content
+    pruner.reclaim()
+    assert len(gc_calls) == 2  # repacks again once the interval has elapsed
+
+
+def test_enforce_size_does_not_hollow_snapshots_while_the_repack_is_throttled(history):
+    """t_4a61a6e7 D2: a snapshot cut only frees a byte once a whole-pack ``git gc`` prunes it,
+    and that repack is bounded to one per interval. While the repack is throttled, an over-cap
+    ``enforce_size`` must delete nothing — the review reproduction showed the old loop hollowing
+    every project 8,8 -> 1,1 per call while the pack never moved. The honest answer over the cap
+    with a spent repack budget is ``False`` with the snapshot set untouched."""
+    from tools.checkpoint_pruning import REPACK_MARKER_NAME, REPACK_MIN_INTERVAL_SECONDS, Pruner
+
+    base, first, manager = history
+    other = next(first.parent / name for name in ("project-a", "project-b") if first.name != name)
+    other.mkdir()
+    for index in range(3):
+        (other / "small.txt").write_text(str(index), encoding="utf-8")
+        manager.new_turn()
+        assert manager.ensure_checkpoint(str(other), f"other-{index}")
+
+    store = checkpoints._store_path(base)
+    gc_calls = []
+    original = checkpoints._run_git
+
+    def count_gc(args, *rest, **kwargs):
+        if args[0] == "gc":
+            gc_calls.append(args)
+        return original(args, *rest, **kwargs)
+
+    pruner = Pruner(count_gc, store, str(base), checkpoints._GIT_TIMEOUT,
+                    checkpoints._dir_size_bytes, checkpoints._REFS_PREFIX,
+                    repack_interval_seconds=REPACK_MIN_INTERVAL_SECONDS)
+
+    def snapshot_counts():
+        refs = pruner._git(["for-each-ref", "--format=%(refname)", pruner.refs_prefix]).splitlines()
+        return {ref: len(pruner._commits(ref)) for ref in refs}
+
+    before = snapshot_counts()
+    assert len(before) == 2 and all(count > 1 for count in before.values())
+    # Unreachable cap (a bare Git store never shrinks below a few hundred KiB): forces the
+    # over-cap path without pretending the store can fit today.
+    cap = 1024
+
+    # Pass 1: the repack is due — at most one snapshot is cut, behind one real whole-pack gc.
+    assert pruner.enforce_size(cap) is False  # honest: the unreachable cap is not met
+    after_first = snapshot_counts()
+    assert len(gc_calls) == 1
+    assert (store / REPACK_MARKER_NAME).exists()
+    assert sum(before.values()) - sum(after_first.values()) <= 1
+
+    # Pass 2 on the same interval: the repack is spent, so every snapshot still waiting for
+    # that gc survives untouched — no hollowing, no second repack, still an honest False.
+    assert pruner.enforce_size(cap) is False
+    assert snapshot_counts() == after_first
+    assert len(gc_calls) == 1
