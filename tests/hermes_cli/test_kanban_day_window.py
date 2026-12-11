@@ -477,3 +477,44 @@ def test_tick_spawn_budget_is_unchanged_without_day_config(monkeypatch):
         max_spawn=None, max_in_progress=7, board=None,
     )
     assert (may_spawn, budget) == (True, 4)  # 7 - (2 + 1): the plain host cap
+
+
+def test_tick_spawn_budget_keeps_host_ceiling_with_slots(monkeypatch):
+    """Per-provider slots must NOT discard the host-wide ``max_in_progress``.
+
+    The owner fixed the host ceiling at 8; the per-provider slots (9 by night)
+    are a WITHIN-ceiling routing decision, not a replacement. Before the fix a
+    configured ``kanban.provider_order``/``provider_slots`` set ``max_in_progress
+    = None``, making the budget unbounded — the ceiling stopped acting. This
+    regression guard proves the ceiling still caps the budget even while the
+    slot config is present and full (sum 9 > ceiling 8).
+    """
+    from hermes_cli import kanban_db_dispatch as kbd
+    from hermes_cli.kanban_db_provider_slots import SlotConfig
+
+    # Slots configured (sum 9 > host ceiling 8) — must not zero the ceiling.
+    monkeypatch.setattr(
+        kbd._kbslots, "load_slot_config",
+        lambda: SlotConfig(
+            order=("a", "b", "c"), slots={"a": 3, "b": 3, "c": 3},
+            models={}, day_window=(daywin.dt_time(8, 0), daywin.dt_time(20, 0)),
+            tz=Moscow, pool_provider=None,
+        ),
+    )
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly", lambda: {"kanban": {}},
+    )
+    monkeypatch.setattr(kbd, "count_running_tasks", lambda conn: 0)
+    monkeypatch.setattr(kbd, "count_running_tasks_other_boards", lambda board=None: 0)
+    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda sample=None: "ok")
+    daywin.reset_state()
+    monkeypatch.setattr(daywin.time, "time", lambda: at(12, 0))
+
+    result = kb.DispatchResult()
+    may_spawn, budget = kbd._tick_spawn_budget(
+        sqlite3.connect(":memory:"), result,
+        max_spawn=None, max_in_progress=8, board=None,
+    )
+    # The host ceiling 8 caps the budget at 8 — NOT the slot sum 9, NOT "unlimited".
+    assert (may_spawn, budget) == (True, 8)
+    assert result.budget_hold is None

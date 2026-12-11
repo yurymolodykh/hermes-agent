@@ -3159,16 +3159,20 @@ def _tick_spawn_budget(
     every tick (:func:`hermes_cli.kanban_db_day_window.resolve_day_window_cap`),
     so 08:00 and 18:00 move the cap without a restart. With no ``kanban.day_*``
     config that is a no-op.
+
+    ``max_in_progress`` and the per-provider slots are two constraints that act
+    independently, never alternatives. The slots (:func:`hermes_cli.kanban_db_provider_slots.load_slot_config`)
+    decide WHICH provider may take a card next; ``max_in_progress`` caps how many
+    workers may be live on the host at once. Both are applied every tick — slots
+    choose within the ceiling, they do not replace it. A pool of 9 night slots
+    still stops at ``max_in_progress`` 8, and the leftover slot stays free.
     """
-    # With ``kanban.provider_order`` configured the per-provider slots ARE the
-    # ceiling (Letovo 1 by day / 6 by night, KTS 3 round the clock = 4 / 9), so
-    # the older host-wide caps -- the day-window one and the base
-    # ``max_in_progress`` -- must not narrow them back to a single card. Without
-    # the queue keys this stays exactly as before.
-    if _kbslots.load_slot_config() is not None:
-        max_in_progress = None
-    else:
-        max_in_progress = _kbday.resolve_day_window_cap(max_in_progress)
+    # Per-provider slots are a WITHIN-ceiling routing decision (which provider),
+    # not a ceiling themselves: the slots select which provider may take a card,
+    # while the host-wide cap still bounds how many workers may run at once.
+    # Both constraints act simultaneously, so the day-window and base
+    # ``max_in_progress`` always apply.
+    max_in_progress = _kbday.resolve_day_window_cap(max_in_progress)
     # Count already-running tasks so max_spawn enforces concurrency, not a
     # per-tick budget: "running" tasks stay running until the worker makes a terminal
     # board call (kanban_complete/kanban_block/kanban_request_review) or the TTL reclaims them.

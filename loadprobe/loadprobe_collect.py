@@ -14,7 +14,8 @@ loadprobe_collect.py — непрерывный замер нагрузки пл
     load1/5/15    — из /proc/loadavg
     mem_free_kb   — MemFree из /proc/meminfo
     swap_used_kb  — SwapTotal - SwapFree
-    live_runs     — число живых прогонов = кол-во worker-scope с pids.current>0
+    live_runs     — число живых прогонов = кол-во строк tasks со статусом running
+                    по всем базам доски (корневой + базы профилей)
     gate_rss_kb   — VmRSS главного процесса шлюза (systemd MainPID)
 
 Источники — только файлы cgroup и /proc/*, обхода процессов нет.
@@ -27,6 +28,7 @@ state/state.json. Первый прогон, не имеющий предыду�
 
 import json
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -35,6 +37,10 @@ CGROUP_ROOT = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.s
 GATE_CG = f"{CGROUP_ROOT}/hermes-gateway.service"
 DATA_DIR = Path(os.environ.get("LOADPROBE_DIR", "/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe"))
 STATE = DATA_DIR / "state" / "state.json"
+
+# Корень доски: ``<root>/kanban.db`` и ``<root>/profiles/*/kanban.db``. Явная константа,
+# чтобы тесты могли подменить её на фикстуру; в проде это реальный домашний каталог.
+BOARD_ROOT = Path("/home/hermes/.hermes")
 
 
 def read_lines(path):
@@ -105,6 +111,53 @@ def gate_rss_kb(pid):
     return None
 
 
+def _board_dbs():
+    """Все файлы досок: ``<root>/kanban.db`` и ``<root>/profiles/*/kanban.db``.
+
+    Пустые и отсутствующие файлы включаются — они просто дают 0 строк.
+    """
+    dbs = [BOARD_ROOT / "kanban.db"]
+    profiles = BOARD_ROOT / "profiles"
+    try:
+        for child in sorted(profiles.iterdir()):
+            if child.is_dir():
+                dbs.append(child / "kanban.db")
+    except OSError:
+        pass
+    return dbs
+
+
+def live_runs():
+    """Число живых прогонов = кол-во строк ``tasks`` со ``status='running'`` по всем базам доски.
+
+    Источник — сама доска, а не cgroup: исполнители запускаются дочерними процессами
+    шлюза, а не отдельными systemd-скоупами, поэтому worker-cgroup-счётчик всегда 0.
+    Чтение только read-only, с коротким таймаутом; любой сбой — fail-open (вернуть 0),
+    чтобы замер никогда не падал и не блокировал запуск карточек.
+    """
+    total = 0
+    for db in _board_dbs():
+        total += _count_running(db)
+    return total
+
+
+def _count_running(db):
+    try:
+        if not db.is_file() or db.stat().st_size == 0:
+            return 0
+        cur = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.5)
+        try:
+            row = cur.execute(
+                "SELECT COUNT(*) FROM tasks WHERE status = 'running'"
+            ).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            cur.close()
+    except Exception:
+        # fail-open: недоступная/незнакомая база не должна ронять замер
+        return 0
+
+
 def collect_once():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "data").mkdir(exist_ok=True)
@@ -169,15 +222,8 @@ def collect_once():
     mem_free = mem.get("MemFree")
     swap_used = mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)
 
-    # --- живые прогоны: worker-scope с active pids.current>0
-    live = 0
-    for d in wdirs:
-        try:
-            pc = int(read_lines(f"{d}/pids.current")[0].strip())
-            if pc > 0:
-                live += 1
-        except (OSError, IndexError, ValueError):
-            pass
+    # --- живые прогоны: строки tasks со статусом running по всем базам доски
+    live = live_runs()
 
     # --- RSS шлюза
     pid = gate_mainpid()
