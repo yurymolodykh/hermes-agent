@@ -108,7 +108,8 @@ _CAMEL_ALIASES: dict[str, str] = {
     "defaultModel": "default_model",
     "contextLength": "context_length",
     "rateLimitDelay": "rate_limit_delay",
-    "sessionAffinityHeader": "session_affinity_header"}
+    "sessionAffinityHeader": "session_affinity_header",
+    "forkKeepHeaders": "fork_keep_headers"}
 
 
 _KNOWN_PROVIDER_KEYS = {
@@ -119,7 +120,7 @@ _KNOWN_PROVIDER_KEYS = {
     "api_mode", "transport", "model", "default_model", "models", "models_discovered",
     "context_length", "rate_limit_delay", "request_timeout_seconds", "stale_timeout_seconds",
     "discover_models", "extra_body", "extra_headers", "capabilities", "ssl_ca_cert", "ssl_verify",
-    "catalog_provider", "session_affinity_header"}
+    "catalog_provider", "session_affinity_header", "fork_keep_headers"}
 
 
 def _pick_provider_base_url(entry: dict[str, Any], provider_key: str) -> str:
@@ -271,6 +272,7 @@ def _normalize_custom_provider_entry(
     # Per-provider extra HTTP headers may carry credentials — never log them downstream.
     _put("extra_headers", normalize_extra_headers(entry.get("extra_headers")))
     _put("session_affinity_header", _stripped("session_affinity_header"))
+    _put("fork_keep_headers", normalize_fork_keep_headers(entry.get("fork_keep_headers")))
     _put("ssl_ca_cert", _stripped("ssl_ca_cert"))
 
     ssl_verify = entry.get("ssl_verify")
@@ -293,7 +295,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "fork_keep_headers", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -492,6 +494,44 @@ def get_custom_provider_extra_headers(
     SECURITY: values may carry credentials — callers must never log them."""
     for entry in _entries_for_route(base_url, custom_providers, config):
         headers = normalize_extra_headers(entry.get("extra_headers"))
+        if headers:
+            return headers
+    return {}
+
+
+# SPIKE (fork/keep): the engine's fork/keep mechanism (halogen-flash-server docs/sessions.md)
+# names the state of one conversation under a handle and re-uses it on the next request;
+# the client only has to send two headers. ``fork_keep_headers`` on a provider entry is the
+# opt-in switch AND the header names, because every engine spells them differently:
+#   fork_keep_headers: {keep: X-Halogen-Keep, from: X-Halogen-From}
+# Off by default — an entry without the key sends nothing (same rule as
+# ``session_affinity_header``: Hermes never ships a conversation id nobody asked for).
+_FORK_KEEP_HEADER_ROLES = ("keep", "from")
+
+
+def normalize_fork_keep_headers(value: Any) -> dict[str, str]:
+    """Normalize a raw ``fork_keep_headers`` mapping to ``{"keep": <hdr>, "from": <hdr>}``.
+
+    A partial mapping is accepted (keep-only is a legal engine use: keep, never branch);
+    unknown roles and non-string values are dropped. Not secret, so logging is safe.
+    """
+    if not isinstance(value, dict) or not value:
+        return {}
+    normalized: dict[str, str] = {}
+    for role in _FORK_KEEP_HEADER_ROLES:
+        header = value.get(role)
+        if isinstance(header, str) and header.strip():
+            normalized[role] = header.strip()
+    return normalized
+
+
+def get_custom_provider_fork_keep_headers(
+    base_url: str,
+    custom_providers: Optional[list[dict[str, Any]]] = None,
+    config: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    """``fork_keep_headers`` of the first route-matching entry declaring any, else ``{}``."""
+    for entry in _entries_for_route(base_url, custom_providers, config):
+        headers = normalize_fork_keep_headers(entry.get("fork_keep_headers"))
         if headers:
             return headers
     return {}
