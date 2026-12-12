@@ -376,6 +376,17 @@ class GatewayKanbanRunningGateMixin:
         configured = settings.timeout_s
         if configured <= 0:  # deliberate disable: read the count once, proceed
             return 0.0, configured
+        # An explicit per-restart budget cap (``runner._restart_gate_budget_override``, set by the
+        # requesting party — e.g. the nightly maintenance restart, which caps the whole gate at 60s)
+        # narrows the CARD ceiling below the configured ``kanban.restart_gate_timeout``. The seam
+        # already sizes the shutdown watchdog (``_effective_watchdog_leash``); the gate itself must
+        # honor the same number or the override would only shorten the leash, not the wait (the A9b
+        # incident: a 420s card wait under a small per-restart cap). 0/negative/absent keeps the
+        # configured ceiling.
+        _override = getattr(self, "_restart_gate_budget_override", None)
+        override = float(_override) if _override is not None else 0.0
+        if override > 0 and override < configured:
+            configured = override
         elapsed = ctx.elapsed() if callable(getattr(ctx, "elapsed", None)) else 0.0
         ceiling = configured
         owner_budget = _owner_wait_ceiling_s(self, settings.poll_interval_s)

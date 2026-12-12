@@ -241,6 +241,45 @@ def test_ceiling_is_clamped_under_the_watchdog_leash(gate_env, monkeypatch):
     assert 0 < ceiling < configured
 
 
+def test_restart_budget_override_narrows_the_card_ceiling(gate_env, monkeypatch):
+    """A per-restart budget cap (the nightly 60s) shrinks the CARD ceiling below the configured 420s.
+
+    The A9b incident: ``kanban gate timeout: running=2 (cards=2, turns=0) after 420s`` — the
+    per-restart budget cap (which already sizes the watchdog at ``_effective_watchdog_leash``) left
+    the CARD wait at the configured 420s. The gate must honor the same override, or a small
+    per-restart cap only shortens the leash, not the wait.
+
+    ``runner._restart_gate_budget_override`` (seconds) is the external seam the nightly maintenance
+    restart sets on the stopping runner. 0/absent keeps the configured ceiling; larger-than-set
+    values are a cap, never a floor.
+    """
+    import time as _time
+
+    gate_env["settings"] = {"max_running": 1, "timeout_s": 420.0, "poll_interval_s": 0.01}
+    gw = _GateGateway([])
+    ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = _time.monotonic()
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda runner: 90.0)
+    monkeypatch.setattr(gate_mod, "_systemd_stop_envelope_s", lambda: None)
+    monkeypatch.setattr(gate_mod, "_owner_silence_budget_s", lambda: None)
+
+    # control: no override -> the configured 420s is kept
+    gw._restart_gate_budget_override = None
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert configured == 420.0
+
+    # the nightly 60s cap narrows the ceiling to 60s (below the watchdog leash)
+    gw._restart_gate_budget_override = 60.0
+    ceiling, configured = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert configured == 60.0
+    assert 0 < ceiling <= 60.0
+
+    # an override above the configured value is a cap, not a floor
+    gw._restart_gate_budget_override = 5000.0
+    ceiling, _ = gw_mod.GatewayRunner._kanban_gate_ceiling_s(gw, ctx)
+    assert ceiling <= 420.0
+
+
 @pytest.mark.asyncio
 async def test_gate_releases_the_pause_even_when_a_later_phase_raises(gate_env):
     """A failing teardown phase must not leave dispatch paused forever (``finally``)."""
@@ -806,7 +845,7 @@ def test_no_headroom_means_an_explicitly_logged_disabled_gate(gate_env, monkeypa
     monkeypatch.setattr(gate_mod, "logger", _Capture())
     ctx = gw_mod.GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
     ctx.started_at = time.monotonic()
-    ceiling, configured = gw._kanban_gate_ceiling_s(ctx)
+    ceiling, _ = gw._kanban_gate_ceiling_s(ctx)
 
     assert ceiling == 0.0
     errors = [line for level, line in records if level == "error"]
