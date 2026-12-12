@@ -13,6 +13,7 @@ Covers the three acceptance criteria:
 
 import asyncio
 import json
+import os
 import sqlite3
 
 import pytest
@@ -220,3 +221,124 @@ def test_module_read_only_probe_nonempty(tmp_path):
     out = k.render_mission(summary)
     assert out.strip() != ""
     assert "Миссия" in out
+
+
+def _three_root_component():
+    """A connected component with THREE roots (no open ancestor each) sharing a child.
+
+    r1, r2, r3 have no parent (each is a mission root); each parents a shared child ``w`` so the
+    undirected ``task_links`` graph is one connected component = one mission. All are closed.
+    """
+    conn = sqlite3.connect(":memory:")
+    _schema(conn)
+    for r in ("r1", "r2", "r3"):
+        _add_card(conn, r, status="done", assignee="a1", result="готово")
+    # shared child connects the three roots into one component
+    _add_card(conn, "w", status="done", parent="r1", artifacts=["/home/a/w.md"])
+    conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?,?)", ("r2", "w"))
+    conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?,?)", ("r3", "w"))
+    _ro(conn)
+    return conn
+
+
+def test_one_component_three_roots_one_delivery(monkeypatch, tmp_path):
+    """Acceptance 1 (dedup): a 3-root connected component closes -> exactly ONE mission_terminal
+    delivery; the other two roots return ``mission_terminal:dedup`` and add no delivery row."""
+    conn = _three_root_component()
+    calls = []
+
+    async def fake_deliver_wake(runner, *, text, session_id, **kw):
+        calls.append(session_id)
+
+    recorded = []
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: recorded.append(kw))
+
+    runner = object()
+    dedup = tmp_path / "dedup.log"
+    reasons = []
+    for root in ("r1", "r2", "r3"):
+        reasons.append(asyncio.run(k.deliver_mission_terminal(
+            runner, db_path=conn, root_id=root, session_id=f"sess-{root}",
+            dedup_path=dedup)))
+    # The component is one mission: exactly one wake, exactly one mission_terminal journal row,
+    # the rest dedup'ed with no new row and no extra send.
+    assert reasons == ["mission_terminal", k.REASON_DEDUP, k.REASON_DEDUP]
+    assert len(calls) == 1
+    terminal_rows = [r for r in recorded if r["reason"] == "mission_terminal"]
+    assert len(terminal_rows) == 1, f"expected exactly one delivery row, got {len(terminal_rows)}"
+    assert not any(r["reason"] == k.REASON_FALLBACK for r in recorded)
+    # Durable state survived: the marker file exists and a fresh delivery (simulating a restart)
+    # is still dedup'ed without sending again.
+    assert dedup.is_file()
+    reasons2 = asyncio.run(k.deliver_mission_terminal(
+        runner, db_path=conn, root_id="r2", session_id="sess-r2-again", dedup_path=dedup))
+    assert reasons2 == k.REASON_DEDUP
+    assert len(calls) == 1
+
+
+def test_durable_dedup_survives_restart(monkeypatch, tmp_path):
+    """Durability (acceptance 1): the once-per-component marker is read from disk, so after a
+    re-close the component does not re-send even when this is a different process's turn."""
+    conn, _root = _closed_mission()  # root id is "m1"; only ``conn`` is used below
+    calls = []
+
+    async def fake_deliver_wake(runner, *, text, session_id, **kw):
+        calls.append(session_id)
+
+    recorded = []
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: recorded.append(kw))
+
+    runner = object()
+    dedup = tmp_path / "dedup.log"
+    # First process: delivers and records the component.
+    reasons = [asyncio.run(k.deliver_mission_terminal(
+        runner, db_path=conn, root_id="m1", session_id="s-1", dedup_path=dedup))]
+    # "Restart": a second invocation (same durable marker on disk) must NOT re-send.
+    reasons.append(asyncio.run(k.deliver_mission_terminal(
+        runner, db_path=conn, root_id="m1", session_id="s-2", dedup_path=dedup)))
+    assert reasons == ["mission_terminal", k.REASON_DEDUP]
+    assert len(calls) == 1
+    assert len([r for r in recorded if r["reason"] == "mission_terminal"]) == 1
+
+
+def test_render_mission_groups_by_assignee():
+    """Readability (acceptance 2): cards render grouped by исполнитель, ids keep their assignee."""
+    conn = sqlite3.connect(":memory:")
+    _schema(conn)
+    _add_card(conn, "m1", status="done", assignee="alice", result="готово")
+    _add_card(conn, "b1", status="done", assignee="bob", parent="m1", artifacts=["/x/b.md"])
+    _ro(conn)
+    summary = k.collect_mission(conn, "m1")
+    lines = k.render_mission(summary).splitlines()
+    cards = [ln for ln in lines if ln.startswith("  ")]
+    # Both cards present, each tagged with its own assignee.
+    assert cards == ["  m1 · done · alice — готово", "  b1 · done · bob"]
+
+
+def test_many_artifacts_truncated_to_file(tmp_path):
+    """Readability (acceptance 3): a component with >30 artifacts keeps <=30 paths inline and
+    writes the full list to a separate file whose path rides in the message; the file exists."""
+    conn = sqlite3.connect(":memory:")
+    _schema(conn)
+    arts = [f"/data/art-{i:03d}.md" for i in range(k.MAX_INLINE_ARTIFACTS + 7)]
+    _add_card(conn, "m1", status="done", assignee="a1", result="готово",
+              artifacts=arts)
+    _ro(conn)
+    summary = k.collect_mission(conn, "m1")
+    assert len(summary["artifacts"]) > k.MAX_INLINE_ARTIFACTS
+    out = k.render_mission(summary, artifacts_path=tmp_path / "artifacts")
+    preview_lines = [ln for ln in out.splitlines() if ln.startswith("::preview{file=")]
+    assert len(preview_lines) == k.MAX_INLINE_ARTIFACTS, "only the first 30 paths stay inline"
+    # The full-list file path is named in the message and physically exists (acceptance: test -f).
+    full = [ln.split("полный перечень: ", 1)[1].strip() for ln in out.splitlines()
+            if "полный перечень: " in ln]
+    assert full, "message must name the full artifact-list file"
+    assert os.path.isfile(full[0]), f"full artifact list file must exist: {full[0]}"
+    with open(full[0], encoding="utf-8") as fh:
+        written = [ln for ln in fh.read().splitlines() if ln]
+    assert written == arts, "the file holds EVERY artifact path, in order"
+

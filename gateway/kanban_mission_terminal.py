@@ -36,9 +36,20 @@ _OPEN_STATUSES = frozenset({"todo", "ready", "running", "scheduled", "blocked", 
 REASON = "mission_terminal"
 REASON_FALLBACK = "mission_terminal:fallback"
 REASON_FAIL = "mission_terminal:fail"
+# The reason a mission's terminal delivery was SKIPPED: this component already had its one
+# terminal delivery (a connected component is one mission, however many roots it has). It is
+# how "one set of work, one delivery" stays true when a large component closes through many
+# roots: only the first root of the component actually sends; every other (and any later
+# re-close) returns this reason WITHOUT adding another ``mission_terminal`` delivery row.
+REASON_DEDUP = "mission_terminal:dedup"
 
 # How many failed wake turns before the reserved fallback chat is used.
 FALLBACK_ATTEMPTS = 3
+
+# A message keeps at most this many artifact paths inline; anything beyond goes to a separate
+# full-list file whose absolute path rides in the message, so a 205-path component still yields
+# one readable wake instead of a wall of paths.
+MAX_INLINE_ARTIFACTS = 30
 # The reserved fallback destination (telegram chat): used only when the parent-session wake
 # turn fails ``FALLBACK_ATTEMPTS`` times in a row. A channel (desktop ``local``) that cannot
 # attach files still names every artifact as an absolute ``::preview{file=...}`` / ``MEDIA:``
@@ -173,11 +184,11 @@ def collect_mission(conn: sqlite3.Connection, task_id: str) -> dict:
         ).fetchone()
         if row is None:
             continue
-        status = row["status"] if hasattr(row, "keys") else row[1]
+        status = row["status"] if hasattr(row, "keys") else row[2]  # SELECT id, assignee, status, result
         arts = _artifact_paths(conn, tid)
         cards.append({
             "id": tid,
-            "assignee": str(row["assignee"] or "") if hasattr(row, "keys") else str(row[2] or ""),
+            "assignee": str(row["assignee"] or "") if hasattr(row, "keys") else str(row[1] or ""),
             "status": str(status or ""),
             "verdict": _first_event_line(conn, tid),
         })
@@ -193,36 +204,147 @@ def collect_mission(conn: sqlite3.Connection, task_id: str) -> dict:
     }
 
 
+def component_signature(summary: dict) -> tuple[str, ...]:
+    """The stable identity of a mission: the sorted set of its component's card ids.
+
+    A connected component is ONE mission regardless of which of its roots it is reached from;
+    ``collect_mission`` returns every connected card in ``cards``, so the sorted id set is the
+    same for every root of the same component. This signature is the dedup key: one component
+    gets exactly one terminal delivery, however many roots close it.
+    """
+    return tuple(sorted(c["id"] for c in summary.get("cards") or []))
+
+
+def dedup_journal_path() -> Path:
+    """``<HERMES_HOME>/logs/mission-terminal-dedup.log`` — durable once-per-component marker.
+
+    Separate from the delivery journal on purpose: it records *which component* already had its
+    one terminal delivery (by component signature), so a re-close of the same set of cards never
+    re-sends, and that decision survives a restart (durable state, not in-memory).
+    """
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "logs" / "mission-terminal-dedup.log"
+
+
+def artifacts_dir_path() -> Path:
+    """``<HERMES_HOME>/logs/mission-artifacts`` — where a component's full artifact list file goes.
+
+    A mission with more than ``MAX_INLINE_ARTIFACTS`` paths keeps the first 30 in the wake and
+    writes the full list here, so the wake stays readable and the file survives for the owner.
+    """
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "logs" / "mission-artifacts"
+
+
+def _mark_component_delivered(sig: tuple[str, ...], path: Any, *, now: Optional[float] = None) -> None:
+    """Record that component ``sig`` already had its terminal delivery. Never raises."""
+    import time
+
+    try:
+        target = Path(path) if path is not None else dedup_journal_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(
+                {"sig": list(sig), "ts": time.time() if now is None else now}, ensure_ascii=False) + "\n")
+    except OSError:
+        logger.debug("kanban mission terminal: cannot write dedup journal: %s", path)
+
+
+def _component_delivered(sig: tuple[str, ...], path: Any) -> bool:
+    """True when a terminal delivery for component ``sig`` was already recorded. Never raises."""
+    try:
+        target = Path(path) if path is not None else dedup_journal_path()
+        if not target.is_file():
+            return False
+        wanted = set(sig)
+        for line in target.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                if set(json.loads(line).get("sig") or []) == wanted:
+                    return True
+            except ValueError:
+                continue
+    except OSError:
+        return False
+    return False
+
+
 # --- rendering ---------------------------------------------------------------------------
 
 
-def render_mission(summary: dict) -> str:
-    """The wake text for a closed mission: every card + every artifact as an absolute path.
+def render_mission(summary: dict, *, artifacts_path: Any = None) -> str:
+    """The wake text for a closed mission, grouped by assignee, artifacts as absolute paths.
 
-    The desktop channel cannot attach files (``attaches_files = False``), so each artifact is
-    named as a path the desktop renders — absolute, one per line — and, where the extension
-    the desktop previews, as a ``::preview{file="…"}`` directive. The number of path lines is
-    exactly the number of artifacts, so a reader can count them off against ``tasks``.
+    Cards are grouped by assignee so a multi-owner mission reads as one digest per исполнитель
+    instead of one flat id list. The desktop channel cannot attach files
+    (``attaches_files = False``), so each artifact is named as a path the desktop renders —
+    absolute, one per line — and, where the extension the desktop previews, as a
+    ``::preview{file=\"…\"}`` directive. When ``len(artifacts) > MAX_INLINE_ARTIFACTS`` the
+    message keeps at most ``MAX_INLINE_ARTIFACTS`` paths inline and writes the FULL list to a
+    separate file under ``artifacts_path`` (the path of every artifact, absolute) whose path is
+    named in the message; a wall of a hundred paths never drowns the verdict. ``artifacts_path``
+    may be a directory to write into or a file path; ``None`` keeps every path inline (the
+    read-only probe and small missions keep their exact count).
     """
     lines: list[str] = []
     if summary["terminal"]:
         lines.append(f"Миссия {summary['root']} закрыта — все карточки завершены:")
     else:
         lines.append(f"Миссия {summary['root']} не отправлена как завершённая — есть незакрытые карточки:")
+    # Group cards by assignee: each исполнитель gets one line block, stable within it.
+    groups: dict[str, list[dict]] = {}
     for card in summary["cards"]:
-        who = card["assignee"] or "—"
-        status = card["status"] or "?"
-        verdict = f" — {card['verdict']}" if card["verdict"] else ""
-        lines.append(f"  {card['id']} · {status} · {who}{verdict}")
+        groups.setdefault(card["assignee"] or "—", []).append(card)
+    for assignee in sorted(groups):
+        for card in groups[assignee]:
+            status = card["status"] or "?"
+            verdict = f" — {card['verdict']}" if card["verdict"] else ""
+            lines.append(f"  {card['id']} · {status} · {assignee}{verdict}")
     if summary["unclosed"]:
         lines.append(f"Незакрытые карточки: {', '.join(summary['unclosed'])}")
-    for p in summary["artifacts"]:
-        ext = Path(p).suffix.lower()
-        if ext in _PREVIEW_EXTS:
-            lines.append(f"::preview{{file=\"{p}\"}}")
-        else:
-            lines.append(p)
+    artifacts = summary["artifacts"]
+    if len(artifacts) > MAX_INLINE_ARTIFACTS and artifacts_path is not None:
+        full = _write_full_artifact_list(artifacts, artifacts_path)
+        for p in artifacts[:MAX_INLINE_ARTIFACTS]:
+            lines.append(_artifact_line(p))
+        lines.append(
+            f"… и ещё {len(artifacts) - MAX_INLINE_ARTIFACTS} артефактов — полный перечень: {full}"
+        )
+    else:
+        for p in artifacts:
+            lines.append(_artifact_line(p))
     return "\n".join(lines)
+
+
+def _artifact_line(p: str) -> str:
+    ext = Path(p).suffix.lower()
+    if ext in _PREVIEW_EXTS:
+        return f"::preview{{file=\"{p}\"}}"
+    return p
+
+
+def _write_full_artifact_list(artifacts: list[str], artifacts_path: Any) -> str:
+    """Write every artifact path to a file and return its absolute path. Never raises.
+
+    Returns the absolute path of the written file (callers put it in the message and the
+    acceptance check ``test -f`` passes against it); on failure logs and returns the counts.
+    """
+    try:
+        target = Path(artifacts_path)
+        if target.suffix:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            target = target / "mission-terminal-artifacts-full.txt"
+        with target.open("w", encoding="utf-8") as fh:
+            fh.write("\n".join(artifacts) + "\n")
+        return str(target)
+    except OSError as exc:  # health: allow BLE001 -- a hidden artifact list must never break the wake
+        logger.warning("kanban mission terminal: cannot write full artifact list: %s", exc)
+        return f"(не удалось записать полный перечень: {exc})"
 
 
 _PREVIEW_EXTS = frozenset({".md", ".mdx", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp",
@@ -258,11 +380,11 @@ def journal(reason: str, *, root_id: str, chat_id: str, platform: str,
 
 async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
                          profile: Optional[str], notification_category: str,
-                         metadata: dict) -> Optional[str]:
+                         metadata: dict, artifacts_path: Any = None) -> Optional[str]:
     """Deliver the mission wake to the parent session; None on success, the error text on fail."""
     from gateway.wake import deliver_wake
 
-    text = render_mission(summary)
+    text = render_mission(summary, artifacts_path=artifacts_path)
     last_err: Optional[BaseException] = None
     for attempt in range(1, FALLBACK_ATTEMPTS + 1):
         try:
@@ -290,7 +412,9 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
                                   metadata: Optional[dict] = None,
                                   fallback_chat: str = FALLBACK_TELEGRAM_CHAT,
                                   platform: str = "local",
-                                  summary: Optional[dict] = None) -> str:
+                                  summary: Optional[dict] = None,
+                                  dedup_path: Any = None,
+                                  artifacts_path: Any = None) -> str:
     """Deliver the mission-terminal wake to ``session_id``; fall back to the reserved telegram
     chat after ``FALLBACK_ATTEMPTS`` failed wake turns.
 
@@ -299,8 +423,13 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
     connection (has ``.execute``) or a path.  Returns the reason written to the journal so callers
     can tell ``mission_terminal`` (wake landed) from ``mission_terminal:fallback`` (wake failed,
     telegram used) from ``mission_terminal:fail`` (both failed — the event did NOT leave; no
-    delivery row is a proof of non-delivery). Never raises: delivery accounting is the journal, not
-    an exception.
+    delivery row is a proof of non-delivery) from ``mission_terminal:dedup`` (this component
+    already had its one terminal delivery — no new row written). Never raises: delivery
+    accounting is the journal, not an exception.
+
+    ``dedup_path`` lets a caller route the durable dedup marker (defaults to
+    ``dedup_journal_path()``); ``artifacts_path`` is where ``render_mission`` writes the full
+    artifact list when a component has more than ``MAX_INLINE_ARTIFACTS`` paths.
     """
     if summary is None:
         owns = not hasattr(db_path, "execute")
@@ -315,22 +444,37 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
         # "всё готово" for a mission that is not actually closed.
         return REASON_FAIL
     root_id = summary.get("root") or root_id
+    sig = component_signature(summary)
+    if _component_delivered(sig, dedup_path):
+        # A connected component is ONE mission however many roots it has: it already had its one
+        # terminal delivery, so this is the same set of work closing again — do not send a
+        # second copy. The durable marker makes this decision survive a restart.
+        logger.info(
+            "kanban mission terminal: component %s already delivered once (root %s) — dedup",
+            ",".join(sig), root_id,
+        )
+        return REASON_DEDUP
     meta = dict(metadata or {})
     meta.setdefault("kanban_card_id", root_id)
     meta.setdefault("kanban_event_kinds", ["mission_terminal"])
     err = await _wake_attempts(
         runner, summary=summary, session_id=session_id, profile=profile,
         notification_category=notification_category, metadata=meta,
+        artifacts_path=artifacts_path,
     )
     if err is None:
         journal(REASON, root_id=root_id, chat_id=session_id, platform=platform,
                 artifacts=summary["artifacts"], outcome="wake")
+        _mark_component_delivered(sig, dedup_path)
         return REASON
     # Fallback: the reserved telegram chat.
     try:
         journal(REASON_FALLBACK, root_id=root_id, chat_id=fallback_chat,
                 platform=FALLBACK_TELEGRAM_PLATFORM, artifacts=summary["artifacts"],
                 outcome=err)
+        # The event LEFT (via the telegram fallback) — this component has had its one terminal
+        # delivery; a later root of it must not send a copy.
+        _mark_component_delivered(sig, dedup_path)
         logger.warning("kanban mission terminal: wake for %s failed; fell back to %s:%s — %s",
                        root_id, FALLBACK_TELEGRAM_PLATFORM, fallback_chat, err)
         return REASON_FALLBACK

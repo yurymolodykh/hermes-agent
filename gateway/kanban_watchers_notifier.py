@@ -1881,6 +1881,7 @@ class _KanbanNotification:
                         self.runner, root_id=self.task_id, session_id=self.passive_session_key,
                         profile=self.sub_profile or None, platform=self.platform_str,
                         summary=self.mission_root,
+                        artifacts_path=_kmt.artifacts_dir_path(),
                     )
                     # A mission-terminal delivery never writes passive_local:final for its root.
                     continue
