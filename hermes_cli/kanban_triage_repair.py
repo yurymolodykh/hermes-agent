@@ -60,6 +60,9 @@ _BUDGET_SPENT_QUESTION = (
     "бюджет автоправок исчерпан: автоправка уже применялась и та же неудача вернулась — "
     "решение за владельцем"
 )
+_DECISION_TRIAGED_QUESTION = (
+    "карточка-решение сама попала в триаж и не дала маркера — решение за владельцем"
+)
 
 # The marker contract is verbatim from the protocol §6 (owner-frozen wording; do not
 # reword). "да" is only "да" when every line is present and inside the boundaries;
@@ -170,20 +173,44 @@ def _count_since(conn: sqlite3.Connection, task_id: str, kind: str, anchor: int)
     return int(row["n"] if row else 0)
 
 
-def _candidates(conn: sqlite3.Connection, limit: int) -> list[str]:
-    """Triage cards the mechanism owns: machine-triaged only (``sent_to_triage``).
+# A decision card counts as still open while it is being worked (todo/ready/running).
+# "triage" is NOT open: the decision card itself fell over, and the stuck card must
+# not wait behind it — `_repair_one` escalates in that case (D2).
+_DECISION_OPEN_STATUSES = ("todo", "ready", "running", "blocked")
 
-    A card a human filed straight into ``triage`` has no such event and stays on the
-    ``specify``/``decompose`` path — the boundary the owner ruling draws.
+
+def _candidates(conn: sqlite3.Connection, limit: int) -> list[str]:
+    """Actionable triage cards the mechanism owns, oldest first, up to *limit* actions.
+
+    A card is *actionable* when it was machine-triaged (``sent_to_triage``), is not
+    already escalated since the last body rebuild, is not itself an analysis card
+    (depth 1 — the mechanism does not own it), and has no decision card still being
+    worked. This filtering happens *before* the action budget is applied: an already
+    escalated or pending card can never starve a fresh one of a ``per_tick`` slot
+    (the D1 slot-waste), so ``limit`` counts decisions taken, not cards scanned.
+
+    Cards a human filed straight into ``triage`` have no ``sent_to_triage`` event and
+    stay on the ``specify``/``decompose`` path — the boundary the owner ruling draws.
     """
     rows = conn.execute(
         "SELECT t.id FROM tasks t WHERE t.status = 'triage' "
         "AND EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = t.id "
         "            AND e.kind = 'sent_to_triage') "
-        "ORDER BY t.created_at ASC, t.id ASC LIMIT ?",
-        (limit,),
+        "ORDER BY t.created_at ASC, t.id ASC"
     ).fetchall()
-    return [row["id"] for row in rows]
+    actionable: list[str] = []
+    for row in rows:
+        task_id = row["id"]
+        anchor = _body_rebuild_anchor(conn, task_id)
+        if _count_since(conn, task_id, "triage_escalated_owner", anchor):
+            continue
+        if _is_analysis_card(conn, task_id):
+            continue
+        decision = _decision_card(conn, task_id, anchor)
+        if decision is not None and decision[1] in _DECISION_OPEN_STATUSES:
+            continue
+        actionable.append(task_id)
+    return actionable[:max(1, int(limit))]
 
 
 def _decision_card(conn: sqlite3.Connection, task_id: str, anchor: int) -> Optional[tuple[str, str]]:
@@ -347,6 +374,11 @@ def _repair_one(conn: sqlite3.Connection, task_id: str, *, max_rounds: int) -> b
         _create_decision_card(conn, task_id)
         return True
     card_id, status = decision
+    if status == "triage":
+        # The decision card itself fell to triage and can never give a marker; the
+        # stuck card must not wait behind it forever (D2) — escalate it now.
+        _escalate(conn, task_id, _DECISION_TRIAGED_QUESTION)
+        return True
     if status not in ("done", "archived"):
         return False
     if repairs >= max_rounds:

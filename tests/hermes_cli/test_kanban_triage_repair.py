@@ -98,9 +98,9 @@ def _comments(conn, task_id: str) -> list:
     ).fetchall()
 
 
-def _triaged_card(conn) -> str:
+def _triaged_card(conn, title: str = "застрявшая карточка") -> str:
     tid = kb.create_task(
-        conn, title="застрявшая карточка", assignee="03-software-engineer",
+        conn, title=title, assignee="03-software-engineer",
         created_by="operator-01", body="старое тело",
     )
     _machine_triage(conn, tid)
@@ -164,6 +164,23 @@ def test_disabled_toggle_makes_the_tick_a_noop(kanban_home: Path) -> None:
         assert trr.triage_repair_tick(conn, enabled=False) == 0
         assert conn.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"] == tasks_before
         assert not _events(conn, tid, "triage_repair_routed")
+
+
+def test_toggle_resolved_from_config_controls_the_tick(kanban_home: Path) -> None:
+    """L3: the disable path through ``_resolve_triage_repair_settings`` (the live config
+    read the dispatcher uses), not just the ``enabled=False`` argument directly."""
+    from gateway.kanban_watchers_common import _resolve_triage_repair_settings
+
+    assert _resolve_triage_repair_settings(lambda: {"kanban": {"triage_repair": False}}) == (
+        False, 1, 2,
+    )
+    assert _resolve_triage_repair_settings(lambda: {"kanban": {}}) == (True, 1, 2)
+    assert _resolve_triage_repair_settings(lambda: {"kanban": {"triage_repair": True,
+        "triage_repair_max_rounds": 3, "triage_repair_per_tick": 5}}) == (True, 3, 5)
+    # A config read error fails safe to disabled.
+    def _boom() -> dict:
+        raise RuntimeError("config unreadable")
+    assert _resolve_triage_repair_settings(_boom) == (False, 1, 2)
 
 
 def test_yes_marker_applies_the_prescription(kanban_home: Path) -> None:
@@ -280,20 +297,93 @@ def test_marker_read_from_last_comment_when_summary_carries_none(kanban_home: Pa
         assert len(_events(conn, tid, "triage_auto_repaired")) == 1
 
 
+def test_escalated_and_pending_cards_do_not_starve_a_fresh_one(kanban_home: Path) -> None:
+    """D1: ``per_tick`` counts actions, not scanned cards. Already-escalated cards and
+    cards with an open decision card must not consume the slot of a fresh one — the
+    fresh card gets its decision card on the first tick."""
+    with kbc.connect() as conn:
+        # Two cards already escalated (they stay in triage forever) ...
+        escalated_1 = _triaged_card(conn, title="эскалированная 1")
+        assert trr.triage_repair_tick(conn) == 1
+        c1 = _decision_cards(conn, escalated_1)[0]["id"]
+        _close_decision_card(conn, c1, summary="ТРИАЖ-АВТОПРАВКА: нет\nВОПРОС ВЛАДЕЛЬЦУ: кто?")
+        assert trr.triage_repair_tick(conn) == 1  # escalates escalated_1
+
+        escalated_2 = _triaged_card(conn, title="эскалированная 2")
+        assert trr.triage_repair_tick(conn) == 1
+        c2 = _decision_cards(conn, escalated_2)[0]["id"]
+        _close_decision_card(conn, c2, summary="ТРИАЖ-АВТОПРАВКА: нет\nВОПРОС ВЛАДЕЛЬЦУ: кто?")
+        assert trr.triage_repair_tick(conn) == 1  # escalates escalated_2
+
+        # ... plus one fresh card. With per_tick=2 the fresh one must still get a
+        # decision card on the next tick; the escalated pair is filtered before LIMIT.
+        fresh = _triaged_card(conn, title="свежая")
+        assert trr.triage_repair_tick(conn, per_tick=2) == 1
+        assert len(_decision_cards(conn, fresh)) == 1
+        assert len(_events(conn, fresh, "triage_repair_routed")) == 1
+
+
+def test_open_decision_cards_do_not_starve_a_fresh_one(kanban_home: Path) -> None:
+    """D1: two cards with still-open decision cards (pending), plus a fresh one —
+    per_tick=2 must route the fresh one instead of spending both slots on the pending."""
+    with kbc.connect() as conn:
+        pending_1 = _triaged_card(conn, title="ожидающая 1")
+        pending_2 = _triaged_card(conn, title="ожидающая 2")
+        assert trr.triage_repair_tick(conn, per_tick=2) == 2
+        assert len(_decision_cards(conn, pending_1)) == 1
+        assert len(_decision_cards(conn, pending_2)) == 1
+
+        fresh = _triaged_card(conn, title="свежая открытая")
+        assert trr.triage_repair_tick(conn, per_tick=2) == 1
+        assert len(_decision_cards(conn, fresh)) == 1
+        assert len(_events(conn, fresh, "triage_repair_routed")) == 1
+        assert len(_events(conn, pending_1, "triage_repair_routed")) == 1, "pending stays pending"
+
+
+def test_decision_card_in_triage_escalates_the_stuck_card(kanban_home: Path) -> None:
+    """D2: if the decision card itself falls to triage, the stuck card must not wait
+    behind it forever — it escalates to the owner without a new decision card."""
+    with kbc.connect() as conn:
+        tid = _triaged_card(conn)
+        assert trr.triage_repair_tick(conn) == 1
+        card_id = _decision_cards(conn, tid)[0]["id"]
+
+        _machine_triage(conn, card_id)  # the decision card itself went to triage
+        assert trr.triage_repair_tick(conn) == 1
+
+        task = kb.get_task(conn, tid)
+        assert task is not None and task.status == "triage", "stuck card stays in triage"
+        assert len(_decision_cards(conn, tid)) == 1, "no new decision card"
+        escalated = _events(conn, tid, "triage_escalated_owner")
+        assert len(escalated) == 1
+        assert json.loads(escalated[0]["payload"])["question"] == trr._DECISION_TRIAGED_QUESTION
+        assert any(
+            c["body"].startswith(trr.ESCALATION_PREFIX) for c in _comments(conn, tid)
+        )
+        # Escalated now: the next tick writes nothing more for this card.
+        assert trr.triage_repair_tick(conn) == 0
+        assert len(_events(conn, tid, "triage_escalated_owner")) == 1
+
+
 def test_failed_decision_card_gets_no_decision_card_of_its_own(kanban_home: Path) -> None:
-    """Depth 1: a decision card is an analysis card; sent to triage it must not spawn
-    a nested decision card (the same leaf rule as the lifetime gate)."""
+    """Depth 1: a decision card is an analysis card; sent to triage it must not spawn a
+    nested decision card (the same leaf rule as the lifetime gate) — and per D2 the
+    stuck card behind it escalates instead of waiting forever."""
     with kbc.connect() as conn:
         tid = _triaged_card(conn)
         assert trr.triage_repair_tick(conn) == 1
         card_id = _decision_cards(conn, tid)[0]["id"]
 
         _machine_triage(conn, card_id)
-        assert trr.triage_repair_tick(conn) == 0
+        assert trr.triage_repair_tick(conn) == 1, "the stuck card escalates (D2)"
         assert not _decision_cards(conn, card_id)
         assert not _events(conn, card_id, "triage_repair_routed")
         failed_card = kb.get_task(conn, card_id)
         assert failed_card is not None and failed_card.status == "triage"
+        # The stuck card is escalated to the owner; it stays in triage.
+        stuck = kb.get_task(conn, tid)
+        assert stuck is not None and stuck.status == "triage"
+        assert len(_events(conn, tid, "triage_escalated_owner")) == 1
 
 
 def test_marker_parser_boundaries() -> None:
