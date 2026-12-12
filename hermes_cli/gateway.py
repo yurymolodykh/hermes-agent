@@ -1409,20 +1409,6 @@ def _systemd_unit_is_start_limited(props: dict[str, str]) -> bool:
     return "start-limit-hit" in (props.get("Result", "").lower(), props.get("SubState", "").lower())
 
 
-def _systemd_error_indicates_start_limit(exc: subprocess.CalledProcessError) -> bool:
-    parts: list[str] = []
-    for attr in ("stderr", "stdout", "output"):
-        value = getattr(exc, attr, None)
-        if value:
-            parts.append(value.decode(errors="replace") if isinstance(value, bytes) else str(value))
-    text = "\n".join(parts).lower()
-    return "start-limit-hit" in text or "start request repeated too quickly" in text or "start-limit" in text
-
-
-def _systemd_service_is_start_limited(system: bool = False) -> bool:
-    return _systemd_unit_is_start_limited(_read_systemd_unit_properties(system=system))
-
-
 def _print_systemd_start_limit_wait(system: bool = False) -> None:
     svc = get_service_name()
     scope_label = _service_scope_label(system).capitalize()
@@ -1432,38 +1418,6 @@ def _print_systemd_start_limit_wait(system: bool = False) -> None:
     print(f"  Wait for the start-limit window to expire, then run: {sudo}hermes gateway restart{scope_flag}")
     print(f"  Or clear the failed state manually: systemctl {user_flag}reset-failed {svc}")
     print(f"  Check logs: journalctl {user_flag}-u {svc} -l --since '5 min ago'")
-
-
-def _recover_pending_systemd_restart(system: bool = False, previous_pid: int | None = None) -> bool:
-    """Recover a planned service restart that is stuck in systemd state."""
-    props = _read_systemd_unit_properties(system=system)
-    if not props:
-        return False
-
-    try:
-        from gateway.status import read_runtime_status
-    except Exception:
-        return False
-
-    if not (read_runtime_status() or {}).get("restart_requested"):
-        return False
-
-    active_state = props.get("ActiveState", "")
-    if active_state == "activating" and props.get("SubState", "") == "auto-restart":
-        print("⏳ Service restart already pending — waiting for systemd relaunch...")
-        return _wait_for_systemd_service_restart(system=system, previous_pid=previous_pid)
-
-    if active_state == "failed" and (
-        props.get("ExecMainStatus", "") == str(GATEWAY_SERVICE_RESTART_EXIT_CODE)
-        or props.get("Result", "") == "exit-code"
-    ):
-        svc = get_service_name()
-        print(f"↻ Clearing failed state for pending {_service_scope_label(system)} service restart...")
-        _run_systemctl(["reset-failed", svc], system=system, check=False, timeout=30)
-        _run_systemctl(["start", svc], system=system, check=False, timeout=90)
-        return _wait_for_systemd_service_restart(system=system, previous_pid=previous_pid)
-
-    return False
 
 
 def _parse_launchd_pid_from_list_output(output: str) -> int | None:
@@ -3744,6 +3698,41 @@ def systemd_stop(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service stopped")
 
 
+# Owner-sanctioned restart door. The live gateway guards every manual `restart`/`stop` with
+# `RefuseManualStop=yes` (rc=4) and admits ONLY a `reload` that carries a fresh one-time claim to
+# the ExecReload gate (`code-activation-gate.py`). `activate-code.sh` writes that claim (token) and
+# issues the reload; exit codes are contract: 0 accepted, 9 door refused (no/stale claim), 1 claim
+# not written. The owner's interactive restart goes through this door; an automatic path without a
+# claim is refused with a clear message — never silently, and never via `systemctl restart`.
+_OWNER_GATEWAY_ACTIVATION_SCRIPT = (
+    "/home/hermes/workspaces/01-orchestrator/ops/bin/activate-code.sh"
+)
+# Cap on the claim+reload activation subprocess. The script writes the claim, issues `systemctl
+# reload`, and hands the stop/start to the planned unit (SIGTERM -> Restart=always) which also
+# verifies the replacement's health, so it is given a generous window. A hang here must become a
+# clear message, not a raw TimeoutExpired traceback in the dashboard (#19937).
+_OWNER_GATEWAY_ACTIVATION_TIMEOUT = 300
+_OWNER_GATEWAY_RESTART_DENIED = (
+    "✗ Рестарт шлюза требует подтверждения владельца: действующая заявка "
+    "(code-activation-request.json) отсутствует или устарела. Выполните restart из интерактивной "
+    "сессии владельца — она оформит заявку автоматически."
+)
+
+
+def _run_owner_gateway_activation(source: str) -> subprocess.CompletedProcess:
+    """Run the owner's sanctioned restart — claim + ``systemctl reload`` — via ``activate-code.sh``.
+
+    The script writes a one-time claim and issues the reload the ExecReload door accepts, then hands
+    the stop/start to the planned unit (SIGTERM -> ``Restart=always``). Returned verbatim: 0 accepted,
+    9 door refused, 1 claim not written — never repackaged, never falling back to ``systemctl restart``.
+    """
+    return subprocess.run(
+        ["bash", _OWNER_GATEWAY_ACTIVATION_SCRIPT, "--note", source],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        timeout=_OWNER_GATEWAY_ACTIVATION_TIMEOUT,
+    )
+
+
 def systemd_restart(system: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
@@ -3753,105 +3742,35 @@ def systemd_restart(system: bool = False):
     from gateway.status import get_running_pid
     pid = get_running_pid() or _systemd_main_pid(system=system)
     if pid is not None and probe_gateway_loop_liveness(pid) == GATEWAY_LOOP_WEDGED:
-        # Event loop provably dead: SIGUSR1 can't drain it, so bounded SIGTERM → SIGKILL and let systemd relaunch.
+        # Event loop provably dead: SIGUSR1 can't drain it, but the claim door's reload path still
+        # hands the stop/start to the planned unit (bounded SIGTERM -> Restart=always), so the
+        # restart is not blocked by the wedged loop.
         print(
-            # Health probe says the event loop is provably dead (#81642): SIGUSR1 can never drain it, so the
-            # graceful wait below would burn the full budget. A busy-but-alive gateway (fresh heartbeat)
-            # never takes this path — its in-flight work, including the #86684 cron drain floor, keeps the
-            # full graceful budget.
-            # Health probe says the event loop is provably dead (#81642): the gateway cannot process a
-            # graceful shutdown, so waiting the full drain budget only stalls the restart (and `hermes
-            # update` behind it) for 180s. Bounded escalation instead: SIGTERM grace → SIGKILL → proceed,
-            # ~10s worst case. Never taken for a busy-but-alive gateway — a fresh heartbeat keeps the drain
-            # path (and the #86684 cron drain floor) fully intact.
             f"⚠ Gateway PID {pid} event loop is unresponsive — "
-            "skipping graceful drain and forcing a bounded stop..."
+            "restarting through the owner-sanctioned claim door..."
         )
-        _escalate_wedged_gateway(pid)
-        svc = get_service_name()
-        _run_systemctl(["reset-failed", svc], system=system, check=False, timeout=30)
-        _run_systemctl(["restart", svc], system=system, check=False, timeout=90)
-        _wait_for_systemd_service_restart(system=system, previous_pid=pid)
-        return
-    if pid is not None:
-        service_action = _systemd_graceful_restart_action(system, pid)
-        if service_action:
-            _systemd_reset_and_run(service_action, system=system, previous_pid=pid)
-        return
-
-    if _recover_pending_systemd_restart(system=system, previous_pid=pid):
-        return
-    _systemd_reset_and_run("restart", system=system, previous_pid=pid)
-
-
-def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
-    """SIGUSR1-drain the live gateway ``pid``; return the follow-up ``systemctl`` verb (``"start"`` /
-    ``"restart"``) the caller must still issue, or None when systemd already owns the relaunch."""
-    scope_label = _service_scope_label(system).capitalize()
-    # Graceful in-band restart, mirroring the systemd branch. Previously this sent a bare SIGTERM and waited
-    # ``_get_restart_drain_timeout()`` — which defaults to 0, so the wait could never succeed and every
-    # restart fell through to ``kickstart -k``. A bare SIGTERM also leaves ``restart_requested`` False, so
-    # the gateway exits 1 instead of 75 and reports itself to chat as "shutting down" rather than
-    # "restarting", losing the resume_pending handoff. SIGUSR1 is the drain-aware path: refuse new turns,
-    # wait for in-flight work (``agent.restart_after_turn_timeout``), then stop() within
-    # ``agent.restart_drain_timeout``. The wait budget must cover BOTH phases plus headroom (#77184) — the
-    # raw drain timeout covers only the second. Announce the wait BEFORE it runs: it can last the full
-    # budget while the old gateway finishes in-flight agent runs, and it streams into surfaces with no other
-    # feedback — the desktop updater's live output most of all, where a silent stop here reads as "update
-    # stuck" (#44515).
-    wait_budget = _get_restart_exit_wait_budget()
-    print(
-        f"⏳ {scope_label} service restarting gracefully (PID {pid}) — "
-        f"waiting up to {wait_budget:.0f}s for in-flight turns + drain..."
-    )
-    from hermes_cli.update_cmd_drain_report import drain_progress_reporter
-    if not _graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
-        print(f"⚠ Graceful restart did not complete within {int(wait_budget)}s; forcing a service restart...")
-        return "restart"
-
-    # Exit 75 hands restart ownership to systemd; observe that replacement rather than restarting again.
-    replacement_observed: list[bool] = []
-    if _wait_for_systemd_service_restart(system=system, previous_pid=pid, replacement_observed=replacement_observed):
-        return None
-    if replacement_observed or _systemd_service_is_start_limited(system=system):
-        return None
-
-    # A replacement may have started but not reached runtime readiness in time; never stop that generation.
-    props = _read_systemd_unit_properties(system=system)
-    if not props:
-        return None
-    replacement_pid = _systemd_main_pid_from_props(props)
-    if (
-        props.get("ActiveState") in {"active", "activating", "reloading"}
-        or props.get("SubState") == "auto-restart"
-        or (replacement_pid is not None and replacement_pid != pid)
-    ):
-        return None
-
-    print("⚠ Systemd did not relaunch the gateway after its graceful exit; starting the inactive service...")
-    # ``start`` is intentionally idempotent: a replacement appearing after the snapshot must not be stopped.
-    return "start"
-
-
-def _systemd_reset_and_run(action: str, *, system: bool, previous_pid) -> None:
-    """``reset-failed`` then ``systemctl <action>``, then wait for the relaunch. Start-limit
-    rejection prints the wait hint instead of raising; a 90s timeout prints where to look."""
-    svc = get_service_name()
-    _run_systemctl(["reset-failed", svc], system=system, check=False, timeout=30)
+    # The owner restart is the ONE sanctioned reboot slot: claim + `systemctl --user reload`. The
+    # ExecReload gate validates the claim and delegates to the planned unit; `systemctl restart|stop`
+    # stays refused by RefuseManualStop (rc=4) and is never issued here.
     try:
-        _run_systemctl([action, svc], system=system, check=True, timeout=90)
-    except subprocess.CalledProcessError as exc:
-        if _systemd_error_indicates_start_limit(exc) or _systemd_service_is_start_limited(system=system):
-            _print_systemd_start_limit_wait(system=system)
-            return
-        raise
+        result = _run_owner_gateway_activation("cli")
     except subprocess.TimeoutExpired:
-        print(
-            f"Gateway {_service_scope_label(system)} service is still restarting after 90s; "
-            "check `hermes gateway status` or logs for final state."
-        )
+        # The dashboard spawns the restart in the background; a raw traceback would surface there
+        # (#19937). Convert a stuck activation into the same clear guidance as any other refusal.
+        print("⏳ Рестарт шлюза не завершился за отведённое время — проверьте `hermes gateway status`.")
+        raise RuntimeError("owner-sanctioned gateway restart timed out")
+    if result.stdout:
+        print(result.stdout.rstrip())
+    if result.stderr:
+        print(result.stderr.rstrip())
+    if result.returncode == 0:
         return
-    _wait_for_systemd_service_restart(system=system, previous_pid=previous_pid)
+    # Door refused (no/stale claim) or claim not written: the restart did NOT happen. Surface which
+    # happened and what the owner must do — a clear message, not a bare "Operation refused".
+    print(_OWNER_GATEWAY_RESTART_DENIED)
+    raise RuntimeError(
+        f"owner-sanctioned gateway restart refused (activate-code.sh rc={result.returncode})"
+    )
 
 
 def systemd_status(deep: bool = False, system: bool = False, full: bool = False):
@@ -5569,7 +5488,6 @@ def _cmd_restart(args):
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
     if profile_lifecycle("restart", args):
         return
-    system = getattr(args, "system", False)
     restart_all = getattr(args, "all", False)
     force = getattr(args, "force", False)
     # `--all` targets the ONE host multiplexer and _restart_all does its own ownership check with
