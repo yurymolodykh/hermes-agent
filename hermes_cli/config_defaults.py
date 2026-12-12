@@ -2019,6 +2019,19 @@ DEFAULT_CONFIG = {
         # Total wall clock (hours) a card may burn across its runs. A card over it is
         # bigger than one round, so the analysis card carries a split instruction.
         "card_max_machine_hours": 4,
+        # Triage repair (``hermes_cli.kanban_triage_repair``): a card the lifetime gate
+        # sent to ``triage`` (event ``sent_to_triage``) is not left waiting for a human.
+        # The dispatcher tick gives it a decision card for ``analysis_profile``; the
+        # card's ``ТРИАЖ-АВТОПРАВКА`` marker is applied automatically when it says "да"
+        # within the protocol §6 boundaries (≤2 files, acceptance criteria unchanged),
+        # otherwise the card stays in ``triage`` with a ``ВОПРОС ВЛАДЕЛЬЦУ`` comment.
+        # Cards a human filed directly into ``triage`` are never touched. Owner ruling
+        # 12.12.2026 (durable/kanban/orchestrator-auto-triage.md §6).
+        "triage_repair": True,
+        # Auto-repairs per card between body rebuilds; the next failure escalates.
+        "triage_repair_max_rounds": 1,
+        # Cards the tick may act on per board, bounding one tick's writes.
+        "triage_repair_per_tick": 2,
         # Global concurrency cap (#33488): when set to a positive int, the HOST never has more than N tasks
         # in 'running' at once — counted across every active board and across both the ready and review
         # dispatch lanes (workers are OS processes sharing one machine's memory, so the cap bounds the

@@ -321,6 +321,39 @@ class _KanbanDispatcher:
             logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
         return 1
 
+    def triage_repair_tick(self, per_tick: int, max_rounds: int) -> int:
+        """Repair machine-triaged cards across all boards; returns actions taken.
+
+        Deterministic (no model call): creates decision cards, applies their
+        ``ТРИАЖ-АВТОПРАВКА`` markers, escalates the rest to the owner. A board error
+        is logged and skipped — one broken board never takes the dispatcher down.
+        """
+        try:
+            from hermes_cli import kanban_triage_repair as _tr
+            from hermes_cli import kanban_db as _kb
+        except Exception as exc:  # pragma: no cover
+            logger.warning("kanban triage-repair: import failed (%s); skipping", exc)
+            return 0
+        total = 0
+        try:
+            with _kb.pin_first_board_resolution():
+                for slug in self._board_slugs():
+                    conn = None
+                    try:
+                        conn = _kbc().connect(board=slug)
+                        total += _tr.triage_repair_tick(
+                            conn, max_rounds=max_rounds, per_tick=per_tick,
+                        )
+                    except Exception:
+                        logger.exception("kanban triage-repair: board %s tick failed", slug)
+                    finally:
+                        if conn is not None:
+                            with contextlib.suppress(Exception):
+                                conn.close()
+        except Exception:  # pragma: no cover — belt: the tick never takes the loop down
+            logger.exception("kanban triage-repair: tick failed")
+        return total
+
 
 @contextlib.contextmanager
 def _default_profile_secret_scope():

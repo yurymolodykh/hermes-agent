@@ -87,6 +87,31 @@ def _resolve_auto_decompose_settings(load_config: Callable[[], Any]) -> tuple[bo
     return bool(kcfg.get("auto_decompose", True)), max(per_tick, 1)
 
 
+def _resolve_triage_repair_settings(load_config: Callable[[], Any]) -> tuple[bool, int, int]:
+    """Live (enabled, max_rounds, per_tick) triage-repair settings, re-read every tick.
+
+    Same live-read contract as :func:`_resolve_auto_decompose_settings`: the toggle is
+    the operator's brake on a mechanism that mutates cards, so flipping
+    ``kanban.triage_repair: false`` must stop it on the next tick, not on restart. A
+    config read error fails safe to disabled — a card-mutating mechanism must not run
+    on a broken config read.
+    """
+    try:
+        cfg = load_config()
+    except Exception:
+        return False, 1, 2
+    kcfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+    try:
+        max_rounds = max(0, int(kcfg.get("triage_repair_max_rounds", 1)))
+    except (TypeError, ValueError):
+        max_rounds = 1
+    try:
+        per_tick = max(1, int(kcfg.get("triage_repair_per_tick", 2)))
+    except (TypeError, ValueError):
+        per_tick = 2
+    return bool(kcfg.get("triage_repair", True)), max_rounds, per_tick
+
+
 def _gc_retention_days() -> int:
     """``kanban.done_sub_retention_days`` (default 30; 0 disables), re-read per sweep; fails safe to 30."""
     try:
