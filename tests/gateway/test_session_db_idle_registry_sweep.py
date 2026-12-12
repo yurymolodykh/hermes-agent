@@ -10,6 +10,7 @@ reopens the closed one lazily. Standalone because it must resolve THIS checkout'
 
 import os
 import time
+import logging
 
 import hermes_state_registry as registry
 
@@ -70,4 +71,26 @@ def test_sweep_idle_under_noop_for_multi_hold_and_fresh(tmp_path):
     assert any(d for d in registry.live_shared_session_dbs())
     registry.release_or_close(db1)
     registry.release_or_close(db2)
+    registry.close_all()
+
+
+def test_sweep_under_logs_refcount_when_idle_generation_is_kept_open(tmp_path, caplog):
+    """A served profile whose generation is pinned by MORE than one holder and sits idle is not
+    force-closed (safety: tearing it down would invalidate the other holders' handle), but the
+    sweep must still REPORT it at refcount at sweep time — the t_b85dc420 regression: a silent
+    extra ``acquire()`` holder (never released) left every served profile's writer + WAL open
+    forever with NO signal. Red before the diagnostic, green after (asserting the refcount log)."""
+    home = tmp_path / "h"
+    profiles = home / "profiles"
+    dbp = profiles / "idle-held"
+    dbp.mkdir(parents=True)
+    registry.acquire(dbp / "state.db")     # store holder
+    registry.acquire(dbp / "state.db")     # second persistent holder, never released
+    old = time.time() - 1000
+    os.utime(dbp / "state.db", (old, old))  # genuinely idle by mtime
+    with caplog.at_level(logging.DEBUG, logger="hermes_state_registry"):
+        closed = registry.sweep_idle_under(profiles, idle_seconds=1.0, keep_paths=[])
+    assert closed == 0, "multi-holder idle generation must not be force-closed"
+    assert any("refcount" in r.message and "state.db" in r.message
+               for r in caplog.records), "sweep must report the refcount that keeps the idle gen open"
     registry.close_all()
