@@ -423,11 +423,27 @@ def sweep_idle_under(directory: str | Path, idle_seconds: float, keep_paths=()) 
     with _lock:
         targets: list[_Generation] = []
         for path, generation in list(_generations.items()):
-            if generation.retired or generation.refcount != 1:
+            if generation.retired:
                 continue
             if path in keep:
                 continue
             if not _path_is_under(path, root):
+                continue
+            if generation.refcount != 1:
+                # A profile whose generation is pinned by MORE than one holder is never
+                # tearable here (dropping it would invalidate the other holders' handles), but
+                # it is exactly the case that leaves a silent profile's writer + WAL open
+                # forever (t_b85dc420). Log the refcount at sweep time so the live multiplexed
+                # gateway's persistent extra `acquire()` holder becomes observable in the
+                # owner window instead of silently skipping.
+                try:
+                    age = now - path.stat().st_mtime
+                except OSError:
+                    age = float("nan")
+                logger.debug(
+                    "session-db idle sweep: keeping %s open at refcount=%d (line 426: only "
+                    "single-holder generations may be idle-closed); mtime_age=%.0fs",
+                    path, generation.refcount, age)
                 continue
             try:
                 if (now - path.stat().st_mtime) <= idle_seconds:
