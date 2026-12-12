@@ -1480,3 +1480,147 @@ def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate
         ("local", "local-other"),
         ("telegram", "g1"),
     ], kept
+
+
+# ---------------------------------------------------------------------------
+# Creation-time delivery guarantee (t_8459d964): a card whose terminal events
+# would go nowhere must never be created silently.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def no_session_context(monkeypatch):
+    """Simulate a creating surface without a chat (CLI, cron, sessionless tool):
+    clear the session env so ``_creating_context_has_channel`` sees nothing."""
+    for var in (
+        "HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+def _stub_owner_home(monkeypatch, chat_ids):
+    import gateway.kanban_owner_mirror as om
+    monkeypatch.setattr(om, "owner_telegram_chat_ids", lambda: list(chat_ids))
+
+
+def test_orphan_card_gets_owner_home_channel_fallback(kanban_home, no_session_context, monkeypatch):
+    """A sessionless card with no subscribed ancestor is routed to the owner's
+    home channel in ``notify`` mode (no wake) — never a silent card."""
+    _stub_owner_home(monkeypatch, ["125805788"])
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="orphan mission root", assignee="worker1")
+        subs = kbn.list_notify_subs(conn, tid)
+        assert [(s["platform"], s["chat_id"], s["delivery_mode"]) for s in subs] == [
+            ("telegram", "125805788", "notify"),
+        ]
+        assert subs[0]["delivery_metadata"].get("owner_home_fallback") is True
+    finally:
+        conn.close()
+
+
+def test_inheritance_gap_closes_from_nearest_subscribed_ancestor(kanban_home, no_session_context, monkeypatch):
+    """Direct-parent inheritance alone misses a chain whose middle is empty
+    (ancestor subscribed AFTER the middle card was created — the overnight
+    mute-tree shape). The BFS up ``task_links`` closes the gap."""
+    _stub_owner_home(monkeypatch, [])
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="root")
+        mid = kb.create_task(conn, title="mid")
+        kb.link_tasks(conn, root, mid)  # linked before the sub existed: mid stays empty
+        kbn.add_notify_sub(conn, task_id=root, platform="telegram", chat_id="root-chat")
+        leaf = kb.create_task(conn, title="leaf", parents=[mid])
+        subs = kbn.list_notify_subs(conn, leaf)
+        assert [s["chat_id"] for s in subs] == ["root-chat"]
+    finally:
+        conn.close()
+
+
+def test_live_board_refuses_card_without_any_route(kanban_home, no_session_context, monkeypatch):
+    """Negative control: live board, no chat, no ancestor sub, no owner record
+    → creation FAILS with the reason, and no silent card is left behind."""
+    _stub_owner_home(monkeypatch, [])
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+    conn = kbc.connect()
+    try:
+        with pytest.raises(ValueError, match="no delivery route"):
+            kb.create_task(conn, title="mute card", assignee="worker1")
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_live_board_orphan_gets_owner_home_not_error(kanban_home, no_session_context, monkeypatch):
+    """Positive live control: with an owner record configured, the same
+    sessionless creation succeeds via the home-channel fallback and the
+    fallback is journalled as a ``delivery_route`` event."""
+    _stub_owner_home(monkeypatch, ["125805788"])
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="night mission root", assignee="worker1")
+        subs = kbn.list_notify_subs(conn, tid)
+        assert [(s["platform"], s["chat_id"], s["delivery_mode"]) for s in subs] == [
+            ("telegram", "125805788", "notify"),
+        ]
+        kinds = [
+            r["kind"] for r in conn.execute(
+                "SELECT kind FROM task_events WHERE task_id = ?", (tid,)
+            ).fetchall()
+        ]
+        assert "delivery_route" in kinds
+    finally:
+        conn.close()
+
+
+def test_creating_context_with_chat_defers_to_surface(kanban_home, monkeypatch):
+    """A creating context that HAS a chat is the surface's job
+    (``_maybe_auto_subscribe``): the guarantee neither duplicates the address
+    nor refuses, even on a live board with no owner record."""
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "chat-77")
+    _stub_owner_home(monkeypatch, [])
+    monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="chat-created card", assignee="worker1")
+        assert kbn.list_notify_subs(conn, tid) == []
+    finally:
+        conn.close()
+
+
+def test_owner_home_fallback_dropped_when_real_parent_arrives(kanban_home, no_session_context, monkeypatch):
+    """When a real route arrives later (parent linked), the fallback row is
+    removed so the owner doesn't receive duplicate copies of every event."""
+    _stub_owner_home(monkeypatch, ["125805788"])
+    conn = kbc.connect()
+    try:
+        orphan = kb.create_task(conn, title="orphan")
+        assert [s["chat_id"] for s in kbn.list_notify_subs(conn, orphan)] == ["125805788"]
+        root = kb.create_task(conn, title="later parent")
+        kbn.add_notify_sub(conn, task_id=root, platform="telegram", chat_id="real-chat")
+        kb.link_tasks(conn, root, orphan)
+        subs = kbn.list_notify_subs(conn, orphan)
+        assert [s["chat_id"] for s in subs] == ["real-chat"]
+    finally:
+        conn.close()
+
+
+def test_decomposed_children_inherit_root_route(kanban_home, no_session_context, monkeypatch):
+    """Decomposed children are linked with the root UNDER them — no parent
+    lineage to inherit — so the guarantee must route them from the root."""
+    from hermes_cli.kanban_db_graph import decompose_triage_task
+    _stub_owner_home(monkeypatch, [])
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="triage root", triage=True)
+        kbn.add_notify_sub(conn, task_id=root, platform="telegram", chat_id="root-chat")
+        kids = decompose_triage_task(
+            conn, root, root_assignee="orchestrator",
+            children=[{"title": "kid one"}, {"title": "kid two"}],
+        )
+        assert kids
+        for kid in kids:
+            assert [s["chat_id"] for s in kbn.list_notify_subs(conn, kid)] == ["root-chat"]
+    finally:
+        conn.close()

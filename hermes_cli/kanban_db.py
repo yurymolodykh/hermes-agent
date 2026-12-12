@@ -1683,6 +1683,18 @@ def create_task(
                 # ACK-edge: the originating channel hears a child BLOCK, not just the fan-in.
                 inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
+                # Delivery guarantee (t_8459d964): a card with no subscription
+                # delivers nothing — 53 events on the night of 2026-12-11 fired
+                # into the void from sessionless-created cards. Never leave a
+                # live-board card mute: inherit from the nearest subscribed
+                # ancestor, else the owner's home channel, else refuse.
+                route = ensure_delivery_route(
+                    conn, task_id,
+                    extra_seeds=([creator_task_id] if creator_task_id else ()),
+                    created_at=now,
+                )
+                if route == "owner-home":
+                    _append_event(conn, task_id, "delivery_route", {"via": "owner-home"})
             # A card that enters the board already ``ready`` (the CLI default: no
             # open parents) never crosses a promotion, so the sizing advisory — which
             # hangs off promotion — would miss exactly the population it exists for.
@@ -1759,7 +1771,7 @@ def _inherit_notify_subs(
     ).fetchone()
     cursor = int(row["cursor"] if row is not None else 0)
     placeholders = ",".join("?" * len(parent_ids))
-    conn.execute(
+    copied = conn.execute(
         f"""
         INSERT OR IGNORE INTO kanban_notify_subs
             (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
@@ -1773,6 +1785,176 @@ def _inherit_notify_subs(
         """,
         (child_id, int(created_at if created_at is not None else time.time()), cursor, *parent_ids),
     )
+    if copied.rowcount > 0:
+        # A real route arrived (parent linked / inherited) — drop the child's
+        # owner-home fallback so the owner doesn't get a duplicate copy of
+        # every terminal event alongside the real subscription.
+        conn.execute(
+            "DELETE FROM kanban_notify_subs WHERE task_id = ? AND delivery_metadata LIKE ?",
+            (child_id, f'%"{OWNER_HOME_FALLBACK_MARKER}"%'),
+        )
+
+
+#: ``delivery_metadata`` marker on a subscription the creation-time delivery
+#: guarantee registered on the owner's home channel. When a real route arrives
+#: later (parent linked, explicit subscribe) the fallback row is dropped so the
+#: owner never receives duplicate copies of every terminal event.
+OWNER_HOME_FALLBACK_MARKER = "owner_home_fallback"
+
+
+def _has_notify_subs(conn: sqlite3.Connection, task_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM kanban_notify_subs WHERE task_id = ? LIMIT 1", (task_id,),
+    ).fetchone() is not None
+
+
+def _nearest_ancestor_sub_source(
+    conn: sqlite3.Connection, seed_ids: Iterable[str],
+) -> tuple[str, ...]:
+    """Nearest ancestor level (BFS over ``task_links`` starting at the seeds,
+    seeds included) that carries notify subscriptions.
+
+    Direct parents are already copied by ``_inherit_notify_subs`` at creation;
+    this closes gaps in the chain — an ancestor subscribed only AFTER its child
+    was created (e.g. a manual backfill onto a root) leaves the direct parent
+    empty and the whole subtree mute. Returns the ids at the nearest level that
+    has subscriptions, ``()`` when no ancestor carries any.
+    """
+    seen = {s for s in seed_ids if s}
+    frontier = sorted(seen)
+    while frontier:
+        placeholders = ",".join("?" * len(frontier))
+        rows = conn.execute(
+            f"SELECT DISTINCT task_id FROM kanban_notify_subs WHERE task_id IN ({placeholders})",
+            frontier,
+        ).fetchall()
+        if rows:
+            return tuple(row["task_id"] for row in rows)
+        parents = [
+            row["parent_id"]
+            for row in conn.execute(
+                f"SELECT DISTINCT parent_id FROM task_links WHERE child_id IN ({placeholders})",
+                frontier,
+            ).fetchall()
+            if row["parent_id"] and row["parent_id"] not in seen
+        ]
+        if not parents:
+            return ()
+        seen.update(parents)
+        frontier = parents
+    return ()
+
+
+def _creating_context_has_channel() -> bool:
+    """Whether the creating context itself carries a delivery address (a chat,
+    or a TUI session that can be woken). Mirrors the ``None`` condition of
+    ``tools.kanban_tools._resolve_notify_target``: when this is true the creating
+    surface subscribes the session itself (``_maybe_auto_subscribe``), so the
+    guarantee yields to it instead of duplicating the address.
+    """
+    try:
+        from gateway.session_context import get_session_env
+    except Exception:
+        def get_session_env(name: str, default: str = "") -> str:
+            return os.environ.get(name, default)
+    platform = str(get_session_env("HERMES_SESSION_PLATFORM", "") or "")
+    chat_id = str(get_session_env("HERMES_SESSION_CHAT_ID", "") or "")
+    if platform and chat_id:
+        return True
+    return bool(get_session_env("HERMES_SESSION_KEY", "") or os.environ.get("HERMES_SESSION_KEY", ""))
+
+
+def _owner_home_channel_chat_id() -> Optional[str]:
+    """The owner's Telegram home channel — the last-resort delivery address —
+    or ``None`` when no owner record exists. Same record the owner mirror
+    delivers to; the first entry wins.
+    """
+    try:
+        from gateway.kanban_owner_mirror import owner_telegram_chat_ids
+        ids = owner_telegram_chat_ids()
+    except Exception:
+        return None
+    for entry in ids:
+        chat = str(entry or "").strip()
+        if chat:
+            return chat
+    return None
+
+
+def ensure_delivery_route(
+    conn: sqlite3.Connection, task_id: str, *,
+    extra_seeds: Iterable[str] = (), created_at: Optional[int] = None,
+) -> str:
+    """Guarantee a freshly created card has at least one delivery address.
+
+    A card with no ``kanban_notify_subs`` row delivers nothing: its
+    ``completed`` / ``blocked`` events fire into the void — on the night of
+    2026-12-11, 53 events from sessionless-created cards whose ancestors carried
+    no subscription either. The guarantee resolves a route in order of preference:
+
+    1. the card already has subscriptions (direct, inherited from a direct
+       parent, or auto-subscribed by the creating surface) → ``"routed"``;
+    2. the nearest ancestor (BFS over ``task_links`` from the card's parents and
+       ``extra_seeds``) carries subscriptions → copy them → ``"inherited"``;
+    3. the creating context has a chat / session key — the surface subscribes it
+       right after creation → ``"deferred"``;
+    4. the owner's home channel exists → subscribe it in ``notify`` mode (no
+       wake: a fallback must not raise dormant dialogs) → ``"owner-home"``;
+    5. nothing resolvable → on a live board the creation is REFUSED with a
+       ``ValueError`` (a silent card is worse than a failed one); on a test
+       board ``"none"`` is returned and the caller proceeds.
+
+    Raw SQL throughout: runs inside the caller's write transaction.
+    """
+    if _has_notify_subs(conn, task_id):
+        return "routed"
+    seed_ids = {
+        row["parent_id"]
+        for row in conn.execute(
+            "SELECT parent_id FROM task_links WHERE child_id = ?", (task_id,),
+        ).fetchall()
+    }
+    seed_ids.update(seed for seed in extra_seeds if seed)
+    source = _nearest_ancestor_sub_source(conn, seed_ids)
+    if source:
+        _inherit_notify_subs(conn, task_id, source, created_at=created_at)
+        return "inherited"
+    if _creating_context_has_channel():
+        return "deferred"
+    chat = _owner_home_channel_chat_id()
+    if not chat:
+        if path_is_live_board(_conn_db_path(conn)):
+            raise ValueError(
+                "refusing to create a card with no delivery route: the creating "
+                "context has no chat, no ancestor task carries a notification "
+                "subscription, and no owner home channel is configured (dashboard "
+                "users file: an enabled role: owner record with a telegram_id). "
+                "Its completion would go nowhere — subscribe a channel explicitly "
+                "or configure the owner record."
+            )
+        return "none"
+    cursor_row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) AS cursor FROM task_events WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO kanban_notify_subs
+            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+             chat_type, notifier_profile, delivery_mode, delivery_metadata,
+             created_at, last_event_id)
+        VALUES (?, 'telegram', ?, '', ?, NULL, 'dm', NULL, 'notify', ?, ?, ?)
+        """,
+        (
+            task_id, chat, chat,
+            json.dumps(
+                {OWNER_HOME_FALLBACK_MARKER: True}, sort_keys=True, separators=(",", ":"),
+            ),
+            int(created_at if created_at is not None else time.time()),
+            int(cursor_row["cursor"]),
+        ),
+    )
+    return "owner-home"
 
 
 def get_task(conn: sqlite3.Connection, task_id: str) -> Optional[Task]:

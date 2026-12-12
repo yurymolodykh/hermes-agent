@@ -39,6 +39,15 @@ def conn(tmp_path, monkeypatch):
         yield c
 
 
+@pytest.fixture(autouse=True)
+def _owner_home_route(monkeypatch):
+    """The creation-time delivery guarantee (t_8459d964) refuses unroutable
+    cards on a live board; these tests pin ``path_is_live_board`` to exercise
+    the workspace guards, so stub the owner home channel to keep creation
+    about the workspace, not the route."""
+    monkeypatch.setattr(kb, "_owner_home_channel_chat_id", lambda: "125805788")
+
+
 def _git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(cwd),

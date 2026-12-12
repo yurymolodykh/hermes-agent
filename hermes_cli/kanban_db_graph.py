@@ -112,7 +112,7 @@ def decompose_triage_task(
     """
     from hermes_cli.kanban_db import (
         _canonical_assignee, _link, _append_event, _insert_comment,
-        write_txn, recompute_ready,
+        write_txn, recompute_ready, ensure_delivery_route,
     )
 
     if not children:
@@ -159,6 +159,14 @@ def decompose_triage_task(
         # than computing leaves; cycle-free since the root is only ever a child).
         for cid in child_ids:
             _link(conn, cid, task_id)
+        # Delivery guarantee (t_8459d964): the root is linked UNDER the children,
+        # so they have no parent lineage to inherit from — without this every
+        # decomposed child would be a mute card. Route each child from the root's
+        # own subscriptions (or the standard fallbacks).
+        for cid in child_ids:
+            route = ensure_delivery_route(conn, cid, extra_seeds=[task_id], created_at=now)
+            if route == "owner-home":
+                _append_event(conn, cid, "delivery_route", {"via": "owner-home"})
         # Flip the root triage -> todo, assignee -> orchestrator.
         sets = ["status = 'todo'"]
         params: list[Any] = []
