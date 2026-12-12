@@ -1392,6 +1392,18 @@ class _KanbanNotification:
             "kanban_card_id": sub["task_id"],
             "kanban_event_kinds": sorted(self.wake_kinds),
         }
+        self.synth = self._build_synth_text(self.wake_kinds)
+
+    def _build_synth_text(self, kinds) -> str:
+        """Render the wake text for a set of wake kinds (creator wake or owner fallback).
+
+        Extracted from ``build_wake_text`` so the foreign-decision fallback can re-render the
+        SAME text for the owner's home channel instead of duplicating the message shape.
+        ``_parts`` iterates the canonical ``_WAKE_KINDS`` order so the label is stable no matter
+        the set's ordering; ``_status`` is the i18n joined label of ``kinds``.
+        """
+        task, sub = self.task, self.sub
+        _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in kinds]
         _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
         synth = t(
             "gateway.kanban.wake.message",
@@ -1404,7 +1416,7 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
-        self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+        return synth + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",
@@ -1547,6 +1559,122 @@ class _KanbanNotification:
                 await self._mirror_artifacts_to_owner(
                     ev, event_payload, attachment_outcome or "no-artifacts",
                 )
+        return True
+
+    async def _deliver_foreign_decision_to_owner(self) -> None:
+        """Deliver a foreign needs-attention decision to the OWNER's home channel, never drop it.
+
+        The one class that must ALWAYS reach the owner is ``decision`` (blocked / needs your
+        input) — losing it is exactly the "утром пришлось опрашивать миссии" failure. A
+        channel without passive delivery (desktop ``local``) suppresses a decision whose
+        origin chat is not the subscribing chat (``_decision_is_foreign``), which used to
+        drop it to a journal row and nothing else. This is the fallback: route that decision
+        to the owner's home Telegram chat (identity-resolved) in notify+wake mode — a message
+        and a wake there, WITHOUT raising the foreign desktop dialog.
+
+        Two journal rows are written together so "suppressed" and "delivered" cannot be
+        confused: ``record_suppressed(foreign_creator:fallback:<route>)`` names the foreign
+        provenance and the fallback route that caught it; ``record_delivered(...)`` records
+        the copy actually sent. When the fallback route is unavailable (no owner address, no
+        Telegram transport), the decision keeps its loud trace instead of vanishing: a WARNING
+        log line plus a ``foreign_creator:fallback:unavailable`` suppression row that the
+        night digest reads. Never raises into the tick.
+        """
+        from gateway.owner_delivery_policy import record_delivered, record_suppressed
+
+        try:
+            kinds = sorted(self.suppressed_foreign_kinds)
+            if not kinds:
+                return
+            chat_id, adapter = await self._owner_fallback_route()
+            text = self._build_synth_text(set(kinds))
+            if not chat_id or adapter is None:
+                route = f"telegram:{chat_id}" if chat_id else "unavailable"
+                for k in kinds:
+                    record_suppressed(
+                        task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                        chat_id=str(self.sub.get("chat_id") or ""),
+                        reason=f"foreign_creator:fallback:{route}",
+                    )
+                logger.warning(
+                    "kanban notifier: needs-attention for %s is foreign on %s/%s and the owner "
+                    "fallback route is UNAVAILABLE (telegram chat id=%r adapter=%s); decision "
+                    "NOT delivered to owner, recorded in suppression journal",
+                    self.task_id, self.platform_str, self.sub.get("chat_id"), chat_id,
+                    "up" if adapter is not None else "absent",
+                )
+                return
+            route = f"telegram:{chat_id}"
+            ok = await self._owner_notify_wake(text, chat_id, adapter)
+            for k in kinds:
+                record_suppressed(
+                    task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                    chat_id=str(self.sub.get("chat_id") or ""),
+                    reason=f"foreign_creator:fallback:{route}",
+                )
+                record_delivered(
+                    task_id=self.task_id, event_kind=k, platform="telegram",
+                    chat_id=chat_id, reason=f"foreign_creator:fallback:{route}",
+                )
+            if not ok:
+                logger.warning(
+                    "kanban notifier: needs-attention for %s mirrored to owner %s but the "
+                    "notify/wake delivery was NOT accepted; suppressed row carries the "
+                    "fallback route so the night digest still surfaces it",
+                    self.task_id, route,
+                )
+        except Exception as exc:  # health: allow BLE001 -- the fallback must never break the tick
+            logger.warning(
+                "kanban notifier: owner fallback for foreign decision %s failed: %s "
+                "(suppressed row still written by the outer path)", self.task_id, exc,
+            )
+
+    async def _owner_fallback_route(self) -> tuple[str, Any]:
+        """``(chat_id, telegram_adapter)`` of the owner's home channel, or ``(\"\", None)``.
+
+        The owner's address comes from identity (``role: owner`` dashboard record), never a
+        hardcoded id, so the fallback keeps working when the owner re-registers a device; the
+        transport is the Telegram adapter this gateway can actually send through (the same
+        resolver the artifact mirror uses). ``(\"\", None)`` means the fallback is unavailable
+        and the caller must keep a loud journal trace instead of pretending delivery.
+        """
+        from gateway.kanban_owner_mirror import _telegram_adapter, owner_telegram_chat_ids
+
+        chat_ids = owner_telegram_chat_ids()
+        adapter = None
+        try:
+            adapter = _telegram_adapter(self.runner, self.sub_profile or None)
+        except Exception:  # health: allow BLE001 -- a resolver miss means "not connected"
+            adapter = None
+        return (chat_ids[0] if chat_ids else "", adapter)
+
+    async def _owner_notify_wake(self, text: str, chat_id: str, adapter: Any) -> bool:
+        """Send ``text`` to the owner's home Telegram chat AND wake that session (notify+wake).
+
+        A Telegram push adapter: the passive leg is ``adapter.send(chat_id, text)``; the wake
+        leg builds the owner's DM ``SessionSource`` and calls ``deliver_wake`` so the owner's
+        own session turns over that decision. Returns False when the wake was not accepted
+        (the sender still counts as delivered + warned), True on success. Raises only on an
+        unresolvable destination (no adapter / no session key).
+        """
+        from gateway.config import Platform
+        from gateway.session import SessionSource
+        from gateway.wake import deliver_wake
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="dm")
+        # The notify leg: a passive message lands in the owner's chat even if the wake turn
+        # is busy/refused; a send failure raises (a failed ping is a failed delivery).
+        await adapter.send(chat_id, text, metadata={"notification_category": "result"})
+        try:
+            await deliver_wake(
+                adapter, text=text, session_id=chat_id, source=source,
+                notification_category="result",
+                metadata={"kanban_card_id": self.sub["task_id"],
+                          "kanban_event_kinds": sorted(self.suppressed_foreign_kinds)},
+                event_key=self.wake_event_key,
+            )
+        except Exception:  # health: allow BLE001 -- a refused/busy wake is a warn, not a drop
+            return False
         return True
 
     async def _mirror_artifacts_to_owner(self, ev: Any, event_payload: Any = None,
@@ -1728,11 +1856,14 @@ class _KanbanNotification:
                     self.format_event(ev)
                 self.build_wake_text()
                 if self.suppressed_foreign_kinds:
-                    from gateway.owner_delivery_policy import record_suppressed
-                    for k in sorted(self.suppressed_foreign_kinds):
-                        record_suppressed(task_id=self.task_id, event_kind=k, platform=self.platform_str,
-                                          chat_id=str(self.sub.get("chat_id") or ""),
-                                          reason=f"foreign_creator:{self.platform_str}:{self.sub.get('chat_id') or ''}")
+                    # A needs-attention decision from a non-creator chat must STILL reach the
+                    # owner (it is the one class that always must): fall back to the owner's
+                    # home Telegram channel in notify+wake mode instead of dropping it. The
+                    # suppression journal records the foreign provenance AND the fallback route;
+                    # the delivery journal records the actual sent copy, so "supressed" and
+                    # "delivered" can never be confused. A foreign decision whose fallback
+                    # route is unavailable stays a loud warning row (never silent).
+                    await self._deliver_foreign_decision_to_owner()
                 if self.stale_decision_kinds:
                     # Journal the skipped stale decisions with the status that outlived them, so a
                     # pause is never mistaken for a successful delivery (the 08.12 blocked-after-close

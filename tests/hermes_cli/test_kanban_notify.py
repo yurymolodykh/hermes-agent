@@ -1480,3 +1480,158 @@ def test_notifier_tick_delivers_one_message_per_person_even_with_stale_duplicate
         ("local", "local-other"),
         ("telegram", "g1"),
     ], kept
+
+
+# ---------------------------------------------------------------------------
+# Foreign needs-attention decision → owner home-channel fallback (t_d29c2d86)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_notifier_foreign_blocked_decision_reaches_owner_telegram(kanban_home):
+    """A blocked needs-attention decision whose origin chat is NOT the subscribing
+    chat must reach the OWNER's home Telegram channel in notify+wake mode instead of
+    being dropped. The suppression journal records ``foreign_creator:fallback:`` AND the
+    delivery journal records the copy actually sent — "suppressed" and "delivered" can
+    never be confused (regression for "блокировка гаснет молча")."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    from gateway import kanban_watchers_notifier as kwn
+    from gateway.config import Platform
+    from gateway.owner_delivery_policy import delivery_log_path, suppression_log_path
+    from gateway.run import GatewayRunner
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="foreign block", assignee="worker1")
+        # Desktop ``local`` chat that is NOT the card's creating conversation.
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="local", chat_id="local-desktop",
+            chat_type="dm", delivery_mode="notify+wake",
+        )
+        kb.block_task(conn, tid, reason="needs a decision")
+    finally:
+        conn.close()
+
+    runner = object.__new__(GatewayRunner)
+    runner._owns_kanban_dispatcher_lock = lambda: True
+    runner._running = True
+    runner._kanban_sub_fail_counts = {}
+
+    # Desktop ``local`` adapter: push-capable but NOT passive (its send() is a no-op),
+    # exactly the live channel where the decision used to vanish.
+    local_adapter = MagicMock()
+    local_adapter.send = AsyncMock()
+    local_adapter.delivers_passively = False
+    local_adapter.supports_async_delivery = True
+    # The owner's Telegram adapter (the fallback transport).
+    telegram_adapter = MagicMock()
+    telegram_adapter.send = AsyncMock()
+    runner.adapters = {Platform.LOCAL: local_adapter, Platform.TELEGRAM: telegram_adapter}
+    # ``_adapter_for_subscription`` resolves the channel's durable route through this; a local
+    # card-watcher route must resolve so the subscription is collected at all.
+    runner._authorization_adapter = lambda platform, profile: local_adapter
+
+    wake_mock = AsyncMock()
+    _orig_sleep = asyncio.sleep
+    ticks = 0
+
+    async def _fast_sleep(_):
+        nonlocal ticks
+        await _orig_sleep(0)
+        ticks += 1
+        if ticks >= 3:
+            runner._running = False
+
+    # The card was created in a different (telegram) conversation, so the subscribing
+    # local chat is foreign to it. The owner's home route resolves via identity.
+    with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep), \
+         patch("gateway.wake.deliver_wake", new=wake_mock), \
+         patch("gateway.kanban_watchers_notifier._session_origin_chat",
+               return_value=("telegram", "creator-chat")), \
+         patch("gateway.kanban_owner_mirror.owner_telegram_chat_ids",
+               return_value=["125805788"]), \
+         patch("gateway.kanban_owner_mirror._telegram_adapter",
+               return_value=telegram_adapter):
+        await asyncio.wait_for(
+            runner._kanban_notifier_watcher(interval=1),
+            timeout=10.0,
+        )
+
+    # notify+wake reached the owner's Telegram home chat: a passive message landed...
+    telegram_adapter.send.assert_awaited()
+    owner_chat = telegram_adapter.send.await_args.args[0]
+    assert str(owner_chat) == "125805788", "the owner fallback must target the owner's home chat"
+    # ...and the owner's own session was woken for the decision.
+    wake_mock.assert_awaited_once()
+    assert tid in wake_mock.await_args.kwargs["text"]
+
+    # Both journal rows exist side by side: suppressed-with-fallback-route AND delivered.
+    supp = suppression_log_path().read_text(encoding="utf-8") if suppression_log_path().exists() else ""
+    jour = delivery_log_path().read_text(encoding="utf-8") if delivery_log_path().exists() else ""
+    assert "foreign_creator:fallback:telegram:125805788" in supp, "suppressed row must carry the fallback route"
+    assert "foreign_creator:fallback:" in supp
+    assert "125805788" in jour, "delivery journal must record the copy actually sent"
+
+
+@pytest.mark.asyncio
+async def test_notifier_foreign_blocked_decision_no_fallback_route_is_loud(kanban_home):
+    """When the owner's fallback route is unavailable (no identity chat / no telegram
+    adapter), a foreign needs-attention decision keeps a loud trace: a suppression row
+    with ``foreign_creator:fallback:unavailable`` (never a silent drop)."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    from gateway import kanban_watchers_notifier as kwn
+    from gateway.config import Platform
+    from gateway.owner_delivery_policy import suppression_log_path
+    from gateway.run import GatewayRunner
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="foreign block no route", assignee="worker1")
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="local", chat_id="local-desktop",
+            chat_type="dm", delivery_mode="notify+wake",
+        )
+        kb.block_task(conn, tid, reason="needs a decision")
+    finally:
+        conn.close()
+
+    runner = object.__new__(GatewayRunner)
+    runner._owns_kanban_dispatcher_lock = lambda: True
+    runner._running = True
+    runner._kanban_sub_fail_counts = {}
+
+    local_adapter = MagicMock()
+    local_adapter.send = AsyncMock()
+    local_adapter.delivers_passively = False
+    local_adapter.supports_async_delivery = True
+    runner.adapters = {Platform.LOCAL: local_adapter}
+    # ``_adapter_for_subscription`` resolves the channel's durable route through this; a local
+    # card-watcher route must resolve so the subscription is collected at all.
+    runner._authorization_adapter = lambda platform, profile: local_adapter
+
+    _orig_sleep = asyncio.sleep
+    ticks = 0
+
+    async def _fast_sleep(_):
+        nonlocal ticks
+        await _orig_sleep(0)
+        ticks += 1
+        if ticks >= 3:
+            runner._running = False
+
+    with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep), \
+         patch("gateway.kanban_watchers_notifier._session_origin_chat",
+               return_value=("telegram", "creator-chat")), \
+         patch("gateway.kanban_owner_mirror.owner_telegram_chat_ids",
+               return_value=[]):
+        await asyncio.wait_for(
+            runner._kanban_notifier_watcher(interval=1),
+            timeout=10.0,
+        )
+
+    supp = suppression_log_path().read_text(encoding="utf-8") if suppression_log_path().exists() else ""
+    assert "foreign_creator:fallback:unavailable" in supp, (
+        "an unavailable fallback route must leave a loud suppression row, not a silent drop")
