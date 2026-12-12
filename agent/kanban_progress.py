@@ -61,8 +61,18 @@ PROGRESS_STEP_DELTA = 5
 #: truncation is stated in the block rather than hidden.
 _MAX_READ_BYTES = 128 * 1024
 
-#: Per-process throttle memory: ``(task_id, monotonic_at_last_write, step_at_last_write)``.
+#: Per-process throttle memory: ``task_id -> (monotonic_at_last_write, raw step at
+#: last write)``. The raw step (not the effective, resume-adjusted number) is what
+#: the cadence compares: a resumed card inherits a large ``prev_step``, so comparing
+#: against the effective number would make "5 more steps" unreachable forever.
 _LAST: dict[str, tuple[float, int]] = {}
+
+#: Whether the last write of that task carried a tool round. The idle guard reads
+#: ``last_tool`` from the anchor and ends a run when it is empty, so the FIRST tool
+#: round of an attempt must reach the file immediately — waiting for the shared
+#: cadence means the anchor keeps saying "no tool yet" until the guard's own limit
+#: expires, and a healthy run dies as ``no_progress``.
+_LAST_HAD_TOOL: dict[str, bool] = {}
 
 
 def _env_float(name: str, default: float) -> float:
@@ -233,6 +243,10 @@ def _write_progress_md(workspace: Path, block: str) -> bool:
             existing = raw.decode("utf-8", errors="replace")
     except OSError:
         existing = ""
+    if note:
+        # State it inside the machine block: text outside the markers is the model's
+        # own notes and would accumulate one copy of this line per save.
+        block = block.replace(BLOCK_END, f"\n{note}\n{BLOCK_END}", 1)
     return _atomic_write(path, _splice_block(existing, block))
 
 
@@ -304,10 +318,15 @@ def maybe_record_progress(
 
     key = str(task_id)
     now_mono = time.monotonic()
+    raw_step = int(step)
     last = _LAST.get(key)
     if not force and last is not None:
         wrote_mono, wrote_step = last
-        if (now_mono - wrote_mono) < progress_interval_s() and (int(step) - wrote_step) < progress_step_delta():
+        # An anchor written without a tool round is evidence of nothing: the guard
+        # downstream ends a run on it. The first real tool round therefore bypasses
+        # the cadence and lands on disk at once.
+        first_tool_round = bool(last_tool) and not _LAST_HAD_TOOL.get(key, False)
+        if not first_tool_round and (now_mono - wrote_mono) < progress_interval_s() and (raw_step - wrote_step) < progress_step_delta():
             return None
 
     prev_step, prev_run = _previous_step(workspace)
@@ -348,7 +367,8 @@ def maybe_record_progress(
     if os.environ.get("HERMES_KANBAN_DB"):
         _board_anchor(key, run_id, step_key)
     if saved_json or saved_md:
-        _LAST[key] = (now_mono, effective_step)
+        _LAST[key] = (now_mono, raw_step)
+        _LAST_HAD_TOOL[key] = bool(last_tool)
         state["step_key"] = step_key
         state["saved_progress_md"] = saved_md
         state["saved_state_json"] = saved_json
