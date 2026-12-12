@@ -75,3 +75,33 @@
 - Скрипт: `~/bench/bench_150k.py` на стриксе (тот же, что база); TTFB-проба `/tmp/ttfb_probe.py`.
 - Состояние: `docker inspect halogen` (env/StartedAt/restarts), `/proc/cmdline`, THP sysfs, `/health`, `free -g` — живой осмотр 12:09 и 12:26 MSK.
 - База сравнения: `strix-perf-baseline-2026-12-10.md` (run2).
+
+## 7. CACHE_ENTRIES 28 → 64 (t_cf5747d2, 2026-12-11 13:10–13:5x MSK)
+
+*Раздел добавлен 2026-12-11 (15-sre-qa, t_cf5747d2). Одна правка `/usr/local/sbin/halogen-run.sh`: `-e "HALOGEN_CACHE_ENTRIES=28"` → `64` (остальное не тронуто), **один** `systemctl restart halogen-container` (13:10:50 MSK), перезагрузок машины 0 (uptime непрерывен с ~11:37, на момент замера 1 ч 33 м).*
+
+### Парный замер тёплого TTFB на общем префиксе ~150k (seed 507 → промпт 150507, max_tokens=1, temp 0.95; значения из `/metrics` `prompt_tokens_cached_total` и `/cache`)
+
+| Показатель | До (28) | После (64) | Δ |
+|---|---|---|---|
+| **Тёплый TTFB 1-го запроса** | 0.0373 с (RAM-хит) | 1.62 с (restore с диска) / 0.034 с (RAM-хит 2-го) | тёплый RAM-хит не вырос (0.037 → 0.034 с) |
+| **Тёплый TTFB повторного (identical) запроса** | 0.0363 с | 0.0339 с | **0.034 с, не вырос** |
+| **Прирост `prompt_tokens_cached_total`** (общий префикс из кэша) | +165 706 / запрос | +165 706 / запрос | одинаково (префикс держится) |
+| `llamacpp:kv_cache_tokens` | 756 992 | 333 056 | ниже (меньше занято) |
+| `llamacpp:kv_cache_usage_ratio` | 0.9626 | 0.4235 | ниже |
+| `/cache` `entries` / `max_entries` | 15 / **28** | 8 / **64** | **max_entries 28 → 64** |
+| `/cache` `bytes` (RAM-кэш) | 909 769 260 | 485 210 272 | ниже |
+| `/cache` `disk.bytes` | 17 229 807 308 | 19 734 970 116 | растёт (дисковый кэш) |
+| Файлов в `/var/lib/halogen/cache` | 181 | 471 | растёт |
+| `available` память хоста | 85–87 ГиБ | 86 ГиБ | ≥ 10 ГиБ ✓ |
+| `docker inspect` env | CACHE_ENTRIES=28, KV_SLOTS=4, KV_POOL=786432 | **CACHE_ENTRIES=64**, KV_SLOTS=4, KV_POOL=786432 | KV исходные ✓ |
+
+### Вердикт
+
+**Принято.** `HALOGEN_CACHE_ENTRIES` поднят 28 → 64: `docker inspect` показывает `HALOGEN_CACHE_ENTRIES=64`, KV исходные (4 слота, пул 786432), `/health` ok, движок поднялся, тёплый TTFB общего префикса на повторе **не вырос** (0.037 → 0.034 с), память available ≈ 86 ГиБ (≥ 10 ГиБ), число файлов/объём `/var/lib/halogen/cache` зафиксированы (181 → 471 файла, 17.2 → 19.7 ГиБ). Перезапусков контейнера в карточке = 1, перезагрузок машины = 0. Откат не потребовался — провалов нет ни по одной оси (память, подъём движка, рост TTFB).
+
+### Файлы и ключи до/после (карта)
+
+- Измерение: `~/bench/cache_entries_paired.py` на стриксе; сырые JSON — `cache-entries-before-after.json` (workspace t_cf5747d2).
+- `docker inspect halogen` (env/StartedAt/RestartCount=0), `systemctl show halogen-container.service` (ActiveState=active), `/health` (status ok), `/metrics` + `/cache`, `free -g`, `find/du /var/lib/halogen/cache` — живой осмотр 13:10–13:5x MSK.
+
