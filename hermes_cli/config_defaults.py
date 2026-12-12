@@ -6,7 +6,12 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_kanban import code_card_guards_default, owner_delivery_policy_default, provider_slots_defaults
+from hermes_cli.config_defaults_kanban import (
+    code_card_guards_default,
+    mission_summary_default,
+    owner_delivery_policy_default,
+    provider_slots_defaults,
+)
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -1913,6 +1918,9 @@ DEFAULT_CONFIG = {
         # Deliver Kanban subscriptions from this gateway; false stops the idle board probe.
         "notify_in_gateway": True,
         "owner_delivery_policy": owner_delivery_policy_default(),
+        # One unified picture of the active missions, into the owner's home channels, on a
+        # night cadence plus one morning issue (see kanban.mission_summary below).
+        "mission_summary": mission_summary_default(),
         # Tree-wide model pin: a task filed from a chat whose model is listed here is worked
         # by cards that all run on that model (root card + every child a worker files), and
         # those cards get their wall-clock fuse multiplied by ``time_multiplier``. Read from

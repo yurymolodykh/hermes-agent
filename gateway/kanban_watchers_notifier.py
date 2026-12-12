@@ -1577,52 +1577,12 @@ class _KanbanNotification:
     def _owner_live_chat(self) -> str:
         """The desktop chat the owner is working in right now (``""`` when unknown).
 
-        Read-only and best-effort, the same rule the ops lane uses: the freshest live
-        local-surface session of the subscribing profile, over core's own local source list
-        (``gateway/session_listing.py:_LOCAL_SOURCES``) — a chat the desktop app opened as
-        ``gui`` is addressed exactly like a ``local`` one, which is what the 11.12 complaint
-        (reports stopped reaching the desktop chat) was about.
+        Delegates to :func:`gateway.wake.owner_live_chat` — the mission summary addresses the
+        same chat, and one lookup is the point (see that function's docstring).
         """
-        profile = self.sub_profile or ""
-        homes: list[tuple[str, Any]] = []
-        try:
-            from gateway.run import _multiplex_profile_homes
-            homes = list(_multiplex_profile_homes(getattr(self.runner, "config", None)))
-        except Exception:
-            homes = []
-        if not homes:
-            try:
-                from hermes_constants import get_hermes_home
-                homes = [(profile or "default", get_hermes_home())]
-            except Exception:
-                return ""
-        ordered = ([h for h in homes if not profile or h[0] == profile]
-                   + [h for h in homes if profile and h[0] != profile])
-        # Never address another person's chat: only the subscribing profile's own home and the
-        # root install are candidates, whatever the multiplex list enumerates.
-        ordered = [h for h in ordered if h[0] in {profile or "default", "default"}][:2]
-        for _name, home in ordered:
-            db_path = Path(home) / "state.db"
-            if not db_path.exists():
-                continue
-            try:
-                import sqlite3
-                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
-                try:
-                    row = conn.execute(
-                        "SELECT id FROM sessions"
-                        " WHERE source IN ('local','gui','tui','cli','desktop')"
-                        "   AND ended_at IS NULL AND archived = 0"
-                        "   AND (chat_type IS NULL OR chat_type IN ('dm','direct','private'))"
-                        " ORDER BY last_activity_at DESC LIMIT 1").fetchone()
-                finally:
-                    conn.close()
-            except Exception as exc:  # health: allow BLE001 -- address lookup is optional
-                logger.debug("kanban notifier: cannot read owner chat from %s: %s", db_path, exc)
-                continue
-            if row and row[0]:
-                return str(row[0])
-        return ""
+        from gateway.wake import owner_live_chat
+
+        return owner_live_chat(self.runner, self.sub_profile or "")
 
     async def _mirror_to_owner_chat(self, text: str) -> None:
         """Append a delivered report into the chat the owner works in, when it went elsewhere.

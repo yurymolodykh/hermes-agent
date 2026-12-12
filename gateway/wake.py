@@ -288,6 +288,61 @@ async def persist_delegation_delivery(adapter: Any, *, text: str, session_id: st
 KANBAN_PASSIVE_DISPLAY_KIND = "internal_notification"
 
 
+def owner_live_chat(runner: Any, profile: str = "") -> str:
+    """The desktop chat the owner is working in right now (``""`` when unknown).
+
+    One rule, two callers: the kanban notifier writes a card's completion into it and the
+    mission summary writes the board picture into it — if each kept its own lookup they would
+    drift and the owner would get the two halves of the same story in different chats.
+
+    Read-only and best-effort: the freshest live local-surface session of the subscribing
+    profile, over core's own local source list (``gateway/session_listing.py:_LOCAL_SOURCES``)
+    — a chat the desktop app opened as ``gui`` is addressed exactly like a ``local`` one,
+    which is what the 11.12 complaint (reports stopped reaching the desktop chat) was about.
+    """
+    from pathlib import Path
+
+    homes: list[tuple[str, Any]] = []
+    try:
+        from gateway.run import _multiplex_profile_homes
+        homes = list(_multiplex_profile_homes(getattr(runner, "config", None)))
+    except Exception:  # health: allow BLE001 -- the multiplex list is an optimisation
+        homes = []
+    if not homes:
+        try:
+            from hermes_constants import get_hermes_home
+            homes = [(profile or "default", get_hermes_home())]
+        except Exception:  # health: allow BLE001 -- address lookup is optional
+            return ""
+    ordered = ([h for h in homes if not profile or h[0] == profile]
+               + [h for h in homes if profile and h[0] != profile])
+    # Never address another person's chat: only the subscribing profile's own home and the
+    # root install are candidates, whatever the multiplex list enumerates.
+    ordered = [h for h in ordered if h[0] in {profile or "default", "default"}][:2]
+    for _name, home in ordered:
+        db_path = Path(home) / "state.db"
+        if not db_path.exists():
+            continue
+        try:
+            import sqlite3
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+            try:
+                row = conn.execute(
+                    "SELECT id FROM sessions"
+                    " WHERE source IN ('local','gui','tui','cli','desktop')"
+                    "   AND ended_at IS NULL AND archived = 0"
+                    "   AND (chat_type IS NULL OR chat_type IN ('dm','direct','private'))"
+                    " ORDER BY last_activity_at DESC LIMIT 1").fetchone()
+            finally:
+                conn.close()
+        except Exception as exc:  # health: allow BLE001 -- address lookup is optional
+            logger.debug("kanban: cannot read owner chat from %s: %s", db_path, exc)
+            continue
+        if row and row[0]:
+            return str(row[0])
+    return ""
+
+
 async def persist_kanban_passive_delivery(
     runner: Any, *, text: str, session_id: str,
     notify_category: str = "result",

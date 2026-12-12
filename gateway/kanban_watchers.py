@@ -120,6 +120,36 @@ class GatewayKanbanWatchersMixin:
                 logger.warning("kanban notifier tick failed: %s", exc)
             await self._sleep_between_ticks(interval)
 
+    async def _kanban_mission_summary_watcher(self, interval: Optional[float] = None) -> None:
+        """One unified picture of the active missions, into the owner's home channels.
+
+        Card notifications follow the chat that spawned the card — right for detail, and it
+        leaves the owner with no single view of the board (t_79f5dc98: 48 card messages across
+        7 chats overnight, none in the chat they actually work in). This loop builds one
+        summary from ``tasks`` + ``task_events`` and posts it to the owner's Telegram and
+        desktop chat on a night cadence plus one morning issue; the rhythm, the silence rule
+        and every number live in :mod:`gateway.kanban_mission_summary`.
+
+        Cheap by construction: the tick plans first (a clock comparison) and only opens the
+        board when a send is actually due, so a quiet tick costs a stat, not a query.
+        """
+        from gateway.kanban_mission_summary import load_settings_from_config, run_mission_summary_tick
+
+        settings = load_settings_from_config()
+        if not settings.enabled:
+            logger.info("kanban mission summary: disabled via kanban.mission_summary.enabled=false")
+            return
+        tick = float(interval or settings.tick_seconds)
+        # Initial delay so the Telegram adapter finishes connecting: an issue that reaches no
+        # channel is a wasted issue, and the ledger is not advanced on a failed send anyway.
+        await asyncio.sleep(10)
+        while self._running:
+            try:
+                await run_mission_summary_tick(self, settings=settings)
+            except Exception as exc:  # health: allow BLE001 -- a failed tick must not kill the loop; traceback is logged
+                logger.warning("kanban mission summary tick failed: %s", exc, exc_info=True)
+            await self._sleep_between_ticks(tick)
+
     def _kanban_sub_op(self, board: Optional[str], op: str, sub: dict, **extra: Any) -> None:
         """Sync helper (runs in to_thread): call ``kanban_db_notify.<op>`` for one subscription on its board."""
         from hermes_cli import kanban_db as _kb

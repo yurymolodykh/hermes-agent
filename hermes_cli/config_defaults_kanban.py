@@ -42,6 +42,30 @@ def owner_delivery_policy_default() -> dict:
     }
 
 
+def mission_summary_default() -> dict:
+    """``kanban.mission_summary``: one board picture in the owner's home channels.
+
+    Card notifications follow the chat that spawned each card, so with several active chats
+    the owner has no single view of what is moving and what is stuck. This watcher posts ONE
+    summary — built from ``tasks`` + ``task_events``, no LLM — to the owner's Telegram and
+    desktop chat: at most one issue per ``cadence_seconds`` inside the night window, plus one
+    morning issue that is sent even on a still board (the owner asked to see the zero).
+    A night tick with no board events sends nothing; it journals ``skipped:no-events``
+    instead, so silence and "the watcher never ran" stay distinguishable.
+    """
+    return {
+        "enabled": True,
+        "tick_seconds": 300,
+        "night_start": "21:00",
+        "night_end": "09:00",
+        "cadence_seconds": 7200,
+        "max_per_night": 6,
+        "morning_grace_seconds": 21600,
+        "max_missions": 15,
+        "reason_chars": 160,
+    }
+
+
 def provider_slots_defaults() -> dict:
     """``kanban.provider_order`` and friends: the shared provider queue.
 
