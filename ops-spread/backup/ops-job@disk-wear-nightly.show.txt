@@ -1,0 +1,13 @@
+TimersCalendar={ OnCalendar=*-*-* 04:10:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 04:10:00 MSK }
+TimersCalendar={ OnCalendar=*-*-* 03:45:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 03:45:00 MSK }
+TimersCalendar={ OnCalendar=*-*-* 03:25:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 03:25:00 MSK }
+TimersCalendar={ OnCalendar=*-*-* 03:15:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 03:15:00 MSK }
+TimersCalendar={ OnCalendar=*-*-* 02:35:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 02:35:00 MSK }
+TimersCalendar={ OnCalendar=*-*-* 01:58:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 01:58:00 MSK }
+AccuracyUSec=1min
+RandomizedDelayUSec=0
+Persistent=no
+Id=ops-job@disk-wear-nightly.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

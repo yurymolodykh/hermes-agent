@@ -1,0 +1,17 @@
+ops-job@disk-wear-nightly: /home/hermes/.config/systemd/user/ops-job@disk-wear-nightly.timer.d/night.conf
+ops-job@backup: /home/hermes/.config/systemd/user/ops-job@backup.timer.d/interval.conf
+ops-job@backup-verify: /home/hermes/.config/systemd/user/ops-job@backup-verify.timer.d/interval.conf
+ops-job@db-slim-vacuum: /home/hermes/.config/systemd/user/ops-job@db-slim-vacuum.timer.d/schedule.conf
+ops-job@disk: /home/hermes/.config/systemd/user/ops-job@disk.timer.d/schedule.conf
+ops-job@git-prune: /home/hermes/.config/systemd/user/ops-job@git-prune.timer.d/zz-calendar.conf
+ops-job@backup-prune: /home/hermes/.config/systemd/user/ops-job@backup-prune.timer.d/interval.conf
+ops-job@kanban-prune: /home/hermes/.config/systemd/user/ops-job@kanban-prune.timer.d/schedule.conf
+ops-job@db-slim: /home/hermes/.config/systemd/user/ops-job@db-slim.timer.d/schedule.conf
+ops-job@dbsnap: /home/hermes/.config/systemd/user/ops-job@dbsnap.timer.d/10-interval.conf
+ops-job@secretsnap: /home/hermes/.config/systemd/user/ops-job@secretsnap.timer.d/10-interval.conf
+ops-job@snapshot-incr: /home/hermes/.config/systemd/user/ops-job@snapshot-incr.timer.d/10-interval.conf
+ops-job@logrotate: /home/hermes/.config/systemd/user/ops-job@logrotate.timer.d/schedule.conf
+ops-job@worktree-gc: /home/hermes/.config/systemd/user/ops-job@worktree-gc.timer.d/schedule.conf
+ops-job@acl-bindings: /home/hermes/.config/systemd/user/ops-job@acl-bindings.timer.d/10-interval.conf
+ops-job@search-probe: /home/hermes/.config/systemd/user/ops-job@search-probe.timer.d/interval.conf
+ops-job@db: /home/hermes/.config/systemd/user/ops-job@db.timer.d/schedule.conf

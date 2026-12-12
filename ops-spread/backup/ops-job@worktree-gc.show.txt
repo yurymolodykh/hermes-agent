@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 04:15:00 ; next_elapse=Sat 2026-12-12 04:15:00 MSK }
+AccuracyUSec=30s
+RandomizedDelayUSec=2min
+Persistent=yes
+Id=ops-job@worktree-gc.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled
