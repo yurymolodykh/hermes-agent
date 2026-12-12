@@ -68,7 +68,7 @@ class TestSystemdServiceRefresh:
         """`hermes gateway restart` must not surface a raw TimeoutExpired traceback.
 
         The dashboard spawns `hermes gateway restart` in the background; when a
-        wedged adapter websocket pushes drain past the 90s CLI timeout, the
+        wedged adapter websocket pushes drain past the activation timeout, the
         dashboard would previously show a Python traceback (issue #19937
         follow-up: the same failure mode applies to restart, not just stop).
         """
@@ -78,29 +78,17 @@ class TestSystemdServiceRefresh:
         monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: None)
         monkeypatch.setattr(status, "get_running_pid", lambda cleanup_stale=True: None)
         monkeypatch.setattr(gateway_cli, "_systemd_main_pid", lambda system=False: None)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_recover_pending_systemd_restart",
-            lambda system=False, previous_pid=None: False,
-        )
-        monkeypatch.setattr(
-            gateway_cli,
-            "_systemd_service_is_start_limited",
-            lambda system=False: False,
-        )
 
-        def fake_run_systemctl(args, **kwargs):
-            # reset-failed is a pre-step (check=False, 30s) — let it pass.
-            if args and args[0] == "reset-failed":
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
-            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+        def timed_out_activation(source):
+            raise subprocess.TimeoutExpired(["bash", "activate-code.sh"], 180)
 
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", fake_run_systemctl)
+        monkeypatch.setattr(gateway_cli, "_run_owner_gateway_activation", timed_out_activation)
 
-        gateway_cli.systemd_restart()
+        with pytest.raises(RuntimeError):
+            gateway_cli.systemd_restart()
 
         output = capsys.readouterr().out
-        assert "still restarting after 90s" in output
+        assert "TimeoutExpired" not in output
         assert "hermes gateway status" in output
 
     def test_refresh_refuses_to_bake_pytest_tmpdir_into_real_user_unit(
@@ -943,169 +931,66 @@ class TestGatewayServiceDetection:
 
 
 class TestGatewaySystemServiceRouting:
-    def test_systemd_restart_gracefully_restarts_running_service_and_waits(self, monkeypatch, capsys):
+    def test_systemd_restart_goes_through_owner_claim_door_accepted(self, monkeypatch, capsys):
+        # The gateway is behind RefuseManualStop (rc=4) and admits restart ONLY through the
+        # claim door (claim + reload). Accepted (rc=0) must return without raising and surface the
+        # door's own output — no `systemctl restart`/`stop` is issued from this path.
         calls = []
-
-        monkeypatch.setattr(gateway_cli, "_select_systemd_scope", lambda system=False: False)
-        monkeypatch.setattr(gateway_cli, "_require_service_installed", lambda action, system=False: None)
-        monkeypatch.setattr(gateway_cli, "_preflight_user_systemd", lambda **kwargs: None)
-        monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: calls.append(("refresh", system)))
-        # Wait budget covers after-turn deferral + drain + headroom (#77184).
-        monkeypatch.setattr(gateway_cli, "_get_restart_exit_wait_budget", lambda: 27.0)
-        monkeypatch.setattr(
-            "gateway.status.get_running_pid",
-            lambda: 654,
-        )
-        monkeypatch.setattr(
-            gateway_cli,
-            "_graceful_restart_via_sigusr1",
-            lambda pid, timeout, **_: calls.append(("graceful", pid, timeout)) or True,
-        )
-
-        # Once SIGUSR1 makes the gateway exit with the planned restart code,
-        # systemd is the only restart owner.  The CLI must only observe the
-        # replacement instead of issuing a second stop/start transition.
-        def fake_subprocess_run(cmd, **kwargs):
-            raise AssertionError(f"Unexpected systemctl call: {cmd}")
-
-        monkeypatch.setattr(gateway_cli.subprocess, "run", fake_subprocess_run)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: calls.append(
-                ("wait", system, previous_pid)
-            )
-            or True,
-        )
-
-        gateway_cli.systemd_restart()
-
-        assert ("graceful", 654, 27.0) in calls
-        assert ("wait", False, 654) in calls
-        out = capsys.readouterr().out.lower()
-        assert "restarting gracefully" in out
-        assert "21627" not in out  # must use the mocked budget, not live defaults
-        assert "27" in out
-
-    def test_systemd_restart_forces_recovery_only_when_handoff_has_no_replacement(
-        self, monkeypatch, capsys
-    ):
-        calls = []
-
         monkeypatch.setattr(gateway_cli, "_select_systemd_scope", lambda system=False: False)
         monkeypatch.setattr(gateway_cli, "_require_service_installed", lambda action, system=False: None)
         monkeypatch.setattr(gateway_cli, "_preflight_user_systemd", lambda **kwargs: None)
         monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: None)
-        monkeypatch.setattr(gateway_cli, "_get_restart_exit_wait_budget", lambda: 27.0)
-        monkeypatch.setattr("gateway.status.get_running_pid", lambda: 654)
-        monkeypatch.setattr(gateway_cli, "_graceful_restart_via_sigusr1", lambda pid, timeout, **_: True)
-        waits = iter((False, True))
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
         monkeypatch.setattr(
             gateway_cli,
-            "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: next(waits),
-        )
-        monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_read_systemd_unit_properties",
-            lambda system=False, properties=None: {"ActiveState": "inactive", "MainPID": "0"},
-        )
-        monkeypatch.setattr(
-            gateway_cli,
-            "_run_systemctl",
-            lambda args, **kwargs: calls.append((args, kwargs))
-            or SimpleNamespace(returncode=0, stdout="", stderr=""),
+            "_run_owner_gateway_activation",
+            lambda source: calls.append(("activation", source))
+            or SimpleNamespace(returncode=0, stdout="ACTIVATED via reload\n", stderr=""),
         )
 
         gateway_cli.systemd_restart()
 
-        assert [call[0][0] for call in calls] == ["reset-failed", "start"]
-        assert "did not relaunch" in capsys.readouterr().out
+        assert ("activation", "cli") in calls
+        assert "ACTIVATED via reload" in capsys.readouterr().out
 
-    def test_systemd_restart_does_not_force_an_unready_replacement(self, monkeypatch):
-        calls = []
-
+    def test_systemd_restart_refuses_without_owner_claim(self, monkeypatch, capsys):
+        # No valid claim -> the door returns 9: the restart did NOT happen and we surface a clear
+        # "needs owner confirmation" refusal instead of a bare "Operation refused".
         monkeypatch.setattr(gateway_cli, "_select_systemd_scope", lambda system=False: False)
         monkeypatch.setattr(gateway_cli, "_require_service_installed", lambda action, system=False: None)
         monkeypatch.setattr(gateway_cli, "_preflight_user_systemd", lambda **kwargs: None)
         monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: None)
-        monkeypatch.setattr(gateway_cli, "_get_restart_exit_wait_budget", lambda: 27.0)
-        monkeypatch.setattr("gateway.status.get_running_pid", lambda: 654)
-        monkeypatch.setattr(gateway_cli, "_graceful_restart_via_sigusr1", lambda pid, timeout, **_: True)
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
         monkeypatch.setattr(
             gateway_cli,
-            "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: False,
+            "_run_owner_gateway_activation",
+            lambda source: SimpleNamespace(returncode=9, stdout="", stderr="refused: no claim"),
         )
-        monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_read_systemd_unit_properties",
-            lambda system=False, properties=None: {"ActiveState": "active", "MainPID": "777"},
-        )
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda args, **kwargs: calls.append(args))
 
-        gateway_cli.systemd_restart()
+        with pytest.raises(RuntimeError):
+            gateway_cli.systemd_restart()
 
-        assert calls == []
+        out = capsys.readouterr().out
+        assert "требует подтверждения владельца" in out
+        assert "rc=9" in out
 
-    def test_systemd_restart_does_not_recover_a_failed_replacement(self, monkeypatch):
-        calls = []
-
+    def test_systemd_restart_refuses_on_unwritten_claim(self, monkeypatch, capsys):
         monkeypatch.setattr(gateway_cli, "_select_systemd_scope", lambda system=False: False)
         monkeypatch.setattr(gateway_cli, "_require_service_installed", lambda action, system=False: None)
         monkeypatch.setattr(gateway_cli, "_preflight_user_systemd", lambda **kwargs: None)
         monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: None)
-        monkeypatch.setattr(gateway_cli, "_get_restart_exit_wait_budget", lambda: 27.0)
-        monkeypatch.setattr("gateway.status.get_running_pid", lambda: 654)
-        monkeypatch.setattr(gateway_cli, "_graceful_restart_via_sigusr1", lambda pid, timeout, **_: True)
-
-        def failed_replacement_wait(
-            system=False, previous_pid=None, replacement_observed=None
-        ):
-            replacement_observed.append(True)
-            return False
-
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
         monkeypatch.setattr(
             gateway_cli,
-            "_wait_for_systemd_service_restart",
-            failed_replacement_wait,
+            "_run_owner_gateway_activation",
+            lambda source: SimpleNamespace(returncode=1, stdout="", stderr="could not write claim"),
         )
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda args, **kwargs: calls.append(args))
 
-        gateway_cli.systemd_restart()
+        with pytest.raises(RuntimeError):
+            gateway_cli.systemd_restart()
 
-        assert calls == []
-
-    def test_systemd_restart_does_not_recover_when_handoff_state_is_unknown(
-        self, monkeypatch
-    ):
-        calls = []
-
-        monkeypatch.setattr(gateway_cli, "_select_systemd_scope", lambda system=False: False)
-        monkeypatch.setattr(gateway_cli, "_require_service_installed", lambda action, system=False: None)
-        monkeypatch.setattr(gateway_cli, "_preflight_user_systemd", lambda **kwargs: None)
-        monkeypatch.setattr(gateway_cli, "refresh_systemd_unit_if_needed", lambda system=False: None)
-        monkeypatch.setattr(gateway_cli, "_get_restart_exit_wait_budget", lambda: 27.0)
-        monkeypatch.setattr("gateway.status.get_running_pid", lambda: 654)
-        monkeypatch.setattr(gateway_cli, "_graceful_restart_via_sigusr1", lambda pid, timeout, **_: True)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: False,
-        )
-        monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
-        monkeypatch.setattr(
-            gateway_cli,
-            "_read_systemd_unit_properties",
-            lambda system=False, properties=None: {},
-        )
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda args, **kwargs: calls.append(args))
-
-        gateway_cli.systemd_restart()
-
-        assert calls == []
+        out = capsys.readouterr().out
+        assert "требует подтверждения владельца" in out
 
     def test_systemd_restart_wait_timeout_includes_supervisor_budgets(self, monkeypatch):
         monkeypatch.setattr(

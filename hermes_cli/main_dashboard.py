@@ -252,11 +252,38 @@ def _format_restart_commands(commands: list[str]) -> str:
     return " or ".join(f"`{c}`" for c in commands)
 
 
+def _owner_restart_service_via_claim(source: str) -> bool:
+    """Restart the gateway through the owner-sanctioned claim door (``activate-code.sh``, claim +
+    ``systemctl reload``). True iff accepted (rc=0). A refused/no-claim restart prints the door's
+    reason and returns False — the barrier (RefuseManualStop) stays intact and never bypassed."""
+    from hermes_cli.gateway import _run_owner_gateway_activation
+    try:
+        result = _run_owner_gateway_activation(source)
+    except subprocess.TimeoutExpired:
+        # The dashboard spawns the restart in the background; a raw TimeoutExpired would surface
+        # there (#19937). Report the timeout as a refusal with status guidance, not a traceback.
+        print("⏳ Рестарт шлюза не завершился за отведённое время — проверьте `hermes gateway status`.")
+        return False
+    if result.stdout:
+        print(result.stdout.rstrip())
+    if result.stderr:
+        print(result.stderr.rstrip())
+    if result.returncode == 0:
+        return True
+    print("✗ Рестарт шлюза требует подтверждения владельца: действующая заявка отсутствует или устарела.")
+    return False
+
+
 def _try_restart_systemd_service(svc_name: str, cgroup_path: str | None = None) -> bool:
     """Restart *svc_name* via systemctl (``--user`` for user-scope units). True on success.
 
-    Unknown scope tries system first, then user.
+    Unknown scope tries system first, then user. The gateway service is behind the owner-sanctioned
+    claim door — ``RefuseManualStop`` refuses a manual ``systemctl restart`` with rc=4 — so
+    restarting *it* goes through the claim + ``reload`` door (``activate-code.sh``), never a bare
+    ``restart`` that the barrier rejects.
     """
+    if svc_name == "hermes-gateway":
+        return _owner_restart_service_via_claim("dashboard")
     scope = _extract_scope_from_cgroup(cgroup_path) if cgroup_path else None
     system_cmd = ["systemctl", "restart", svc_name]
     user_cmd = ["systemctl", "--user", "restart", svc_name]
