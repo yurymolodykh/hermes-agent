@@ -223,3 +223,114 @@ class SimpleRunnerStore:
     session_store = None
 
 
+@pytest.mark.asyncio
+async def test_kanban_passive_delivery_publishes_interim_to_an_open_viewer(tmp_path):
+    """Requirement 1: with a live viewer on the session's stream, ``persist_kanban_passive_delivery``
+    fans an ``message.interim`` frame (text + the row's message_uid) into the OPEN window without
+    running an agent turn, after the durable write."""
+    import queue as _queue
+    from types import SimpleNamespace
+
+    from gateway import run_api
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from gateway.wake import KANBAN_PASSIVE_DISPLAY_KIND, persist_kanban_passive_delivery
+    from hermes_state import SessionDB
+    from hermes_state_runtime import begin_runtime_epoch
+
+    durable = []
+
+    class RecordingStore:
+        def append_to_transcript(self, session_id, message):
+            durable.append((session_id, message))
+
+    with SessionDB(db_path=tmp_path / 'state.db') as db:
+        db.create_session('chat-key', source='test')
+        epoch = begin_runtime_epoch(db, instance_id='owner')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned',
+                                    instance_id='owner', db=db, epoch=epoch)
+        authority.sessions['chat-key'] = LiveSession(None, 'route')
+        viewer = _queue.Queue()
+        conn = AuthorityConnection(authority, SimpleNamespace(
+            write=lambda f: (viewer.put(f), True)[1]), {'user_id': 'viewer-1'})
+        await conn.resume(SessionRef('owned', 'chat-key'), {})
+
+        runner = SimpleNamespace(session_store=RecordingStore(), session_authority=authority)
+        original = getattr(run_api, '_ACTIVE_RUNNER', None)
+        run_api._ACTIVE_RUNNER = runner
+        try:
+            await persist_kanban_passive_delivery(
+                runner, text='готово: отчёт собран', session_id='chat-key',
+            )
+        finally:
+            run_api._ACTIVE_RUNNER = original
+
+        # The durable row landed first, carrying the correlation id.
+        assert durable and durable[0][0] == 'chat-key'
+        assert durable[0][1]['display_kind'] == KANBAN_PASSIVE_DISPLAY_KIND
+        assert durable[0][1]['role'] == 'user'
+        message_uid = durable[0][1]['display_metadata']['message_uid']
+        assert message_uid and len(message_uid) == 32
+
+        # The open viewer received the interim frame with text + the same id, within 2 s.
+        frame = await asyncio.to_thread(viewer.get, True, 2.0)
+        params = frame['params']
+        assert params['type'] == 'message.interim'
+        assert params['payload'] == {'text': 'готово: отчёт собран', 'message_uid': message_uid}
+        # One publish -> one durable row, one frame: the fan-out inserted no second row.
+        assert len(durable) == 1
+
+
+@pytest.mark.asyncio
+async def test_kanban_passive_delivery_closed_window_persists_and_replays_once(tmp_path):
+    """Requirements 2 & 3: with NO open viewer the row is still written with no error, and the
+    published frame lives in the session's replay exactly once (a viewer catches one copy; the
+    durable row count by message_uid stays 1)."""
+    from types import SimpleNamespace
+
+    from gateway import run_api
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.wake import persist_kanban_passive_delivery
+    from hermes_state import SessionDB
+    from hermes_state_runtime import begin_runtime_epoch
+
+    durable = []
+
+    class RecordingStore:
+        def append_to_transcript(self, session_id, message):
+            durable.append((session_id, message))
+
+    with SessionDB(db_path=tmp_path / 'state.db') as db:
+        db.create_session('chat-key', source='local')
+        epoch = begin_runtime_epoch(db, instance_id='owner')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned',
+                                    instance_id='owner', db=db, epoch=epoch)
+        authority.sessions['chat-key'] = LiveSession(None, 'route')
+        live = authority.sessions['chat-key']
+        # No viewer attached: the stream has no live subscriber. Persistence must still succeed,
+        # with no error and no wake.
+        runner = SimpleNamespace(session_store=RecordingStore(), session_authority=authority)
+        original = getattr(run_api, '_ACTIVE_RUNNER', None)
+        run_api._ACTIVE_RUNNER = runner
+        try:
+            await persist_kanban_passive_delivery(runner, text='итог', session_id='chat-key')
+        finally:
+            run_api._ACTIVE_RUNNER = original
+
+        assert len(durable) == 1
+        message_uid = durable[0][1]['display_metadata']['message_uid']
+
+        # The replay ring holds the published frame exactly once; a viewer reads one copy.
+        epoch_now, _seq = live.event_stream.watermark()
+        replay = live.event_stream.since(epoch_now, 0)
+        interim = [f for f in replay['events']
+                  if f['type'] == 'message.interim'
+                  and f['payload'].get('message_uid') == message_uid]
+        assert len(interim) == 1
+        assert interim[0]['payload']['text'] == 'итог'
+        # Replay never re-inserts the durable row: the message_uid appears exactly once.
+        assert durable[0][1]['display_metadata']['message_uid'] == message_uid
+        assert len(durable) == 1
+
+

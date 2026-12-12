@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -364,15 +365,42 @@ async def persist_kanban_passive_delivery(
     store = getattr(runner, "session_store", None)
     if store is None or not callable(getattr(store, "append_to_transcript", None)):
         raise RuntimeError("kanban passive delivery: no session store — cannot persist the event")
+    content = str(text or "")
+    # A single correlation id for the row and the live frame: the durable transcript row
+    # carries it (``display_metadata.message_uid``, countable for the no-duplicate audit) and the
+    # published ``message.interim`` frame carries the same id, so a viewer can tie the live bubble
+    # to exactly one durable row and replay can never insert a second one.
+    message_uid = uuid.uuid4().hex
     message = {
         "role": "user",
-        "content": str(text or ""),
+        "content": content,
         "display_kind": KANBAN_PASSIVE_DISPLAY_KIND,
-        "display_metadata": {"notification_category": notify_category},
+        "display_metadata": {"notification_category": notify_category, "message_uid": message_uid},
     }
+    # Order is load-bearing: the durable row must land first (requirement 4). Only after the write
+    # succeeds do we push a live frame into the OPEN window so the owner sees it immediately,
+    # without entering the FIFO and without running an agent turn (grid: no-wake). The publish
+    # reuses the session's own event stream (``SessionEvents.publish``): it stamps the frame into
+    # the session's replay ring (so a reconnecting/view-late client catches it exactly once via the
+    # existing ``session.events.since`` replay — requirement 2), returns False when no live viewer
+    # holds the session without raising (closed window keeps just the durable row — requirement 3),
+    # and raises are contained so a stream hiccup never turns a persisted delivery into a failure.
     await asyncio.to_thread(store.append_to_transcript, session_id, message)
+    try:
+        from gateway.session_plugin_rpc import publish_session_event
+        delivered = publish_session_event(
+            session_id, "message.interim",
+            {"text": content, "message_uid": message_uid},
+        )
+    except Exception as exc:  # health: allow BLE001 -- the durable delivery already succeeded
+        logger.warning(
+            "kanban notifier: passive row persisted for session %s but live fan-out failed: %s",
+            session_id, exc,
+        )
+        delivered = False
     logger.info(
-        "kanban notifier: final event delivered passively to session %s (no wake turn)", session_id
+        "kanban notifier: final event delivered passively to session %s (no wake turn, live=%s)",
+        session_id, delivered,
     )
 
 
