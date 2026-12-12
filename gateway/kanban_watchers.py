@@ -20,6 +20,7 @@ from gateway.kanban_watchers_common import (
     _kanban_dispatch_allowed,
     _release_singleton_lock,
     _resolve_auto_decompose_settings,
+    _resolve_triage_repair_settings,
     _gc_retention_days,
     _to_thread_process_service,
     logger,
@@ -424,6 +425,15 @@ class GatewayKanbanWatchersMixin:
                     # See #49638.
                     if _ad_enabled:
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
+                    # Triage repair (owner ruling 12.12.2026): machine-triaged cards
+                    # get a decision card instead of waiting for a human. Live-read
+                    # like auto_decompose; runs before dispatch so a repaired card can
+                    # be picked up on this same tick.
+                    _tr_enabled, _tr_max_rounds, _tr_per_tick = _resolve_triage_repair_settings(_load_config)
+                    if _tr_enabled:
+                        await _to_thread_process_service(
+                            dispatcher.triage_repair_tick, _tr_per_tick, _tr_max_rounds,
+                        )
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
