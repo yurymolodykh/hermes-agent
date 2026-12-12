@@ -331,6 +331,57 @@ def test_owner_live_chat_reads_the_freshest_live_local_session(tmp_path, monkeyp
     assert wake.owner_live_chat(object(), "") == "gui-live"
 
 
+def test_owner_profile_prefers_the_served_profile_that_holds_the_telegram_adapter(monkeypatch):
+    """The board report has no source chat, so it must address the owner through the served
+    profile whose Telegram adapter is connected — not the bare primary map (which on a
+    multiplexing host carries no external bot and answers ``no-adapter`` while the real bot
+    sits idle under 01-orchestrator)."""
+    import sys
+    import types
+
+    stub = types.ModuleType("gateway.run")
+
+    def _homes(_config):
+        return [("default", "/h/default"), ("01-orchestrator", "/h/01-orchestrator")]
+
+    stub._multiplex_profile_homes = _homes
+    monkeypatch.setitem(sys.modules, "gateway.run", stub)
+
+    class Runner:
+        def _authorization_adapter(self, platform, profile):
+            # The default map carries no bot; the served profile does.
+            return {} if profile == "01-orchestrator" else None
+
+    assert kms.owner_profile(Runner()) == "01-orchestrator"
+
+
+def test_owner_profile_defaults_to_none_on_a_bare_runner():
+    """A runner without an adapter resolver can't answer — the summary falls back to the
+    primary map (its old `profile=None` behaviour)."""
+    assert kms.owner_profile(object()) is None
+
+
+def test_owner_profile_uses_the_notifier_profile_when_no_served_profile_has_a_bot(monkeypatch):
+    import sys
+    import types
+
+    stub = types.ModuleType("gateway.run")
+
+    def _homes(_config):
+        return [("default", "/h/default")]
+
+    stub._multiplex_profile_homes = _homes
+    monkeypatch.setitem(sys.modules, "gateway.run", stub)
+
+    class Runner:
+        _kanban_notifier_profile = "01-orchestrator"
+
+        def _authorization_adapter(self, platform, profile):
+            return {} if profile == "01-orchestrator" else None
+
+    assert kms.owner_profile(Runner()) == "01-orchestrator"
+
+
 def test_a_legacy_iso_text_event_row_still_counts_in_the_window(board):
     """``task_events.created_at`` is not type-uniform on a long-lived board (the live board
     carries ISO-text rows among its integers) and SQLite orders numbers before strings, so

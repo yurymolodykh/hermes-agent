@@ -542,6 +542,54 @@ def owner_desktop_chat(runner: Any, profile: Optional[str] = None) -> str:
     return owner_live_chat(runner, profile=profile or "")
 
 
+def owner_profile(runner: Any) -> Optional[str]:
+    """The served profile to address the owner through (``None`` = the primary/default map).
+
+    A card's notification can take its profile from the chat that spawned it, but this is a
+    board-wide report with no source chat: it must pick the profile whose Telegram adapter is
+    actually connected — the same profile the owner mirror's per-card copies already go out
+    through. On a multiplexing host the launch/default map carries no external bot, so asking
+    only the primary map (what ``profile=None`` resolves to) answers ``no-adapter`` for every
+    issue while the served profile's bot sits idle. The named served profiles are therefore
+    asked first; only when none holds a Telegram adapter do we fall through to the launch
+    profile's own map (a single-profile gateway).
+    """
+    from gateway.config import Platform
+
+    resolver = getattr(runner, "_authorization_adapter", None)
+    if resolver is None:  # no resolver, nothing to probe (a bare/foreign runner)
+        return None
+    try:
+        from gateway.run import _multiplex_profile_homes
+
+        homes = list(_multiplex_profile_homes(getattr(runner, "config", None)))
+    except Exception:  # health: allow BLE001 -- the multiplex list is an optimisation
+        homes = []
+    # Prefer a named served profile (the owner's real home carries the bot); the launch/default
+    # map is the single-profile fallback and is probed last.
+    named = [(n, h) for n, h in homes if (str(n).strip() if n else "")]
+    named += [(n, h) for n, h in homes if not (str(n).strip() if n else "")]
+    seen: list[str] = []
+    for name, _home in named:
+        name = str(name).strip()
+        if name and name not in seen:
+            seen.append(name)
+            try:
+                if resolver(Platform.TELEGRAM, name) is not None:
+                    return name
+            except Exception:  # health: allow BLE001 -- a resolver miss means "not connected"
+                continue
+    notifier = getattr(runner, "_kanban_notifier_profile", None)
+    notifier = (str(notifier).strip() if notifier else "") or None
+    if notifier and notifier not in seen:
+        try:
+            if resolver(Platform.TELEGRAM, notifier) is not None:
+                return notifier
+        except Exception:  # health: allow BLE001,S110 -- a resolver miss means "not connected"
+            pass
+    return None
+
+
 async def deliver_summary(runner: Any, text: str, *, profile: Optional[str] = None) -> list[dict]:
     """Send one issue to the owner's home channels; returns one row per leg attempted.
 
@@ -651,7 +699,7 @@ async def run_mission_summary_tick(runner: Any, *, now_dt: Optional[datetime] = 
         return "skipped:no-events"
 
     text = render_summary(summary, kind=plan.kind, issue_no=plan.issue_no)
-    legs = await deliver_summary(runner, text)
+    legs = await deliver_summary(runner, text, profile=owner_profile(runner))
     landed = [leg for leg in legs if leg["ok"]]
     for leg in legs:
         _journal("delivered" if leg["ok"] else "suppressed",
