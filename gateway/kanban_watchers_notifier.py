@@ -722,6 +722,34 @@ class _Collector:
         except Exception as _gc_exc:
             logger.debug("kanban notifier: stale-sub GC failed for board %s: %s", slug, _gc_exc)
 
+    def _mission_root_payload(self, conn: Any, sub: dict) -> Optional[dict]:
+        """When this subscription's card is a *mission root* that has fully closed, return the
+        mission-terminal summary; else None.
+
+        A card is a mission root (``not has_open_ancestor``) and the mission is terminal when
+        every card connected to it is ``done``/``archived`` (none ``blocked``/``running``). This
+        is the ``mission_terminal`` event — a real mission handed to the owner — as opposed to a
+        single card's ``final``. Read-only; returns None for an open/subscript mission so the
+        ordinary final path is untouched.
+        """
+        try:
+            from gateway import kanban_mission_terminal as kmt
+        except Exception:  # health: allow BLE001 -- feature must never break the tick
+            return None
+        task_id = sub["task_id"]
+        if has_open_ancestor(conn, task_id):
+            return None  # not a root: intermediate card, not a mission closure
+        try:
+            summary = kmt.collect_mission(conn, task_id)
+        except Exception:  # health: allow BLE001 -- read-only probe must never break the tick
+            logger.warning("kanban notifier: mission-terminal read failed for %s", task_id, exc_info=True)
+            return None
+        if not kmt.should_deliver_mission(summary):
+            # Mission NOT over (a card is blocked/running/…): this is the negative control —
+            # the "всё готово" wake must not fire; unclosed cards are listed in the summary.
+            return None
+        return summary
+
     def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
         """Claim one subscription's unseen events; None when skipped or nothing new."""
         owner_profile = sub.get("notifier_profile") or None
@@ -775,7 +803,8 @@ class _Collector:
                      len(events), sub["task_id"], slug, old_cursor, cursor)
         return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events,
                 "task": task, "board": slug, "categories": categories,
-                "owner_policy": self.owner_policy}
+                "owner_policy": self.owner_policy,
+                "mission_root": self._mission_root_payload(conn, sub)}
 
     def _platform_supports_passive_delivery(self, platform: str) -> bool:
         """Whether ``platform`` has an adapter that can deliver without a turn.
@@ -1114,6 +1143,11 @@ class _KanbanNotification:
         self.categories: dict = d.get("categories") or {}
         self.owner_policy = d.get("owner_policy") or OwnerDeliveryConfig(enabled=False)
         self.policy_active = self.owner_policy.covers(self.platform_str)
+        # Mission-terminal payload: non-empty exactly when THIS subscription's card is a mission
+        # root whose whole component just closed. When non-empty, delivery routes to the
+        # real-wake mission summary (deliver_mission_terminal) instead of a passive row for any
+        # single card, and no ``passive_local:final`` record is written for it.
+        self.mission_root = d.get("mission_root") or None
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -1835,11 +1869,25 @@ class _KanbanNotification:
                         record_suppressed(task_id=self.task_id, event_kind=k, platform=self.platform_str,
                                           chat_id=str(self.sub.get("chat_id") or ""),
                                           reason=f"stale:decision:status={self._current_status or ''}")
+                from gateway.owner_delivery_policy import record_delivered
+                if self.mission_root:
+                    # THIS is the mission-terminal event: the whole component closed, so the
+                    # owner gets a real wake turn (role=assistant) in the session that spawned
+                    # the mission, carrying every card id and artifact — not a passive row, and
+                    # no ``passive_local:final`` for the root card. Fallback to the reserved
+                    # telegram chat after N failed wake turns; journal the outcome.
+                    from gateway import kanban_mission_terminal as _kmt
+                    await _kmt.deliver_mission_terminal(
+                        self.runner, root_id=self.task_id, session_id=self.passive_session_key,
+                        profile=self.sub_profile or None, platform=self.platform_str,
+                        summary=self.mission_root,
+                    )
+                    # A mission-terminal delivery never writes passive_local:final for its root.
+                    continue
                 if self.passive_final_kinds:
                     # A channel with no passive send (desktop local): record the final event as a
                     # passive display row so the chat shows it WITHOUT running a turn. A failed
                     # write must rewind the claim (raises), never be counted as delivered.
-                    from gateway.owner_delivery_policy import record_delivered
                     from gateway.wake import persist_kanban_passive_delivery
                     if not self.passive_session_key:
                         raise RuntimeError(
