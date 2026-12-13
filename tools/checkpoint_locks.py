@@ -351,6 +351,111 @@ def _exists_on_disk(working_dir: str, rel: str) -> bool:
         return False
 
 
+# ``git add -A`` aborts (rc=128) when a nested git repository inside the working
+# tree has no commit checked out (an unborn HEAD — a fresh ``git init``, or a
+# sparse/linked worktree whose branch was never checked out):
+#
+#     error: 'ab2-sparse-0/' does not have a commit checked out
+#
+# (this line is NOT localised — it is the same English text under LANG=ru). A
+# working directory that is a shared, world-writable scratch (``/tmp``, a
+# profile ``cache/scratch``) legitimately contains such foreign repos, and one of
+# them must not make the whole checkpoint fail.  They are never Hermes's project
+# state, exactly the class ``does not have a commit checked out`` describes, so
+# they are *skipped* (excluded from staging and re-staged), never a refusal.
+_UNBORN_DIR_RE = re.compile(r"'([^']+/)'\s*does not have a commit checked out")
+
+
+# ``git add -A`` also warns (and, in the same fatal-class flows, aborts) on
+# subdirectories it cannot even enumerate because another user owns them —
+# ``systemd-private-*/``, ``apt-key-gpghome.*/``, ``relay-test-*/`` under ``/tmp``:
+#
+#     warning: could not open directory 'locked-dir/': Permission denied   (en)
+#     warning: не удалось открыть каталог «locked-dir/»: Отказано в доступе  (ru)
+#
+# ``«…»`` paths are the localised form of the same warning; both name a directory
+# (trailing ``/``).  A directory git cannot open is foreign junk in a shared
+# tree, so it is skipped, while a *file* that cannot be read (``error:
+# open("sub/secret.txt"): Permission denied``) stays a real, visible refusal.
+_UNREADABLE_DIR_RE = re.compile(
+    r"(?:could not open directory '([^']+/)'|не удалось открыть каталог «([^«»]+)/»)"
+)
+
+
+def uncapturable_add_paths(stderr: str) -> list[str]:
+    """Directories a failed ``git add`` cannot legitimately capture, else ``[]``.
+
+    Two classes, both naming *directories* git had to skip and both treated as
+    skips (the snapshot of the readable part still completes):
+
+    * nested git repositories with no commit checked out (unborn worktrees);
+    * subdirectories git cannot even open because another user owns them.
+
+    Returns de-duplicated relative POSIX paths *without* the trailing ``/``.
+    ``[]`` when the failure is anything else (an unreadable tracked *file*, a
+    corrupt index) so those stay real failures.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _UNBORN_DIR_RE.finditer(stderr or ""):
+        raw = m.group(1)
+        if raw and raw not in seen:
+            seen.add(raw)
+            found.append(raw)
+    for m in _UNREADABLE_DIR_RE.finditer(stderr or ""):
+        raw = m.group(1) or m.group(2)
+        if raw and raw not in seen:
+            seen.add(raw)
+            found.append(raw)
+    return [p.rstrip("/") for p in found]
+
+
+def _is_unreadable_dir(working_dir: str, rel: str) -> bool:
+    """Whether *rel* is a real directory under *working_dir* (a silent skip gate).
+
+    Only a path git proved is a *directory* is dropped as uncapturable; a reported
+    file-level refusal never turns into a silent skip.  ``os.path.isdir`` opens the
+    path's *ancestors* only, so an unreadable subdirectory still reads as a real
+    directory (we can stat it even when another user owns it), which is exactly
+    the class we are excluding.
+    """
+    try:
+        return os.path.isdir(os.path.join(working_dir, rel))
+    except (OSError, ValueError):
+        return False
+
+
+def _uncapturable_pathspec_file(paths: list[str], base: Path, working_dir: str) -> Optional[str]:
+    """Write NUL-delimited literal excludes for the store and uncapturable dirs.
+
+    Returning the pathspec file's name for ``git add --pathspec-from-file=...``.
+    Mirrors ``tools.checkpoint_manager._write_oversize_pathspec`` so the store
+    self-exclusion rides in the same file (git refuses command-line pathspecs beside
+    ``--pathspec-from-file``). ``None`` if the file cannot be written to disk.
+    """
+    from tools.checkpoint_manager import _store_pathspecs
+    import tempfile
+    try:
+        fd, raw = tempfile.mkstemp(prefix="hermes-checkpoint-unreadable-", suffix=".pathspec")
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            for rel in paths:
+                handle.write(os.fsencode(f":(exclude,top,literal){rel}/"))
+                handle.write(b"\0")
+            for rel in _store_pathspecs(base, working_dir):
+                handle.write(os.fsencode(f":(exclude,top,literal){rel}"))
+                handle.write(b"\0")
+    except Exception:
+        try:
+            os.unlink(raw)
+        except OSError:
+            pass
+        return None
+    return raw
+
+
 def _vanish_pathspec_file(vanished: list[str], base: Path, working_dir: str) -> Optional[str]:
     """Write NUL-delimited literal excludes for the store and the vanished paths.
 
@@ -531,6 +636,14 @@ class LockHygiene:
             # A vanished path is a skip, not a refusal: the snapshot still completes.
             if self._restage_dropping_vanished(store, working_dir, index_file, err):
                 return True, ""
+            # A *directory* git cannot capture — a nested git repo with no commit
+            # checked out, or a subdirectory it cannot open (another user owns it,
+            # normal in a shared ``/tmp``) — is also a skip, not a refusal: the
+            # snapshot of the readable part still completes.  A file-level refusal
+            # (``error: open("secret.txt"): Permission denied``) never becomes a
+            # silent skip; it falls through to the real refusal below.
+            if self._restage_dropping_uncapturable(store, working_dir, index_file, err):
+                return True, ""
             self._record_failure(working_dir, "git add", err or "git add failed")
             return False, err
 
@@ -597,6 +710,64 @@ class LockHygiene:
                     working_dir=working_dir,
                     reason="dropped {} path(s) that vanished during staging: {}".format(
                         len(vanished), ", ".join(vanished[:5]),
+                    ),
+                )
+                return True
+        except OSError:
+            return False
+        return False
+
+    def _restage_dropping_uncapturable(
+        self, store: Path, working_dir: str, index_file: Path, err: str,
+    ) -> bool:
+        """Re-stage after a failed ``git add`` whose only trouble was uncapturable dirs.
+
+        Returns ``True`` when git reported *directories* it cannot capture — a
+        nested git repository with no commit checked out (an unborn worktree from
+        another process' ``git init``) or a subdirectory it cannot open (another
+        user owns ``systemd-private-*/``, ``apt-key-gpghome.*/`` under ``/tmp``) —
+        and a re-run with those directories excluded succeeded.  These foreign
+        subdirectories are never Hermes's project state, so they are skipped, not
+        refusals; the snapshot of the readable part still completes and posts no
+        warning.  Any other failure (an unreadable tracked *file*, a corrupt
+        index) still returns ``False`` so the caller records it as a real, visible
+        refusal.
+
+        Only paths git proved are real *directories* are dropped: an ``error:
+        open("secret.txt"): Permission denied`` never becomes a silent skip.
+        """
+        from tools.checkpoint_manager import _GIT_TIMEOUT, _run_git, _unlink_quiet
+        uncapturable = [
+            p for p in uncapturable_add_paths(err)
+            if _is_unreadable_dir(working_dir, p)
+        ]
+        if not uncapturable:
+            return False
+        try:
+            for p in uncapturable:
+                _run_git(
+                    ["update-index", "--force-remove", "--", p],
+                    store, working_dir,
+                    allowed_returncodes={1, 128},
+                    index_file=index_file,
+                )
+            specs = _uncapturable_pathspec_file(uncapturable, store.parent, working_dir)
+            if specs is None:
+                return False
+            try:
+                ok, _, _ = _run_git(
+                    ["add", "-A", f"--pathspec-from-file={specs}", "--pathspec-file-nul"],
+                    store, working_dir,
+                    timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                )
+            finally:
+                _unlink_quiet(Path(specs))
+            if ok:
+                journal_skip(
+                    Path(store).parent, stage="git add",
+                    working_dir=working_dir,
+                    reason="dropped {} uncapturable dir(s) during staging: {}".format(
+                        len(uncapturable), ", ".join(uncapturable[:8]),
                     ),
                 )
                 return True

@@ -247,6 +247,86 @@ def test_a_real_stage_error_stays_a_visible_failure(base, project, manager, noti
     # caller records it as a real refusal, so ``_restage_dropping_vanished`` returns False.
     assert manager._restage_dropping_vanished(store, str(project), index_file, real_err) is False
 
+def test_uncapturable_add_paths_recognises_only_git_directory_skips():
+    """Foreign dirs git cannot capture are parsed; file-level refusals never are."""
+    from tools.checkpoint_locks import uncapturable_add_paths
+
+    # Unborn nested repo (fresh ``git init`` / sparse worktree) — the fatal that
+    # kills a shared scratch checkpoint.  The message is not localised.
+    assert uncapturable_add_paths(
+        "error: 'ab2-sparse-0/' does not have a commit checked out\n"
+        "fatal: ошибка при добавлении файлов"
+    ) == ["ab2-sparse-0"]
+    # Same line under an English locale.
+    assert uncapturable_add_paths(
+        "error: 'empty-nested/' does not have a commit checked out\n"
+        "fatal: adding files failed"
+    ) == ["empty-nested"]
+    # Subdirectories another user owns (ru + en forms of the same warning).
+    assert uncapturable_add_paths(
+        "warning: не удалось открыть каталог «systemd-private-3596-dbus/»: Отказано в доступе\n"
+        "warning: could not open directory 'apt-key-gpghome.x/': Permission denied"
+    ) == ["systemd-private-3596-dbus", "apt-key-gpghome.x"]
+
+    # A file-level permission refusal is a real failure and must not be parsed into a skip.
+    assert uncapturable_add_paths(
+        'error: open("sub/secret.txt"): Permission denied\n'
+        "fatal: unable to index file 'sub/secret.txt'"
+    ) == []
+
+
+def test_uncapturable_dirs_stay_a_visible_failure_when_only_a_file_is_unreadable(
+    base, project, manager, notices,
+):
+    """A real file-level permission refusal inside the project is still a visible failure,
+    even though the uncapturable-directory recovery exists for shared /tmp dirs."""
+    store = _store(base)
+    index_file = _index_file(base, project)
+    assert manager.ensure_checkpoint(str(project), "seed") is True
+    # Inject a file that git can list but not index — a real refusal, not a dir it
+    # cannot even open — and drive the recovery directly with the exact stderr.
+    real_err = 'error: open("sub/secret.txt"): Permission denied\n' \
+              "fatal: unable to index file 'sub/secret.txt'"
+    assert manager._restage_dropping_uncapturable(
+        store, str(project), index_file, real_err,
+    ) is False
+
+
+def test_a_shared_scratch_takes_a_checkpoint_despite_unborn_and_unreadable_dirs(
+    base, project, manager, notices,
+):
+    """An unborn nested repo and a foreign unreadable dir must be skipped, not fatal:
+    the /tmp checkpoint still takes, posts no warning, and neither dir lands in it."""
+    unborn = project / "ab2-sparse-0"
+    unborn.mkdir()
+    assert subprocess.run(
+        ["git", "init", "-q"], cwd=unborn, capture_output=True, check=False
+    ).returncode == 0
+
+    locked = project / "apt-key-gpghome.deadbeef"
+    locked.mkdir()
+    (locked / "secret").write_text("s\n", encoding="utf-8")
+    (project / "main.py").write_text("print('hello')\n", encoding="utf-8")
+    os.chmod(locked, 0)
+    try:
+        assert manager.ensure_checkpoint(str(project), "shared scratch seed") is True
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert manager.lock_report()["last_failure"] is None
+    assert len(notices) == 0
+    assert "NOT being taken" not in "\n".join(notices)
+
+    store = _store(base)
+    index_file = _index_file(base, project)
+    _, cached, _ = checkpoints._run_git(
+        ["ls-files", "--cached"], store, str(project), index_file=index_file,
+    )
+    assert "main.py" in cached
+    assert "ab2-sparse-0" not in cached
+    assert "apt-key-gpghome" not in cached
+
+
 def test_a_probe_failure_that_is_not_an_oserror_still_never_raises(
     base, project, manager, notices, monkeypatch,
 ):
