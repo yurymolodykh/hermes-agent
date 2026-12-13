@@ -1,0 +1,213 @@
+=== nextcloud-sync.service ===
+PROPS: exit-code|1|1|/home/hermes/.config/systemd/user/nextcloud-sync.service|static|n/a|
+JOURNAL:
+2026-12-13T15:35:22+0300 t480s systemd[793964]: nextcloud-sync.service: Consumed 11.829s CPU time.
+2026-12-13T16:30:01+0300 t480s systemd[793964]: Starting Nextcloud cld.nti.fund two-way sync (07_RAG, артефактыИИ)...
+2026-12-13T16:34:43+0300 t480s systemd[793964]: nextcloud-sync.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-13T16:34:43+0300 t480s systemd[793964]: nextcloud-sync.service: Failed with result 'exit-code'.
+2026-12-13T16:34:43+0300 t480s systemd[793964]: Failed to start Nextcloud cld.nti.fund two-way sync (07_RAG, артефактыИИ).
+2026-12-13T16:34:43+0300 t480s systemd[793964]: nextcloud-sync.service: Consumed 9.895s CPU time.
+
+=== nightly-restart-run.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/nightly-restart-run.service|transient|Sat 2026-12-12 00:01:25 MSK|
+JOURNAL:
+-- No entries --
+
+=== nightly-restart-test2.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/nightly-restart-test2.service|transient|Fri 2026-12-11 23:59:24 MSK|
+JOURNAL:
+-- No entries --
+
+=== ops-job@git-health.service ===
+PROPS: exit-code|1|2|/home/hermes/.config/systemd/user/ops-job@.service|static|n/a|
+JOURNAL:
+2026-12-13T07:00:20+0300 t480s systemd[793964]: Starting ops job: git-health...
+2026-12-13T07:00:24+0300 t480s python3[1357943]: РАСХОЖДЕНИЕ: /home/hermes/.hermes/hermes-agent: локальные ветки без remote-копии на origin: fix/defers-all, fix/newmain, wt/t_2a7720d6, wt/t_3159b15e, wt/t_445f101f, wt/t_4e10b450, wt/t_5641fc56, wt/t_79f5dc98, wt/t_cfced800, wt/t_d472ed74, wt/t_de5f68f8, wt/t_ef1ee5b6
+2026-12-13T07:00:24+0300 t480s systemd[793964]: ops-job@git-health.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+2026-12-13T07:00:24+0300 t480s systemd[793964]: ops-job@git-health.service: Failed with result 'exit-code'.
+2026-12-13T07:00:24+0300 t480s systemd[793964]: Failed to start ops job: git-health.
+2026-12-13T07:00:24+0300 t480s systemd[793964]: ops-job@git-health.service: Triggering OnFailure= dependencies.
+
+=== ops-job@git-mirror.service ===
+PROPS: exit-code|1|1|/home/hermes/.config/systemd/user/ops-job@.service|static|n/a|
+JOURNAL:
+2026-12-13T17:22:28+0300 t480s python3[2779996]: ok   /home/hermes/workspaces/01-orchestrator/ops: отправлено веток 4 в ours; нет на удалённом после отправки: 0
+2026-12-13T17:22:28+0300 t480s systemd[793964]: ops-job@git-mirror.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-13T17:22:28+0300 t480s systemd[793964]: ops-job@git-mirror.service: Failed with result 'exit-code'.
+2026-12-13T17:22:28+0300 t480s systemd[793964]: Failed to start ops job: git-mirror.
+2026-12-13T17:22:28+0300 t480s systemd[793964]: ops-job@git-mirror.service: Triggering OnFailure= dependencies.
+2026-12-13T17:22:28+0300 t480s systemd[793964]: ops-job@git-mirror.service: Consumed 1.207s CPU time, read 3.2M from disk, written 72.0K to disk.
+
+=== pop-upgrade-notify.service ===
+PROPS: exit-code|1|1|/usr/lib/systemd/user/pop-upgrade-notify.service|disabled|Sun 2026-12-13 14:29:51 MSK|
+JOURNAL:
+2026-12-13T14:28:51+0300 t480s systemd[793964]: Starting Check for a new OS release, and display a notification if found...
+2026-12-13T14:29:51+0300 t480s systemd[793964]: Started Check for a new OS release, and display a notification if found.
+2026-12-13T14:29:51+0300 t480s pop-upgrade[2343021]: checking if pop-upgrade requires an update
+2026-12-13T14:29:51+0300 t480s systemd[793964]: pop-upgrade-notify.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-13T14:29:51+0300 t480s systemd[793964]: pop-upgrade-notify.service: Failed with result 'exit-code'.
+
+=== run-u109585.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109585.service|transient|Tue 2026-12-08 03:04:54 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109586.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109586.service|transient|Tue 2026-12-08 03:05:27 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109587.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109587.service|transient|Tue 2026-12-08 03:08:03 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109588.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109588.service|transient|Tue 2026-12-08 03:09:55 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109590.service ===
+PROPS: exit-code|1|2|/run/user/1001/systemd/transient/run-u109590.service|transient|Tue 2026-12-08 03:12:28 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109591.service ===
+PROPS: exit-code|1|2|/run/user/1001/systemd/transient/run-u109591.service|transient|Tue 2026-12-08 03:12:28 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109592.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109592.service|transient|Tue 2026-12-08 03:12:38 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109597.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109597.service|transient|Tue 2026-12-08 03:23:32 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109968.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u109968.service|transient|Tue 2026-12-08 17:33:04 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109982.service ===
+PROPS: exit-code|1|23|/run/user/1001/systemd/transient/run-u109982.service|transient|Tue 2026-12-08 18:14:15 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u109989.service ===
+PROPS: exit-code|1|2|/run/user/1001/systemd/transient/run-u109989.service|transient|Tue 2026-12-08 18:29:49 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127011.service ===
+PROPS: exit-code|1|7|/run/user/1001/systemd/transient/run-u127011.service|transient|Fri 2026-12-11 20:20:41 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127103.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u127103.service|transient|Fri 2026-12-11 20:28:28 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127137.service ===
+PROPS: exit-code|1|2|/run/user/1001/systemd/transient/run-u127137.service|transient|Fri 2026-12-11 20:31:47 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127252.service ===
+PROPS: exit-code|1|2|/run/user/1001/systemd/transient/run-u127252.service|transient|Fri 2026-12-11 20:42:30 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127255.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u127255.service|bad|Fri 2026-12-11 20:42:48 MSK|
+JOURNAL:
+2026-12-13T13:41:45+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:6: Invalid section header '[ -f /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py ] && cp -a /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py.bak-a8 || true'
+2026-12-13T14:31:42+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:6: Invalid section header '[ -f /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py ] && cp -a /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py.bak-a8 || true'
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:4: Unknown key name 'SRC' in section 'Unit', ignoring.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:6: Invalid section header '[ -f /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py ] && cp -a /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py.bak-a8 || true'
+2026-12-13T15:12:20+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:6: Invalid section header '[ -f /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py ] && cp -a /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py.bak-a8 || true'
+2026-12-13T17:26:33+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127255.service:6: Invalid section header '[ -f /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py ] && cp -a /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py /home/hermes/workspaces/01-orchestrator/ops/bin/ops-db-compact.py.bak-a8 || true'
+
+=== run-u127447.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u127447.service|transient|Fri 2026-12-11 20:54:18 MSK|
+JOURNAL:
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:4: Unknown key name 'r' in section 'Unit', ignoring.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:5: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:6: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:7: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:8: Unknown key name 'b' in section 'Unit', ignoring.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u127447.service:9: Unknown key name 'print(f\"{d[\"profile\"]:26s} {b.get(\"size\",0)/1e6:8.1f} -> {a.get(\"size\",0)/1e6:8.1f} МБ av' in section 'Unit', ignoring.
+
+=== run-u127561.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u127561.service|transient|Fri 2026-12-11 21:03:08 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127592.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u127592.service|transient|Fri 2026-12-11 21:05:33 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127613.service ===
+PROPS: exit-code|1|60|/run/user/1001/systemd/transient/run-u127613.service|transient|Fri 2026-12-11 21:07:25 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u127657.service ===
+PROPS: exit-code|1|60|/run/user/1001/systemd/transient/run-u127657.service|transient|Fri 2026-12-11 21:11:35 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u128802.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u128802.service|transient|Fri 2026-12-11 23:43:04 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u128853.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u128853.service|transient|Fri 2026-12-11 23:47:55 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u128936.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u128936.service|transient|Fri 2026-12-11 23:52:46 MSK|
+JOURNAL:
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:9: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:10: Unknown key name 'echo "' in section 'Unit', ignoring.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:11: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:12: Missing '=', ignoring line.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:13: Unknown key name 'echo "' in section 'Unit', ignoring.
+2026-12-13T14:59:16+0300 t480s systemd[793964]: /run/user/1001/systemd/transient/run-u128936.service:14: Missing '=', ignoring line.
+
+=== run-u128999.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u128999.service|transient|Fri 2026-12-11 23:57:54 MSK|
+JOURNAL:
+-- No entries --
+
+=== run-u136142.service ===
+PROPS: exit-code|1|1|/run/user/1001/systemd/transient/run-u136142.service|transient|Sat 2026-12-12 14:17:53 MSK|
+JOURNAL:
+-- No entries --
+
+=== xdg-desktop-portal-gnome.service ===
+PROPS: exit-code|1|1|/usr/lib/systemd/user/xdg-desktop-portal-gnome.service|static|n/a|
+JOURNAL:
+2026-12-13T16:40:52+0300 t480s systemd[793964]: Failed to start Portal service (GNOME implementation).
+2026-12-13T17:13:52+0300 t480s systemd[793964]: Starting Portal service (GNOME implementation)...
+2026-12-13T17:13:52+0300 t480s xdg-desktop-por[2757327]: cannot open display: 
+2026-12-13T17:13:52+0300 t480s systemd[793964]: xdg-desktop-portal-gnome.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-13T17:13:52+0300 t480s systemd[793964]: xdg-desktop-portal-gnome.service: Failed with result 'exit-code'.
+2026-12-13T17:13:52+0300 t480s systemd[793964]: Failed to start Portal service (GNOME implementation).
+
+=== xdg-desktop-portal-gtk.service ===
+PROPS: exit-code|1|1|/usr/lib/systemd/user/xdg-desktop-portal-gtk.service|static|n/a|
+JOURNAL:
+2026-12-13T16:40:52+0300 t480s systemd[793964]: Failed to start Portal service (GTK/GNOME implementation).
+2026-12-13T17:13:52+0300 t480s systemd[793964]: Starting Portal service (GTK/GNOME implementation)...
+2026-12-13T17:13:52+0300 t480s xdg-desktop-por[2757347]: cannot open display: 
+2026-12-13T17:13:52+0300 t480s systemd[793964]: xdg-desktop-portal-gtk.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-13T17:13:52+0300 t480s systemd[793964]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
+2026-12-13T17:13:52+0300 t480s systemd[793964]: Failed to start Portal service (GTK/GNOME implementation).
