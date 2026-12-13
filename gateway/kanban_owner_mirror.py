@@ -378,10 +378,15 @@ def _owner_delivery_config() -> Any:
     return owner_delivery_config()
 
 
-def mirror_caption(task_id: str, title: str = "") -> str:
-    """The note that makes the copy self-explaining in the owner's chat."""
-    head = f"Итоговый артефакт карточки {task_id}"
-    return f"{head} — {title}" if title else head
+def mirror_caption(task_id: str, title: str = "", *, board: Optional[str] = None) -> str:
+    """The note that makes the copy self-explaining in the owner's chat.
+
+    A one-line end-state for the *artifact*, stamped against the card's live state — the
+    owner must be able to tell an accepted result from a working version without looking
+    the card up. Read-only on the board, never an invented verdict.
+    """
+    from gateway.kanban_stamp import stamp_text
+    return stamp_text(task_id, title=title, board=board)
 
 
 def _record(*, task_id: str, platform: str, chat_id: str, reason: str, verdict: str,
@@ -599,7 +604,7 @@ async def mirror_final_artifacts(
         return _skip(f"{MIRROR_SKIPPED}:telegram-adapter-unavailable", len(paths))
 
     subject = owner_subject()
-    caption = mirror_caption(task_id, title)
+    caption = mirror_caption(task_id, title, board=board)
     # Same per-person rule as the shared artifact path: an accepted host file still has to be
     # readable by the recipient (a copy into their delivery folder, else a reasoned drop).
     try:
@@ -620,7 +625,7 @@ async def mirror_final_artifacts(
     for chat_id in targets:
         if images:
             try:
-                batch = [(f"file://{_quote(p)}", "") for p in images]
+                batch = [(f"file://{_quote(p)}", caption) for p in images]
                 result = await adapter.send_multiple_images(chat_id=chat_id, images=batch)
                 if getattr(result, "success", True) is False:
                     errors.append(f"{chat_id}: images: {getattr(result, 'error', None) or 'upload failed'}")

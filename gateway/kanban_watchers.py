@@ -38,6 +38,19 @@ _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
 
 
+def _stamp_caption(task_id: str) -> str:
+    """Two-line card-stamp caption for an artifact that leaves to its recipient.
+
+    Read-only on the board, resolves the active board, never raises and never invents a
+    verdict — an unreadable card is stamped ``СТАТУС НЕ ОПРЕДЕЛЁН``.
+    """
+    try:
+        from gateway.kanban_stamp import stamp_text
+        return stamp_text(task_id)
+    except Exception:  # health: allow BLE001 -- a caption must never break an upload
+        return f"карточка {task_id}\nсостояние карточки не прочитано"
+
+
 class GatewayKanbanWatchersMixin:
     """Kanban watcher / notifier / dispatcher loops for GatewayRunner."""
 
@@ -279,6 +292,11 @@ class GatewayKanbanWatchersMixin:
 
         can_attach = adapter_can_attach_files(adapter)
 
+        # Every file that leaves carries the two-line card stamp — the owner must be able to
+        # tell an accepted result from a working version on the caption alone. Computed once,
+        # read-only on the board, never an invented verdict.
+        caption = _stamp_caption(task_id)
+
         # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
         image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
         other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
@@ -286,7 +304,7 @@ class GatewayKanbanWatchersMixin:
         problems: list[str] = []
         if image_paths:
             try:
-                batch = [(f"file://{_quote(p)}", "") for p in image_paths]
+                batch = [(f"file://{_quote(p)}", caption) for p in image_paths]
                 result = await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
                 if getattr(result, "success", True) is False:
                     failed += len(image_paths)
@@ -298,9 +316,9 @@ class GatewayKanbanWatchersMixin:
         for path in other_paths:
             try:
                 if Path(path).suffix.lower() in _VIDEO_EXTS:
-                    result = await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
+                    result = await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata, caption=caption)
                 else:
-                    result = await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                    result = await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata, caption=caption)
                 # ``success=False`` without an exception is a FAILED upload — the local channel's
                 # media fallback answers exactly this way while still "sending" a text notice.
                 if getattr(result, "success", True) is False:

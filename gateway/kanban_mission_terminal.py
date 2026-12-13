@@ -174,6 +174,8 @@ def collect_mission(conn: sqlite3.Connection, task_id: str) -> dict:
     * ``artifacts`` — union of every card's absolute artifact paths (dedup, order kept);
     * ``unclosed`` — the ids that are not terminal ([] when ``terminal``).
     """
+    from gateway.kanban_stamp import mission_first_line
+
     terminal, unclosed = mission_is_terminal(conn, task_id)
     ids = mission_component_ids(conn, task_id)
     cards: list[dict] = []
@@ -201,6 +203,9 @@ def collect_mission(conn: sqlite3.Connection, task_id: str) -> dict:
         "cards": cards,
         "artifacts": artifacts,
         "unclosed": unclosed,
+        # The stamp is the first line of the wake: the mission's end-state verdict summary
+        # (``с приёмкой N из M``) computed read-only against each closed card's verdict.
+        "stamp_first_line": mission_first_line(conn, cards, task_id=task_id),
     }
 
 
@@ -290,7 +295,14 @@ def render_mission(summary: dict, *, artifacts_path: Any = None) -> str:
     read-only probe and small missions keep their exact count).
     """
     lines: list[str] = []
-    if summary["terminal"]:
+    # The first line is the mission stamp: end-state + «с приёмкой N из M». A terminal
+    # mission is stamped against each closed card's verdict; a non-terminal one against
+    # the cards that are already closed. Fall back to the historical wording if the stamp
+    # could not be built (a dict produced outside collect_mission).
+    stamp = summary.get("stamp_first_line")
+    if stamp:
+        lines.append(stamp)
+    elif summary["terminal"]:
         lines.append(f"Миссия {summary['root']} закрыта — все карточки завершены:")
     else:
         lines.append(f"Миссия {summary['root']} не отправлена как завершённая — есть незакрытые карточки:")
