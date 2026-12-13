@@ -89,6 +89,33 @@ def _decode_notify_delivery_metadata(raw: Any) -> dict[str, Any]:
     return {str(key): value for key, value in data.items() if isinstance(value, _SCALAR_TYPES)}
 
 
+def _new_sub_watermark(conn: sqlite3.Connection, task_id: str) -> int:
+    """Unseen-event cursor a NEW subscription on ``task_id`` starts at.
+
+    New subscriptions start caught up (``MAX(task_events.id)``) so a late
+    subscribe never replays history at boot (t_8459d964's caught-up guarantee).
+    The one exception is a card CURRENTLY waiting on the owner: a ``blocked``
+    card has a LIVE decision, not history. When the card's newest
+    ``blocked``/``unblocked`` event is still ``blocked``, anchor the cursor just
+    below that event so the notifier claims it ONCE and then either delivers it
+    (card still blocked → the owner hears the decision) or journals it
+    ``stale:decision:status=...`` via the notifier's re-read at delivery time
+    (card already moved on). Without this, a card born ``blocked`` in the same
+    transaction as its subscription has its ``blocked`` event swallowed by the
+    caught-up watermark and vanishes with no delivery and no suppression row.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM task_events WHERE task_id = ?", (task_id,)).fetchone()
+    cursor = int(row[0] if row is not None else 0)
+    last = conn.execute(
+        "SELECT id, kind FROM task_events WHERE task_id = ? "
+        "AND kind IN ('blocked', 'unblocked') ORDER BY id DESC LIMIT 1",
+        (task_id,)).fetchone()
+    if last is not None and str(last[1]) == "blocked":
+        cursor = int(last[0]) - 1
+    return cursor
+
+
 def add_notify_sub(
     conn: sqlite3.Connection,
     *,
@@ -122,6 +149,7 @@ def add_notify_sub(
     # delivery mechanism at all. Explicit modes still win.
     insert_mode = valid_mode or ("notify+wake" if platform == "api_server" else "notify")
     key = _sub_key(task_id, platform, chat_id, thread_id)
+    new_watermark = _new_sub_watermark(conn, task_id)
     with _kb.write_txn(conn):
         existing = conn.execute(
             "SELECT delivery_metadata FROM kanban_notify_subs " + _SUB_KEY_WHERE,
@@ -138,12 +166,12 @@ def add_notify_sub(
                 (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
                  chat_type, notifier_profile, delivery_mode, delivery_metadata,
                  created_at, last_event_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?)
             """,
             (
                 *key, user_id, user_id_alt, chat_type or "dm", notifier_profile,
-                insert_mode, metadata_json, int(time.time()), task_id,
+                insert_mode, metadata_json, int(time.time()), new_watermark,
             ),
         )
         # chat_type / delivery_mode are last-write-wins; delivery metadata

@@ -1766,10 +1766,8 @@ def _inherit_notify_subs(
     parent_ids = tuple(dict.fromkeys(p for p in parents if p))
     if not parent_ids:
         return
-    row = conn.execute(
-        "SELECT COALESCE(MAX(id), 0) AS cursor FROM task_events WHERE task_id = ?", (child_id,),
-    ).fetchone()
-    cursor = int(row["cursor"] if row is not None else 0)
+    from hermes_cli.kanban_db_notify import _new_sub_watermark
+    cursor = _new_sub_watermark(conn, child_id)
     placeholders = ",".join("?" * len(parent_ids))
     copied = conn.execute(
         f"""
@@ -1933,10 +1931,8 @@ def ensure_delivery_route(
                 "or configure the owner record."
             )
         return "none"
-    cursor_row = conn.execute(
-        "SELECT COALESCE(MAX(id), 0) AS cursor FROM task_events WHERE task_id = ?",
-        (task_id,),
-    ).fetchone()
+    from hermes_cli.kanban_db_notify import _new_sub_watermark
+    watermark = _new_sub_watermark(conn, task_id)
     conn.execute(
         """
         INSERT OR IGNORE INTO kanban_notify_subs
@@ -1951,7 +1947,7 @@ def ensure_delivery_route(
                 {OWNER_HOME_FALLBACK_MARKER: True}, sort_keys=True, separators=(",", ":"),
             ),
             int(created_at if created_at is not None else time.time()),
-            int(cursor_row["cursor"]),
+            watermark,
         ),
     )
     return "owner-home"

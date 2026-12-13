@@ -1098,6 +1098,83 @@ def test_create_with_parents_inherits_delivery_metadata(kanban_home):
     _assert_full_inherited_sub(subs)
 
 # ---------------------------------------------------------------------------
+# A card *born* in a needs-attention state (blocked in the same transaction as
+# created — the size-gate/initial_status path) must not have its ``blocked``
+# decision swallowed by the "new subs start caught up to MAX(id)" watermark.
+# Without the fix the born ``blocked`` event id <= the initial cursor, so the
+# notifier never claims it → no delivery and no ``stale:decision:status=...``
+# suppression row: the card "просто исчезло" (t_1e3f4d3a).
+# ---------------------------------------------------------------------------
+
+def _blocked_event_id(conn, tid):
+    return conn.execute(
+        "SELECT id FROM task_events WHERE task_id = ? AND kind = 'blocked' "
+        "ORDER BY id DESC LIMIT 1", (tid,)).fetchone()[0]
+
+def test_inherited_sub_for_born_blocked_card_leaves_decision_claimable(kanban_home):
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="root", assignee=None)
+        _add_full_parent_sub(kb, conn, parent)
+        # Born parked: ``initial_status='blocked'`` appends a ``blocked`` event
+        # inside the same transaction that inherits (and thus subscribes) the
+        # child — exactly the seam where the caught-up watermark used to claim
+        # the decision before the notifier ever saw it.
+        child = kb.create_task(
+            conn, title="born blocked child", assignee="w1",
+            parents=[parent], initial_status="blocked",
+        )
+        blocked_ev = _blocked_event_id(conn, child)
+        subs = kbn.list_notify_subs(conn, child)
+        assert len(subs) == 1
+        assert int(subs[0]["last_event_id"]) < blocked_ev, (
+            "a born-blocked card's subscription must leave its ``blocked`` "
+            f"decision claimable; cursor {subs[0]['last_event_id']} >= blocked "
+            f"event {blocked_ev}"
+        )
+        # The notifier's claim must surface the born ``blocked`` decision.
+        _, claimed_cursor, events = kbn.claim_unseen_events_for_sub(
+            conn, task_id=child, platform="telegram", chat_id="chat1",
+            thread_id="topic1", kinds=["blocked"],
+        )
+        assert [ev.kind for ev in events] == ["blocked"], (
+            "the born ``blocked`` decision must be claimed exactly once "
+            f"({[ev.kind for ev in events]})"
+        )
+        assert claimed_cursor >= blocked_ev, "claim must settle the cursor past the decision"
+    finally:
+        conn.close()
+
+def test_inherited_sub_for_open_child_stays_caught_up(kanban_home):
+    """Control: a normally-created (running) child keeps the caught-up guarantee."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="root", assignee=None)
+        _add_full_parent_sub(kb, conn, parent)
+        child = kb.create_task(conn, title="plain child", assignee="w1", parents=[parent])
+        max_ev = conn.execute(
+            "SELECT MAX(id) FROM task_events WHERE task_id = ?", (child,)).fetchone()[0]
+        subs = kbn.list_notify_subs(conn, child)
+        assert int(subs[0]["last_event_id"]) >= max_ev, (
+            "a normal child must keep the caught-up watermark so no history replays"
+        )
+        _, _, events = kbn.claim_unseen_events_for_sub(
+            conn, task_id=child, platform="telegram", chat_id="chat1",
+            thread_id="topic1", kinds=["blocked"],
+        )
+        assert events == []
+    finally:
+        conn.close()
+
+# ---------------------------------------------------------------------------
 # Stale done-subscription GC (purge_stale_done_notify_subs)
 # ---------------------------------------------------------------------------
 
