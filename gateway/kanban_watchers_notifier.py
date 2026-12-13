@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import threading
 from functools import partial
 from pathlib import Path
 import weakref
@@ -48,6 +49,32 @@ def _kbn():
 def _is_dm(chat_type: Any) -> bool:
     """True for a private conversation (a person's own chat), False for group/channel/thread."""
     return (chat_type or "dm") == "dm"
+
+
+def _duplicate_target_key(sub: dict) -> Optional[tuple]:
+    """Identity under which two subscriptions deliver the SAME event to the SAME person.
+
+    Mirrors ``kanban_db_notify.collapse_duplicate_dm_notify_subs`` exactly — same
+    ``_IS_DM_SQL`` shape (DM row, no thread) and same (task, profile, platform, person)
+    grouping. A group/channel/thread row is a separate audience and a ``local`` row next
+    to a ``telegram`` row is two destinations, not a duplicate; grouping them together
+    (as this check used to) made every ordinary two-channel card look broken.
+    """
+    if not _is_dm(sub.get("chat_type")) or (sub.get("thread_id") or ""):
+        return None
+    person = _person_key_of(sub)
+    if not person:
+        return None
+    return (sub.get("task_id"), (sub.get("notifier_profile") or "").strip(),
+            (sub.get("platform") or "").lower(), person)
+
+
+# Groups already journalled by this process. The duplicate is a durable ROW, not a tick
+# event: repeating the same warning every notifier tick (5s) buried every other line of
+# the gateway log under it. Warn once per distinct group; a group that is folded away
+# drops out of the current set, so a genuine recurrence is reported again.
+_REPORTED_DUP_SUB_GROUPS: set[tuple] = set()
+_REPORTED_DUP_SUB_LOCK = threading.Lock()
 
 
 def _person_key_of(sub: dict) -> Optional[str]:
@@ -690,27 +717,40 @@ class _Collector:
         return count != 0
 
     def _log_duplicate_subs(self, subs: list[dict]) -> None:
-        """Journal cards carrying several subscriptions of the SAME profile.
+        """Journal cards carrying several DM subscriptions of the SAME person.
 
-        Two live subscriptions of one profile on one card deliver every event twice (two chats,
-        two admissions, two wake turns) — the second independent cause of the duplicated
-        ``crashed`` notices. Collapsing them is an operator decision on a durable row, so this
-        only names the pairs; ``hermes kanban notify-unsubscribe <task> <platform> <chat>`` is the
-        existing way to fold one away. Nothing is deleted here.
+        Two live DM subscriptions of one person on one card deliver every event twice (two
+        chats, two admissions, two wake turns) — the second independent cause of the
+        duplicated ``crashed`` notices. Collapsing them is an operator decision on a durable
+        row, so this only names the pairs; ``hermes kanban notify-unsubscribe <task>
+        <platform> <chat>`` is the existing way to fold one away. Nothing is deleted here.
+
+        Warned once per distinct group per process: the row persists, so re-emitting it on
+        every tick (5s) turned this audit hint into the overwhelming majority of the gateway
+        log. A group that disappears stops being reported; if it comes back it warns again.
         """
         seen: dict[tuple, list[str]] = {}
         for sub in subs:
-            key = (sub.get("task_id"), (sub.get("notifier_profile") or "").strip())
+            key = _duplicate_target_key(sub)
+            if key is None:
+                continue
             seen.setdefault(key, []).append(
                 ":".join(filter(None, (sub.get("platform") or "", sub.get("chat_id") or "",
                                        sub.get("thread_id") or ""))))
-        for (task_id, profile), targets in seen.items():
-            if len(targets) > 1:
-                logger.warning(
-                    "kanban notifier: card %s has %d subscriptions for profile %r (%s); every terminal "
-                    "event is delivered once per subscription — collapse with "
-                    "`hermes kanban notify-unsubscribe %s <platform> <chat>`",
-                    task_id, len(targets), profile or "<unowned>", ", ".join(targets), task_id)
+        duplicates = {key: targets for key, targets in seen.items() if len(targets) > 1}
+        with _REPORTED_DUP_SUB_LOCK:
+            # Forget groups that no longer exist so a recurrence is journalled again.
+            _REPORTED_DUP_SUB_GROUPS.intersection_update(duplicates)
+            fresh = [key for key in duplicates if key not in _REPORTED_DUP_SUB_GROUPS]
+            _REPORTED_DUP_SUB_GROUPS.update(fresh)
+        for key in fresh:
+            task_id, profile, _platform, _person = key
+            targets = duplicates[key]
+            logger.warning(
+                "kanban notifier: card %s has %d subscriptions for profile %r (%s); every terminal "
+                "event is delivered once per subscription — collapse with "
+                "`hermes kanban notify-unsubscribe %s <platform> <chat>`",
+                task_id, len(targets), profile or "<unowned>", ", ".join(targets), task_id)
 
     def _gc_stale_subs(self, conn: Any, slug: str) -> None:
         """Best-effort stale-sub sweep: a failed sweep never blocks delivery; the next hourly gate retries."""
