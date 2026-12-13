@@ -151,3 +151,16 @@ def test_sweep_dry_run_changes_nothing(tmp_path, board, monkeypatch):
     reports = kws.sweep_closed_card_worktrees(board, ttl_days=3, dry_run=True)
     assert [r["action"] for r in reports] == ["archive+remove"]
     assert (wt / "notes.md").exists()
+
+
+def test_sweep_never_touches_the_main_checkout(tmp_path, board):
+    """A card whose workspace is the shared tree reports the repo root.
+
+    Sweeping it would remove the live repository, so it must be skipped even
+    when the row claims a terminal status and an old closure date.
+    """
+    repo = _make_repo(tmp_path)
+    _seed(board, "t_sharedtree", "done", repo, closed_days_ago=30)
+    reports = kws.sweep_closed_card_worktrees(board, ttl_days=3)
+    assert reports == []
+    assert (repo / "src" / "app.py").exists()

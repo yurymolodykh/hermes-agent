@@ -210,6 +210,17 @@ def sweep_closed_card_worktrees(conn, ttl_days: int = DEFAULT_TTL_DAYS, *,
         if repo_common is None or repo_common.name != ".git":
             continue
         repo_root = repo_common.parent
+        # Never touch the main checkout or a standalone clone: only linked
+        # worktrees (`.git` is a file) may be swept. A card whose workspace is
+        # the shared tree reports that tree's path here, and removing it would
+        # destroy the live repository.
+        try:
+            if wt.resolve() == repo_root.resolve():
+                continue
+        except OSError:
+            continue
+        if (wt / ".git").is_dir():
+            continue
         if kbw._defer_shared_worktree_cleanup(conn, row["id"], str(wt)):
             continue
         branch = (row["branch_name"] or "").strip() or f"wt/{row['id']}"
