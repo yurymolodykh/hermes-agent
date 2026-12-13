@@ -311,7 +311,8 @@ auxiliary:
 
 | Parameter | Default | Range | Description |
 |-----------|---------|-------|-------------|
-| `threshold` | `0.50` | 0.0-1.0 | Compression triggers when prompt tokens ≥ `threshold × context_length` (floored at 0.75 below 512K windows) |
+| `threshold` | `0.50` | 0.0-1.0 | Compression triggers when prompt tokens ≥ `threshold × context_length` (floored at `small_ctx_threshold` below 512K windows) |
+| `small_ctx_threshold` | `0.75` | 0.0-1.0, or `<= 0` to disable | Raise-only floor applied to `threshold` and to per-model `model_thresholds` values on windows below 512K. `0.75` = historical behaviour; `<= 0` disables the raise so a lower per-model ratio (e.g. `0.65` on a 262144 window) takes effect |
 | `threshold_tokens` | `null` | int or `null` | Optional absolute cap on the trigger: when set, compaction fires at the lower of the ratio trigger and this count. `null` = ratio-only |
 | `model_thresholds` | `{}` | map | Per-model overrides of `threshold`. Keys are substring-matched against the model name (longest match wins); `"<provider>:<substring>"` keys apply only on that provider. The small-context floor still applies on top (see below) |
 | `target_ratio` | `0.20` | 0.10-0.80 | Controls tail protection token budget: `threshold_tokens × target_ratio` (legacy mode only — `lean` uses its own clamp) |
@@ -400,9 +401,11 @@ Resolution rules:
 - The override is re-resolved on every `/model` switch; switching to a model
   with no matching key falls back to the global `threshold`.
 - The **small-context floor still applies on top** of overrides (raise-only):
-  models with context windows below 512K are floored at `0.75`, so an
-  override below the floor is raised to `0.75`, while an override above it
-  (e.g. `0.80`) wins.
+  models with context windows below 512K are floored at `small_ctx_threshold`
+  (default `0.75`), so an override below the floor is raised to it, while an
+  override above it (e.g. `0.80`) wins. Set `small_ctx_threshold: 0` to remove
+  the floor entirely, so a per-model ratio such as `0.65` on a 262144-token
+  window compacts at 65% instead of being raised to 75%.
 
 Plugin context engines can reuse the same resolution logic via
 `from agent.context_compressor import resolve_model_threshold`; engines that

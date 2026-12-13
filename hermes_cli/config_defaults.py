@@ -583,9 +583,14 @@ DEFAULT_CONFIG = {
         # Failure notices and manual /compress feedback are always visible.
         "progress_notices": False,
         # threshold: compress when context usage exceeds this ratio. Models with windows below 512K
-        # are floored at 0.75 (raise-only) so compaction doesn't fire with half the window free; set
-        # above 0.75 to override the floor.
+        # are floored at `small_ctx_threshold` (raise-only) so compaction doesn't fire with half the
+        # window free; set above the floor to override it.
         "threshold": 0.50,
+        # small_ctx_threshold: the raise-only floor applied to `threshold` (and to per-model
+        # `model_thresholds` values) on windows below 512K. 0.75 = the historical floor. A value <= 0
+        # disables the raise entirely, so a lower per-model ratio (e.g. 0.65) actually takes effect
+        # on a 262144-token window.
+        "small_ctx_threshold": 0.75,
         # threshold_tokens: optional absolute token cap — when set, compression triggers at the
         # lower of the ratio threshold and this count. Clamped to the model's context length.
         # Off by default: no single count suits windows from 64K to 1M+, so the ratio decides.
