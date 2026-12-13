@@ -997,3 +997,47 @@ def test_failure_after_a_reopen_is_delivered(tmp_path, monkeypatch):
     assert any("stopped unexpectedly" in t or "crash" in t for t in texts), (
         f"a crash after the card returned to play must be delivered; got {texts}"
     )
+
+
+def test_mission_terminal_wake_goes_through_the_subscription_adapter(tmp_path, monkeypatch):
+    """A closed multi-card mission wakes the parent through the SUBSCRIPTION ADAPTER.
+
+    Regression (t_8bc5360d): the notifier passed the GatewayRunner to
+    ``deliver_mission_terminal``; a runner has no ``handle_message``, so every mission
+    wake died with AttributeError and silently fell back — the adapter never saw the
+    event. The wake must be admitted through the adapter the subscription resolved.
+    """
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "mission-wake.db"))
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="mission root", assignee="worker",
+                              session_id="agent:main:telegram:dm:origin-chat")
+        child = kb.create_task(conn, title="mission child", assignee="worker")
+        conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)",
+                     (root, child))
+        conn.commit()
+        kbn.add_notify_sub(
+            conn, task_id=root, platform="telegram", chat_id="origin-chat",
+            thread_id="origin-thread", delivery_mode="notify+wake",
+            delivery_metadata={"chat_type": "dm"},
+        )
+        kb.complete_task(conn, root, summary="root done")
+        # The child closes last: a child cannot complete while its parent is open
+        # (_parents_satisfied), and the notifier tick runs only after the whole mission closed.
+        assert kb.complete_task(conn, child, summary="child done")
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.handled, (
+        "the mission-terminal wake must reach the adapter's handle_message, not die on "
+        "the runner and fall back"
+    )
+    texts = [getattr(ev, "text", "") for ev in adapter.handled]
+    assert any(child in t for t in texts), (
+        f"the wake must carry the whole mission (child id {child} missing): {texts}"
+    )
