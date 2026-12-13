@@ -79,6 +79,18 @@ def _ro(conn):
     return conn
 
 
+class _PushAdapter:
+    """An adapter stub with the ``supports_async_delivery`` flag ``adapter_supports_push`` reads."""
+
+    def __init__(self, push: bool = True):
+        self.supports_async_delivery = push
+
+
+def _fake_source():
+    """A stand-in parent ``SessionSource`` for a push-capable wake (deliver_wake is patched)."""
+    return {"platform": "local", "chat_id": "sess-parent"}
+
+
 def _closed_mission():
     conn = sqlite3.connect(":memory:")
     _schema(conn)
@@ -162,10 +174,11 @@ def test_deliver_mission_terminal_wakes_assistant_and_journals(monkeypatch):
     monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
     monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered", fake_record_delivered)
 
-    runner = object()  # deliver_wake is monkeypatched; the runner is only passed through.
+    runner = object()  # a push-capable adapter (supports_async_delivery defaults True); must get a source
     reason = asyncio.run(k.deliver_mission_terminal(
         runner, db_path=conn, root_id=root, session_id="sess-parent",
         profile=None, metadata={"kanban_card_id": root},
+        source=_fake_source(),
     ))
 
     assert reason == "mission_terminal"
@@ -200,7 +213,7 @@ def test_deliver_mission_terminal_falls_back_after_n_failures(monkeypatch):
     monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
                         lambda **kw: recorded.append(kw))
 
-    runner = object()
+    runner = _PushAdapter(push=False)  # non-push: no SessionSource required; wake fails -> telegram fallback
     reason = asyncio.run(k.deliver_mission_terminal(
         runner, db_path=conn, root_id=root, session_id="sess-parent"))
 
@@ -212,6 +225,56 @@ def test_deliver_mission_terminal_falls_back_after_n_failures(monkeypatch):
     assert all(r["platform"] == "telegram" for r in fallback_rows)
     assert all(r["chat_id"] == k.FALLBACK_TELEGRAM_CHAT for r in fallback_rows)
     assert not any(r["reason"] == "passive_local:final" for r in recorded)
+
+
+def test_push_adapter_with_source_wakes_no_fallback_no_valueerror(monkeypatch, tmp_path):
+    """Regression (mission_terminal wake to a push-capable parent): a push-capable adapter (desktop
+    local) with a supplied SessionSource must NOT raise ValueError and must NOT fall back to
+    telegram — the journal reason is ``mission_terminal``, and a repeat of the same component is
+    ``mission_terminal:dedup`` (the defect: source was never passed, so every mission wake dropped
+    to ``mission_terminal:fallback``)."""
+    conn, root = _closed_mission()
+    calls = []
+
+    async def fake_deliver_wake(runner, *, text, session_id, source=None, **kw):
+        calls.append({"session_id": session_id, "source": source})
+
+    recorded = []
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: recorded.append(kw))
+
+    runner = _PushAdapter(push=True)
+    dedup = tmp_path / "dedup.log"
+    reason = asyncio.run(k.deliver_mission_terminal(
+        runner, db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=dedup))
+    # Delivery landed in the parent (wake called with the passed source), reason mission_terminal.
+    assert reason == "mission_terminal"
+    assert len(calls) == 1
+    assert calls[0]["source"] == _fake_source()
+    assert not any(r["reason"] == "mission_terminal:fallback" for r in recorded)
+    # Repeat of the same component is dedup'ed, no second send, no fallback.
+    again = asyncio.run(k.deliver_mission_terminal(
+        runner, db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=dedup))
+    assert again == "mission_terminal:dedup"
+    assert len(calls) == 1
+
+
+def test_push_adapter_without_source_raises_loudly(monkeypatch):
+    """Contract guard: a push-capable adapter with NO SessionSource is a programming error — it
+    raises (never silently burns retries into the telegram fallback)."""
+    conn, root = _closed_mission()
+    recorded = []
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: recorded.append(kw))
+    runner = _PushAdapter(push=True)
+    with pytest.raises(ValueError):
+        asyncio.run(k.deliver_mission_terminal(
+            runner, db_path=conn, root_id=root, session_id="sess-parent"))
+    # The loud raise must NOT have journaled a fallback that never happened.
+    assert not any(r["reason"] == "mission_terminal:fallback" for r in recorded)
 
 
 def test_module_read_only_probe_nonempty(tmp_path):
@@ -255,7 +318,7 @@ def test_one_component_three_roots_one_delivery(monkeypatch, tmp_path):
     monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
                         lambda **kw: recorded.append(kw))
 
-    runner = object()
+    runner = _PushAdapter(push=False)  # dedup path; a non-push wake succeeds via the self-post route
     dedup = tmp_path / "dedup.log"
     reasons = []
     for root in ("r1", "r2", "r3"):
@@ -292,7 +355,7 @@ def test_durable_dedup_survives_restart(monkeypatch, tmp_path):
     monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
                         lambda **kw: recorded.append(kw))
 
-    runner = object()
+    runner = _PushAdapter(push=False)  # a non-push wake; the durable marker dedups the "restart"
     dedup = tmp_path / "dedup.log"
     # First process: delivers and records the component.
     reasons = [asyncio.run(k.deliver_mission_terminal(

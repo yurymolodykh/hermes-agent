@@ -1468,6 +1468,28 @@ class _KanbanNotification:
             return None
         return self.sub_profile
 
+    def _wake_source(self):
+        """Rebuild the creator's real session scope from the persisted chat_type.
+
+        ``build_session_key()`` keys DMs differently from group/thread, so a hardcoded
+        "group" mis-routed DM/thread creators into a fresh session. Legacy rows may carry
+        chat_type in delivery_metadata; last resort is "group". A mismatch only degrades to a
+        fresh session, never an exception. Shared by the single-card wake and the
+        mission-terminal wake so the parent session is addressed identically by both.
+        """
+        from gateway.session import SessionSource
+        sub = self.sub
+        _delivery_meta = sub.get("delivery_metadata") or {}
+        _chat_type = str(sub.get("chat_type") or _delivery_meta.get("chat_type") or "").strip()
+        _source = SessionSource(
+            platform=self.plat, chat_id=sub["chat_id"], chat_type=_chat_type or "group",
+            thread_id=sub.get("thread_id") or None, user_id=sub.get("user_id"), user_id_alt=sub.get("user_id_alt"),
+            profile=self.sub_profile or None, scope_id=_wake_scope_id(self.adapter, sub),
+            parent_chat_id=_delivery_meta.get("parent_chat_id"),
+        )
+        _source._transport_adapter_ref = weakref.ref(self.adapter)
+        return _source
+
     def _owner_scope(self):
         """Runtime scope of the subscription's profile under multiplex, else a no-op context."""
         runner = self.runner
@@ -1482,7 +1504,6 @@ class _KanbanNotification:
     async def wake(self) -> None:
         """Wake the creator session (raises on failure): push adapters get a full SessionSource, non-push a raw self-post."""
         from gateway.wake import deliver_wake
-        sub = self.sub
         if not self.is_push_adapter:
             # A served profile's raw-session wake runs in THAT profile's scope, in-process: the
             # shared listener's /p/<profile>/ self-post would need the profile's own
@@ -1495,26 +1516,8 @@ class _KanbanNotification:
                                    metadata=self.wake_board_metadata, event_key=self.wake_event_key)
             self._log_woke()
             return
-        from gateway.session import SessionSource
-        # Rebuild the creator's real session scope from the persisted chat_type:
-        # build_session_key() keys DMs differently from group/thread, so a
-        # hardcoded "group" mis-routed DM/thread creators into a fresh session.
-        # Legacy rows may carry chat_type in delivery_metadata; last resort is
-        # "group". A mismatch only degrades to a fresh session.
-        # Legacy rows written before the column existed may still carry chat_type in delivery_metadata
-        # (#60600 rows) — fall back to that, then to "group" (the historical default that suits the
-        # dashboard/group flows). handle_message() get_or_create_session's the target, so a mismatch only
-        # ever degrades to a fresh session, never an exception.
-        _delivery_meta = sub.get("delivery_metadata") or {}
-        _chat_type = str(sub.get("chat_type") or _delivery_meta.get("chat_type") or "").strip()
-        _source = SessionSource(
-            platform=self.plat, chat_id=sub["chat_id"], chat_type=_chat_type or "group",
-            thread_id=sub.get("thread_id") or None, user_id=sub.get("user_id"), user_id_alt=sub.get("user_id_alt"),
-            profile=self.sub_profile or None, scope_id=_wake_scope_id(self.adapter, sub),
-            parent_chat_id=_delivery_meta.get("parent_chat_id"),
-        )
-        _source._transport_adapter_ref = weakref.ref(self.adapter)
         from gateway.run import _async_profile_runtime_scope
+        _source = self._wake_source()
         if self.sub_profile and getattr(getattr(self.runner, "config", None), "multiplex_profiles", False):
             from hermes_cli.profiles import profile_exists
             if not profile_exists(self.sub_profile):
@@ -1882,6 +1885,7 @@ class _KanbanNotification:
                         profile=self.sub_profile or None, platform=self.platform_str,
                         summary=self.mission_root,
                         artifacts_path=_kmt.artifacts_dir_path(),
+                        source=self._wake_source() if self.is_push_adapter else None,
                     )
                     # A mission-terminal delivery never writes passive_local:final for its root.
                     continue

@@ -380,9 +380,21 @@ def journal(reason: str, *, root_id: str, chat_id: str, platform: str,
 
 async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
                          profile: Optional[str], notification_category: str,
-                         metadata: dict, artifacts_path: Any = None) -> Optional[str]:
-    """Deliver the mission wake to the parent session; None on success, the error text on fail."""
-    from gateway.wake import deliver_wake
+                         metadata: dict, artifacts_path: Any = None,
+                         source: Any = None) -> Optional[str]:
+    """Deliver the mission wake to the parent session; None on success, the error text on fail.
+
+    ``source`` is the ``SessionSource`` of the parent session (from the notifier's
+    subscription), passed straight into ``deliver_wake``. A push-capable adapter REQUIREs it;
+    when it is missing for a push-capable adapter that is a contract bug — raise loudly rather
+    than burn three retries and silently fall back to telegram.
+    """
+    from gateway.wake import adapter_supports_push, deliver_wake
+    if source is None and adapter_supports_push(runner):
+        raise ValueError(
+            "deliver_mission_terminal: push-capable adapter requires a SessionSource for the "
+            "parent-session wake (pass source= from the notifier subscription)"
+        )
 
     text = render_mission(summary, artifacts_path=artifacts_path)
     last_err: Optional[BaseException] = None
@@ -391,6 +403,7 @@ async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
             await deliver_wake(
                 runner, text=text, session_id=session_id, profile=profile,
                 notification_category=notification_category, metadata=metadata,
+                source=source,
             )
             logger.info(
                 "kanban mission terminal: wake for %s delivered to session %s (attempt %d/%d)",
@@ -414,7 +427,8 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
                                   platform: str = "local",
                                   summary: Optional[dict] = None,
                                   dedup_path: Any = None,
-                                  artifacts_path: Any = None) -> str:
+                                  artifacts_path: Any = None,
+                                  source: Any = None) -> str:
     """Deliver the mission-terminal wake to ``session_id``; fall back to the reserved telegram
     chat after ``FALLBACK_ATTEMPTS`` failed wake turns.
 
@@ -429,7 +443,10 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
 
     ``dedup_path`` lets a caller route the durable dedup marker (defaults to
     ``dedup_journal_path()``); ``artifacts_path`` is where ``render_mission`` writes the full
-    artifact list when a component has more than ``MAX_INLINE_ARTIFACTS`` paths.
+    artifact list when a component has more than ``MAX_INLINE_ARTIFACTS`` paths. ``source`` is
+    the parent session's ``SessionSource`` from the notifier subscription, mandatory (and passed
+    to ``deliver_wake``) for a push-capable adapter — omitting it on such an adapter raises
+    loudly instead of silently falling back to telegram.
     """
     if summary is None:
         owns = not hasattr(db_path, "execute")
@@ -460,7 +477,7 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
     err = await _wake_attempts(
         runner, summary=summary, session_id=session_id, profile=profile,
         notification_category=notification_category, metadata=meta,
-        artifacts_path=artifacts_path,
+        artifacts_path=artifacts_path, source=source,
     )
     if err is None:
         journal(REASON, root_id=root_id, chat_id=session_id, platform=platform,
