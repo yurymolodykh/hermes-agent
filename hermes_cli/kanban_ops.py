@@ -508,6 +508,24 @@ def _cmd_gc(args: argparse.Namespace) -> int:
     print(f"GC complete: {removed_ws} workspace(s), "
           f"{removed_events} event row(s), {removed_logs} log file(s) removed"
           + (f"; {preserved_ws} preserved for unsaved git work" if preserved_ws else ""))
+    wt_ttl_days = getattr(args, "worktree_ttl_days", 0)
+    if wt_ttl_days:
+        from hermes_cli import kanban_db_sweep
+        with kbc.connect_closing() as conn:
+            reports = kanban_db_sweep.sweep_closed_card_worktrees(
+                conn, wt_ttl_days, dry_run=bool(getattr(args, "dry_run", False)))
+        if getattr(args, "json", False):
+            _print_json(reports)
+        else:
+            freed = sum(r.get("bytes_freed", 0) for r in reports)
+            print(f"Worktree TTL sweep ({wt_ttl_days}d): {len(reports)} tree(s) considered, "
+                  f"{freed} bytes freed")
+            for r in reports:
+                print(f"  {r['task']} [{r['action']}] {r['path']} "
+                      f"({r['bytes']} B"
+                      + (f", archived: {', '.join(r['archived'])}" if r.get("archived") else "")
+                      + (f", dropped large: {len(r['dropped_large'])}" if r.get("dropped_large") else "")
+                      + (f", reason: {r['reason']}" if r.get("reason") else "") + ")")
     if preserved_paths:
         # A preserved dir is only recoverable if the operator can name it; the
         # counter above is not a path (verdict t_896b6548, Д3). Header says

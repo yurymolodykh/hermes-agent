@@ -480,6 +480,14 @@ _SPECS = [
              help="Delete task_events older than N days for terminal tasks (default: 30; 0 disables)"),
         _arg("--log-retention-days", type=_nonnegative_int, default=30,
              help="Delete worker log files older than N days (default: 30; 0 disables)"),
+        _arg("--worktree-ttl-days", type=_nonnegative_int, default=0,
+             help="Also sweep card worktrees whose card is terminal and was closed "
+                  "at least N days ago (0 disables; 3 recommended for scheduled runs). "
+                  "Clean+pushed trees are removed; dirty/unpushed ones are archived "
+                  "under <hermes-home>/worktree-archive/<task>/ first."),
+        _arg("--dry-run", action="store_true",
+             help="With --worktree-ttl-days: report what the sweep would do, change nothing"),
+        _json_flag(help="Print the worktree-sweep report as JSON"),
     ], help="Garbage-collect archived-task workspaces, old events, and old logs"),
     _cmd("repair", [_json_flag(help="Emit the repair report as JSON")],
          help="Check kanban.db integrity and auto-repair index-only corruption",
