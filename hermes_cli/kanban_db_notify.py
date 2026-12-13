@@ -616,6 +616,76 @@ def rewind_notify_cursor(
     return cur.rowcount > 0
 
 
+_UNSUBSCRIBED_EVENTS_TABLE = "kanban_unsubscribed_terminal_events"
+
+
+def _ensure_unsubscribed_terminal_table(conn: sqlite3.Connection) -> None:
+    """Create the durable marker that makes an unsubscribed terminal event journaled EXACTLY once.
+
+    A ``completed``/``blocked`` (terminal) event on a card that has no notify subscription is
+    never enumerated by the notifier (it iterates ``kanban_notify_subs``), so it could vanish
+    with neither a delivery nor a suppression row. The dispatcher-facing collector records each
+    such event here and writes a ``no-subscription`` suppression row; the marker bounds that to
+    one row per event instead of re-journaling it on every tick.
+    """
+    try:
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {_UNSUBSCRIBED_EVENTS_TABLE} ("
+            "event_id INTEGER NOT NULL PRIMARY KEY, "
+            "task_id TEXT NOT NULL, "
+            "event_kind TEXT NOT NULL, "
+            "recorded_at INTEGER NOT NULL)"
+        )
+    except sqlite3.Error:
+        # A journaling probe failure must never break the notifier tick.
+        return
+
+
+def unsubscribed_terminal_events(
+    conn: sqlite3.Connection,
+) -> list[dict]:
+    """Terminal events on cards that have NO notification subscription at all.
+
+    Returns rows ``{task_id, event_id, event_kind}`` for the decision/final events the notifier
+    would be responsible for (the ``completed``/``blocked`` family) yet can never claim because
+    the card has no subscription and no possible recipient. The dispatcher-facing notifier
+    records a ``no-subscription`` suppression row for each, so nothing "просто исчезает"
+    without a journal trail. Events already recorded in ``_UNSUBSCRIBED_EVENTS_TABLE`` are
+    excluded, bounding the journal to one row per event instead of re-journaling it every tick.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT e.id AS event_id, e.task_id, e.kind AS event_kind "
+            "FROM task_events e "
+            "WHERE e.kind IN ('completed', 'blocked', 'gave_up', 'crashed', 'timed_out', "
+            "                 'review_requested', 'changes_requested', 'block_loop_detected') "
+            "AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs s WHERE s.task_id = e.task_id) "
+            "AND NOT EXISTS (SELECT 1 FROM %s m WHERE m.event_id = e.id) "
+            "ORDER BY e.id" % _UNSUBSCRIBED_EVENTS_TABLE
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
+
+
+def mark_unsubscribed_terminal_event(
+    conn: sqlite3.Connection,
+    *,
+    event_id: int,
+    task_id: str,
+    event_kind: str,
+) -> None:
+    """Mark an unsubscribed terminal event as already journaled; never raises."""
+    try:
+        conn.execute(
+            f"INSERT OR IGNORE INTO {_UNSUBSCRIBED_EVENTS_TABLE} "
+            "(event_id, task_id, event_kind, recorded_at) VALUES (?, ?, ?, ?)",
+            (int(event_id), task_id, event_kind, int(time.time())),
+        )
+    except sqlite3.Error:
+        return
+
+
 # Late-bound origin namespace (see module docstring); imported LAST so this
 # module is fully populated before ``kanban_db`` imports from it.
 from hermes_cli import kanban_db as _kb
