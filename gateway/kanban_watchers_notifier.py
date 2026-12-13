@@ -1856,6 +1856,23 @@ class _KanbanNotification:
                 return False
         return True
 
+    def _wake_refusal_is_permanent(self, exc: Any, permanent_fields: frozenset) -> bool:
+        """Whether a ``WakeNotAccepted`` should be dropped (consumed) rather than retried.
+
+        The ``field`` names the check that refused, but it does not by itself say whether the
+        cause can ever clear. A store-proof field (``receipt_missing``/``receipt_corrupt``) is
+        permanent for any channel. ``no_message_handler`` is the exception: it is only permanent
+        on the desktop ``local`` channel, whose adapter never installs a message handler, so there
+        it can never clear by retrying — exactly the journal flood (139 rows in 12 min for one
+        card). On a push/messaging channel a ``no_message_handler`` refusal is the startup window
+        before the adapter's handler is hooked up — transient: the claim is rewound and retried,
+        and once the handler is installed the wake delivers.
+        """
+        field = getattr(exc, 'field', None)
+        if field == 'no_message_handler':
+            return self.platform_str == 'local'
+        return field in permanent_fields
+
     async def deliver(self) -> None:
         try:
             self.plat = self.platform_cls(self.platform_str)
@@ -1968,11 +1985,12 @@ class _KanbanNotification:
             except WakeNotAccepted as _wake_exc:
                 # Startup / a full queue is not a dead destination: keep the durable subscription
                 # and retry. A refusal whose FIELD proves the destination can never serve this wake
-                # (an absent or unreadable receipt, an adapter with no inbound handler) never clears
-                # — retrying it every tick is what flooded the journal (139 rows in 12 min for one
-                # card) — so it is journalled and dropped on the first refusal, one line only.
+                # (an absent or unreadable receipt, an adapter with no inbound handler on the
+                # desktop ``local`` channel) never clears — retrying it every tick is what flooded
+                # the journal (139 rows in 12 min for one card) — so it is journalled and dropped on
+                # the first refusal, one line only.
                 from gateway.wake import PERMANENT_REFUSAL_FIELDS
-                if getattr(_wake_exc, 'field', None) in PERMANENT_REFUSAL_FIELDS:
+                if self._wake_refusal_is_permanent(_wake_exc, PERMANENT_REFUSAL_FIELDS):
                     await self._wake_refused(_wake_exc)
                     return
                 logger.info(

@@ -72,12 +72,14 @@ class WakeNotAccepted(RuntimeError):
         self.permanent = False
 
 
-#: ``field`` values that prove the destination cannot receive this wake at all: the profile store
-#: the wake runs in holds no such session (``receipt_missing``) or an unreadable one
-#: (``receipt_corrupt``), or the adapter it would be handed to has no inbound handler at all
-#: (``no_message_handler`` — the desktop ``local`` adapter never has one, so it can only serve
-#: turns admitted through the session authority). Retrying those is a permanent loop, so a durable
-#: producer may bound them.
+#: ``field`` values that a durable wake producer may bound: the profile store the wake runs in holds
+#: no such session (``receipt_missing``) or an unreadable one (``receipt_corrupt``), or the adapter
+#: it would be handed to has no inbound handler (``no_message_handler``). Only ``no_message_handler``
+#: is channel-dependent: the desktop ``local`` adapter never has one (it can only serve turns admitted
+#: through the session authority), so there it is permanent and retrying is a loop; on a push/messaging
+#: channel it is the transient startup window before the adapter's handler is hooked up and must be
+#: retried. The notifier resolves that per channel (``_wake_refusal_is_permanent``); the others are
+#: permanent for every channel.
 PERMANENT_REFUSAL_FIELDS = frozenset({'receipt_missing', 'receipt_corrupt', 'no_message_handler'})
 
 
