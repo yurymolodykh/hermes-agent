@@ -92,7 +92,7 @@ def test_sweep_removes_old_clean_closed_worktree(tmp_path, board):
     reports = kws.sweep_closed_card_worktrees(board, ttl_days=3)
     assert [r["action"] for r in reports] == ["remove"]
     assert reports[0]["bytes_freed"] > 0
-    assert not any(wt.iterdir()) or not wt.exists()
+    assert not wt.exists() or not any(wt.iterdir())
 
 
 def test_sweep_keeps_young_and_live_cards(tmp_path, board):

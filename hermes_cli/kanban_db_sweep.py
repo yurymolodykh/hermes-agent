@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import time
@@ -120,7 +121,9 @@ def _archive_worktree(wt: Path, repo_root: Path, branch: str, task_id: str,
         if not src.exists():
             continue
         size = _entry_blocks(src)
-        if size > ARCHIVE_FILE_CAP_BYTES:
+        # Two caps: the archive file cap (nothing that big goes into a tar) and
+        # the build-output cap (a tree whose build dir exceeds it is oversized).
+        if size > ARCHIVE_FILE_CAP_BYTES or size > build_cap:
             manifest["dropped_large"].append({"path": rel, "bytes": size})
             if size > build_cap:
                 manifest["over_build_cap"] = True
@@ -180,6 +183,10 @@ def sweep_closed_card_worktrees(conn, ttl_days: int = DEFAULT_TTL_DAYS, *,
 
     cutoff = time.time() - ttl_days * 86400
     reports: list[dict] = []
+    # Rows below are read by column name; a caller (tests, CLI) may hand us a
+    # bare connection whose default factory yields plain tuples.
+    prev_row_factory = conn.row_factory
+    conn.row_factory = sqlite3.Row
     # Age gate is the card's closure; when completed_at is missing (older rows)
     # created_at is the conservative proxy: the card cannot have closed before
     # it was created, so a young-created card is never touched.
@@ -217,7 +224,7 @@ def sweep_closed_card_worktrees(conn, ttl_days: int = DEFAULT_TTL_DAYS, *,
             continue
         if not (dirty or unpushed):
             kbw._cleanup_worktree_workspace(row["id"], str(wt), branch)
-            freed = 0 if not wt.is_dir() else size
+            freed = 0 if wt.is_dir() else size
             report["action"] = "remove" if not wt.is_dir() else "preserved"
             report["bytes_freed"] = freed
             reports.append(report)
@@ -246,4 +253,5 @@ def sweep_closed_card_worktrees(conn, ttl_days: int = DEFAULT_TTL_DAYS, *,
         report["action"] = "archive+remove" if gone else "preserved"
         report["bytes_freed"] = size if gone else 0
         reports.append(report)
+    conn.row_factory = prev_row_factory
     return reports
