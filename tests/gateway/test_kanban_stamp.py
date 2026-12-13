@@ -1,0 +1,207 @@
+"""Card-status stamp: every file that leaves to the owner says whether it is an accepted
+result or a working version, computed read-only from the card's live state.
+
+The old caption ``Итоговый артефакт карточки …`` was stamped on every closure and lied
+(closure by the implementer is not independent acceptance). The stamp has four states
+verbatim; the hard rule is that an absent proof of verification NEVER yields ``ПРОВЕРЕНО``
+— an unrecognised verdict is ``БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ``, an unreadable card is
+``СТАТУС НЕ ОПРЕДЕЛЁН``.
+
+Tests build an in-memory board (never ``~/.hermes``) and print the ACTUAL two-line captions
+for each constructed case, so the wording is visible, not just asserted.
+"""
+
+import json
+import sqlite3
+
+from gateway import kanban_stamp as ks
+
+STAMP = ks
+STAMP_CHECKED = "ИТОГ · ПРОВЕРЕНО"
+STAMP_NO_VERDICT = "ИТОГ · БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ"
+STAMP_WORKING = "РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО"
+STAMP_UNKNOWN = "СТАТУС НЕ ОПРЕДЕЛЁН"
+
+
+def _schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            assignee TEXT,
+            created_at INTEGER,
+            completed_at ANY,
+            result TEXT
+        );
+        CREATE TABLE task_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            profile TEXT,
+            status TEXT,
+            outcome TEXT,
+            metadata TEXT,
+            ended_at INTEGER
+        );
+        CREATE TABLE task_attachments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            filename TEXT,
+            stored_path TEXT
+        );
+        """
+    )
+
+
+def _new() -> sqlite3.Connection:
+    """A throwaway :memory: board with the real schema and row access, ready to seed.
+
+    The stamp under test is read-only by construction (it only ever SELECTs); the board is
+    seeded here and never written during a stamp call. The DB is in-memory, so nothing leaks
+    to ``~/.hermes``.
+    """
+    conn = sqlite3.connect(":memory:")
+    _schema(conn)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _card(conn, tid, *, status, assignee="reviewer", completed_at=1700000000, profile="09-independent-reviewer"):
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,assignee,created_at,completed_at) VALUES (?,?,?,?,?,?)",
+        (tid, "some", status, assignee, 1, completed_at),
+    )
+    conn.execute(
+        "INSERT INTO task_runs (task_id, profile, status, outcome, metadata, ended_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (tid, profile, "done", "completed", None, completed_at),
+    )
+    return tid
+
+
+def _verdict_run(conn, tid, **fields):
+    conn.execute(
+        "INSERT INTO task_runs (task_id, profile, status, outcome, metadata, ended_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (tid, "09-independent-reviewer", "done", "completed", json.dumps(fields), 1700000100),
+    )
+
+
+def _stamp(conn, tid):
+    return ks.card_status(conn, tid)
+
+
+def test_positive_verdict_closed_card_is_checked(capsys):
+    """A closed card with a structured positive verdict is ИТОГ · ПРОВЕРЕНО."""
+    conn = _new()
+    _card(conn, "p1", status="done")
+    _verdict_run(conn, "p1", verdict="approved_with_limitations", review_outcome="approved")
+    cs = _stamp(conn, "p1")
+    cap = ks.stamp_text("p1", conn=conn, title="Артефакт")
+    print("CASE positive-verdict caption:\n" + cap)
+    assert cs["state"] == STAMP_CHECKED
+    assert cap.splitlines()[0] == f"{STAMP_CHECKED} · карточка p1 — Артефакт"
+    assert "вердикт" in cap.splitlines()[-1]
+
+
+def test_closed_card_without_verdict_is_no_verdict(capsys):
+    """A closed card with NO verdict is ИТОГ · БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ — NEVER ПРОВЕРЕНО."""
+    conn = _new()
+    _card(conn, "nv1", status="done")
+    cap = ks.stamp_text("nv1", conn=conn, title="Работа")
+    print("CASE no-verdict caption:\n" + cap)
+    cs = _stamp(conn, "nv1")
+    assert cs["state"] == STAMP_NO_VERDICT
+    assert cap.splitlines()[0] == f"{STAMP_NO_VERDICT} · карточка nv1 — Работа"
+    assert STAMP_CHECKED not in cap
+
+
+def test_not_closed_card_is_working_version(capsys):
+    """A card not closed is РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО even though the file exists."""
+    conn = _new()
+    _card(conn, "w1", status="running")
+    cap = ks.stamp_text("w1", conn=conn, title="Черновик")
+    print("CASE working caption:\n" + cap)
+    cs = _stamp(conn, "w1")
+    assert cs["state"] == STAMP_WORKING
+    assert "в работе" in cs["reason"]
+    assert STAMP_CHECKED not in cap
+
+
+def test_negative_verdict_closed_card_is_working_version(capsys):
+    """A negative/ambiguous verdict yields РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО, not «без приёмки»."""
+    conn = _new()
+    _card(conn, "r1", status="archived")
+    _verdict_run(conn, "r1", verdict="revision_required")
+    cap = ks.stamp_text("r1", conn=conn, title="Правка")
+    print("CASE negative caption:\n" + cap)
+    cs = _stamp(conn, "r1")
+    assert cs["state"] == STAMP_WORKING
+    assert STAMP_CHECKED not in cap
+
+
+def test_unreadable_card_is_status_undefined():
+    """A card that cannot be read is СТАТУС НЕ ОПРЕДЕЛЁН, never an invented verdict."""
+    conn = _new()
+    cap = ks.stamp_text("missing", conn=conn, title="Файл")
+    assert cap.splitlines()[0] == f"{STAMP_UNKNOWN} · карточка missing — Файл"
+
+
+def test_attachment_verdict_with_positive_text_is_check(capsys, tmp_path):
+    """A VERDICT-* attachment whose TEXT is positive proves acceptance; an unreadable or
+    empty VERDICT-* attachment never does (absence of proof is never ПРОВЕРЕНО)."""
+    conn = _new()
+    _card(conn, "a1", status="done")
+    good = tmp_path / "VERDICT-a1.md"
+    good.write_text("Заключение приёмки: ПРИНЯТО (approved). Замечаний нет.\n", encoding="utf-8")
+    conn.execute(
+        "INSERT INTO task_attachments (task_id, filename, stored_path) VALUES (?,?,?)",
+        ("a1", "VERDICT-a1.md", str(good)),
+    )
+    cap = ks.stamp_text("a1", conn=conn)
+    print("CASE attachment-positive caption:\n" + cap)
+    assert cap.splitlines()[0].startswith(STAMP_CHECKED)
+
+    # An unreadable VERDICT-* file (no text to read) must NOT be treated as proof.
+    _card(conn, "a2", status="done")
+    conn.execute(
+        "INSERT INTO task_attachments (task_id, filename, stored_path) VALUES (?,?,?)",
+        ("a2", "VERDICT-a2.md", str(tmp_path / "does-not-exist.md")),
+    )
+    cap2 = ks.stamp_text("a2", conn=conn)
+    print("CASE attachment-unreadable caption:\n" + cap2)
+    assert STAMP_CHECKED not in cap2
+
+
+def test_mission_first_line_counts_verified_among_closed(capsys):
+    """Mission first line carries «с приёмкой N из M» + the stamp; missing verdict is never
+    counted toward N."""
+    conn = _new()
+    _card(conn, "m1", status="done")
+    _verdict_run(conn, "m1", verdict="approved")
+    _card(conn, "m2", status="done")
+    _card(conn, "m3", status="done")
+    _card(conn, "m4", status="running")
+    cards = [
+        {"id": "m1", "status": "done"},
+        {"id": "m2", "status": "done"},
+        {"id": "m3", "status": "done"},
+        {"id": "m4", "status": "running"},
+    ]
+    line = ks.mission_first_line(conn, cards, task_id="mroot")
+    print("CASE mission first line:\n" + line)
+    # 2 closed (m1,m2,m3) but only m1 verified → «с приёмкой 1 из 3».
+    assert "с приёмкой 1 из 3" in line
+    assert "миссия mroot" in line
+    assert any(k in line for k in (STAMP_CHECKED, STAMP_NO_VERDICT, STAMP_WORKING))
+
+
+def test_caption_stays_within_telegram_media_limit():
+    """The two-line caption never approaches Telegram's 1024-char media caption limit."""
+    conn = _new()
+    _card(conn, "long", status="done")
+    _verdict_run(conn, "long", review_outcome="approved_with_limitations")
+    cap = ks.stamp_text("long", conn=conn, title="x" * 60)
+    assert len(cap) <= 900
+    assert cap.count("\n") == 1
