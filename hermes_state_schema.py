@@ -28,6 +28,7 @@ from hermes_state_common import (
     SCHEMA_VERSION, _FTS_TRIGGERS, _ephemeral_child_sql, _sql_json_extract, fts_rebuild_admission,
 )
 from hermes_state_fts import (_drop_orphan_fts_shadow_tables, base_index_recognised, base_source_view_is_stale,
+                              trigram_index_enabled,
                               drop_retired_cjk_index, fts_layout_current)
 from hermes_state_holders import _read_proc_argv
 from hermes_state_search import _delete_meta, _meta_row
@@ -1233,12 +1234,33 @@ class SessionSchemaMixin:
         except sqlite3.OperationalError:
             pass  # Index already exists
 
+    def _drop_trigram_index(self, cursor: sqlite3.Cursor) -> None:
+        """Drop the optional trigram FTS family (triggers, vtable, shadow tables). Idempotent;
+        runs on every schema init while ``sessions.trigram_index`` is false so a re-created
+        index cannot linger."""
+        present = {row[0] for row in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'messages_fts_trigram%'")}
+        if "messages_fts_trigram" not in present:
+            return
+        for name in _FTS_TRIGRAM_TRIGGERS:
+            if name in present:
+                cursor.execute(f"DROP TRIGGER IF EXISTS {name}")  # names from the literal allowlist above
+        cursor.execute("DROP TABLE IF EXISTS messages_fts_trigram")  # shadow tables drop with the vtable
+        cursor.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
+        logger.info("Dropped trigram FTS index in %s (sessions.trigram_index=false)", self.db_path)
+
     def _init_fts(self, cursor: sqlite3.Cursor) -> None:
         """Create/repair the FTS objects on an FTS5-capable runtime. The DDL runs even when the
         vtable exists so CREATE TRIGGER IF NOT EXISTS repairs trigger-only degradation.
         OPT-IN v23 boundary: a legacy v22 inline install keeps its inline schema + triggers
         (the v23 DDL would create the trigram source VIEW and leave a mixed state)."""
         legacy_fts = self._db_has_legacy_inline_fts(cursor)
+        if not trigram_index_enabled():
+            # sessions.trigram_index=false: drop the optional family once; every creation path
+            # is gated in _ensure_fts_schema, so it stays absent. Search degrades to LIKE for
+            # CJK/substring — the same supported path as a missing trigram tokenizer.
+            self._drop_trigram_index(cursor)
+            self._trigram_available = False
         # A `.recover`-restored image keeps the shadow tables but not the vtable rows; the DDL
         # below would fail on the first shadow. Drop only orphaned families, then rebuild the
         # recreated (empty) index like a missing-trigger repair (#103840).

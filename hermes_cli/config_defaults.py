@@ -2513,6 +2513,12 @@ DEFAULT_CONFIG = {
         "vacuum_after_prune": True,
         # Minimum days between VACUUM rewrites; pruning keeps its normal cadence.
         "min_vacuum_interval_days": 30,
+        # Optional trigram FTS index (CJK/substring search accelerator): ~1.5x the base FTS
+        # index on disk and updated on every message write. When false it is never created and
+        # an existing one is dropped on the next state.db open; CJK/substring search then falls
+        # back to the LIKE scan (same degraded path as a missing trigram tokenizer). Takes
+        # effect on the next process open.
+        "trigram_index": True,
         # Minimum hours between auto-maintenance runs (tracked in state.db state_meta, shared across
         # processes).
         "min_interval_hours": 24,

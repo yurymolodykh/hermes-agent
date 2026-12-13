@@ -15,6 +15,23 @@ logger = logging.getLogger("hermes_state")
 
 _FTS_DDL_TABLES = ("messages_fts", "messages_fts_trigram")
 
+_TRIGRAM_INDEX_CFG: "bool | None" = None
+
+
+def trigram_index_enabled() -> bool:
+    """``sessions.trigram_index`` (default True). When False the optional trigram FTS index is
+    never created and schema init drops an existing one; CJK/substring search falls back to the
+    LIKE scan — the same degraded path as a missing trigram tokenizer. Cached per process: a
+    config change takes effect on the next process open."""
+    global _TRIGRAM_INDEX_CFG
+    if _TRIGRAM_INDEX_CFG is None:
+        try:
+            from hermes_cli.config import load_config
+            _TRIGRAM_INDEX_CFG = bool((load_config().get("sessions") or {}).get("trigram_index", True))
+        except Exception:
+            _TRIGRAM_INDEX_CFG = True
+    return _TRIGRAM_INDEX_CFG
+
 
 def _stored_form(sql: str) -> str:
     """``sqlite_master.sql`` as compared here: whitespace collapsed, none kept around parentheses and commas (the
@@ -304,6 +321,11 @@ class SessionFtsSetupMixin:
                 pass
 
     def _ensure_fts_schema(self, cursor: sqlite3.Cursor, table_name: str, ddl: str) -> bool:
+        if table_name == "messages_fts_trigram" and not trigram_index_enabled():
+            # sessions.trigram_index=false: the optional index stays absent on every creation
+            # path (init, migration, optimize-storage); callers treat False as "tokenizer
+            # missing" and fall back to LIKE.
+            return False
         status = self._fts_table_probe(cursor, table_name)
         if status is None:
             return False
