@@ -42,7 +42,7 @@ start = min([i for i in (raw.find("["), raw.find("{")) if i >= 0], default=-1)
 rep = None
 if start >= 0:
     try:
-        rep = json.loads(raw[start:])
+        rep, _end = json.JSONDecoder().raw_decode(raw[start:])
     except Exception:
         rep = None
     (out / "last-run.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1) if rep is not None else raw,
