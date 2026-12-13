@@ -205,6 +205,15 @@ class DispatchResult:
     disk). The card returns to ``ready``, consumes no attempt, records no
     ``last_failure_error``, and journals ``worktree_ceiling_wait`` — a wave of
     cards no longer burns retry budget on the worktree ceiling."""
+    skipped_same_cause: list[str] = field(default_factory=list)
+    """Ready task ids refused a spawn because their latest blocking outcome
+    (``blocked``/deterministic ``spawn_failed``) carries the SAME cause and
+    the card's work fingerprint (body/environment) has NOT changed since. A
+    re-dispatch would only re-record the same outcome, so the card is returned
+    to ``blocked`` with an explicit ``dispatch_refused_same_cause`` verdict
+    instead of burning a fresh run. It re-enters ``ready`` only after the
+    body/environment is edited, the assignee or reason changes, a comment is
+    added, or an explicit sanction clears it."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -2407,6 +2416,139 @@ def check_respawn_guard(
     return None
 
 
+_SAME_CAUSE_REBLOCK_KINDS = {"capability", "needs_input"}
+"""``block_kind``s whose re-dispatch with an unchanged body is a pure loop the
+dispatcher should break immediately. ``transient`` and ``dependency`` already
+self-resolve (re-queued on the transient clearing / parent completion); a
+``None`` legacy block has no typed reason to compare, so it fails open."""
+
+# Terminal rung outcomes whose re-dispatch with the SAME cause and an unchanged
+# work fingerprint would just re-record the same result. ``rate_limited`` and
+# ``worktree_wait`` are deliberately EXCLUDED: they are self-resolving and already
+# gated by their own cooldown/wait paths, so a durable refusal would only stall a
+# card that would have succeeded moments later.
+_SAME_CAUSE_BLOCKING_OUTCOMES = {"blocked", "spawn_failed"}
+
+# Task-event kinds that prove the card's work inputs were touched AFTER the
+# blocking run ended — an edit of body/title, a human comment (sanction), a
+# handoff to a different assignee, or fresh reviewer feedback. Any of these
+# lifts the same-cause refusal so the card may run again.
+_SAME_CAUSE_CHANGE_EVENTS = {
+    "edited", "commented", "assigned", "changes_requested",
+    "review_reopened", "attached",
+}
+
+
+def _normalize_cause_token(outcome: Optional[str], error: Optional[str]) -> Optional[str]:
+    """A compact, stable token identifying a blocking outcome's cause.
+
+    ``blocked`` carries its cause in ``block_kind`` (typed router verdict); the
+    deterministic ``spawn_failed`` causes are free text, normalised so the same
+    defect text across attempts compares equal while incidental detail
+    (workspace paths, timestamps) is dropped.
+    """
+    if not outcome:
+        return None
+    if outcome == "blocked":
+        return "blocked"
+    text = _kb._lossy_text(error or "")
+    if not text:
+        return outcome
+    # Trim the task-id/workspace noise so two attempts at the same failure
+    # normalise to one cause.
+    text = re.sub(r"task [a-z0-9_]+", "task", text)
+    text = re.sub(r"t_[a-z0-9]+", "task", text)
+    text = re.sub(r"/[^\s:]*worktrees?[^\s:]*", "/worktree", text)
+    text = re.sub(r"\s+", " ", text).strip()[:200]
+    return f"{outcome}:{text}"
+
+
+def same_cause_guard(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    row: Optional[sqlite3.Row] = None,
+    lane: str = "ready",
+) -> Optional[str]:
+    """Return a verdict when re-dispatching ``task_id`` would only reproduce its
+    last blocking outcome under an unchanged body/environment.
+
+    The owner's dispatch-waste rule: a card must not burn a fresh run to
+    re-derive the SAME blocking cause (typed ``blocked`` reason or a
+    deterministic ``spawn_failed`` defect) when nothing about its work inputs
+    changed. Covers ``blocked`` and deterministic ``spawn_failed``; the
+    self-resolving outcomes (``rate_limited``, ``worktree_wait``, ``timed_out``)
+    stay on their existing cooldown/wait paths.
+
+    Returns a short machine verdict (``"same_cause_unchanged"``) when the card
+    should NOT be dispatched, else ``None`` (may proceed). The caller re-blocks
+    the card with the surviving ``block_kind`` so it stops occupying the ready
+    lane; a later body edit, comment, handoff, reviewer feedback or a changed
+    reason lifts the guard. ``lane != 'ready'`` is never refused here.
+    """
+    if lane != "ready":
+        return None
+    latest = conn.execute(
+        "SELECT outcome, error, ended_at FROM task_runs WHERE task_id = ? "
+        "AND outcome IS NOT NULL AND ended_at IS NOT NULL "
+        "ORDER BY ended_at DESC, id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if latest is None or latest["outcome"] not in _SAME_CAUSE_BLOCKING_OUTCOMES:
+        return None
+    bkind = None
+    if row is not None and "block_kind" in row.keys():
+        bkind = row["block_kind"]
+    if bkind is None:
+        bkind_row = conn.execute(
+            "SELECT block_kind FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        bkind = bkind_row["block_kind"] if bkind_row is not None else None
+    if latest["outcome"] == "blocked" and bkind not in _SAME_CAUSE_REBLOCK_KINDS:
+        # ``transient``/``dependency``/untyped blocks self-resolve or need no
+        # typed comparison — never durably gate them here.
+        return None
+    cause = _normalize_cause_token(latest["outcome"], latest["error"])
+    if cause is None:
+        return None
+    ended = _kb._to_epoch(latest["ended_at"])
+    if ended is None:
+        return None
+    # Any content/handoff/review touch after the blocking run lifted the cause.
+    placeholders = ",".join("?" for _ in _SAME_CAUSE_CHANGE_EVENTS)
+    changed = conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND kind IN ("
+        f"{placeholders}) AND created_at >= ? LIMIT 1",
+        (task_id, *_SAME_CAUSE_CHANGE_EVENTS, ended),
+    ).fetchone()
+    if changed:
+        return None
+    return f"same_cause_unchanged:{cause}"
+
+
+def _apply_same_cause_refusal(
+    conn: sqlite3.Connection, task_id: str, verdict: str, *, cause: str,
+) -> None:
+    """Return the card to ``blocked`` with an explicit ``dispatch_refused_same_cause``
+    verdict after a same-cause re-dispatch was refused. Increments
+    ``block_recurrences`` so the standard unblock-loop routing eventually
+    escalates a card that keeps coming back unchanged."""
+    block_kind = conn.execute(
+        "SELECT block_kind FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    block_kind = block_kind["block_kind"] if block_kind is not None else None
+    kind = block_kind if block_kind in _SAME_CAUSE_REBLOCK_KINDS else "capability"
+    conn.execute(
+        "UPDATE tasks SET status = 'blocked', block_kind = COALESCE(block_kind, ?), "
+        "block_recurrences = COALESCE(block_recurrences, 0) + 1, "
+        "claim_lock = NULL, claim_expires = NULL, current_run_id = NULL "
+        "WHERE id = ? AND status = 'ready'", (kind, task_id),
+    )
+    _kb._append_event(conn, task_id, "dispatch_refused_same_cause", {
+        "cause": cause, "reblock_kind": kind,
+        "verdict": "reason_not_changed",
+    })
+
+
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}
 
 
@@ -2902,6 +3044,21 @@ def _dispatch_lane_task(
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
+        return False
+
+    # Same-cause re-dispatch guard: a card whose latest blocking outcome
+    # (``blocked``/deterministic ``spawn_failed``) carries the SAME cause and no
+    # work-input change is a pure burn-loop — a re-dispatch would only re-record
+    # the same outcome. Refuse and return the card to ``blocked`` with an
+    # explicit ``dispatch_refused_same_cause`` verdict instead of starting a new
+    # run. Sits AFTER the respawn guard so a card skipped for a reason of its
+    # own is reported as such.
+    same_cause = same_cause_guard(conn, task_id, row=row, lane=lane)
+    if same_cause is not None:
+        result.skipped_same_cause.append(task_id)
+        if not dry_run:
+            with _kb.write_txn(conn):
+                _apply_same_cause_refusal(conn, task_id, same_cause, cause=same_cause)
         return False
 
     # Key-pool slot gate: a card reserves ONE API key for its whole run and may
