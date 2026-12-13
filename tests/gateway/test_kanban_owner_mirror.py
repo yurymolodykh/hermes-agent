@@ -440,7 +440,7 @@ def test_a_profile_scope_still_finds_the_owner_in_the_root_sign_in_table(tmp_pat
 
 
 def test_the_root_table_is_consulted_first_but_the_profile_table_is_a_fallback(tmp_path, monkeypatch):
-    root, own = _root_install(
+    _root, own = _root_install(
         tmp_path, monkeypatch,
         root_users=[{"login": "clerk", "role": "user", "telegram_id": "999",
                      "password_hash": "scrypt$y"}],
@@ -561,3 +561,76 @@ def test_a_profile_bot_does_not_beat_the_launch_profile_when_that_one_has_it(tmp
          event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
 
     assert len(primary.documents) == 1 and other.documents == []
+
+
+# --- the owner's own home channel names the profile that may carry the copy -------------------
+#
+# Live shape (t_f633b7a8): the gateway is launched as ``default`` (no bot), ``_kanban_notifier_profile``
+# is therefore ``default`` too, and the only connected Telegram adapter belongs to
+# ``01-orchestrator`` — the profile whose own ``TELEGRAM_HOME_CHANNEL`` IS the owner's chat. Asking
+# only the card's profile / the launch profile answered "no transport" while the bot sat one map away.
+
+
+class _OwnerHomeRunner(_MultiplexRunner):
+    """Launch profile has no bot; the bot's profile owns the owner's chat as its home channel."""
+
+    def __init__(self, telegram=None, *, home_chat="555000", profile="01-orchestrator"):
+        super().__init__(telegram=telegram, profile=profile)
+        self._kanban_notifier_profile = "default"
+        self._home_chat = home_chat
+        self._home_profile = profile
+
+    def _served_home_channel_transports(self):
+        from gateway.config import HomeChannel
+
+        class _Transport:
+            adapter = None
+
+        home = HomeChannel(platform=Platform.TELEGRAM, chat_id=self._home_chat, name="Home")
+        cfg = PlatformConfig(enabled=True, home_channel=home)
+        yield None, Platform.TELEGRAM, PlatformConfig(enabled=False), None, None
+        yield self._home_profile, Platform.TELEGRAM, cfg, home, _Transport()
+
+
+def test_mirror_finds_the_bot_of_the_profile_that_owns_the_owner_home_channel(tmp_path, monkeypatch, journals):
+    """The regression: launch profile has no bot, the bot's profile owns the owner's chat."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+
+    reason = _run(runner=_OwnerHomeRunner(telegram), task=_Task(),
+                  source_adapter=NoAttachAdapter(), source_platform="local",
+                  source_chat_id="local-1", source_profile="02-hermes-platform",
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:delivered:1_artifact(s)", reason
+    assert telegram.documents[0]["chat_id"] == "555000"
+
+
+def test_a_bot_whose_profile_does_not_own_the_owner_chat_is_not_borrowed(tmp_path, monkeypatch, journals):
+    """Credential boundary: a served profile with a bot, but a DIFFERENT home channel, is not asked."""
+    _patch_identity(monkeypatch)
+    telegram = AttachingAdapter()
+
+    class _ForeignHome(_OwnerHomeRunner):
+        def __init__(self):
+            super().__init__(telegram, home_chat="999999")  # somebody else's chat
+
+    reason = _run(runner=_ForeignHome(), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  source_profile="02-hermes-platform",
+                  event_payload={"artifacts": [_html(tmp_path)]}, **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:telegram-adapter-unavailable"
+    assert telegram.documents == []
+
+
+def test_owner_home_channel_profiles_names_only_matching_telegram_homes(monkeypatch):
+    _patch_identity(monkeypatch)
+    assert mirror.owner_home_channel_profiles(_OwnerHomeRunner(AttachingAdapter())) == ["01-orchestrator"]
+    # An enumeration failure degrades to "unknown", never to an exception.
+    class _Broken:
+        def _served_home_channel_transports(self):
+            raise RuntimeError("no served set yet")
+
+    assert mirror.owner_home_channel_profiles(_Broken()) == []
+

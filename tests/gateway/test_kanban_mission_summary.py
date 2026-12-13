@@ -280,6 +280,41 @@ def test_a_send_that_reached_no_channel_does_not_consume_the_nights_slot(board, 
     assert kms.read_state(tmp_path / "ledger.json") == {}
 
 
+# --- the owner's delivery profile under multiplex (t_f633b7a8) ----------------------------
+
+
+def test_the_tick_scopes_both_legs_to_the_profile_that_owns_the_owner_chat(board, monkeypatch, tmp_path):
+    """Live defect: ``telegram=no-adapter`` + ``local=no-desktop-chat`` on a multiplexing host.
+
+    The launch profile owns no bot and no owner chat; the bot's profile does. The tick must resolve
+    that profile and hand it to ``deliver_summary``, otherwise every morning issue dies on both legs
+    while the notifier in the same process reaches the same chat.
+    """
+    _seed_window_events(board)
+    monkeypatch.setattr(kms, "board_db_path", lambda: board["db"])
+    monkeypatch.setattr(kms, "state_path", lambda home=None: tmp_path / "ledger.json")
+    monkeypatch.setattr(kms, "_journal", lambda verdict, **kw: None)
+    monkeypatch.setattr(kms, "owner_delivery_profile", lambda runner: "01-orchestrator")
+    seen = {}
+
+    async def _capture(runner, text, *, profile=None):
+        seen["profile"] = profile
+        return [{"platform": "telegram", "chat_id": "125805788", "ok": True, "detail": "1 chars"}]
+
+    monkeypatch.setattr(kms, "deliver_summary", _capture)
+    moment = _dt("2026-12-11T23:00:00")
+    verdict = asyncio.run(kms.run_mission_summary_tick(object(), now_dt=moment, settings=SETTINGS))
+    assert verdict.startswith("sent:night")
+    assert seen["profile"] == "01-orchestrator"
+
+
+def test_owner_delivery_profile_is_none_when_no_served_home_names_the_owner(monkeypatch):
+    class _NoHomes:
+        pass
+
+    assert kms.owner_delivery_profile(_NoHomes()) is None
+
+
 def test_daytime_ticks_stay_silent():
     """The summary is a night-and-morning report; midday belongs to the live chats."""
     # Just after the night window the morning issue is still owed (the gateway may have
