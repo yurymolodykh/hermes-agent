@@ -781,6 +781,13 @@ class _Collector:
             # Mission NOT over (a card is blocked/running/…): this is the negative control —
             # the "всё готово" wake must not fire; unclosed cards are listed in the summary.
             return None
+        if len(summary.get("cards") or []) <= 1:
+            # A lone card closing is that card's FINAL, not a mission closure. Routing it
+            # through the mission route would dedup its re-close (a corrected completion must
+            # re-deliver — the done→reopen→re-complete contract) and would wake even a
+            # notify-only subscription. The mission_terminal event is for a connected
+            # component; single-card closes stay on the ordinary final path.
+            return None
         return summary
 
     def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
@@ -1913,15 +1920,17 @@ class _KanbanNotification:
                                           chat_id=str(self.sub.get("chat_id") or ""),
                                           reason=f"stale:decision:status={self._current_status or ''}")
                 from gateway.owner_delivery_policy import record_delivered
-                if self.mission_root:
+                if self.mission_root and self.wake_agent:
                     # THIS is the mission-terminal event: the whole component closed, so the
                     # owner gets a real wake turn (role=assistant) in the session that spawned
                     # the mission, carrying every card id and artifact — not a passive row, and
                     # no ``passive_local:final`` for the root card. Fallback to the reserved
                     # telegram chat after N failed wake turns; journal the outcome.
+                    # The mission wake IS a wake: a notify-only subscription (wake_agent False)
+                    # must not be woken by it and keeps the ordinary ping path below.
                     from gateway import kanban_mission_terminal as _kmt
                     await _kmt.deliver_mission_terminal(
-                        self.runner, root_id=self.task_id, session_id=self.passive_session_key,
+                        self.adapter, root_id=self.task_id, session_id=self.passive_session_key,
                         profile=self.sub_profile or None, platform=self.platform_str,
                         summary=self.mission_root,
                         artifacts_path=_kmt.artifacts_dir_path(),

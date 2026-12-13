@@ -84,8 +84,20 @@ def home(tmp_path, monkeypatch):
     return home
 
 
+class _SessionStore:
+    """Minimal stand-in for the production runner's session store: the passive final row
+    (t_616dbde6) is appended here; a real GatewayRunner always has one."""
+
+    def __init__(self):
+        self.rows = []
+
+    def append_to_transcript(self, session_id, message):
+        self.rows.append((session_id, message))
+
+
 def _runner(*, desktop=None, telegram=None):
     r = GatewayRunner.__new__(GatewayRunner)
+    r.session_store = _SessionStore()
     r.adapters = {}
     if desktop is not None:
         r.adapters[Platform.LOCAL] = desktop

@@ -390,11 +390,16 @@ def journal(reason: str, *, root_id: str, chat_id: str, platform: str,
     )
 
 
-async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
+async def _wake_attempts(adapter: Any, *, summary: dict, session_id: str,
                          profile: Optional[str], notification_category: str,
                          metadata: dict, artifacts_path: Any = None,
                          source: Any = None) -> Optional[str]:
     """Deliver the mission wake to the parent session; None on success, the error text on fail.
+
+    The first argument is the subscription's platform adapter (the object the notifier resolved
+    via ``_adapter_for_subscription``), NOT the GatewayRunner: ``deliver_wake`` admits the
+    synthetic wake through the adapter (``gateway_runner`` route or ``handle_message``), and a
+    runner has neither — passing it made every mission wake fail into the telegram fallback.
 
     ``source`` is the ``SessionSource`` of the parent session (from the notifier's
     subscription), passed straight into ``deliver_wake``. A push-capable adapter REQUIREs it;
@@ -402,7 +407,7 @@ async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
     than burn three retries and silently fall back to telegram.
     """
     from gateway.wake import adapter_supports_push, deliver_wake
-    if source is None and adapter_supports_push(runner):
+    if source is None and adapter_supports_push(adapter):
         raise ValueError(
             "deliver_mission_terminal: push-capable adapter requires a SessionSource for the "
             "parent-session wake (pass source= from the notifier subscription)"
@@ -413,7 +418,7 @@ async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
     for attempt in range(1, FALLBACK_ATTEMPTS + 1):
         try:
             await deliver_wake(
-                runner, text=text, session_id=session_id, profile=profile,
+                adapter, text=text, session_id=session_id, profile=profile,
                 notification_category=notification_category, metadata=metadata,
                 source=source,
             )
@@ -431,7 +436,7 @@ async def _wake_attempts(runner: Any, *, summary: dict, session_id: str,
     return f"{last_err!r} after {FALLBACK_ATTEMPTS} attempts"
 
 
-async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id: str,
+async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id: str,
                                   session_id: str, profile: Optional[str] = None,
                                   notification_category: str = "result",
                                   metadata: Optional[dict] = None,
@@ -458,7 +463,8 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
     artifact list when a component has more than ``MAX_INLINE_ARTIFACTS`` paths. ``source`` is
     the parent session's ``SessionSource`` from the notifier subscription, mandatory (and passed
     to ``deliver_wake``) for a push-capable adapter — omitting it on such an adapter raises
-    loudly instead of silently falling back to telegram.
+    loudly instead of silently falling back to telegram. The first argument is the subscription's
+    platform adapter (the wake is admitted through it), never the GatewayRunner.
     """
     if summary is None:
         owns = not hasattr(db_path, "execute")
@@ -487,7 +493,7 @@ async def deliver_mission_terminal(runner: Any, *, db_path: Any = None, root_id:
     meta.setdefault("kanban_card_id", root_id)
     meta.setdefault("kanban_event_kinds", ["mission_terminal"])
     err = await _wake_attempts(
-        runner, summary=summary, session_id=session_id, profile=profile,
+        adapter, summary=summary, session_id=session_id, profile=profile,
         notification_category=notification_category, metadata=meta,
         artifacts_path=artifacts_path, source=source,
     )
