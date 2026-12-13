@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 logger = logging.getLogger(__name__)
 
@@ -440,16 +440,58 @@ def _telegram_adapter(runner: Any, profile: Optional[str] = None) -> Any:
     return adapters.get(Platform.TELEGRAM)
 
 
+def owner_home_channel_profiles(runner: Any, owner_chats: Optional[list[str]] = None) -> list[str]:
+    """Served profiles that declare one of the owner's chat ids as their OWN Telegram home channel.
+
+    The owner's address and the bot that may carry it are two different facts: on a multiplexing
+    host the launch profile is ``default`` (no bot at all) while the connected adapter lives under
+    ``_profile_adapters["01-orchestrator"]`` *and* that profile's ``.env`` declares
+    ``TELEGRAM_HOME_CHANNEL=<owner chat>``. Nothing in ``_kanban_notifier_profile`` says that;
+    the served home channels do, and they are the gateway's own statement of "this profile's
+    credential owns this chat". Matching on the chat id keeps the credential boundary intact — a
+    profile that merely happens to have a bot is not asked to write into a chat it does not own.
+
+    Empty list when the runner cannot enumerate served homes (single-profile gateways answer
+    through ``runner.adapters`` anyway) or when no served home names an owner chat.
+    """
+    served = getattr(runner, "_served_home_channel_transports", None)
+    if not callable(served):
+        return []
+    chats = {str(c).strip() for c in (owner_chats if owner_chats is not None
+                                      else owner_telegram_chat_ids()) if str(c).strip()}
+    if not chats:
+        return []
+    found: list[str] = []
+    try:
+        rows = list(cast(Any, served)() or [])
+    except Exception:  # health: allow BLE001 -- enumeration is an optimisation, not a contract
+        logger.debug("owner mirror: cannot enumerate served home channels", exc_info=True)
+        return []
+    for profile, platform, _cfg, home, _transport in rows:
+        if getattr(platform, "value", platform) != "telegram":
+            continue
+        if str(getattr(home, "chat_id", "") or "").strip() not in chats:
+            continue
+        name = (str(profile).strip() if profile else "") or None
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
 def _adapter_profile_candidates(runner: Any, profile: Optional[str]) -> list[Optional[str]]:
     """Profiles to ask for the Telegram adapter, most specific first (``None`` = primary map).
 
-    Deliberately short: the card's subscription profile, then the notifier's launch profile, then
-    the primary map. No sweep over every served profile — ``_adapters_for_profile`` is fail-closed
-    by design (a secondary whose bot did not connect must not deliver out the default bot), so
-    reaching for an unrelated profile's bot would be the same mistake in the other direction.
+    Deliberately short, and every entry is a *credential* answer, not a guess: the card's
+    subscription profile, then the notifier's launch profile, then the served profiles whose own
+    home channel IS an owner chat (``owner_home_channel_profiles`` — the multiplex case this
+    used to lose: the launch profile has no bot while the bot's profile owns the owner's chat),
+    then the primary map. No sweep over profiles that do not own the destination chat —
+    ``_adapters_for_profile`` is fail-closed by design (a secondary whose bot did not connect must
+    not deliver out the default bot), so an unrelated profile's bot stays out of reach.
     """
     candidates: list[Optional[str]] = []
-    for name in (profile, getattr(runner, "_kanban_notifier_profile", None)):
+    for name in (profile, getattr(runner, "_kanban_notifier_profile", None),
+                 *owner_home_channel_profiles(runner)):
         name = (str(name).strip() if name else "") or None
         if name and name not in candidates:
             candidates.append(name)

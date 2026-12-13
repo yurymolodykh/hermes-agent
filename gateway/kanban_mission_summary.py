@@ -542,6 +542,27 @@ def owner_desktop_chat(runner: Any, profile: Optional[str] = None) -> str:
     return owner_live_chat(runner, profile=profile or "")
 
 
+def owner_delivery_profile(runner: Any) -> Optional[str]:
+    """The served profile whose own Telegram home channel is the owner's chat (``None`` if unknown).
+
+    Both legs of the summary are scoped by it: the Telegram adapter is that profile's bot, and
+    the desktop chat is the owner's live session *in that profile* — the chat the owner actually
+    works in on this host. Picking it from the served home channels (not from the launcher or from
+    ``_kanban_notifier_profile``) is what makes the summary reach the owner at all under a
+    multiplexing gateway, where the launch profile owns no bot: the live defect logged
+    ``telegram=no-adapter; local=no-desktop-chat`` on every morning tick while the notifier
+    delivered the same chat from the same process.
+    """
+    try:
+        from gateway.kanban_owner_mirror import owner_home_channel_profiles
+
+        profiles = owner_home_channel_profiles(runner)
+    except Exception:  # health: allow BLE001 -- an unresolved profile falls back to the old path
+        logger.debug("kanban mission summary: cannot resolve the owner's delivery profile", exc_info=True)
+        profiles = []
+    return profiles[0] if profiles else None
+
+
 async def deliver_summary(runner: Any, text: str, *, profile: Optional[str] = None) -> list[dict]:
     """Send one issue to the owner's home channels; returns one row per leg attempted.
 
@@ -651,7 +672,11 @@ async def run_mission_summary_tick(runner: Any, *, now_dt: Optional[datetime] = 
         return "skipped:no-events"
 
     text = render_summary(summary, kind=plan.kind, issue_no=plan.issue_no)
-    legs = await deliver_summary(runner, text)
+    # The owner's channels live on the profile whose bot owns their chat, which on a multiplexing
+    # host is NOT the launch profile: resolving it here is what turns the two dead legs
+    # (``telegram=no-adapter`` / ``local=no-desktop-chat``) into a real delivery.
+    owner_profile = await asyncio.to_thread(owner_delivery_profile, runner)
+    legs = await deliver_summary(runner, text, profile=owner_profile)
     landed = [leg for leg in legs if leg["ok"]]
     for leg in legs:
         _journal("delivered" if leg["ok"] else "suppressed",
