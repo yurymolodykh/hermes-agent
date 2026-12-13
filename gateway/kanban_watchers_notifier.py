@@ -722,6 +722,39 @@ class _Collector:
         except Exception as _gc_exc:
             logger.debug("kanban notifier: stale-sub GC failed for board %s: %s", slug, _gc_exc)
 
+    def _journal_unsubscribed_terminal_events(self, conn: Any, slug: str) -> None:
+        """Leave a ``no-subscription`` suppression row for every unclaimed terminal event.
+
+        Runs only for the board-wide owner (dispatcher lock holder). A ``completed``/``blocked``
+        on a card with no notify subscription has no recipient and is never claimed by the
+        per-subscription loop, so without this it vanishes with no journal trail. Each event is
+        marked once in ``kanban_unsubscribed_terminal_events`` so the journal gets exactly one
+        ``no-subscription`` row per event, not a flood on every tick. A failure here only skips
+        this tick's journaling; it never changes delivery and is retried on the next.
+        """
+        try:
+            _kbn()._ensure_unsubscribed_terminal_table(conn)
+            for row in _kbn().unsubscribed_terminal_events(conn):
+                if record_suppressed(
+                    task_id=row["task_id"],
+                    event_kind=row["event_kind"],
+                    platform=f"board:{slug}",
+                    chat_id="<no-subscription>",
+                    reason="no-subscription",
+                ):
+                    _kbn().mark_unsubscribed_terminal_event(
+                        conn, event_id=row["event_id"],
+                        task_id=row["task_id"], event_kind=row["event_kind"],
+                    )
+                    logger.info(
+                        "kanban notifier: journaled unsubscribed %s for %s on board %s "
+                        "(no subscription to deliver to)",
+                        row["event_kind"], row["task_id"], slug,
+                    )
+        except Exception as _j_exc:
+            logger.debug("kanban notifier: unsubscribed-terminal journaling failed on board %s: %s",
+                         slug, _j_exc)
+
     def _mission_root_payload(self, conn: Any, sub: dict) -> Optional[dict]:
         """When this subscription's card is a *mission root* that has fully closed, return the
         mission-terminal summary; else None.
@@ -944,6 +977,13 @@ class _Collector:
                     # One bad subscription must not block the rest of the tick.
                     logger.warning("kanban notifier: subscription for %s on board %s failed: %s",
                                    sub.get("task_id"), slug, sub_exc)
+            # A terminal decision/final event on a card with NO subscription has no possible
+            # recipient and is never claimed above, so it would otherwise vanish with neither a
+            # delivery nor a suppression row. The board-wide owner (dispatcher lock holder)
+            # journals each such event once as ``no-subscription`` so the audit always sees a
+            # trail for every future ``completed``/``blocked``.
+            if self.include_unowned:
+                self._journal_unsubscribed_terminal_events(conn, slug)
         finally:
             conn.close()
 
