@@ -205,3 +205,83 @@ def test_caption_stays_within_telegram_media_limit():
     cap = ks.stamp_text("long", conn=conn, title="x" * 60)
     assert len(cap) <= 900
     assert cap.count("\n") == 1
+    # Hard bound even for a pathological 5k-char title: the state ref must survive
+    # and the caption must stay ≤ 900 chars and exactly two lines.
+    cap_long = ks.stamp_text("long", conn=conn, title="y" * 5000)
+    assert len(cap_long) <= 900, len(cap_long)
+    assert cap_long.count("\n") == 1
+    assert cap_long.startswith(STAMP_CHECKED) or cap_long.startswith(STAMP_NO_VERDICT)
+
+
+# Regression battery (autopravka 1): negations and refusal phrasings that used to
+# yield a false «ИТОГ · ПРОВЕРЕНО» via naive substring matching ("не ок" contained
+# "ок", "заблокировано" contained "ок", "approved" inside "unapproved", ...).
+# The hard rule is that NONE of these may ever be ПРОВЕРЕНО.
+_NEGATION_BATTERY = [
+    # Naive-substring false positives (review round 1 list)
+    "не ок",
+    "НЕ ОК",
+    "not approved",
+    "unapproved",
+    "not done",
+    "not fixed",
+    "not implemented",
+    "not released",
+    "блок",
+    "заблокировано",
+    "частично ок",
+    # Other negations / refusals
+    "не принято",
+    "не проверено",
+    "не пройдено",
+    "не засчитано",
+    "revision_required",
+    "not accepted",
+    "changes_requested",
+    "fail",
+    "FAIL",
+    "rejected",
+    "недостаточно ок",
+    "почти принято",
+    "mostly done",
+    "partially ok",
+    "never accepted",
+]
+
+_POSITIVE_BATTERY = [
+    "ок",
+    "approved",
+    "approve Round 1",
+    "approved_with_limitations",
+    "release_allowed",
+    "принято",
+    "засчитано",
+    "проверено",
+]
+
+
+def test_negation_battery_never_yields_checked():
+    """Every negation/refusal verdict must NOT be ИТОГ · ПРОВЕРЕНО (hard rule)."""
+    for verdict in _NEGATION_BATTERY:
+        conn = _new()
+        _card(conn, "neg", status="done")
+        _verdict_run(conn, "neg", verdict=verdict)
+        cs = _stamp(conn, "neg")
+        assert cs["state"] != STAMP_CHECKED, (
+            f"false ПРОВЕРЕНО for verdict {verdict!r}: {cs!r}"
+        )
+        # And the level must classify as non-positive too.
+        assert ks._classify_structured(verdict) != ks._POSITIVE, verdict
+    print(f"NEGATION_BATTERY: {len(_NEGATION_BATTERY)} negations, 0 false ПРОВЕРЕНО")
+
+
+def test_positive_battery_still_checked():
+    """Recognised approvals still yield ИТОГ · ПРОВЕРЕНО (no regression on the good side)."""
+    for verdict in _POSITIVE_BATTERY:
+        conn = _new()
+        _card(conn, "pos", status="done")
+        _verdict_run(conn, "pos", verdict=verdict)
+        cs = _stamp(conn, "pos")
+        assert cs["state"] == STAMP_CHECKED, (f"expected ПРОВЕРЕНО for {verdict!r}: {cs!r}", verdict)
+        assert cs["verdict_level"] == ks._POSITIVE
+    print(f"POSITIVE_BATTERY: {len(_POSITIVE_BATTERY)} approvals still ПРОВЕРЕНО")

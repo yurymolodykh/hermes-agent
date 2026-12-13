@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -91,25 +92,85 @@ _AMBIGUOUS = "ambiguous"
 _UNRECOGNIZED = "unrecognized"
 _NONE = "none"
 
+# Word-boundary patterns for every positive token. ``\b`` is Unicode-aware, so it
+# also fences Cyrillic tokens ("заблокировано" no longer matches "ок"). Underscored
+# multiword tokens (approved_with_limitations) are matched whole.
+_POS_BOUNDARY_PATTERNS = tuple(
+    re.compile(rf"\b{re.escape(p)}\b", re.IGNORECASE) for p in _POS
+)
+# "un"-prefixed forms of positive tokens (unapproved, unreleased, ...). There is no
+# word boundary between "un" and the token, so these need a dedicated pattern. They
+# are always a rejection — never counted as positive.
+_POS_UN_PATTERNS = tuple(
+    re.compile(rf"un{re.escape(p)}\b", re.IGNORECASE)
+    for p in _POS
+    if p and p[0].isascii()
+)
+
+# Negation prefixes that immediately precede a positive token and flip it to a
+# non-acceptance. Matched as a suffix of the text just before the token.
+_NEG_PREFIX_ENDINGS = (
+    # Russian
+    "не ", "недостаточно ", "неудачно ", "частично ", "почти ", "едва ",
+    "недо-", "без ", "небез-",
+    # English / transliterated
+    "not ", "no ", "never ", "without ", "non ", "un", "partially ", "mostly ",
+    "barely ",
+)
+
+
+def _scan_positive(low: str) -> tuple[bool, bool]:
+    """Scan ``low`` for positive tokens -> ``(unnegated, any_match)``.
+
+    ``unnegated`` is True when a positive token appears WITHOUT a negation prefix
+    immediately before it (the only case that may be a real acceptance). ``any_match``
+    is True when at least one positive token appears in any form (so a string that is
+    all-negated, e.g. "not approved", is detected as present-but-not-accepted rather
+    than silently "unrecognized"). Conservative: a token that appears only negated
+    never sets ``unnegated``.
+    """
+    unnegated = False
+    any_match = False
+    for pat in _POS_BOUNDARY_PATTERNS:
+        for m in pat.finditer(low):
+            any_match = True
+            if not _is_negated(low, m.start()):
+                unnegated = True
+    for pat in _POS_UN_PATTERNS:
+        if pat.search(low):
+            any_match = True
+    return unnegated, any_match
+
+
+def _is_negated(low: str, start: int) -> bool:
+    """True when the token at ``start`` is immediately preceded by a negation prefix."""
+    before = low[:start]
+    return any(before.endswith(np) for np in _NEG_PREFIX_ENDINGS)
+
 
 def _classify_structured(value: Optional[str]) -> str:
     """Classify a structured verdict value -> positive/negative/ambiguous/unrecognized.
 
     Conservative by design: only a recognised approval yields ``positive``; anything
-    else is never ``positive``.
+    else is never ``positive``. A positive token is recognised ONLY on a word boundary
+    and ONLY when it is not negated ("не ок", "not approved", "unapproved",
+    "заблокировано", "частично ок" are never ``positive``).
     """
     low = (value or "").lower()
     if not low:
         return _UNRECOGNIZED
-    has_neg = any(n in low for n in _NEG)
-    if has_neg:
-        remainder = low
-        for n in _NEG_NEGATIONS:
-            remainder = remainder.replace(n, " ")
-        has_pos = any(p in remainder for p in _POS)
-        return _AMBIGUOUS if has_pos else _NEGATIVE
-    if any(p in low for p in _POS):
+    # A refusal term expresses a non-acceptance: never positive. A coexisting positive
+    # word makes it ambiguous rather than a flat negative.
+    if any(n in low for n in _NEG):
+        _, any_match = _scan_positive(low)
+        return _AMBIGUOUS if any_match else _NEGATIVE
+    unnegated, any_match = _scan_positive(low)
+    if unnegated:
         return _POSITIVE
+    if any_match:
+        # Only negated/qualified positives present ("not approved", "частично ок") —
+        # not an acceptance.
+        return _AMBIGUOUS
     return _UNRECOGNIZED
 
 
@@ -380,9 +441,27 @@ def mission_first_line(conn: sqlite3.Connection, cards: list, *, task_id: str = 
     return f"{state} · {ref} · {checked_line}\n{reason}"
 
 
+_CAPTION_MAX = 900  # Telegram media caption limit is 1024; we keep well under on purpose.
+
+
 def _line(state: str, reason: str, title: str, task_id: str = "") -> str:
     ref = f"карточка {task_id}" if task_id else "карточка"
-    head = f"{state} · {ref}"
-    if title:
-        head += f" — {title}"
+    stem = f"{state} · {ref}"
+    reason = reason or ""
+    # The title goes into the head; it is the only unbounded input, so cap it first so
+    # the WHOLE caption stays ≤ _CAPTION_MAX and exactly two lines (criterion 1).
+    head_budget = _CAPTION_MAX - len(stem) - 1 - max(len(reason), 8)
+    if not title:
+        head = stem
+    elif len(title) > head_budget:
+        title = title[: max(head_budget, 1) - 1] + "…"
+        head = f"{stem} — {title}"
+    else:
+        head = f"{stem} — {title}"
+    budget = _CAPTION_MAX - len(head) - 1  # -1 for the newline
+    if len(reason) > budget:
+        if budget > 8:
+            reason = reason[: budget - 1] + "…"
+        else:
+            reason = ""
     return f"{head}\n{reason}"
