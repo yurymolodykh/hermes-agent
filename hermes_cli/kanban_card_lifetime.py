@@ -176,7 +176,11 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # row is the same kind of non-attempt — it is the record of a wait (a dependency,
     # an input), and three waits in a row say nothing about the card's shape. A
     # ``key_slot_wait`` row is the capacity axis of the same rule: the worker never even
-    # reserved a key, so nothing about the card was measured.
+    # reserved a key, so nothing about the card was measured. ``worktree_wait`` is the
+    # same axis on the workspace side: the host deferred the spawn at the live-worktree
+    # ceiling (``worktree_ceiling_wait``, zero machine seconds), the card goes back to
+    # ``ready`` and the next tick re-attempts it — counting it burned three deferrals
+    # on ``t_03e1fd34`` and sent a healthy card through two разбор rounds for nothing.
     # ``rate_limited`` row is the same again on the provider axis: the worker died on a
     # quota wall within a second or two, before its first step, so the card's shape is
     # unmeasured. ``t_b90416f0`` was routed to a разбор by three such deaths in one
@@ -185,14 +189,14 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # visible: ``rate_limited`` is counted separately below and travels in the event.
     row = conn.execute(
         "SELECT "
-        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait') "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
         "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns, "
         "SUM(CASE WHEN outcome = 'rate_limited' THEN 1 ELSE 0 END) AS rate_limited, "
-        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait') "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 WHEN ended_at IS NOT NULL AND ended_at > started_at "
         "THEN ended_at - started_at ELSE 0 END) AS machine_seconds, "
