@@ -1,0 +1,236 @@
+{
+ "probes": {
+  "onti.user|contact": {
+   "cols": [
+    "nn",
+    "email",
+    "phone",
+    "snils",
+    "fio",
+    "fio_multi",
+    "init",
+    "cyr",
+    "hex",
+    "star",
+    "mask"
+   ],
+   "rows": [
+    [
+     " 50",
+     "4",
+     "1",
+     "1",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "8977877508***"
+    ]
+   ],
+   "err": null
+  },
+  "talent.file_meta|name": {
+   "cols": [
+    "nn",
+    "email",
+    "phone",
+    "snils",
+    "fio",
+    "fio_multi",
+    "init",
+    "cyr",
+    "hex",
+    "star",
+    "mask"
+   ],
+   "rows": [
+    [
+     " 50",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "0",
+     "56903e26e6***"
+    ]
+   ],
+   "err": null
+  }
+ },
+ "shapes": {
+  "onti.user|phone": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "onti.user|nick": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "onti.user|email": {
+   "rows": [
+    [
+     " *****@mail.ru…"
+    ],
+    [
+     " *****@icloud.c…"
+    ],
+    [
+     " *****@gmail.co…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_user|phone": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_user|snils": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_user|email": {
+   "rows": [
+    [
+     " *****@talent.k…"
+    ],
+    [
+     " *****@gmail.co…"
+    ],
+    [
+     " *****@gmail.co…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_personinfo|phone": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_personinfo|email": {
+   "rows": [
+    [
+     " *****@mail.ru…"
+    ],
+    [
+     " *****@mail.ru…"
+    ],
+    [
+     " *****@gmail.co…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_usergir|parent_phone": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ],
+    [
+     " *****…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_usergir|parent_email": {
+   "rows": [
+    [
+     " *****…"
+    ],
+    [
+     " *****@yandex.r…"
+    ],
+    [
+     " *****@mail.ru…"
+    ]
+   ],
+   "err": null
+  },
+  "onti.account|email": {
+   "rows": [
+    [
+     " *****@gmail.co…"
+    ],
+    [
+     " *****@gmail.co…"
+    ],
+    [
+     " *****@mail.ru…"
+    ]
+   ],
+   "err": null
+  },
+  "talent.package_email|email": {
+   "rows": [
+    [
+     " *****@mail.ru…"
+    ],
+    [
+     " *****@yandex.r…"
+    ],
+    [
+     " *****@yandex.r…"
+    ]
+   ],
+   "err": null
+  }
+ }
+}
