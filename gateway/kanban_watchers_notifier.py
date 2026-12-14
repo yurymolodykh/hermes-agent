@@ -1861,6 +1861,49 @@ class _KanbanNotification:
         except Exception as exc:  # health: allow BLE001 -- mirror must never break the tick
             logger.warning("kanban notifier: owner-chat mirror for %s failed: %s", self.task_id, exc)
 
+    async def _duplicate_to_author(self) -> None:
+        """Duplicate the two author-facing classes to the author's Telegram (best-effort).
+
+        Owner rule 2026-12-14: the final result goes to the setting chat (the primary delivery,
+        already done above); the author additionally gets the final-artifact list and any
+        needs-attention reason through THEIR Telegram. Read-only on the card, best-effort, never
+        rewinds the cursor and never raises into the tick. A card whose author has no Telegram is
+        journalled ``no-telegram-for-author``; a routine completion with no artifacts and no
+        decision is a journaled skip, so Telegram sees only the two classes.
+        """
+        if not self.task or not self.d.get("events"):
+            return
+        try:
+            from hermes_cli import kanban_db as _kb
+            from hermes_cli import kanban_db_connect as _kbc
+            from hermes_cli import kanban_db_notify as _kbn
+
+            async def _read_subs() -> tuple[list, bool]:
+                from gateway.kanban_watchers_notifier import has_open_ancestor as _hoa
+                try:
+                    with _kb.pin_first_board_resolution():
+                        conn = _kbc.connect(board=self.board_slug)
+                        try:
+                            return (list(_kbn.list_notify_subs(conn, task_id=self.task_id)),
+                                    _hoa(conn, self.task_id))
+                        finally:
+                            conn.close()
+                except Exception:  # health: allow BLE001 -- an unreadable card duplicates nothing
+                    return [], False
+
+            subs, has_open_ancestor = await asyncio.to_thread(_read_subs)
+            if not subs:
+                return
+            from gateway.kanban_author_duplicate import deliver_author_duplicate
+
+            await deliver_author_duplicate(
+                runner=self.runner, task=self.task, events=self.d["events"], subs=subs,
+                board=self.board_slug, profile=self.sub_profile or None,
+                has_open_ancestor=has_open_ancestor,
+            )
+        except Exception as exc:  # health: allow BLE001 -- a duplicate must never break the tick
+            logger.warning("kanban notifier: author duplicate for %s failed: %s", self.task_id, exc)
+
     async def _send_pings(self) -> bool:
         """Send every text ping; False when a send failed (claim already rewound/dropped)."""
         for ev in self.d["events"]:
@@ -2058,6 +2101,11 @@ class _KanbanNotification:
                 m for m in (self.format_event(ev) for ev in self.d["events"]) if m
             ) or self._passive_final_text()
             await self._mirror_to_owner_chat(mirror_text)
+        # Owner rule 2026-12-14: the author's Telegram duplicate of the two classes (final
+        # artifacts / needs-attention) — best-effort, deduplicated, journaled; routine terminal
+        # events are skipped with a reason. Runs before the cursor advances so a retry within
+        # the row's window cannot double-send on top of a succeeded duplicate.
+        await self._duplicate_to_author()
         await self.advance()
         if not is_push:
             self.clear_failures()

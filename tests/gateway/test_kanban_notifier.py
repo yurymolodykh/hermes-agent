@@ -1041,3 +1041,168 @@ def test_mission_terminal_wake_goes_through_the_subscription_adapter(tmp_path, m
     assert any(child in t for t in texts), (
         f"the wake must carry the whole mission (child id {child} missing): {texts}"
     )
+
+
+
+# ---------------------------------------------------------------------------
+# t_ad06cb4c — author-duplicate to Telegram (owner rule 2026-12-14).
+# Final artifacts and needs-attention reach the card AUTHOR's Telegram as a
+# duplicate; routine terminal events (no artifacts, no decision) are journaled
+# skips, never Telegram noise; a re-delivered event dedups.
+#
+# These drive the REAL notifier path (_notifier_collect → _KanbanNotification.deliver)
+# the way a desk-top born card is served: the local channel is the setting chat, and
+# the author's Telegram duplicate rides the best-effort hook.
+# ---------------------------------------------------------------------------
+
+
+def _author_tick(runner):
+    from gateway.kanban_watchers_notifier import (
+        _KanbanNotification,
+        _notifier_collect,
+    )
+
+    rows = _notifier_collect(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
+    for row in rows:
+        asyncio.run(_KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={}).deliver())
+    return rows
+
+
+def _author_runner(*, local=None, telegram=None):
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner.adapters = {}
+    if local is not None:
+        runner.adapters[Platform.LOCAL] = local
+    if telegram is not None:
+        runner.adapters[Platform.TELEGRAM] = telegram
+    runner._profile_adapters = {}
+    runner._primary_profile_name = "default"
+    runner._kanban_notifier_profile = "default"
+    runner._kanban_dispatcher_lock_handle = object()
+    runner._kanban_sub_fail_counts = {}
+    runner.config = GatewayConfig(multiplex_profiles=False, profile_routes=[])
+    runner.session_store = type("_SS", (), {
+        "append_to_transcript": lambda self, sid, msg: None,
+    })()
+    return runner
+
+
+def _author_patch_owner(monkeypatch, chat_id: str = "125805788"):
+    """Resolve the (desktop-born) author's Telegram to the owner's chat for the duplicate."""
+    monkeypatch.setattr(
+        "gateway.kanban_author_duplicate.author_telegram_addresses",
+        lambda task, subs: ([chat_id] if chat_id else []),
+    )
+
+
+def _read_rows(path):
+    if not path.exists():
+        return []
+    import json
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_author_duplicate_delivers_final_artifacts_paths_to_telegram(monkeypatch, tmp_path):
+    """A card placed from the DESKTOP chat with artifacts: the author's Telegram receives the
+    duplicate listing each artifact path, and every path exists on disk (``test -f``)."""
+    db = tmp_path / "author-dup-artifacts.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="author artifacts", assignee="worker", session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        a1 = tmp_path / "отчёт.html"
+        a2 = tmp_path / "data.xlsx"
+        a1.write_text("<html>x</html>", encoding="utf-8")
+        a2.write_text("datum", encoding="utf-8")
+        kb.complete_task(conn, tid, summary="done", metadata={"artifacts": [str(a1), str(a2)]})
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    tg = [d for d in telegram.sent if d["chat_id"] == "125805788"]
+    assert tg, "the author's Telegram must receive the duplicate"
+    text = tg[-1]["text"]
+    assert str(a1) in text and str(a2) in text, f"artifact paths must ride the duplicate: {text}"
+    # Every advertised path must exist (test -f).
+    for p in (a1, a2):
+        import subprocess
+        assert subprocess.run(["test", "-f", str(p)], cwd=str(tmp_path), check=False).returncode == 0
+    # Journalled as delivered, not silent.
+    deliv = _read_rows(tmp_path / "logs" / "delivery-journal.log")
+    assert any(r["task_id"] == tid and r["reason"].startswith("author-duplicate:delivered")
+              for r in deliv)
+
+
+def test_author_duplicate_blocked_card_sends_one_line_and_dedups(monkeypatch, tmp_path):
+    """A needs-attention block reaches the author's Telegram with the reason, exactly once — a
+    second tick re-drives nothing (dedup) and the delivery journal carries the row."""
+    db = tmp_path / "author-dup-block.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="author block", assignee="worker", session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        kb.block_task(conn, tid, reason="нужно решение: какой API ключ использовать?",
+                      kind="needs_input")
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    sent = [d for d in telegram.sent if d["chat_id"] == "125805788"]
+    assert sent, "the blocked card must reach the author's Telegram"
+    assert "требует внимания" in sent[0]["text"]
+    assert "какой API ключ использовать?" in sent[0]["text"]
+
+    # A fresh tick must NOT re-send the same terminal event (dedup).
+    local2, telegram2 = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local2, telegram=telegram2))
+    assert [d for d in telegram2.sent if d["chat_id"] == "125805788"] == []
+
+    deliv = _read_rows(tmp_path / "logs" / "delivery-journal.log")
+    assert any(r["task_id"] == tid and r["reason"].startswith("author-duplicate:delivered")
+              for r in deliv)
+
+
+def test_author_duplicate_routine_completion_without_artifacts_stays_silent(monkeypatch, tmp_path):
+    """A routine completion that produced no artifacts must NOT reach the author's Telegram — and
+    the skip leaves a pair of journal rows (a ``no-artifact`` skip), so silence is never a trace."""
+    db = tmp_path / "author-dup-silent.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="routine", assignee="worker", session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        kb.complete_task(conn, tid, summary="сделано без файлов")
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    assert [d for d in telegram.sent if d["chat_id"] == "125805788"] == [], (
+        "a routine completion with no artifacts is not a duplicate class")
+    # The skip is journalled, not silent.
+    supp = _read_rows(tmp_path / "logs" / "delivery-policy-suppressed.log")
+    assert any(r["task_id"] == tid and "no_artifact" in r["reason"]
+               for r in supp)
