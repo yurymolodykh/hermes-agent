@@ -1878,7 +1878,7 @@ class _KanbanNotification:
             from hermes_cli import kanban_db_connect as _kbc
             from hermes_cli import kanban_db_notify as _kbn
 
-            async def _read_subs() -> tuple[list, bool]:
+            def _read_subs() -> tuple[list, bool]:
                 from gateway.kanban_watchers_notifier import has_open_ancestor as _hoa
                 try:
                     with _kb.pin_first_board_resolution():

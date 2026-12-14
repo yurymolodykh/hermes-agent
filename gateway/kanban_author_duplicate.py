@@ -163,6 +163,23 @@ def classify_duplicate_event(kind: str, payload: Any, task: Any,
         return None, f"service:{kind}"
 
 
+def _decision_line(payload: Any, task_id: str, reason: str) -> str:
+    """One line naming WHY the card needs attention: the human reason when the block carried one."""
+    detail = ""
+    if isinstance(payload, dict):
+        for key in ("reason", "block_reason", "question", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                detail = value.strip()
+                break
+    if detail:
+        detail = " ".join(detail.split())
+        if len(detail) > 300:
+            detail = detail[:297] + "..."
+        return f"Карточка {task_id} требует внимания: {detail} ({reason})"
+    return f"Карточка {task_id} требует внимания: {reason}"
+
+
 def duplicate_text_for_event(ev: Any, cls: str, *, task: Any, reason: str) -> Optional[str]:
     """The one message for the duplicate: artifact path list (``final``) or reason line (``decision``)."""
     task_id = str(getattr(task, "id", "") or "")
@@ -173,8 +190,7 @@ def duplicate_text_for_event(ev: Any, cls: str, *, task: Any, reason: str) -> Op
         lines = [f"Карточка {task_id} завершена — артефакты (дубль автору):"]
         lines.extend(f"  {p}" for p in paths)
         return "\n".join(lines)
-    # decision: one line with the reason.
-    return f"Карточка {task_id} требует внимания: {reason}"
+    return _decision_line(getattr(ev, "payload", None), task_id, reason)
 
 
 def _already_duplicated(task_id: str, journal: Optional[Path]) -> bool:
@@ -246,6 +262,12 @@ async def deliver_author_duplicate(
         text = duplicate_text_for_event(ev, cls, task=task, reason=reason)
         if text:
             deliverables.append(text)
+        elif cls == _FINAL_CLASS:
+            # Classified as a final result but no deliverable file exists on disk: there is
+            # nothing to list, so the author gets no copy — journaled, never a silent drop.
+            _journal(task_id=task_id, event_kind=str(getattr(ev, "kind", "") or ""), delivery=False,
+                     reason=f"{DUPLICATE_SKIPPED}:no_artifact_completion:{reason}",
+                     chat_id="", path=journal)
 
     if not deliverables:
         return ""
