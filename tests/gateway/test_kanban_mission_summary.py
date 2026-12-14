@@ -366,6 +366,111 @@ def test_owner_live_chat_reads_the_freshest_live_local_session(tmp_path, monkeyp
     assert wake.owner_live_chat(object(), "") == "gui-live"
 
 
+# --- the owner-attention rule (t_6f31303a) -------------------------------------------------
+#
+# The 14.12 complaint: the morning issue landed in a chat the AGENT had just worked in
+# (the "freshest live" rule) while the owner was reading another chat. Freshness of agent
+# activity is not the owner's attention; the rule now ranks attention first.
+
+
+def _owner_chat_home(tmp_path, monkeypatch, sessions, messages):
+    """A profile home whose state.db carries ``sessions`` (+``last_read_at``) and messages."""
+    import sys
+    import types
+
+    from gateway import wake
+
+    stub = types.ModuleType("gateway.run")
+
+    def _homes(_config):
+        raise RuntimeError("multiplex list unavailable here")
+
+    # The stub module exists only inside this test; a plain assignment is the honest form.
+    stub._multiplex_profile_homes = _homes
+    monkeypatch.setitem(sys.modules, "gateway.run", stub)
+    home = tmp_path / "default"
+    home.mkdir()
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("CREATE TABLE sessions (id TEXT, source TEXT, ended_at REAL, archived INTEGER,"
+                 " chat_type TEXT, last_activity_at REAL, last_read_at REAL)")
+    conn.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", sessions)
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT,"
+                 " role TEXT NOT NULL, display_kind TEXT, timestamp REAL NOT NULL,"
+                 " active INTEGER NOT NULL DEFAULT 1, _compressed_summary INTEGER NOT NULL DEFAULT 0)")
+    conn.executemany("INSERT INTO messages (session_id, role, display_kind, timestamp) VALUES (?,?,?,?)",
+                     messages)
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda *a, **k: home)
+    return wake
+
+
+def test_owner_chat_follows_the_owner_not_the_agent_activity(tmp_path, monkeypatch):
+    """The card's acceptance test: the agent worked in one chat a second ago, the owner
+    spoke in another one 10 minutes ago — the OWNER's chat wins."""
+    now = 1_765_000_000.0
+    wake = _owner_chat_home(
+        tmp_path, monkeypatch,
+        sessions=[("local-agent-hot", "local", None, 0, "dm", now, None),
+                  ("local-owner-chat", "local", None, 0, "dm", now - 600, None)],
+        messages=[("local-agent-hot", "user", None, now - 120),
+                  ("local-agent-hot", "assistant", None, now - 60),
+                  ("local-owner-chat", "user", None, now - 600)],
+    )
+    assert wake.owner_live_chat(object(), "") == "local-owner-chat"
+
+
+def test_the_summaries_own_delivery_does_not_pin_the_chat(tmp_path, monkeypatch):
+    """A passive delivery row rides role='user' — counting it would pin every later
+    delivery to the chat the last one wrote into; machinery rows must not count."""
+    now = 1_765_000_000.0
+    wake = _owner_chat_home(
+        tmp_path, monkeypatch,
+        sessions=[("local-owner-chat", "local", None, 0, "dm", now - 300, None),
+                  ("local-quiet", "local", None, 0, "dm", now - 900, None)],
+        messages=[("local-owner-chat", "user", None, now - 300),
+                  ("local-owner-chat", "user", "internal_notification", now - 10),
+                  ("local-quiet", "user", None, now - 900)],
+    )
+    assert wake.owner_live_chat(object(), "") == "local-owner-chat"
+
+
+def test_owner_chat_falls_to_the_last_opened_session(tmp_path, monkeypatch):
+    """No chat ends on a human message (the agent answered everywhere): the session the
+    owner OPENED last (newest read watermark) wins over the freshest activity."""
+    now = 1_765_000_000.0
+    wake = _owner_chat_home(
+        tmp_path, monkeypatch,
+        sessions=[("local-agent-hot", "local", None, 0, "dm", now, now - 50),
+                  ("local-owner-read", "local", None, 0, "dm", now - 300, now - 10)],
+        messages=[("local-agent-hot", "user", None, now - 200),
+                  ("local-agent-hot", "assistant", None, now - 60),
+                  ("local-owner-read", "user", None, now - 400),
+                  ("local-owner-read", "assistant", None, now - 300)],
+    )
+    assert wake.owner_live_chat(object(), "") == "local-owner-read"
+
+
+def test_owner_chat_reports_no_owner_chat_when_nothing_is_live(tmp_path, monkeypatch):
+    """No live local session at all → ``""`` so the leg journals ``no-owner-chat``
+    instead of passing a random chat off as a delivery to the owner."""
+    now = 1_765_000_000.0
+    wake = _owner_chat_home(
+        tmp_path, monkeypatch,
+        sessions=[("local-closed", "local", 5.0, 0, "dm", now, now),
+                  ("local-archived", "local", None, 1, "dm", now, now)],
+        messages=[],
+    )
+    assert wake.owner_live_chat(object(), "") == ""
+
+
+def test_desktop_leg_without_an_owner_chat_journals_no_owner_chat():
+    """The journal must say ``local=no-owner-chat`` — the honest marker the owner reads."""
+    leg = asyncio.run(kms._send_desktop(object(), "", "текст"))
+    assert leg["ok"] is False
+    assert leg["detail"] == "no-owner-chat"
+
+
 def test_a_legacy_iso_text_event_row_still_counts_in_the_window(board):
     """``task_events.created_at`` is not type-uniform on a long-lived board (the live board
     carries ISO-text rows among its integers) and SQLite orders numbers before strings, so

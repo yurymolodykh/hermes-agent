@@ -533,9 +533,10 @@ def render_summary(summary: dict, *, kind: str, issue_no: int = 0) -> str:
 def owner_desktop_chat(runner: Any, profile: Optional[str] = None) -> str:
     """The desktop chat the owner is working in (``""`` when unknown).
 
-    The same rule the notifier uses — the freshest live local-surface session of the owner's
-    profile — reached through :func:`gateway.wake.owner_live_chat`, so there is one rule and
-    not two that can drift.
+    The same rule the notifier uses — the live local-surface session the OWNER attends
+    (last human message, then newest read watermark, then the freshest as a logged
+    fallback) — reached through :func:`gateway.wake.owner_live_chat`, so there is one
+    rule and not two that can drift.
     """
     from gateway.wake import owner_live_chat
 
@@ -608,8 +609,10 @@ async def _send_telegram(runner: Any, chat_id: str, text: str, *, profile: Optio
 
 async def _send_desktop(runner: Any, session_id: str, text: str) -> dict:
     if not session_id:
-        logger.info("kanban mission summary: no live desktop chat to write into")
-        return {"platform": "local", "chat_id": "", "ok": False, "detail": "no-desktop-chat"}
+        # Honest journal: no session carries an owner-attention signal — naming some random
+        # live chat here would count as a delivery the owner never sees (the 14.12 complaint).
+        logger.info("kanban mission summary: no owner-attended desktop chat to write into")
+        return {"platform": "local", "chat_id": "", "ok": False, "detail": "no-owner-chat"}
     from gateway.wake import persist_kanban_passive_delivery
 
     try:
