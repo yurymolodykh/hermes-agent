@@ -529,6 +529,12 @@ def _cmd_create(args: argparse.Namespace) -> int:
             initial_status=getattr(args, "initial_status", "running"),
             creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                              if is_dispatcher_owned_worker_context() else None),
+            # Setting-chat binding (owner rule 14.12.2026): the CLI process env
+            # IS the request context for a plain shell; a dispatcher worker's
+            # env is not trustworthy — its creator card's binding is inherited
+            # inside create_task instead.
+            origin=(None if is_dispatcher_owned_worker_context()
+                    else kb.resolve_origin_from_session_env()),
         )
         if form_gate.get("blocked") and force_form:
             with kb.write_txn(conn):
@@ -557,6 +563,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
                 "`hermes kanban notify-subscribe`.",
                 file=sys.stderr,
             )
+        # Close the setting-chat binding from whatever address this path
+        # recorded; nothing recorded stays the explicit 'unknown' marker.
+        kb.finalize_origin(conn, task_id)
     if getattr(args, "json", False):
         payload = _task_to_dict(task)
         payload["notify_subscribed"] = subscribed

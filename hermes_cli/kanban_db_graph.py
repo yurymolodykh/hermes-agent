@@ -133,7 +133,9 @@ def decompose_triage_task(
         root_row = conn.execute(
             "SELECT id, status, tenant, workspace_kind, workspace_path, "
             "priority, skills, max_runtime_seconds, model_override, "
-            "provider_override, reasoning_effort "
+            "provider_override, reasoning_effort, "
+            "origin_platform, origin_chat_id, origin_thread_id, origin_user_id, "
+            "origin_session_id "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if root_row is None or root_row["status"] not in allowed:
@@ -165,8 +167,11 @@ def decompose_triage_task(
         # own subscriptions (or the standard fallbacks).
         for cid in child_ids:
             route = ensure_delivery_route(conn, cid, extra_seeds=[task_id], created_at=now)
-            if route == "owner-home":
-                _append_event(conn, cid, "delivery_route", {"via": "owner-home"})
+            if route == "bound":
+                _append_event(conn, cid, "delivery_route", {"via": "origin-binding"})
+            if route != "deferred":
+                from hermes_cli.kanban_db import finalize_origin
+                finalize_origin(conn, cid)
         # Flip the root triage -> todo, assignee -> orchestrator.
         sets = ["status = 'todo'"]
         params: list[Any] = []
@@ -267,8 +272,10 @@ def _insert_decomposed_child(
         "(id, title, body, assignee, status, workspace_kind, "
         " workspace_path, tenant, priority, skills, max_runtime_seconds, "
         " model_override, provider_override, reasoning_effort, "
-        " created_at, created_by) "
-        "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " created_at, created_by, "
+        " origin_platform, origin_chat_id, origin_thread_id, origin_user_id, "
+        " origin_session_id) "
+        "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             new_id, child["title"].strip(), body if isinstance(body, str) else None,
             _canonical_assignee(child.get("assignee")), child_ws_kind, child_ws_path,
@@ -276,6 +283,11 @@ def _insert_decomposed_child(
             json.dumps(skills_list) if skills_list is not None else None,
             max_runtime_seconds, model_override, provider_override, reasoning_effort,
             now, (author or "decomposer"),
+            # Children of a decomposed root inherit the root's setting-chat
+            # binding — the fan-out serves one chat, never "the freshest" one.
+            root_row["origin_platform"], root_row["origin_chat_id"],
+            root_row["origin_thread_id"], root_row["origin_user_id"],
+            root_row["origin_session_id"],
         ),
     )
     _append_event(

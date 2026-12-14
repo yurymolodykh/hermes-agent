@@ -1305,6 +1305,12 @@ def _handle_create(args: dict, **kw) -> str:
             board=args.get("board"),
             project_source_task_id=project_source_task_id, triage=triage,
             creator_task_id=self_tid,
+            # Setting-chat binding (owner rule 14.12.2026): the chat that asked,
+            # read from the request-scoped context BEFORE any heuristic. A
+            # dispatcher-owned worker has no trustworthy ambient chat (shared
+            # process env) — its creator card's binding is inherited inside
+            # create_task instead.
+            origin=(None if self_tid else kb.resolve_origin_from_session_env()),
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=requested_wall, skills=skills,
             model_override=model_override, provider_override=provider_override,
@@ -1333,14 +1339,19 @@ def _handle_create(args: dict, **kw) -> str:
                          "advice": (form_gate.get("text") or "")[:1200]}
         elif form_gate.get("warning"):
             form_note = {"verdict": "UNCHECKED", "warning": form_gate["warning"]}
+        subscribed = _maybe_auto_subscribe(conn, new_tid)
+        customer_subscribed = _subscribe_card_customer(conn, new_tid)
+        # Close the setting-chat binding: the deferred route (this surface owns
+        # the chat) is finalized only now, after the subscription landed.
+        kb.finalize_origin(conn, new_tid)
         return _ok(task_id=new_tid, **landed, **gate,
                    **({"card_form": form_note} if form_note else {}),
                    **({"sizing_warning": sizing_note} if sizing_note else {}),
                    **({"estimated_minutes": estimated_minutes}
                       if estimated_minutes is not None else {}),
                    max_runtime_seconds=kb.get_task(conn, new_tid).max_runtime_seconds,
-                   subscribed=_maybe_auto_subscribe(conn, new_tid),
-                   customer_subscribed=_subscribe_card_customer(conn, new_tid))
+                   subscribed=subscribed,
+                   customer_subscribed=customer_subscribed)
 
 
 def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
@@ -1440,11 +1451,50 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         delivery_metadata=delivery_metadata or None)
 
 
+def _binding_notify_target(conn: Any, task_id: str) -> Optional[dict[str, Any]]:
+    """The card's setting-chat binding as ``add_notify_sub`` kwargs, or None when
+    the card is unbound/'unknown'. The binding IS the delivery address (owner
+    rule 14.12.2026): a dispatcher worker's ambient env may hold another chat's
+    context (shared process), so the durable card binding outranks it."""
+    row = conn.execute(
+        "SELECT origin_platform, origin_chat_id, origin_thread_id, origin_user_id "
+        "FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    platform = str(row["origin_platform"] or "")
+    chat_id = str(row["origin_chat_id"] or "")
+    if not platform or platform == "unknown" or not chat_id:
+        return None
+    try:
+        from gateway.session_context import get_session_env as env
+        notifier_profile = env("HERMES_SESSION_PROFILE", "")
+    except Exception:
+        notifier_profile = ""
+    if not notifier_profile:
+        from hermes_cli.profiles import current_profile_name
+        notifier_profile = current_profile_name("default")
+    return dict(
+        platform=platform, chat_id=chat_id, chat_type=None,
+        thread_id=row["origin_thread_id"] or None,
+        user_id=row["origin_user_id"] or None, user_id_alt=None,
+        notifier_profile=notifier_profile,
+        delivery_mode="notify+wake" if platform != "tui" else None,
+        delivery_metadata={"origin_binding": True},
+    )
+
+
 def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
     """Subscribe the calling session to completion/block events; True iff a row was
     written (surfaced as ``subscribed`` so an orchestrator can fall back to explicit
     ``kanban_notify-subscribe``). Gated by ``kanban.auto_subscribe_on_create`` (default
-    True). Failures are logged and swallowed: bookkeeping must never fail kanban_create."""
+    True). Failures are logged and swallowed: bookkeeping must never fail kanban_create.
+
+    The card's setting-chat binding outranks the ambient session: a dispatcher
+    worker's env may carry another chat's context, and delivery must follow the
+    binding, never "the freshest chat". A worker card with no binding gets no
+    env-derived subscription at all.
+    """
     try:
         if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
             return False
@@ -1452,7 +1502,21 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
         pass  # unreadable config keeps the user-friendly default (True)
     target = None
     try:
-        target = _resolve_notify_target()
+        binding = _binding_notify_target(conn, task_id)
+        if binding is not None:
+            target = None if _is_dispatcher_owned_worker() else _resolve_notify_target()
+            same = (target is not None
+                    and (target["platform"], target["chat_id"], target.get("thread_id") or None)
+                    == (binding["platform"], binding["chat_id"], binding["thread_id"]))
+            # The env target is richer (chat_type, requester subject, topic
+            # fallbacks) — keep it when it agrees with the binding; when it
+            # disagrees or is absent, the binding is the address, not the env.
+            if not same:
+                target = binding
+        elif _is_dispatcher_owned_worker():
+            return False  # no binding, no trustworthy chat: silence beats a wrong address
+        else:
+            target = _resolve_notify_target()
         if target is None:
             return False  # CLI / cron / test — no persistent channel
         from hermes_cli import kanban_db_notify as _kbn

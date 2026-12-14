@@ -40,12 +40,13 @@ def conn(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _owner_home_route(monkeypatch):
+def _routable_creation(monkeypatch):
     """The creation-time delivery guarantee (t_8459d964) refuses unroutable
     cards on a live board; these tests pin ``path_is_live_board`` to exercise
-    the workspace guards, so stub the owner home channel to keep creation
+    the workspace guards, so give the creating context a chat to keep creation
     about the workspace, not the route."""
-    monkeypatch.setattr(kb, "_owner_home_channel_chat_id", lambda: "125805788")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "owner-chat")
 
 
 def _git(cwd: Path, *args: str) -> str:

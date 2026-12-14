@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import pytest
 
 from pathlib import Path
@@ -1707,32 +1708,45 @@ def no_session_context(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-def _stub_owner_home(monkeypatch, chat_ids):
-    import gateway.kanban_owner_mirror as om
-    monkeypatch.setattr(om, "owner_telegram_chat_ids", lambda: list(chat_ids))
-
-
-def test_orphan_card_gets_owner_home_channel_fallback(kanban_home, no_session_context, monkeypatch):
-    """A sessionless card with no subscribed ancestor is routed to the owner's
-    home channel in ``notify`` mode (no wake) — never a silent card."""
-    _stub_owner_home(monkeypatch, ["125805788"])
+def test_orphan_card_without_binding_is_marked_unknown(kanban_home, no_session_context):
+    """A sessionless card with no subscribed ancestor gets NO delivery address
+    and the explicit 'unknown' binding marker — never a guessed chat (the old
+    owner-home fallback is cancelled: results go only to the setting chat)."""
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="orphan mission root", assignee="worker1")
-        subs = kbn.list_notify_subs(conn, tid)
-        assert [(s["platform"], s["chat_id"], s["delivery_mode"]) for s in subs] == [
-            ("telegram", "125805788", "notify"),
-        ]
-        assert subs[0]["delivery_metadata"].get("owner_home_fallback") is True
+        assert kbn.list_notify_subs(conn, tid) == []
+        task = kb.get_task(conn, tid)
+        assert task.origin_platform == "unknown"
+        assert task.origin_chat_id is None
     finally:
         conn.close()
 
 
-def test_inheritance_gap_closes_from_nearest_subscribed_ancestor(kanban_home, no_session_context, monkeypatch):
+def test_bound_card_without_context_subscribes_its_binding(kanban_home, no_session_context):
+    """A card that carries a setting-chat binding but no ambient chat gets
+    exactly that address subscribed — the binding is the delivery address."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn, title="bound root", assignee="worker1",
+            origin={"platform": "telegram", "chat_id": "125805788",
+                    "thread_id": "42", "user_id": "tg:owner"},
+        )
+        subs = kbn.list_notify_subs(conn, tid)
+        assert [(s["platform"], s["chat_id"], s["thread_id"], s["delivery_mode"])
+                for s in subs] == [("telegram", "125805788", "42", "notify")]
+        task = kb.get_task(conn, tid)
+        assert (task.origin_platform, task.origin_chat_id, task.origin_thread_id,
+                task.origin_user_id) == ("telegram", "125805788", "42", "tg:owner")
+    finally:
+        conn.close()
+
+
+def test_inheritance_gap_closes_from_nearest_subscribed_ancestor(kanban_home, no_session_context):
     """Direct-parent inheritance alone misses a chain whose middle is empty
     (ancestor subscribed AFTER the middle card was created — the overnight
     mute-tree shape). The BFS up ``task_links`` closes the gap."""
-    _stub_owner_home(monkeypatch, [])
     conn = kbc.connect()
     try:
         root = kb.create_task(conn, title="root")
@@ -1747,9 +1761,8 @@ def test_inheritance_gap_closes_from_nearest_subscribed_ancestor(kanban_home, no
 
 
 def test_live_board_refuses_card_without_any_route(kanban_home, no_session_context, monkeypatch):
-    """Negative control: live board, no chat, no ancestor sub, no owner record
+    """Negative control: live board, no chat, no ancestor sub, no binding
     → creation FAILS with the reason, and no silent card is left behind."""
-    _stub_owner_home(monkeypatch, [])
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
     conn = kbc.connect()
     try:
@@ -1760,15 +1773,17 @@ def test_live_board_refuses_card_without_any_route(kanban_home, no_session_conte
         conn.close()
 
 
-def test_live_board_orphan_gets_owner_home_not_error(kanban_home, no_session_context, monkeypatch):
-    """Positive live control: with an owner record configured, the same
-    sessionless creation succeeds via the home-channel fallback and the
-    fallback is journalled as a ``delivery_route`` event."""
-    _stub_owner_home(monkeypatch, ["125805788"])
+def test_live_board_bound_card_gets_binding_not_error(kanban_home, no_session_context, monkeypatch):
+    """Positive live control: with a setting-chat binding, the same
+    sessionless creation succeeds via the binding route and the route is
+    journalled as a ``delivery_route`` event."""
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
     conn = kbc.connect()
     try:
-        tid = kb.create_task(conn, title="night mission root", assignee="worker1")
+        tid = kb.create_task(
+            conn, title="night mission root", assignee="worker1",
+            origin={"platform": "telegram", "chat_id": "125805788"},
+        )
         subs = kbn.list_notify_subs(conn, tid)
         assert [(s["platform"], s["chat_id"], s["delivery_mode"]) for s in subs] == [
             ("telegram", "125805788", "notify"),
@@ -1786,10 +1801,9 @@ def test_live_board_orphan_gets_owner_home_not_error(kanban_home, no_session_con
 def test_creating_context_with_chat_defers_to_surface(kanban_home, monkeypatch):
     """A creating context that HAS a chat is the surface's job
     (``_maybe_auto_subscribe``): the guarantee neither duplicates the address
-    nor refuses, even on a live board with no owner record."""
+    nor refuses, even on a live board with no binding."""
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "chat-77")
-    _stub_owner_home(monkeypatch, [])
     monkeypatch.setattr(kb, "path_is_live_board", lambda *a, **kw: True)
     conn = kbc.connect()
     try:
@@ -1799,14 +1813,21 @@ def test_creating_context_with_chat_defers_to_surface(kanban_home, monkeypatch):
         conn.close()
 
 
-def test_owner_home_fallback_dropped_when_real_parent_arrives(kanban_home, no_session_context, monkeypatch):
-    """When a real route arrives later (parent linked), the fallback row is
-    removed so the owner doesn't receive duplicate copies of every event."""
-    _stub_owner_home(monkeypatch, ["125805788"])
+def test_legacy_owner_home_fallback_dropped_when_real_parent_arrives(kanban_home, no_session_context):
+    """A legacy fallback row (pre-rule residue) is removed when a real route
+    arrives (parent linked), so the owner doesn't receive duplicate copies of
+    every event."""
     conn = kbc.connect()
     try:
         orphan = kb.create_task(conn, title="orphan")
-        assert [s["chat_id"] for s in kbn.list_notify_subs(conn, orphan)] == ["125805788"]
+        # Seed the legacy row the cancelled fallback used to write.
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, "
+            "chat_type, delivery_mode, delivery_metadata, created_at, last_event_id) "
+            "VALUES (?, 'telegram', '125805788', '', 'dm', 'notify', "
+            "'{\"owner_home_fallback\":true}', 1, 0)",
+            (orphan,),
+        )
         root = kb.create_task(conn, title="later parent")
         kbn.add_notify_sub(conn, task_id=root, platform="telegram", chat_id="real-chat")
         kb.link_tasks(conn, root, orphan)
@@ -1816,11 +1837,10 @@ def test_owner_home_fallback_dropped_when_real_parent_arrives(kanban_home, no_se
         conn.close()
 
 
-def test_decomposed_children_inherit_root_route(kanban_home, no_session_context, monkeypatch):
+def test_decomposed_children_inherit_root_route(kanban_home, no_session_context):
     """Decomposed children are linked with the root UNDER them — no parent
     lineage to inherit — so the guarantee must route them from the root."""
     from hermes_cli.kanban_db_graph import decompose_triage_task
-    _stub_owner_home(monkeypatch, [])
     conn = kbc.connect()
     try:
         root = kb.create_task(conn, title="triage root", triage=True)
@@ -1832,6 +1852,129 @@ def test_decomposed_children_inherit_root_route(kanban_home, no_session_context,
         assert kids
         for kid in kids:
             assert [s["chat_id"] for s in kbn.list_notify_subs(conn, kid)] == ["root-chat"]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Setting-chat binding (t_2d0b36a3): stamped at creation, inherited by
+# children, never a guessed address.
+# ---------------------------------------------------------------------------
+
+def test_origin_stamped_from_request_context(kanban_home, monkeypatch):
+    """A card created from a chat context carries the full binding, filled at
+    creation from the request context — desktop and Telegram alike."""
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "chat-55")
+    monkeypatch.setenv("HERMES_SESSION_THREAD_ID", "7")
+    monkeypatch.setenv("HERMES_SESSION_USER_ID", "tg:owner")
+    conn = kbc.connect()
+    try:
+        origin = kb.resolve_origin_from_session_env()
+        tg = kb.create_task(conn, title="tg card", origin=origin)
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "local")
+        monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "local-desktop")
+        desk = kb.create_task(
+            conn, title="desktop card", origin=kb.resolve_origin_from_session_env(),
+        )
+        tg_row = conn.execute(
+            "SELECT origin_platform, origin_chat_id, origin_thread_id, origin_user_id "
+            "FROM tasks WHERE id = ?", (tg,),
+        ).fetchone()
+        desk_row = conn.execute(
+            "SELECT origin_platform, origin_chat_id FROM tasks WHERE id = ?", (desk,),
+        ).fetchone()
+        assert tuple(tg_row) == ("telegram", "chat-55", "7", "tg:owner")
+        assert tuple(desk_row) == ("local", "local-desktop")
+    finally:
+        conn.close()
+
+
+def test_child_inherits_parent_binding_not_freshest_chat(kanban_home, no_session_context, monkeypatch):
+    """A child created from a card inherits the parent's binding even when the
+    creating context sits in a DIFFERENT chat — never 'the freshest chat'."""
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(
+            conn, title="parent",
+            origin={"platform": "telegram", "chat_id": "origin-chat", "thread_id": "9"},
+        )
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "local")
+        monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "some-other-chat")
+        child = kb.create_task(
+            conn, title="child", parents=[parent], creator_task_id=parent,
+        )
+        row = conn.execute(
+            "SELECT origin_platform, origin_chat_id, origin_thread_id FROM tasks WHERE id = ?",
+            (child,),
+        ).fetchone()
+        assert tuple(row) == ("telegram", "origin-chat", "9")
+    finally:
+        conn.close()
+
+
+def test_backfill_recovers_and_marks_unknown(kanban_home, monkeypatch, tmp_path):
+    """Backfill before/after: session-recoverable cards get the session's chat,
+    subscription-only cards get their recorded address, parent-linked cards
+    inherit, and nothing recoverable is marked 'unknown' — never a computed
+    'similar' chat."""
+    from hermes_cli import kanban_db_connect as kbc_mod
+    conn = kbc.connect()
+    try:
+        # Legacy rows: origin columns NULL (pre-binding shape).
+        with_session = kb.create_task(conn, title="has session", session_id="sess-tg-1")
+        with_sub = kb.create_task(conn, title="has sub")
+        kbn.add_notify_sub(conn, task_id=with_sub, platform="telegram",
+                           chat_id="sub-chat", thread_id="3")
+        parent = kb.create_task(conn, title="bound parent")
+        conn.execute(
+            "UPDATE tasks SET origin_platform='telegram', origin_chat_id='p-chat' "
+            "WHERE id = ?", (parent,),
+        )
+        child = kb.create_task(conn, title="bare child")
+        kb.link_tasks(conn, parent, child)
+        orphan = kb.create_task(conn, title="nothing to recover")
+        # A legacy owner-home fallback row must NOT count as an address.
+        fallback_card = kb.create_task(conn, title="fallback residue")
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, "
+            "chat_type, delivery_mode, delivery_metadata, created_at, last_event_id) "
+            "VALUES (?, 'telegram', 'guessed-home', '', 'dm', 'notify', "
+            "'{\"owner_home_fallback\":true}', 1, 0)",
+            (fallback_card,),
+        )
+        # Simulate the pre-binding shape: wipe what creation stamped.
+        conn.execute("UPDATE tasks SET origin_platform = NULL, origin_chat_id = NULL, "
+                     "origin_thread_id = NULL, origin_user_id = NULL, "
+                     "origin_session_id = NULL")
+        # A state.db holding the creating session of ``with_session``.
+        state = sqlite3.connect(tmp_path / "state.db")
+        state.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, "
+                      "chat_id TEXT, thread_id TEXT, user_id TEXT)")
+        state.execute("INSERT INTO sessions VALUES ('sess-tg-1', 'telegram', "
+                      "'sess-chat', '5', 'tg:owner')")
+        state.commit()
+        state.close()
+        monkeypatch.setattr(kbc_mod, "_origin_state_db_candidates", lambda: [tmp_path / "state.db"])
+        kbc_mod._backfill_task_origins(conn)
+
+        def row(tid):
+            r = conn.execute(
+                "SELECT origin_platform, origin_chat_id, origin_thread_id, origin_user_id "
+                "FROM tasks WHERE id = ?", (tid,),
+            ).fetchone()
+            return tuple(r)
+
+        assert row(with_session) == ("telegram", "sess-chat", "5", "tg:owner")
+        assert row(with_sub) == ("telegram", "sub-chat", "3", None)
+        assert row(child)[1] == "p-chat"          # inherited from the bound parent
+        assert row(orphan) == ("unknown", None, None, None)
+        assert row(fallback_card) == ("unknown", None, None, None)  # never the guessed home
+        # Idempotent: a second pass is a no-op.
+        kbc_mod._backfill_task_origins(conn)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE origin_platform IS NULL"
+        ).fetchone()[0] == 0
     finally:
         conn.close()
 

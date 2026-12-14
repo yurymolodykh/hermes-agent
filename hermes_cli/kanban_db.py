@@ -854,6 +854,12 @@ class Task:
     goal_mode: bool = False
     goal_max_turns: Optional[int] = None
     session_id: Optional[str] = None         # originating HERMES_SESSION_ID; NULL from CLI/dashboard
+    # Setting-chat binding (see SCHEMA_SQL): the delivery address of this card.
+    origin_platform: Optional[str] = None    # 'unknown' = explicitly unrecoverable
+    origin_chat_id: Optional[str] = None
+    origin_thread_id: Optional[str] = None
+    origin_user_id: Optional[str] = None
+    origin_session_id: Optional[str] = None
     # VALID_BLOCK_KINDS or None (legacy); kept across unblock so a same-kind re-block reads as a loop.
     block_kind: Optional[str] = None
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
@@ -897,6 +903,8 @@ _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
     "current_step_key", "max_retries", "session_id", "completion_contract",
+    "origin_platform", "origin_chat_id", "origin_thread_id", "origin_user_id",
+    "origin_session_id",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -1090,6 +1098,18 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- profile's state.db (kanban_create verifies before stamping). Indexed
     -- so per-session list queries stay cheap on larger boards.
     session_id           TEXT,
+    -- THE SETTING-CHAT BINDING (owner rule 14.12.2026): every card is bound to
+    -- the chat where the task was set, and terminal delivery goes ONLY there —
+    -- no heuristic may substitute another address. Stamped at creation from the
+    -- request context before any heuristic; a child created from a card inherits
+    -- the parent's binding, never "the freshest chat". NULL = pre-binding legacy
+    -- row (reads as unknown); the literal 'unknown' = explicitly unrecoverable
+    -- (backfill marker) — such a card surfaces as "no address", never a guessed one.
+    origin_platform      TEXT,
+    origin_chat_id       TEXT,
+    origin_thread_id     TEXT,
+    origin_user_id       TEXT,
+    origin_session_id    TEXT,
     -- Typed block reason set by ``block_task`` (one of VALID_BLOCK_KINDS, or
     -- NULL for legacy/un-typed blocks). Drives routing: ``dependency`` never
     -- sits in ``blocked`` (goes to ``todo`` for parent-gating); the others go
@@ -1444,6 +1464,7 @@ def create_task(
     session_id: Optional[str] = None, board: Optional[str] = None, project_id: Optional[str] = None,
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
+    origin: Optional[dict] = None,
     completion_contract: Optional[str] = None,
     allow_duplicate_title: bool = False,
 ) -> str:
@@ -1593,6 +1614,9 @@ def create_task(
                 parked_by_gate = bool(size_refusal) and task_status == "ready"
                 if parked_by_gate:
                     task_status = "blocked"
+                # Setting-chat binding (owner rule 14.12.2026): stamped from the
+                # request context the surface resolved, before any heuristic.
+                _origin = normalize_origin(origin)
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
                 if project_obj is not None and workspace_kind == "worktree":
@@ -1610,8 +1634,10 @@ def create_task(
                         max_runtime_seconds,
                         skills, max_retries, model_override, provider_override,
                         reasoning_effort,
-                        goal_mode, goal_max_turns, session_id, completion_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        goal_mode, goal_max_turns, session_id, completion_contract,
+                        origin_platform, origin_chat_id, origin_thread_id,
+                        origin_user_id, origin_session_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
@@ -1621,6 +1647,13 @@ def create_task(
                         json.dumps(skills_list) if skills_list is not None else None,
                         _opt_int(max_retries), model_override, provider_override, reasoning_effort,
                         1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract,
+                        # Setting-chat binding stamped at creation, before any
+                        # heuristic (owner rule 14.12.2026).
+                        _origin["platform"] if _origin else None,
+                        _origin["chat_id"] if _origin else None,
+                        _origin["thread_id"] if _origin else None,
+                        _origin["user_id"] if _origin else None,
+                        (_origin["session_id"] if _origin else None) or session_id,
                     ),
                 )
                 for pid in parents:
@@ -1683,18 +1716,30 @@ def create_task(
                 # ACK-edge: the originating channel hears a child BLOCK, not just the fan-in.
                 inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
+                # A child created from a card inherits the SETTING-CHAT BINDING
+                # of its source (creator first, then parents) — never "the
+                # freshest chat" (owner rule 14.12.2026).
+                inherit_origin(conn, task_id, [creator_task_id, *parents])
                 # Delivery guarantee (t_8459d964): a card with no subscription
                 # delivers nothing — 53 events on the night of 2026-12-11 fired
                 # into the void from sessionless-created cards. Never leave a
                 # live-board card mute: inherit from the nearest subscribed
-                # ancestor, else the owner's home channel, else refuse.
+                # ancestor, else the card's own setting-chat binding, else
+                # refuse. A card-derived creation (worker follow-up) must not
+                # trust the ambient env: on a shared process it can hold another
+                # chat's context — the durable creator binding is the address.
                 route = ensure_delivery_route(
                     conn, task_id,
                     extra_seeds=([creator_task_id] if creator_task_id else ()),
                     created_at=now,
+                    trust_creating_context=(creator_task_id is None),
                 )
-                if route == "owner-home":
-                    _append_event(conn, task_id, "delivery_route", {"via": "owner-home"})
+                if route == "bound":
+                    _append_event(conn, task_id, "delivery_route", {"via": "origin-binding"})
+                if route != "deferred":
+                    # Close the binding now; a deferred route is finalized by the
+                    # surface right after it subscribes the session chat.
+                    finalize_origin(conn, task_id)
             # A card that enters the board already ``ready`` (the CLI default: no
             # open parents) never crosses a promotion, so the sizing advisory — which
             # hangs off promotion — would miss exactly the population it exists for.
@@ -1862,26 +1907,161 @@ def _creating_context_has_channel() -> bool:
     return bool(get_session_env("HERMES_SESSION_KEY", "") or os.environ.get("HERMES_SESSION_KEY", ""))
 
 
-def _owner_home_channel_chat_id() -> Optional[str]:
-    """The owner's Telegram home channel — the last-resort delivery address —
-    or ``None`` when no owner record exists. Same record the owner mirror
-    delivers to; the first entry wins.
+#: ``origin_platform`` marker for a card whose setting-chat is unrecoverable:
+#: it surfaces as "no address" in summaries and must never receive a guessed one.
+ORIGIN_UNKNOWN = "unknown"
+
+#: The five binding columns, in column order (shared by stamp/inherit/backfill SQL).
+ORIGIN_COLUMNS = (
+    "origin_platform", "origin_chat_id", "origin_thread_id", "origin_user_id",
+    "origin_session_id",
+)
+
+
+def resolve_origin_from_session_env() -> Optional[dict]:
+    """The chat that asked for this work, read from the request-scoped session
+    context (ContextVar first, process env only as the CLI fallback), or ``None``
+    when the context carries no chat. Mirrors ``_creating_context_has_channel``:
+    gateway chats bind ``HERMES_SESSION_PLATFORM``/``CHAT_ID``; TUI/desktop bind
+    ``HERMES_SESSION_KEY`` -> ``platform="tui"``. Callers on a shared process
+    (gateway, dispatcher) must NOT trust this for a worker turn — the durable
+    creator card wins there.
     """
     try:
-        from gateway.kanban_owner_mirror import owner_telegram_chat_ids
-        ids = owner_telegram_chat_ids()
+        from gateway.session_context import get_session_env
     except Exception:
+        def get_session_env(name: str, default: str = "") -> str:
+            return os.environ.get(name, default)
+    platform = str(get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip()
+    chat_id = str(get_session_env("HERMES_SESSION_CHAT_ID", "") or "").strip()
+    if not platform or not chat_id:
+        session_key = (
+            str(get_session_env("HERMES_SESSION_KEY", "") or "").strip()
+            or os.environ.get("HERMES_SESSION_KEY", "").strip()
+        )
+        if not session_key:
+            return None
+        platform, chat_id = "tui", session_key
+    def _opt(name: str) -> Optional[str]:
+        return str(get_session_env(name, "") or "").strip() or None
+    return {
+        "platform": platform, "chat_id": chat_id,
+        "thread_id": _opt("HERMES_SESSION_THREAD_ID"),
+        "user_id": _opt("HERMES_SESSION_USER_ID"),
+        "session_id": _opt("HERMES_SESSION_ID"),
+    }
+
+
+def normalize_origin(origin: Optional[dict]) -> Optional[dict]:
+    """Keep only a complete binding (platform + chat); a half-resolved dict is
+    indistinguishable from no context and must not masquerade as an address."""
+    if not isinstance(origin, dict):
         return None
-    for entry in ids:
-        chat = str(entry or "").strip()
-        if chat:
-            return chat
-    return None
+    platform = str(origin.get("platform") or "").strip()
+    chat_id = str(origin.get("chat_id") or "").strip()
+    if not platform or not chat_id or platform == ORIGIN_UNKNOWN:
+        return None
+    return {
+        "platform": platform, "chat_id": chat_id,
+        "thread_id": str(origin.get("thread_id") or "").strip() or None,
+        "user_id": str(origin.get("user_id") or "").strip() or None,
+        "session_id": str(origin.get("session_id") or "").strip() or None,
+    }
+
+
+def inherit_origin(conn: sqlite3.Connection, task_id: str, source_ids: Iterable[Optional[str]]) -> None:
+    """A child created from a card inherits the SETTING-CHAT BINDING of its
+    source (creator card first, then parents in order) — never "the freshest
+    chat". Only fills columns that are still NULL, so an explicit creation-time
+    binding always wins. Sources carrying the 'unknown' marker are skipped: an
+    unrecoverable parent must not launder a guessed address into the child.
+    """
+    ids = [s for s in dict.fromkeys(source_ids) if s]
+    if not ids:
+        return
+    placeholders = ",".join("?" * len(ids))
+    src = conn.execute(
+        f"SELECT {', '.join(ORIGIN_COLUMNS)} FROM tasks "
+        f"WHERE id IN ({placeholders}) AND origin_platform IS NOT NULL "
+        f"AND origin_platform != ? ORDER BY created_at ASC LIMIT 1",
+        (*ids, ORIGIN_UNKNOWN),
+    ).fetchone()
+    if src is None:
+        return
+    conn.execute(
+        "UPDATE tasks SET "
+        + ", ".join(f"{col} = COALESCE({col}, ?)" for col in ORIGIN_COLUMNS)
+        + " WHERE id = ?",
+        (*src, task_id),
+    )
+
+
+def finalize_origin(conn: sqlite3.Connection, task_id: str, *, stamp_unknown: bool = True) -> None:
+    """Close the binding for a finished creation: a NULL binding takes the card's
+    own (non-fallback) subscription address — the address the creation flow
+    actually recorded — and stays 'unknown' when nothing exists. Never guesses.
+    """
+    with write_txn(conn, allow_nested=True):
+        sub_where = (
+            "SELECT {col} FROM kanban_notify_subs s WHERE s.task_id = tasks.id "
+            "AND (s.delivery_metadata IS NULL OR s.delivery_metadata NOT LIKE ?) "
+            "ORDER BY s.created_at ASC LIMIT 1"
+        )
+        marker = f'%"{OWNER_HOME_FALLBACK_MARKER}"%'
+        conn.execute(
+            "UPDATE tasks SET "
+            + ", ".join(
+                f"{col} = COALESCE({col}, ({sub_where.format(col=col)}))"
+                for col in ORIGIN_COLUMNS[:4]
+            )
+            + " WHERE id = ? AND origin_platform IS NULL",
+            (task_id, *([marker] * 4), task_id),
+        )
+        if stamp_unknown:
+            conn.execute(
+                "UPDATE tasks SET origin_platform = ? WHERE id = ? AND origin_platform IS NULL",
+                (ORIGIN_UNKNOWN, task_id),
+            )
+
+
+def _subscribe_from_binding(
+    conn: sqlite3.Connection, task_id: str, *, created_at: Optional[int] = None,
+) -> bool:
+    """Subscribe the card's own binding as its delivery address; True when one
+    was written. The binding IS the address (owner rule 14.12) — this is the only
+    fallback the delivery guarantee may use, and it never invents one.
+    """
+    row = conn.execute(
+        f"SELECT {', '.join(ORIGIN_COLUMNS)} FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if row is None or not row["origin_platform"] or row["origin_platform"] == ORIGIN_UNKNOWN \
+            or not row["origin_chat_id"]:
+        return False
+    from hermes_cli.kanban_db_notify import _new_sub_watermark
+    watermark = _new_sub_watermark(conn, task_id)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO kanban_notify_subs
+            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+             chat_type, notifier_profile, delivery_mode, delivery_metadata,
+             created_at, last_event_id)
+        VALUES (?, ?, ?, ?, ?, NULL, 'dm', NULL, 'notify', ?, ?, ?)
+        """,
+        (
+            task_id, row["origin_platform"], row["origin_chat_id"],
+            row["origin_thread_id"] or "", row["origin_user_id"],
+            json.dumps({"origin_binding": True}, sort_keys=True, separators=(",", ":")),
+            int(created_at if created_at is not None else time.time()),
+            watermark,
+        ),
+    )
+    return True
 
 
 def ensure_delivery_route(
     conn: sqlite3.Connection, task_id: str, *,
     extra_seeds: Iterable[str] = (), created_at: Optional[int] = None,
+    trust_creating_context: bool = True,
 ) -> str:
     """Guarantee a freshly created card has at least one delivery address.
 
@@ -1896,8 +2076,11 @@ def ensure_delivery_route(
        ``extra_seeds``) carries subscriptions → copy them → ``"inherited"``;
     3. the creating context has a chat / session key — the surface subscribes it
        right after creation → ``"deferred"``;
-    4. the owner's home channel exists → subscribe it in ``notify`` mode (no
-       wake: a fallback must not raise dormant dialogs) → ``"owner-home"``;
+    4. the card carries a setting-chat binding (stamped at creation or inherited)
+       → subscribe exactly that address → ``"bound"``. The binding is the ONLY
+       fallback: the owner's home channel is no longer a delivery address
+       (owner rule 14.12.2026 — results go only to the setting chat; the old
+       home-channel fallback is cancelled and must not be reintroduced).
     5. nothing resolvable → on a live board the creation is REFUSED with a
        ``ValueError`` (a silent card is worse than a failed one); on a test
        board ``"none"`` is returned and the caller proceeds.
@@ -1917,40 +2100,19 @@ def ensure_delivery_route(
     if source:
         _inherit_notify_subs(conn, task_id, source, created_at=created_at)
         return "inherited"
-    if _creating_context_has_channel():
+    if trust_creating_context and _creating_context_has_channel():
         return "deferred"
-    chat = _owner_home_channel_chat_id()
-    if not chat:
-        if path_is_live_board(_conn_db_path(conn)):
-            raise ValueError(
-                "refusing to create a card with no delivery route: the creating "
-                "context has no chat, no ancestor task carries a notification "
-                "subscription, and no owner home channel is configured (dashboard "
-                "users file: an enabled role: owner record with a telegram_id). "
-                "Its completion would go nowhere — subscribe a channel explicitly "
-                "or configure the owner record."
-            )
-        return "none"
-    from hermes_cli.kanban_db_notify import _new_sub_watermark
-    watermark = _new_sub_watermark(conn, task_id)
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO kanban_notify_subs
-            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
-             chat_type, notifier_profile, delivery_mode, delivery_metadata,
-             created_at, last_event_id)
-        VALUES (?, 'telegram', ?, '', ?, NULL, 'dm', NULL, 'notify', ?, ?, ?)
-        """,
-        (
-            task_id, chat, chat,
-            json.dumps(
-                {OWNER_HOME_FALLBACK_MARKER: True}, sort_keys=True, separators=(",", ":"),
-            ),
-            int(created_at if created_at is not None else time.time()),
-            watermark,
-        ),
-    )
-    return "owner-home"
+    if _subscribe_from_binding(conn, task_id, created_at=created_at):
+        return "bound"
+    if path_is_live_board(_conn_db_path(conn)):
+        raise ValueError(
+            "refusing to create a card with no delivery route: the creating "
+            "context has no chat, no ancestor task carries a notification "
+            "subscription, and the card has no setting-chat binding. "
+            "Its completion would go nowhere — create it from the chat that "
+            "should receive the result, or subscribe a channel explicitly."
+        )
+    return "none"
 
 
 def get_task(conn: sqlite3.Connection, task_id: str) -> Optional[Task]:
@@ -2141,6 +2303,9 @@ def link_tasks(
             {"parent": parent_id, "child": child_id},
         )
         _inherit_notify_subs(conn, child_id, (parent_id,))
+        # Late-linked children take the parent's setting-chat binding when they
+        # have none of their own (never overwriting a real address).
+        inherit_origin(conn, child_id, (parent_id,))
     return gated
 
 

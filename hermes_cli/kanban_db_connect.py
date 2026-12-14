@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import random
 import re
 import secrets
@@ -911,6 +912,14 @@ _LATER_TASK_COLUMNS = (
     ("goal_max_turns", "goal_max_turns INTEGER"),
     ("completion_contract", "completion_contract TEXT"),
     ("session_id", "session_id TEXT"),
+    # Setting-chat binding (owner rule 14.12.2026): the chat the card is bound
+    # to; see SCHEMA_SQL for semantics. Backfilled once by
+    # ``kanban_db_connect._backfill_task_origins``.
+    ("origin_platform", "origin_platform TEXT"),
+    ("origin_chat_id", "origin_chat_id TEXT"),
+    ("origin_thread_id", "origin_thread_id TEXT"),
+    ("origin_user_id", "origin_user_id TEXT"),
+    ("origin_session_id", "origin_session_id TEXT"),
     # Typed block reason (VALID_BLOCK_KINDS); NULL = generic human blocker.
     ("block_kind", "block_kind TEXT"),
     ("block_recurrences", "block_recurrences INTEGER NOT NULL DEFAULT 0"),
@@ -1031,6 +1040,172 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE task_events SET kind = ? WHERE kind = ?", (new, old))
 
     _rebuild_drifted_tables(conn)
+    _backfill_task_origins(conn)
+
+
+logger = logging.getLogger(__name__)
+
+#: ``tasks.origin_platform`` marker for an unrecoverable setting-chat (mirrors
+#: ``kanban_db.ORIGIN_UNKNOWN``; literal here to avoid a circular import).
+_ORIGIN_UNKNOWN = "unknown"
+#: Legacy owner-home fallback rows (mirrors ``kanban_db.OWNER_HOME_FALLBACK_MARKER``).
+_OWNER_HOME_FALLBACK_MARKER = "owner_home_fallback"
+
+
+def _origin_state_db_candidates() -> list[Path]:
+    """Every ``state.db`` this install could hold the creating session in: the
+    home root plus each profile's own. Read-only access; a missing/unreadable
+    file is simply not a candidate."""
+    try:
+        from hermes_constants import get_hermes_home
+        home = get_hermes_home()
+    except Exception:
+        return []
+    root = home.parent.parent if home.parent.name == "profiles" else home
+    paths = [root / "state.db"]
+    profiles = root / "profiles"
+    if profiles.is_dir():
+        paths.extend(sorted(profiles.glob("*/state.db")))
+    return [p for p in paths if p.is_file()]
+
+
+def _recover_session_origins(conn: sqlite3.Connection) -> int:
+    """Recover the setting-chat from ``session_id`` → the ``sessions`` row in
+    this install's state.db(s). Returns the number of cards recovered."""
+    rows = conn.execute(
+        "SELECT id, session_id FROM tasks "
+        "WHERE origin_platform IS NULL AND session_id IS NOT NULL AND session_id != ''"
+    ).fetchall()
+    if not rows:
+        return 0
+    wanted = {r["session_id"] for r in rows}
+    found: dict[str, tuple] = {}
+    for db_path in _origin_state_db_candidates():
+        if wanted <= found.keys():
+            break
+        try:
+            sconn = sqlite3.connect(
+                f"file:{db_path.as_uri()[7:]}?mode=ro", uri=True, timeout=5,
+            )
+        except sqlite3.Error:
+            continue
+        try:
+            sconn.row_factory = sqlite3.Row
+            missing = tuple(wanted - found.keys())
+            if not missing:
+                break
+            placeholders = ",".join("?" * len(missing))
+            for s in sconn.execute(
+                "SELECT id, source, chat_id, thread_id, user_id FROM sessions "
+                f"WHERE id IN ({placeholders})", missing,
+            ).fetchall():
+                if s["chat_id"]:
+                    found[s["id"]] = (s["source"], s["chat_id"], s["thread_id"], s["user_id"])
+        except sqlite3.Error:
+            pass
+        finally:
+            sconn.close()
+    recovered = 0
+    for r in rows:
+        hit = found.get(r["session_id"])
+        if not hit:
+            continue
+        conn.execute(
+            "UPDATE tasks SET origin_platform=?, origin_chat_id=?, origin_thread_id=?, "
+            "origin_user_id=?, origin_session_id=? WHERE id=? AND origin_platform IS NULL",
+            (*hit, r["id"]),
+        )
+        recovered += 1
+    return recovered
+
+
+def _recover_subscription_origins(conn: sqlite3.Connection) -> int:
+    """Recover the setting-chat from the card's own creation-time subscription
+    (the address the creating surface recorded). Legacy owner-home fallback rows
+    are excluded: that address was never the setting chat (cancelled rule)."""
+    rows = conn.execute(
+        "SELECT t.id AS id, s.platform AS platform, s.chat_id AS chat_id, "
+        "       s.thread_id AS thread_id, s.user_id AS user_id "
+        "FROM tasks t JOIN kanban_notify_subs s ON s.task_id = t.id "
+        "WHERE t.origin_platform IS NULL "
+        "  AND (s.delivery_metadata IS NULL OR s.delivery_metadata NOT LIKE ?) "
+        "  AND s.chat_id IS NOT NULL AND s.chat_id != '' "
+        "ORDER BY t.id, s.created_at ASC",
+        (f'%{_OWNER_HOME_FALLBACK_MARKER}%',),
+    ).fetchall()
+    seen: set[str] = set()
+    recovered = 0
+    for r in rows:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        conn.execute(
+            "UPDATE tasks SET origin_platform=?, origin_chat_id=?, origin_thread_id=?, "
+            "origin_user_id=? WHERE id=? AND origin_platform IS NULL",
+            (r["platform"], r["chat_id"], r["thread_id"] or None, r["user_id"], r["id"]),
+        )
+        recovered += 1
+    return recovered
+
+
+def _inherit_parent_origins(conn: sqlite3.Connection) -> int:
+    """Fixed point: a card with no binding takes the nearest bound ancestor's
+    (oldest first, so the top of the chain wins). Bounded loop guards cycles."""
+    src = ("(SELECT p.{col} FROM task_links l JOIN tasks p ON p.id = l.parent_id "
+           "WHERE l.child_id = t.id AND p.origin_platform IS NOT NULL "
+           "AND p.origin_platform != '{unk}' ORDER BY p.created_at ASC, p.id ASC LIMIT 1)")
+    total = 0
+    for _ in range(32):
+        cur = conn.execute(
+            "UPDATE tasks AS t SET "
+            + ", ".join(
+                f"{col} = {src.format(col=col, unk=_ORIGIN_UNKNOWN)}"
+                for col in ("origin_platform", "origin_chat_id", "origin_thread_id",
+                            "origin_user_id", "origin_session_id")
+            )
+            + " WHERE t.origin_platform IS NULL AND EXISTS ("
+              "SELECT 1 FROM task_links l JOIN tasks p ON p.id = l.parent_id "
+              f"WHERE l.child_id = t.id AND p.origin_platform IS NOT NULL "
+              f"AND p.origin_platform != '{_ORIGIN_UNKNOWN}')",
+        )
+        total += cur.rowcount
+        if cur.rowcount == 0:
+            break
+    return total
+
+
+def _backfill_task_origins(conn: sqlite3.Connection) -> None:
+    """One-shot backfill of the setting-chat binding (owner rule 14.12.2026) for
+    cards created before the column existed. Recovery order, never a guess:
+    ``session_id`` → the card's own creation subscription → the nearest bound
+    ancestor; whatever remains is explicitly marked 'unknown' (surfaces as
+    'no address', never receives a computed chat). Idempotent: once no NULL
+    binding rows remain the whole pass is a cheap COUNT."""
+    try:
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE origin_platform IS NULL"
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return
+    if not pending:
+        return
+    try:
+        with write_txn(conn):
+            by_session = _recover_session_origins(conn)
+            by_sub = _recover_subscription_origins(conn)
+            inherited = _inherit_parent_origins(conn)
+            unknown = conn.execute(
+                f"UPDATE tasks SET origin_platform = '{_ORIGIN_UNKNOWN}' "
+                "WHERE origin_platform IS NULL"
+            ).rowcount
+    except Exception as exc:  # never fail board open on a data migration; retried next open
+        logger.warning("kanban origin backfill failed (will retry on next open): %r", exc)
+        return
+    logger.info(
+        "kanban origin backfill: %d recovered from session, %d from subscription, "
+        "%d inherited from parent, %d marked unknown",
+        by_session, by_sub, inherited, unknown,
+    )
 
 
 def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:
