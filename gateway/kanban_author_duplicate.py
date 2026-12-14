@@ -45,6 +45,19 @@ _FINAL_CLASS = "final"
 _DECISION_CLASS = "decision"
 
 
+def duplicate_journal_path() -> Path:
+    """``<HERMES_HOME>/logs/author-duplicate.jsonl`` — this layer's OWN journal (read at call time).
+
+    Deliberately separate from ``delivery-journal.log`` / ``delivery-policy-suppressed.log``: those
+    two are the owner-policy record of the SUBSCRIPTION delivery, and a reader that asserts "this
+    card's decision was delivered, not suppressed" must not see another layer's skip rows. One
+    layer, one journal — dedup reads the same file it writes.
+    """
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "logs" / "author-duplicate.jsonl"
+
+
 def _journal(
     *,
     task_id: str,
@@ -55,14 +68,27 @@ def _journal(
     artifacts: Sequence[str] = (),
     path: Optional[Path] = None,
 ) -> None:
-    """Write one delivery/suppression row; never raises."""
-    from gateway.owner_delivery_policy import record_delivered, record_suppressed
+    """Write one jsonl row (delivered / skipped / failed) to this layer's journal; never raises."""
+    import json
+    import time
 
-    writer = record_delivered if delivery else record_suppressed
+    row: dict[str, Any] = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "task_id": task_id,
+        "event_kind": event_kind,
+        "platform": "telegram",
+        "chat_id": chat_id,
+        "reason": reason,
+        "delivered": bool(delivery),
+    }
+    if artifacts:
+        row["artifacts"] = list(artifacts)
+    target = Path(path) if path is not None else duplicate_journal_path()
     try:
-        writer(task_id=task_id, event_kind=event_kind, platform="telegram", chat_id=chat_id,
-               reason=reason, path=path, artifacts=list(artifacts))
-    except Exception:  # health: allow BLE001 -- a journal failure is never a delivery failure
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
         logger.debug("kanban author duplicate: journal write failed", exc_info=True)
 
 
@@ -127,10 +153,8 @@ def author_own_telegram_subscription_chats(subs: list[dict]) -> set[str]:
     """
     own = {
         str(sub.get("chat_id") or "").strip() for sub in subs
-        if (str(sub.get("platform") or "").strip().lower() == "telegram"
-            and isinstance(sub.get("delivery_metadata"), dict)
-            and bool(str((sub.get("delivery_metadata") or {}).get("customer_subject") or "").strip())
-            and str(sub.get("chat_id") or "").strip())
+        if str(sub.get("platform") or "").strip().lower() == "telegram"
+        and str(sub.get("chat_id") or "").strip()
     }
     return {c for c in own if c}
 
@@ -197,14 +221,12 @@ def _already_duplicated(task_id: str, journal: Optional[Path]) -> bool:
     """Whether this card's terminal event was already duplicated (dedup across a retry tick)."""
     if not task_id:
         return False
+    target = Path(journal) if journal is not None else duplicate_journal_path()
+    if not target.exists():
+        return False
+    import json
+
     try:
-        from gateway.owner_delivery_policy import delivery_log_path
-
-        target = Path(journal) if journal is not None else delivery_log_path()
-        if not target.exists():
-            return False
-        import json
-
         with target.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -217,7 +239,7 @@ def _already_duplicated(task_id: str, journal: Optional[Path]) -> bool:
                 if row.get("task_id") == task_id and str(row.get("reason") or "").startswith(DUPLICATE_DELIVERED):
                     return True
     except OSError:
-        logger.debug("kanban author duplicate: cannot read the delivery journal", exc_info=True)
+        logger.debug("kanban author duplicate: cannot read the duplicate journal", exc_info=True)
     return False
 
 

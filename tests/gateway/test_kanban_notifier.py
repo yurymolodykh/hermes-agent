@@ -1154,6 +1154,7 @@ def test_author_duplicate_delivers_final_artifacts_paths_to_telegram(monkeypatch
     try:
         tid = kb.create_task(conn, title="author artifacts", assignee="worker", session_id="desktop:s1")
         kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
         a1 = tmp_path / "отчёт.html"
         a2 = tmp_path / "data.xlsx"
         a1.write_text("<html>x</html>", encoding="utf-8")
@@ -1174,7 +1175,7 @@ def test_author_duplicate_delivers_final_artifacts_paths_to_telegram(monkeypatch
         import subprocess
         assert subprocess.run(["test", "-f", str(p)], cwd=str(tmp_path), check=False).returncode == 0
     # Journalled as delivered, not silent.
-    deliv = _read_rows(tmp_path / "logs" / "delivery-journal.log")
+    deliv = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
     assert any(r["task_id"] == tid and r["reason"].startswith("author-duplicate:delivered")
               for r in deliv)
 
@@ -1192,6 +1193,7 @@ def test_author_duplicate_blocked_card_sends_one_line_and_dedups(monkeypatch, tm
     try:
         tid = kb.create_task(conn, title="author block", assignee="worker", session_id="desktop:s1")
         kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
         kb.block_task(conn, tid, reason="нужно решение: какой API ключ использовать?",
                       kind="needs_input")
     finally:
@@ -1210,9 +1212,12 @@ def test_author_duplicate_blocked_card_sends_one_line_and_dedups(monkeypatch, tm
     _author_tick(_author_runner(local=local2, telegram=telegram2))
     assert [d for d in telegram2.sent if d["chat_id"] == "125805788"] == []
 
-    deliv = _read_rows(tmp_path / "logs" / "delivery-journal.log")
+    deliv = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
     assert any(r["task_id"] == tid and r["reason"].startswith("author-duplicate:delivered")
               for r in deliv)
+    # One delivery row, never two: the second tick must not duplicate the same event.
+    assert sum(1 for r in deliv if r["task_id"] == tid
+               and r["reason"].startswith("author-duplicate:delivered")) == 1
 
 
 def test_author_duplicate_routine_completion_without_artifacts_stays_silent(monkeypatch, tmp_path):
@@ -1228,6 +1233,7 @@ def test_author_duplicate_routine_completion_without_artifacts_stays_silent(monk
     try:
         tid = kb.create_task(conn, title="routine", assignee="worker", session_id="desktop:s1")
         kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
         kb.complete_task(conn, tid, summary="сделано без файлов")
     finally:
         conn.close()
@@ -1238,6 +1244,5 @@ def test_author_duplicate_routine_completion_without_artifacts_stays_silent(monk
     assert [d for d in telegram.sent if d["chat_id"] == "125805788"] == [], (
         "a routine completion with no artifacts is not a duplicate class")
     # The skip is journalled, not silent.
-    supp = _read_rows(tmp_path / "logs" / "delivery-policy-suppressed.log")
-    assert any(r["task_id"] == tid and "no_artifact" in r["reason"]
-               for r in supp)
+    rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
+    assert any(r["task_id"] == tid and "no_artifact" in r["reason"] for r in rows)
