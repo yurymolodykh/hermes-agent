@@ -69,16 +69,25 @@ def test_spares_fresh_debris_and_real_packs(tmp_path, monkeypatch):
     assert fresh.exists() and real_pack.exists() and real_idx.exists()
 
 
-def test_skips_sweep_while_git_is_running(tmp_path, monkeypatch):
+def test_removes_stale_debris_even_while_git_runs(tmp_path, monkeypatch):
+    """tmp_pack debris is NOT globally blocked by a running git: a live transfer renames its temp
+    away within seconds, so the age floor alone protects it (a stale >10-min file is garbage by
+    definition, whatever git does elsewhere). Regression: the shared _sweep_stale guard used to
+    skip the whole tmp-pack sweep whenever ANY git ran, so gc-killed debris sat for hours/days."""
     repo = _mkrepo(tmp_path)
     monkeypatch.setattr("hermes_cli.gitlock._git_proc_running", lambda: True)
     pack = repo / ".git" / "objects" / "pack"
-    p = pack / "tmp_pack_old"
-    p.write_bytes(b"x")
-    _age(p, STALE_TMP_PACK_MIN_AGE_SECONDS + 60)
 
-    assert clear_stale_tmp_packs(repo) == []
-    assert p.exists()
+    stale = pack / "tmp_pack_old"
+    stale.write_bytes(b"x")
+    _age(stale, STALE_TMP_PACK_MIN_AGE_SECONDS + 60)
+    fresh = pack / "tmp_pack_new"          # a fetch may be writing this NOW
+    fresh.write_bytes(b"y")
+
+    removed = clear_stale_tmp_packs(repo)
+    assert removed == [str(stale)]          # stale removed despite the running git
+    assert not stale.exists()
+    assert fresh.exists()                   # fresh spared by the age floor
 
 
 def test_bare_repo_pack_dir_is_swept(tmp_path, monkeypatch):

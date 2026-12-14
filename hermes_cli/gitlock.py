@@ -105,11 +105,18 @@ def _psutil_git_running(psutil) -> bool:
 
 
 def _sweep_stale(directory: Path, candidates: Callable[[], Iterable[Path]], *, min_age_seconds: Optional[int],
-                 default_age: int, skip_msg: str, log_removed: Callable[[Path, int], None]) -> list[str]:
-    """Shared guard + age-floor sweep. Never raises; skips anything it cannot stat/unlink."""
+                 default_age: int, skip_msg: str, log_removed: Callable[[Path, int], None],
+                 run_guard: bool = True) -> list[str]:
+    """Shared guard + age-floor sweep. Never raises; skips anything it cannot stat/unlink.
+
+    The git-process guard is skipped when ``run_guard=False`` — for a class whose protection
+    against a live writer is the age floor alone (tmp_pack debris, which a live transfer creates
+    and renames within seconds). The lock classes keep ``run_guard=True``, because a lock held by
+    a live git must never be yanked.
+    """
     if not directory.is_dir():
         return []
-    if _git_proc_running():
+    if run_guard and _git_proc_running():
         logger.debug(skip_msg)
         return []
     cutoff = time.time() - (min_age_seconds if min_age_seconds is not None else default_age)
@@ -423,8 +430,12 @@ def _migrate_earlier_maintenance_keys(repo_root: Path) -> None:
 
 
 def clear_stale_tmp_packs(repo_root: Path, *, min_age_seconds: Optional[int] = None) -> list[str]:
-    """Remove aborted-transfer temp pack files and killed commit-graph writes' ``tmp_graph_*``;
-    same contract as clear_stale_git_locks.
+    """Remove aborted-transfer temp pack files and killed commit-graph writes' ``tmp_graph_*``.
+
+    NOT globally blocked by a running git: a live transfer creates its temp file and renames it
+    away within seconds, so the only protection against deleting an in-flight write is the age
+    floor (``STALE_TMP_PACK_MIN_AGE_SECONDS`` = 10 min) — anything older is garbage by
+    definition, whatever git does elsewhere.
 
     Resolves ``.git/objects/pack`` for a checkout and ``objects/pack`` for a bare repo such as
     the checkpoint store — a ``git gc`` killed by a timeout strands the same debris there."""
@@ -445,6 +456,7 @@ def clear_stale_tmp_packs(repo_root: Path, *, min_age_seconds: Optional[int] = N
         min_age_seconds=min_age_seconds, default_age=STALE_TMP_PACK_MIN_AGE_SECONDS,
         skip_msg="git process running; skipping tmp-pack sweep",
         log_removed=lambda p, size: logger.info("Removed aborted-write git debris %s (%d bytes)", p, size),
+        run_guard=False,
     )
 
 
