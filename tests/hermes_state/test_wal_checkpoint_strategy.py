@@ -198,10 +198,13 @@ class TestVacuumUsesPassive:
 
 
 class TestCheckpointFrequency:
-    """Checkpoint triggers every N writes."""
+    """Checkpoint triggers at the config-anchored cadence (floored by _CHECKPOINT_EVERY_N_WRITES).
+    Anchoring to database.wal_autocheckpoint so the manual PASSIVE checkpoint coincides with
+    SQLite's own auto-checkpoint removes the redundant WAL->state.db re-writes that dominate
+    the state.db write-amplification on a busy gateway (state-store io-audit)."""
 
     def test_checkpoint_triggers_at_interval(self, db):
-        """_try_wal_checkpoint is called every _CHECKPOINT_EVERY_N_WRITES writes."""
+        """_try_wal_checkpoint fires at the effective cadence (config-anchored, floored)."""
         call_count = [0]
         original = db._try_wal_checkpoint
 
@@ -211,8 +214,10 @@ class TestCheckpointFrequency:
 
         db._try_wal_checkpoint = counting_checkpoint
 
-        # Write exactly _CHECKPOINT_EVERY_N_WRITES sessions to trigger one checkpoint
-        n = db._CHECKPOINT_EVERY_N_WRITES
+        # Pin the effective cadence to the floor so the write-path modulo logic is exercised
+        # deterministically regardless of the ambient config.
+        db._checkpoint_cadence_writes_cache = db._CHECKPOINT_EVERY_N_WRITES
+        n = db._checkpoint_cadence_writes()
         import time as _time
         for i in range(n):
             db._execute_write(lambda conn, _i=i: conn.execute(
@@ -223,3 +228,14 @@ class TestCheckpointFrequency:
         assert call_count[0] == 1, (
             f"Expected 1 checkpoint after {n} writes, got {call_count[0]}"
         )
+
+    def test_default_cadence_anchored_to_wal_autocheckpoint(self, db):
+        """With the default database.wal_autocheckpoint (4000) the manual PASSIVE checkpoint
+        does NOT fire at the old 50-write floor: it defers to SQLite's own auto-checkpoint so the
+        WAL is not re-checkpointed at every 50 writes (the write-amplification fix)."""
+        db._checkpoint_cadence_writes_cache = None  # force resolution from config
+        cadence = db._checkpoint_cadence_writes()
+        # Default config carries wal_autocheckpoint=4000 (see config_defaults), so the effective
+        # cadence rows far above the old fixed floor of 50.
+        assert cadence >= 4000
+        assert cadence > db._CHECKPOINT_EVERY_N_WRITES
