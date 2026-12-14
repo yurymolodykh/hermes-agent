@@ -499,8 +499,14 @@ DEFAULT_CONFIG = {
         "enabled": False,
         # Max checkpoints per working directory; enforced by ref rewrite + GC of older commits.
         "max_snapshots": 20,
-        # Hard ceiling on total ~/.hermes/checkpoints/ size (MB); the oldest checkpoint per project
-        # is dropped round-robin until under the cap. 0 disables.
+        # SIZE/DISK-AGGRESSIVENESS budget, NOT a hard ceiling (t_82b3d6b0): the pruner drops the
+        # oldest checkpoint per project round-robin toward this, but NEVER below ONE snapshot per
+        # live project, and enforcement is gated by a whole-pack-repack throttle (24 h, so the
+        # freed bytes only land when a repack is due). A store with many/heavy working directories
+        # can therefore legitimately sit far above the number even after a full prune — the true
+        # floor is (sum over live projects of their 1-snapshot size). Set it below that floor and
+        # the cap only succeeds in flattening every project to one snapshot every 24 h for space a
+        # repack cannot free. 0 disables. Use `hermes checkpoints status` for the live floor.
         "max_total_size_mb": 500,
         # Skip files larger than this (MB) when staging (datasets, model weights). 0 = no filter.
         "max_file_size_mb": 10,
