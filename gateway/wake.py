@@ -295,13 +295,16 @@ def owner_live_chat(runner: Any, profile: str = "") -> str:
     """The desktop chat the owner is working in right now (``""`` when unknown).
 
     One rule, two callers: the kanban notifier writes a card's completion into it and the
-    mission summary writes the board picture into it — if each kept its own lookup they would
-    drift and the owner would get the two halves of the same story in different chats.
+    mission summary writes the board picture into it — if each kept its own lookup they
+    would drift and the owner would get the two halves of the same story in different chats.
 
-    Read-only and best-effort: the freshest live local-surface session of the subscribing
-    profile, over core's own local source list (``gateway/session_listing.py:_LOCAL_SOURCES``)
-    — a chat the desktop app opened as ``gui`` is addressed exactly like a ``local`` one,
-    which is what the 11.12 complaint (reports stopped reaching the desktop chat) was about.
+    Read-only and best-effort. The address is chosen by the OWNER'S ATTENTION, not by agent
+    activity: the 14.12 complaint was a morning issue landing in a chat the agent had just
+    worked in while the owner read another one. :func:`pick_owner_chat` holds the tiers;
+    candidates come from core's own local source list
+    (``gateway/session_listing.py:_LOCAL_SOURCES``) — a chat the desktop app opened as
+    ``gui`` is addressed exactly like a ``local`` one, which is what the 11.12 complaint
+    (reports stopped reaching the desktop chat) was about.
     """
     from pathlib import Path
 
@@ -330,20 +333,104 @@ def owner_live_chat(runner: Any, profile: str = "") -> str:
             import sqlite3
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
             try:
-                row = conn.execute(
-                    "SELECT id FROM sessions"
-                    " WHERE source IN ('local','gui','tui','cli','desktop')"
-                    "   AND ended_at IS NULL AND archived = 0"
-                    "   AND (chat_type IS NULL OR chat_type IN ('dm','direct','private'))"
-                    " ORDER BY last_activity_at DESC LIMIT 1").fetchone()
+                picked = pick_owner_chat(conn)
             finally:
                 conn.close()
         except Exception as exc:  # health: allow BLE001 -- address lookup is optional
             logger.debug("kanban: cannot read owner chat from %s: %s", db_path, exc)
             continue
-        if row and row[0]:
-            return str(row[0])
+        if picked:
+            session_id, basis = picked
+            logger.info("kanban: owner desktop chat %s chosen by %s (%s)",
+                        session_id, basis, db_path)
+            return session_id
     return ""
+
+
+def pick_owner_chat(conn: Any) -> Optional[tuple[str, str]]:
+    """Choose the live local-surface session the OWNER attends in one profile's state.db.
+
+    Returns ``(session_id, basis)`` — the basis string goes to the log so every delivery is
+    auditable against the rule — or ``None`` when the profile has no live local-surface chat
+    at all; the caller must then journal ``no-owner-chat`` rather than pass a random chat
+    off as a delivery to the owner. Three tiers, first hit wins:
+
+    1. ``owner-last-message`` — the candidate whose last human transcript row is the newest:
+       the owner spoke there last;
+    2. ``owner-last-read`` — the candidate with the newest ``last_read_at`` watermark: the
+       owner opened it last;
+    3. ``freshest-fallback`` — the pre-14.12 rule (newest ``last_activity_at``), kept only
+       when neither attention signal exists, and logged as the fallback it is.
+
+    Split out of :func:`owner_live_chat` so the acceptance probe can run the identical rule
+    against a live ``state.db`` read-only.
+    """
+    candidates = conn.execute(
+        "SELECT id FROM sessions"
+        " WHERE source IN ('local','gui','tui','cli','desktop')"
+        "   AND ended_at IS NULL AND archived = 0"
+        "   AND (chat_type IS NULL OR chat_type IN ('dm','direct','private'))"
+        " ORDER BY last_activity_at DESC").fetchall()
+    ids = [str(r[0]) for r in candidates]
+    if not ids:
+        return None
+    return (_owner_last_message_chat(conn, ids) or _owner_last_read_chat(conn, ids)
+            or (ids[0], "freshest-fallback"))
+
+
+def _owner_last_message_chat(conn: Any, ids: list[str]) -> Optional[tuple[str, str]]:
+    """Tier 1: the session whose last human message is the newest among the candidates.
+
+    Machinery rows (the summary's own ``internal_notification`` writes, process-complete
+    notices) ride ``role='user'`` too, so they are excluded from the "last message" itself:
+    counting them would let one delivery pin every later delivery to the chat it just wrote
+    into, and the owner's real chat would lose to that echo.
+    """
+    import sqlite3
+
+    from gateway.response_filters import MACHINERY_DISPLAY_KINDS
+
+    kinds = sorted(MACHINERY_DISPLAY_KINDS)
+    ph = ",".join("?" * len(ids))
+    kh = ",".join("?" * len(kinds))
+    try:
+        rows = conn.execute(
+            f"SELECT m.session_id, m.role, m.timestamp FROM messages m"
+            f" JOIN (SELECT session_id, MAX(id) AS mid FROM messages"
+            f"  WHERE session_id IN ({ph}) AND active = 1 AND _compressed_summary = 0"
+            f"    AND (display_kind IS NULL OR display_kind NOT IN ({kh}))"
+            f"  GROUP BY session_id) t ON m.id = t.mid",
+            [*ids, *kinds]).fetchall()
+    except sqlite3.Error as exc:  # an older state.db may carry no messages table at all
+        logger.debug("kanban: owner-chat last-message probe unavailable: %s", exc)
+        return None
+    best: Optional[tuple[float, str]] = None
+    for sid, role, ts in rows:
+        if str(role) != "user":
+            continue
+        key = (float(ts or 0.0), str(sid))
+        if best is None or key > best:
+            best = key
+    return (best[1], "owner-last-message") if best else None
+
+
+def _owner_last_read_chat(conn: Any, ids: list[str]) -> Optional[tuple[str, str]]:
+    """Tier 2: the session the owner opened last (newest read watermark).
+
+    ``last_read_at`` is stamped when the app marks a session read; NULL/0 mean "never
+    opened / marked unread" — no attention evidence, so they do not qualify.
+    """
+    import sqlite3
+
+    ph = ",".join("?" * len(ids))
+    try:
+        row = conn.execute(
+            f"SELECT id FROM sessions WHERE id IN ({ph})"
+            " AND last_read_at IS NOT NULL AND last_read_at > 0"
+            " ORDER BY last_read_at DESC LIMIT 1", ids).fetchone()
+    except sqlite3.Error:  # pre-watermark schemas carry no last_read_at column
+        return None
+    return (str(row[0]), "owner-last-read") if row else None
 
 
 async def persist_kanban_passive_delivery(
