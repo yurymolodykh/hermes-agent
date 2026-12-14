@@ -396,9 +396,16 @@ def collect_summary(db_path: Path, *, window_start: float, window_end: float,
     conn = _connect_ro(db_path)
     try:
         tasks = {row["id"]: dict(row) for row in conn.execute(
-            "SELECT id, title, status, assignee, block_kind, created_at FROM tasks"
+            "SELECT id, title, status, assignee, block_kind, created_at, "
+            "origin_platform, origin_chat_id, origin_thread_id, origin_session_id "
+            "FROM tasks"
             " WHERE status <> 'archived'")}
         components = mission_components(conn)
+        # The set of live cards that are some live card's CHILD: a mission root is the
+        # component member with no live parent (the card the mission was set in).
+        child_ids = {row["child_id"] for row in conn.execute(
+            "SELECT child_id FROM task_links WHERE child_id IN (SELECT id FROM tasks"
+            " WHERE status <> 'archived')")}
         placeholders = ",".join("?" * len(NOISE_EVENT_KINDS))
         window_rows = conn.execute(
             f"""SELECT task_id, COUNT(*) AS events,
@@ -449,6 +456,22 @@ def collect_summary(db_path: Path, *, window_start: float, window_end: float,
         if not active:
             continue
         title_row = min(members, key=lambda t: (str(tasks[t].get("created_at") or ""), t))
+        # The mission's setting chat is the ROOT card's origin binding — the card this
+        # mission was set in, never a guessed live chat. The root is the component member
+        # with no live parent; ``None`` when the origin is unrecoverable ('unknown'/NULL).
+        roots = [m for m in members if m not in child_ids]
+        root_tid = roots[0] if len(members) > 1 else members[0]
+        root = tasks.get(root_tid, {})
+        if str(root.get("origin_platform") or "").strip() in ("", "unknown"):
+            origin = None
+        else:
+            origin = {
+                "platform": str(root.get("origin_platform") or "telegram"),
+                "chat_id": str(root.get("origin_chat_id") or "").strip(),
+                "thread_id": str(root.get("origin_thread_id") or "").strip() or None,
+            }
+            if not origin["chat_id"]:
+                origin = None
         missions.append({
             "mission": mission,
             "title": str(tasks[title_row]["title"] or mission),
@@ -460,6 +483,7 @@ def collect_summary(db_path: Path, *, window_start: float, window_end: float,
             "completed": completed,
             "events": events,
             "awaiting": awaiting,
+            "origin": origin,
         })
 
     missions.sort(key=lambda m: (-m["events"], -m["in_work"], m["mission"]))
@@ -500,8 +524,40 @@ def _fmt(moment_epoch: float) -> str:
     return datetime.fromtimestamp(moment_epoch).strftime("%d.%m %H:%M")
 
 
+def group_issues(summary: dict) -> list[dict]:
+    """Split one summary into per-chat issues, one per DISTINCT setting chat.
+
+    The owner rule (14.12): a mission's summary goes to the chat it was SET in, so each
+    distinct setting chat gets ONE issue containing only its missions, and missions with
+    no binding (''без адреса'') land in the owner general issue — never a guessed chat.
+    Returns a list of ``{"address": {...} | None, "missions": [...], "omitted": bool}``
+    where ``address=None`` marks the owner general issue and its ``missions`` are the
+    unbound ones.
+    """
+    by_chat: dict[tuple, list[dict]] = {}
+    unbound: list[dict] = []
+    for mission in summary["missions"]:
+        origin = mission.get("origin")
+        if origin is None:
+            unbound.append(mission)
+            continue
+        key = (origin["platform"], origin["chat_id"], origin["thread_id"])
+        by_chat.setdefault(key, []).append(mission)
+    issues = []
+    for (platform, chat_id, thread_id), missions in sorted(by_chat.items()):
+        issues.append({"address": {"platform": platform, "chat_id": chat_id,
+                                  "thread_id": thread_id},
+                       "missions": missions, "summary": summary})
+    issues.append({"address": None, "missions": unbound, "summary": summary})
+    return issues
+
+
 def render_summary(summary: dict, *, kind: str, issue_no: int = 0) -> str:
-    """The message body. Plain text: it goes to Telegram and to the desktop transcript."""
+    """The OWNER general issue: the board picture plus the missions with no setting chat.
+
+    Every unbound mission appears here as a 'без адреса' row (its fragment must reach the
+    owner's Telegram, never a guessed desktop chat). Plain text (Telegram).
+    """
     head = "Утренняя сводка" if kind == "morning" else "Ночная сводка"
     lines = [
         f"{head} по активным миссиям · {_fmt(summary['window_end'])}",
@@ -524,47 +580,61 @@ def render_summary(summary: dict, *, kind: str, issue_no: int = 0) -> str:
                  f" · завершено за период {totals['completed']}"
                  f" · заблокировано {totals['blocked']}")
     lines.append("")
-    for index, mission in enumerate(summary["missions"], start=1):
-        parts = [f"в работе {mission['in_work']}", f"очередь {mission['queued']}",
-                 f"готово {mission['completed']}", f"блок {mission['blocked']}"]
-        if mission["events"]:
-            parts.append(f"событий {mission['events']}")
-        lines.append(f"{index}. {mission['title'][:78]}")
-        lines.append(f"   {' · '.join(parts)}")
+    unbound = [m for m in summary["missions"] if m.get("origin") is None]
+    if unbound:
+        lines.append(f"Без адреса ({len(unbound)}):")
+        for index, mission in enumerate(unbound, start=1):
+            _append_mission_lines(lines, mission, prefix=f"{index}.")
+            lines.append("")
     if summary["missions_omitted"]:
         lines.append(f"… и ещё {summary['missions_omitted']} миссий(и) без изменений")
     if kind == "morning" and summary["events_in_window"] == 0:
         lines.append("")
         lines.append("За период не было ни одного события — доска стояла.")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip()
+
+
+def _append_mission_lines(lines: list[str], mission: dict, *, prefix: str) -> None:
+    parts = [f"в работе {mission['in_work']}", f"очередь {mission['queued']}",
+             f"готово {mission['completed']}", f"блок {mission['blocked']}"]
+    if mission["events"]:
+        parts.append(f"событий {mission['events']}")
+    lines.append(f"{prefix} {mission['title'][:78]}")
+    lines.append(f"   {' · '.join(parts)}")
+
+
+def render_chat_issue(summary: dict, issue: dict, *, kind: str, issue_no: int = 0) -> str:
+    """One bound setting chat's issue: header plus ONLY that chat's missions."""
+    head = "Утренняя сводка" if kind == "morning" else "Ночная сводка"
+    lines = [
+        f"{head} по активным миссиям · {_fmt(summary['window_end'])}",
+        f"Период {_fmt(summary['window_start'])} → {_fmt(summary['window_end'])}"
+        f" · событий на доске: {summary['events_in_window']}",
+        "",
+    ]
+    for index, mission in enumerate(issue["missions"], start=1):
+        _append_mission_lines(lines, mission, prefix=f"{index}.")
+        awaiting = mission.get("awaiting") or []
+        for row in awaiting:
+            reason = row["reason"] or row["kind"]
+            lines.append(f"      ждёт владельца: [{row['kind']}] {row['title'][:60]}")
+            if reason:
+                lines.append(f"        {reason}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 # --- delivery ----------------------------------------------------------------------------
 
 
-def owner_desktop_chat(runner: Any, profile: Optional[str] = None) -> str:
-    """The desktop chat the owner is working in (``""`` when unknown).
-
-    The same rule the notifier uses — the live local-surface session the OWNER attends
-    (last human message, then newest read watermark, then the freshest as a logged
-    fallback) — reached through :func:`gateway.wake.owner_live_chat`, so there is one
-    rule and not two that can drift.
-    """
-    from gateway.wake import owner_live_chat
-
-    return owner_live_chat(runner, profile=profile or "")
-
-
 def owner_delivery_profile(runner: Any) -> Optional[str]:
     """The served profile whose own Telegram home channel is the owner's chat (``None`` if unknown).
 
-    Both legs of the summary are scoped by it: the Telegram adapter is that profile's bot, and
-    the desktop chat is the owner's live session *in that profile* — the chat the owner actually
-    works in on this host. Picking it from the served home channels (not from the launcher or from
-    ``_kanban_notifier_profile``) is what makes the summary reach the owner at all under a
-    multiplexing gateway, where the launch profile owns no bot: the live defect logged
-    ``telegram=no-adapter; local=no-desktop-chat`` on every morning tick while the notifier
-    delivered the same chat from the same process.
+    The owner's Telegram is scoped by it: the Telegram adapter is that profile's bot. Picking
+    it from the served home channels (not from the launcher or from ``_kanban_notifier_profile``)
+    is what makes the summary reach the owner at all under a multiplexing gateway, where the
+    launch profile owns no bot: the live defect logged ``telegram=no-adapter`` on every morning
+    tick while the notifier delivered the same chat from the same process.
     """
     try:
         from gateway.kanban_owner_mirror import owner_home_channel_profiles
@@ -576,20 +646,27 @@ def owner_delivery_profile(runner: Any) -> Optional[str]:
     return profiles[0] if profiles else None
 
 
-async def deliver_summary(runner: Any, text: str, *, profile: Optional[str] = None) -> list[dict]:
-    """Send one issue to the owner's home channels; returns one row per leg attempted.
+async def deliver_summary(runner: Any, issues: list[dict], *, kind: str,
+                         profile: Optional[str] = None) -> list[dict]:
+    """Send one issue per distinct setting chat; returns one row per leg attempted.
 
-    Two legs, both best-effort and journalled: the owner's Telegram (the home channel, from
-    the ``role: owner`` record — the same address the artifact mirror uses) and the owner's
-    desktop chat (a passive transcript row: the desktop channel has no push ``send()``, so
-    the notifier's own passive-delivery primitive is the only honest write). A leg that
-    fails is reported, never raised: the other leg still owes the owner its copy.
+    The owner rule (14.12): a bound mission's fragment goes ONLY to its setting chat, one
+    issue per chat; the owner general issue (``address is None``) reaches the owner's
+    Telegram and is the ONLY home of 'без адреса' missions — never a guessed desktop chat.
+    A leg that fails is reported, never raised: the rest still owe their chats their copy.
     """
     legs: list[dict] = []
-    for chat_id in await asyncio.to_thread(_owner_telegram_chats):
-        legs.append(await _send_telegram(runner, chat_id, text, profile=profile))
-    desktop = await asyncio.to_thread(owner_desktop_chat, runner, profile)
-    legs.append(await _send_desktop(runner, desktop, text))
+    for issue in issues:
+        if issue["address"] is None:
+            text = render_summary(issue["summary"], kind=kind, issue_no=issue.get("issue_no", 0))
+            for chat_id in await asyncio.to_thread(_owner_telegram_chats):
+                legs.append(await _send_telegram(runner, chat_id, text, profile=profile))
+            continue
+        address = issue["address"]
+        text = render_chat_issue(issue["summary"], issue, kind=kind,
+                                 issue_no=issue.get("issue_no", 0))
+        legs.append(await _send_telegram(runner, address["chat_id"], text, profile=profile,
+                                         thread_id=address["thread_id"]))
     return legs
 
 
@@ -599,15 +676,17 @@ def _owner_telegram_chats() -> list[str]:
     return owner_telegram_chat_ids()
 
 
-async def _send_telegram(runner: Any, chat_id: str, text: str, *, profile: Optional[str]) -> dict:
+async def _send_telegram(runner: Any, chat_id: str, text: str, *, profile: Optional[str],
+                         thread_id: Optional[str] = None) -> dict:
     from gateway.kanban_owner_mirror import _telegram_adapter
 
     adapter = _telegram_adapter(runner, profile)
     if adapter is None:
-        logger.warning("kanban mission summary: no Telegram transport for the owner chat %s", chat_id)
+        logger.warning("kanban mission summary: no Telegram transport for chat %s", chat_id)
         return {"platform": "telegram", "chat_id": chat_id, "ok": False, "detail": "no-adapter"}
+    metadata = {"thread_id": thread_id} if thread_id else None
     try:
-        result = await adapter.send(chat_id, text)
+        result = await adapter.send(chat_id, text, metadata=metadata)
     except Exception as exc:  # health: allow BLE001 -- one leg failing must not lose the other
         logger.warning("kanban mission summary: telegram send to %s failed: %s", chat_id, exc)
         return {"platform": "telegram", "chat_id": chat_id, "ok": False, "detail": str(exc)[:200]}
@@ -618,23 +697,6 @@ async def _send_telegram(runner: Any, chat_id: str, text: str, *, profile: Optio
     logger.info("kanban mission summary: delivered to telegram:%s (%d chars)", chat_id, len(text))
     return {"platform": "telegram", "chat_id": chat_id, "ok": True, "detail": f"{len(text)} chars"}
 
-
-async def _send_desktop(runner: Any, session_id: str, text: str) -> dict:
-    if not session_id:
-        # Honest journal: no session carries an owner-attention signal — naming some random
-        # live chat here would count as a delivery the owner never sees (the 14.12 complaint).
-        logger.info("kanban mission summary: no owner-attended desktop chat to write into")
-        return {"platform": "local", "chat_id": "", "ok": False, "detail": "no-owner-chat"}
-    from gateway.wake import persist_kanban_passive_delivery
-
-    try:
-        await persist_kanban_passive_delivery(runner, text=text, session_id=session_id,
-                                               notify_category="result")
-    except Exception as exc:  # health: allow BLE001 -- see _send_telegram
-        logger.warning("kanban mission summary: desktop delivery to %s failed: %s", session_id, exc)
-        return {"platform": "local", "chat_id": session_id, "ok": False, "detail": str(exc)[:200]}
-    logger.info("kanban mission summary: delivered to desktop chat %s (%d chars)", session_id, len(text))
-    return {"platform": "local", "chat_id": session_id, "ok": True, "detail": f"{len(text)} chars"}
 
 
 def _journal(verdict: str, *, chat_id: str, reason: str, detail: str = "") -> None:
@@ -686,12 +748,12 @@ async def run_mission_summary_tick(runner: Any, *, now_dt: Optional[datetime] = 
                     plan.window_end - plan.window_start, _fmt(plan.window_start), _fmt(plan.window_end))
         return "skipped:no-events"
 
-    text = render_summary(summary, kind=plan.kind, issue_no=plan.issue_no)
+    issues = group_issues(summary)
     # The owner's channels live on the profile whose bot owns their chat, which on a multiplexing
-    # host is NOT the launch profile: resolving it here is what turns the two dead legs
-    # (``telegram=no-adapter`` / ``local=no-desktop-chat``) into a real delivery.
+    # host is NOT the launch profile: resolving it here is what turns a dead telegram leg
+    # (``telegram=no-adapter``) into a real delivery to the owner.
     owner_profile = await asyncio.to_thread(owner_delivery_profile, runner)
-    legs = await deliver_summary(runner, text, profile=owner_profile)
+    legs = await deliver_summary(runner, issues, kind=plan.kind, profile=owner_profile)
     landed = [leg for leg in legs if leg["ok"]]
     for leg in legs:
         _journal("delivered" if leg["ok"] else "suppressed",
@@ -739,9 +801,11 @@ __all__ = [
     "MissionSummarySettings",
     "collect_summary",
     "deliver_summary",
+    "group_issues",
     "load_settings_from_config",
     "plan_tick",
     "read_state",
+    "render_chat_issue",
     "render_summary",
     "run_mission_summary_tick",
     "state_path",
