@@ -12,6 +12,24 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 
 
+def _bind_origin(conn, task_id):
+    """Simulate a card created from a chat: the setting-chat binding IS the
+    delivery address (owner rule 14.12). The creation flow stamps it from the
+    session context; tests stamp it from the card's own subscription."""
+    row = conn.execute(
+        "SELECT platform, chat_id, thread_id FROM kanban_notify_subs "
+        "WHERE task_id = ? ORDER BY created_at ASC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    conn.execute(
+        "UPDATE tasks SET origin_platform = ?, origin_chat_id = ?, origin_thread_id = ? "
+        "WHERE id = ?",
+        (row["platform"], row["chat_id"], row["thread_id"] or "", task_id),
+    )
+    conn.commit()
+
+
+
 class RecordingAdapter:
     def __init__(self):
         self.sent = []
@@ -61,6 +79,7 @@ def _create_completed_subscription(summary="done once"):
     try:
         tid = kb.create_task(conn, title="notify once", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        _bind_origin(conn, tid)
         kb.complete_task(conn, tid, summary=summary)
         return tid
     finally:
@@ -110,6 +129,7 @@ def test_kanban_notifier_replays_telegram_dm_topic_delivery_metadata(tmp_path, m
                 "thread_id": "20197",
             },
         )
+        _bind_origin(conn, tid)
         kb.complete_task(conn, tid, summary="done")
     finally:
         conn.close()
@@ -153,6 +173,7 @@ def test_active_named_profile_subscription_is_delivered(tmp_path, monkeypatch):
             chat_id="chat-1",
             notifier_profile="main",
         )
+        _bind_origin(conn, tid)
         kb.block_task(conn, tid, reason=reason, kind="needs_input")
     finally:
         conn.close()
@@ -188,6 +209,7 @@ def test_non_dispatch_gateway_claims_only_its_profile_subscriptions(
             chat_id="default-chat",
             notifier_profile="default",
         )
+        _bind_origin(conn, foreign_tid)
         kb.complete_task(conn, foreign_tid, summary="default done")
 
         owned_tid = kb.create_task(
@@ -200,6 +222,7 @@ def test_non_dispatch_gateway_claims_only_its_profile_subscriptions(
             chat_id="writer-chat",
             notifier_profile="writer",
         )
+        _bind_origin(conn, owned_tid)
         kb.complete_task(conn, owned_tid, summary="writer done")
     finally:
         conn.close()
@@ -232,6 +255,7 @@ def test_legacy_subscription_requires_confirmed_dispatcher_lock_owner(
             platform="telegram",
             chat_id="legacy-chat",
         )
+        _bind_origin(conn, task_id)
         kb.complete_task(conn, task_id, summary="legacy done")
     finally:
         conn.close()
@@ -313,6 +337,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
     try:
         tid = kb.create_task(conn, title="cycle test", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        _bind_origin(conn, tid)
         # First crash — fired by the dispatcher when the worker PID dies.
         kb._append_event(conn, tid, kind="crashed")
     finally:
@@ -382,6 +407,7 @@ def test_notifier_subscription_survives_done_reopen_until_archive(
             notifier_profile="reviewer",
             delivery_mode="notify+wake",
         )
+        _bind_origin(conn, tid)
         assert kb.complete_task(conn, tid, summary="first completion")
     finally:
         conn.close()
@@ -480,6 +506,7 @@ def test_notifier_wakeup_uses_subscription_chat_type(tmp_path, monkeypatch):
             chat_type="dm",
             delivery_mode="notify+wake",
         )
+        _bind_origin(conn, tid)
         kb.complete_task(conn, tid, summary="done")
     finally:
         conn.close()
@@ -539,10 +566,12 @@ def test_kanban_notifier_isolates_per_subscription_failure(tmp_path, monkeypatch
     try:
         tid_bad = kb.create_task(conn, title="bad task", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid_bad, platform="telegram", chat_id="chat-bad")
+        _bind_origin(conn, tid_bad)
         kb.complete_task(conn, tid_bad, summary="done")
 
         tid_good = kb.create_task(conn, title="good task", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid_good, platform="telegram", chat_id="chat-good")
+        _bind_origin(conn, tid_good)
         kb.complete_task(conn, tid_good, summary="done")
     finally:
         conn.close()
@@ -595,6 +624,7 @@ def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch
     try:
         tid = kb.create_task(conn, title="loops forever", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        _bind_origin(conn, tid)
         kb._append_event(
             conn, tid, "block_loop_detected",
             {"reason": "needs credentials", "kind": "needs_input",
@@ -713,6 +743,7 @@ def _review_handoff_task(
             chat_type="dm",
             delivery_mode=delivery_mode,
         )
+        _bind_origin(conn, tid)
         kb.claim_task(conn, tid)
         run_id = kb.get_task(conn, tid).current_run_id
         assert kb.request_review(
@@ -764,6 +795,7 @@ def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):
             chat_type="dm",
             delivery_mode="notify+wake",
         )
+        _bind_origin(conn, tid)
         kb._append_event(
             conn, tid, "block_loop_detected",
             {"reason": "needs credentials", "kind": "needs_input",
@@ -821,6 +853,7 @@ def _sub_with_closed_card(*, card_status="archived", failure_ts=None, close_ts=N
         tid = kb.create_task(conn, title="crashed before the archive", assignee="worker")
         # Subscribe BEFORE the events: a new sub starts caught up to MAX(event id).
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        _bind_origin(conn, tid)
         kb.claim_task(conn, tid)
         run_id = kb.get_task(conn, tid).current_run_id
         failures = failure_ts if failure_ts is not None else (
@@ -975,6 +1008,7 @@ def test_failure_after_a_reopen_is_delivered(tmp_path, monkeypatch):
     try:
         tid = kb.create_task(conn, title="reopened then crashed", assignee="worker")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        _bind_origin(conn, tid)
         # Closes, then is put back in play, then fails well after both stamps.
         conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
                      "VALUES (?, NULL, 'completed', NULL, ?)", (tid, 1_795_200_000))
@@ -1022,6 +1056,7 @@ def test_mission_terminal_wake_goes_through_the_subscription_adapter(tmp_path, m
             thread_id="origin-thread", delivery_mode="notify+wake",
             delivery_metadata={"chat_type": "dm"},
         )
+        _bind_origin(conn, root)
         kb.complete_task(conn, root, summary="root done")
         # The child closes last: a child cannot complete while its parent is open
         # (_parents_satisfied), and the notifier tick runs only after the whole mission closed.

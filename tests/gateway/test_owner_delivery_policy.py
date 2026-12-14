@@ -372,6 +372,14 @@ def _sub(task_id, platform, chat_id="chat-1", mode="notify+wake"):
         kbn.add_notify_sub(
             conn, task_id=task_id, platform=platform, chat_id=chat_id, delivery_mode=mode,
         )
+        # The setting-chat binding IS the delivery address (owner rule 14.12.2026):
+        # a card created from a chat carries it from the creation context; tests
+        # stamp it from the card's own subscription.
+        conn.execute(
+            "UPDATE tasks SET origin_platform = ?, origin_chat_id = ? WHERE id = ?",
+            (platform, chat_id, task_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -1026,17 +1034,23 @@ def test_foreign_recipient_is_same_platform_another_chat_only():
     )
 
 
-def _foreign_origin(monkeypatch, platform, chat_id):
-    from gateway import kanban_watchers_notifier as notifier
-
-    monkeypatch.setattr(
-        notifier, "_session_origin_chat", lambda runner, profile, sid: (platform, chat_id),
-    )
+def _foreign_origin(tid, platform, chat_id):
+    """Rebind the card's setting-chat binding (the delivery address, owner rule
+    14.12.2026) — the only way a card can point at another chat."""
+    conn = kbc.connect()
+    try:
+        conn.execute(
+            "UPDATE tasks SET origin_platform = ?, origin_chat_id = ? WHERE id = ?",
+            (platform, chat_id, tid),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def test_event_from_another_chat_is_suppressed_as_foreign_user(run_tick, tmp_path, monkeypatch):
     tid = _completed_task(artifacts=["/tmp/report.pdf"], platform="telegram")
-    _foreign_origin(monkeypatch, "telegram", "chat-OTHER")
+    _foreign_origin(tid, "telegram", "chat-OTHER")
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
 
@@ -1047,13 +1061,14 @@ def test_event_from_another_chat_is_suppressed_as_foreign_user(run_tick, tmp_pat
 
 
 def test_desktop_card_artifacts_still_arrive_after_foreign_rule(run_tick, tmp_path, monkeypatch):
-    """Boundary t_01ca29df: no messaging origin means never foreign — html and pdf both land."""
+    """Boundary t_01ca29df: a desktop-bound card is not foreign to a Telegram subscriber —
+    html and pdf both land."""
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     page = tmp_path / "report.html"
     page.write_text("<html></html>", encoding="utf-8")
-    _completed_task(summary="Отчёт готов", artifacts=[str(pdf), str(page)], platform="telegram")
-    _foreign_origin(monkeypatch, "", "")
+    tid = _completed_task(summary="Отчёт готов", artifacts=[str(pdf), str(page)], platform="telegram")
+    _foreign_origin(tid, "local", "desk-1")
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
 
@@ -1063,8 +1078,8 @@ def test_desktop_card_artifacts_still_arrive_after_foreign_rule(run_tick, tmp_pa
 
 
 def test_same_chat_origin_is_not_foreign(run_tick, monkeypatch):
-    _completed_task(summary="Готово", artifacts=["/tmp/report.pdf"], platform="telegram")
-    _foreign_origin(monkeypatch, "telegram", "chat-1")
+    tid = _completed_task(summary="Готово", artifacts=["/tmp/report.pdf"], platform="telegram")
+    _foreign_origin(tid, "telegram", "chat-1")
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
     assert len(adapter.sent) == 1

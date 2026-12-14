@@ -202,6 +202,8 @@ async def test_notifier_notify_plus_wake_sends_and_wakes(kanban_home):
         passive_tid = kb.create_task(conn, title="passive task", assignee="worker1")
         active_tid = kb.create_task(conn, title="active task", assignee="worker1")
         kbn.add_notify_sub(conn, task_id=passive_tid, platform="telegram", chat_id="chat1")
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'chat1' WHERE id = ?", (passive_tid,))
+        conn.commit()
         kbn.add_notify_sub(
             conn, task_id=active_tid, platform="telegram", chat_id="chat1",
             delivery_mode="notify+wake",
@@ -271,6 +273,8 @@ async def test_notifier_plain_notify_never_wakes_even_with_session_id(kanban_hom
             session_id="origin-session-id",
         )
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'chat1' WHERE id = ?", (tid,))
+        conn.commit()
         kb.block_task(conn, tid, reason="plain notify block")
     finally:
         conn.close()
@@ -394,6 +398,8 @@ async def test_notifier_wake_forwards_persisted_chat_type_and_user_id(kanban_hom
             user_id="op-42", chat_type="group", delivery_mode="wake",
             notifier_profile="owner-profile",
         )
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'grp1' WHERE id = ?", (tid,))
+        conn.commit()
         kb.block_task(conn, tid, reason="group block")
     finally:
         conn.close()
@@ -449,6 +455,8 @@ async def test_notifier_wake_only_skips_send_and_advances_cursor(kanban_home):
             conn, task_id=tid, platform="telegram", chat_id="chat1",
             delivery_mode="wake",
         )
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'chat1' WHERE id = ?", (tid,))
+        conn.commit()
         kb.block_task(conn, tid, reason="wake only block")
     finally:
         conn.close()
@@ -816,6 +824,8 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
     try:
         tid = kb.create_task(conn, title="t", assignee="worker1")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'chat1' WHERE id = ?", (tid,))
+        conn.commit()
         # A dispatcher-spawned worker completes a card it holds a run on: bind the
         # run id like the dispatcher does, or the ownership CAS refuses (#116239).
         assert kb.claim_task(conn, tid) is not None
@@ -2005,6 +2015,13 @@ async def test_notifier_foreign_blocked_decision_reaches_owner_telegram(kanban_h
             conn, task_id=tid, platform="local", chat_id="local-desktop",
             chat_type="dm", delivery_mode="notify+wake",
         )
+        # The card's setting-chat binding is a different (telegram) conversation,
+        # so the subscribing local chat is foreign to it (owner rule 14.12.2026).
+        conn.execute(
+            "UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'creator-chat' "
+            "WHERE id = ?", (tid,),
+        )
+        conn.commit()
         kb.block_task(conn, tid, reason="needs a decision")
     finally:
         conn.close()
@@ -2043,8 +2060,7 @@ async def test_notifier_foreign_blocked_decision_reaches_owner_telegram(kanban_h
     # local chat is foreign to it. The owner's home route resolves via identity.
     with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep), \
          patch("gateway.wake.deliver_wake", new=wake_mock), \
-         patch("gateway.kanban_watchers_notifier._session_origin_chat",
-               return_value=("telegram", "creator-chat")), \
+         \
          patch("gateway.kanban_owner_mirror.owner_telegram_chat_ids",
                return_value=["125805788"]), \
          patch("gateway.kanban_owner_mirror._telegram_adapter",
@@ -2090,6 +2106,13 @@ async def test_notifier_foreign_blocked_decision_no_fallback_route_is_loud(kanba
             conn, task_id=tid, platform="local", chat_id="local-desktop",
             chat_type="dm", delivery_mode="notify+wake",
         )
+        # The card's setting-chat binding is a different (telegram) conversation,
+        # so the subscribing local chat is foreign to it (owner rule 14.12.2026).
+        conn.execute(
+            "UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'creator-chat' "
+            "WHERE id = ?", (tid,),
+        )
+        conn.commit()
         kb.block_task(conn, tid, reason="needs a decision")
     finally:
         conn.close()
@@ -2119,8 +2142,7 @@ async def test_notifier_foreign_blocked_decision_no_fallback_route_is_loud(kanba
             runner._running = False
 
     with patch("gateway.run.asyncio.sleep", side_effect=_fast_sleep), \
-         patch("gateway.kanban_watchers_notifier._session_origin_chat",
-               return_value=("telegram", "creator-chat")), \
+         \
          patch("gateway.kanban_owner_mirror.owner_telegram_chat_ids",
                return_value=[]):
         await asyncio.wait_for(
