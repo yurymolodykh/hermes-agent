@@ -57,7 +57,6 @@ class _SendAdapter:
         self.sent = []
     async def send(self, chat_id, text, metadata=None):
         self.sent.append((chat_id, text))
-        return None
 
 
 def _lines(tmp_path):
@@ -113,7 +112,7 @@ def test_subscribed_blocked_decision_on_archived_card_is_journaled_stale(tmp_pat
     from gateway.owner_delivery_policy import record_suppressed
     for k in sorted(stale):
         record_suppressed(task_id=tid, event_kind=k, platform="telegram", chat_id="chat-1",
-                          reason=f"stale:decision:status=archived")
+                          reason="stale:decision:status=archived")
     rows = [l for l in _lines(tmp_path)
             if l.get("task_id") == tid and l.get("reason") == "stale:decision:status=archived"]
     assert rows, f"no stale:decision journal row in {_lines(tmp_path)}"
@@ -163,3 +162,33 @@ def test_unsubscribed_terminal_event_journaled_only_once(tmp_path, monkeypatch):
     rows = [l for l in _lines(tmp_path) if l.get("task_id") == tid]
     assert len(rows) == 1, f"expected exactly one no-subscription row, got {rows}"
     assert rows[0]["reason"] == "no-subscription", rows[0]
+
+
+def test_late_sub_born_above_resolved_block_journaled_with_reason(tmp_path, monkeypatch):
+    """t_1d4fff59 / t_923fe40a: a card born ``blocked`` whose subscription arrives only
+    after the card moved past the decision keeps the block below the watermark. The
+    owner must still get a trail: the collector journals the swallowed decision with
+    reason ``sub-born-above-event`` — delivery or suppression, never silence."""
+    _env(tmp_path, monkeypatch)
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="born blocked, late sub", assignee="worker",
+                             initial_status="blocked")
+        blocked_ev = conn.execute(
+            "SELECT id FROM task_events WHERE task_id=? AND kind='blocked' "
+            "ORDER BY id DESC LIMIT 1", (tid,)).fetchone()[0]
+        kb.unblock_task(conn, tid)
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-late")
+        wm = conn.execute(
+            "SELECT last_event_id FROM kanban_notify_subs WHERE task_id=?", (tid,)).fetchone()[0]
+        assert wm >= blocked_ev, "the late subscription is born above the resolved block"
+    finally:
+        conn.close()
+
+    _Collector(_runner(_SendAdapter()), kb, notifier_profile=None,
+               gc_due=True, gc_retention_days=30).collect()
+
+    rows = [l for l in _lines(tmp_path) if l.get("task_id") == tid]
+    assert rows, f"the swallowed blocked must leave a suppression row, got {_lines(tmp_path)}"
+    assert rows[0]["reason"] == "sub-born-above-event", rows[0]
+    assert rows[0]["event_kind"] == "blocked", rows[0]

@@ -763,13 +763,15 @@ class _Collector:
             logger.debug("kanban notifier: stale-sub GC failed for board %s: %s", slug, _gc_exc)
 
     def _journal_unsubscribed_terminal_events(self, conn: Any, slug: str) -> None:
-        """Leave a ``no-subscription`` suppression row for every unclaimed terminal event.
+        """Leave a suppression row for every decision/final event no subscription can deliver.
 
         Runs only for the board-wide owner (dispatcher lock holder). A ``completed``/``blocked``
         on a card with no notify subscription has no recipient and is never claimed by the
-        per-subscription loop, so without this it vanishes with no journal trail. Each event is
-        marked once in ``kanban_unsubscribed_terminal_events`` so the journal gets exactly one
-        ``no-subscription`` row per event, not a flood on every tick. A failure here only skips
+        per-subscription loop, and a decision that EVERY subscription was born above (created
+        after it, caught-up past it) is never claimable either — without this both vanish with
+        no journal trail. Each event is marked once in ``kanban_unsubscribed_terminal_events``
+        so the journal gets exactly one row per event (reason ``no-subscription`` or
+        ``sub-born-above-event``), not a flood on every tick. A failure here only skips
         this tick's journaling; it never changes delivery and is retried on the next.
         """
         try:
@@ -780,7 +782,7 @@ class _Collector:
                     event_kind=row["event_kind"],
                     platform=f"board:{slug}",
                     chat_id="<no-subscription>",
-                    reason="no-subscription",
+                    reason=row.get("reason") or "no-subscription",
                 ):
                     _kbn().mark_unsubscribed_terminal_event(
                         conn, event_id=row["event_id"],

@@ -586,6 +586,12 @@ def claim_unseen_events_for_sub(
         if not events:
             return old_cursor, old_cursor, []
         _cas_cursor(conn, _sub_key(task_id, platform, chat_id, thread_id), new_cursor, old_cursor)
+        # A claimed decision has a trail from here on (delivered or journalled stale by
+        # the delivery path); mark it so the born-above collector never re-journals it
+        # once this subscription's watermark sits above it.
+        for ev in events:
+            if ev.kind in _DECISION_EVENT_KINDS:
+                mark_claimed_decision_event(conn, int(ev.id), task_id)
         return old_cursor, new_cursor, events
 
 
@@ -669,27 +675,90 @@ def _ensure_unsubscribed_terminal_table(conn: sqlite3.Connection) -> None:
         return
 
 
+#: Decision kinds a late subscription can swallow: the needs-attention family whose
+#: delivery-or-suppression trail the owner reads as "the card spoke to me". ``completed``
+#: is excluded from this branch on purpose — a late subscriber catching up past a final
+#: is the caught-up guarantee (t_8459d964), not a swallowed decision.
+_DECISION_EVENT_KINDS = (
+    "blocked", "review_requested", "changes_requested", "block_loop_detected",
+)
+
+
+def mark_claimed_decision_event(conn: sqlite3.Connection, event_id: int, task_id: str) -> None:
+    """Mark a decision event as accounted-for the moment a subscription CLAIMS it.
+
+    The claim is the fork: the notifier either delivers the event or journals a
+    ``stale:decision:status=...`` suppression for it, so from here on the event has a
+    trail. Marking at claim (not at delivery) is what keeps the ``sub-born-above-event``
+    collector branch from re-journaling a decision that was already claimed and
+    delivered: without it, the delivering subscription's advanced watermark would make
+    the event look born-above on the next tick. Best-effort: the claim must never fail
+    because the marker write did.
+    """
+    try:
+        _ensure_unsubscribed_terminal_table(conn)
+        conn.execute(
+            f"INSERT OR IGNORE INTO {_UNSUBSCRIBED_EVENTS_TABLE} "
+            "(event_id, task_id, event_kind, recorded_at) VALUES (?, ?, 'claimed', ?)",
+            (int(event_id), task_id, int(time.time())),
+        )
+    except sqlite3.Error:
+        return
+
+
 def unsubscribed_terminal_events(
     conn: sqlite3.Connection,
 ) -> list[dict]:
-    """Terminal events on cards that have NO notification subscription at all.
+    """Decision/final events that no subscription can ever deliver.
 
-    Returns rows ``{task_id, event_id, event_kind}`` for the decision/final events the notifier
-    would be responsible for (the ``completed``/``blocked`` family) yet can never claim because
-    the card has no subscription and no possible recipient. The dispatcher-facing notifier
-    records a ``no-subscription`` suppression row for each, so nothing "просто исчезает"
-    without a journal trail. Events already recorded in ``_UNSUBSCRIBED_EVENTS_TABLE`` are
-    excluded, bounding the journal to one row per event instead of re-journaling it every tick.
+    Returns rows ``{task_id, event_id, event_kind, reason}`` for the events the notifier
+    would be responsible for (the ``completed``/``blocked`` family) yet can never claim.
+    Two ways an event goes mute, each with its own journal reason:
+
+    * ``no-subscription`` — the card has no subscription at all and no possible recipient.
+    * ``sub-born-above-event`` — subscriptions exist but EVERY one was created AFTER the
+      event fired (none predated it), EVERY one has its watermark at or above the event,
+      and none ever claimed it (claims are marked at claim time), so it was never
+      claimable by anyone. This is the late-subscription swallow:
+      a card born ``blocked`` (size_gate) whose subscription is inherited/created only
+      after the card already moved past the decision — the caught-up watermark puts the
+      block below the waterline and it vanishes with neither delivery nor suppression
+      row (t_1d4fff59 / t_923fe40a, 14.12.2026). The pre-date guard keeps decisions that
+      a pre-existing subscription already claimed-and-delivered before claim-marking
+      existed from being re-journalled.
+
+    Events already recorded in ``_UNSUBSCRIBED_EVENTS_TABLE`` (journaled here or marked
+    at claim) are excluded, bounding the journal to one row per event instead of
+    re-journaling it every tick.
     """
     try:
+        _decision_list = ",".join("?" * len(_DECISION_EVENT_KINDS))
+        _all_list = ",".join("?" * (len(_DECISION_EVENT_KINDS) + 1))
+        _table = _UNSUBSCRIBED_EVENTS_TABLE
         rows = conn.execute(
-            "SELECT e.id AS event_id, e.task_id, e.kind AS event_kind "
+            "SELECT e.id AS event_id, e.task_id, e.kind AS event_kind, "
+            "CASE WHEN EXISTS (SELECT 1 FROM kanban_notify_subs s "
+            "                  WHERE s.task_id = e.task_id) "
+            "     THEN 'sub-born-above-event' ELSE 'no-subscription' END AS reason "
             "FROM task_events e "
-            "WHERE e.kind IN ('completed', 'blocked', 'gave_up', 'crashed', 'timed_out', "
-            "                 'review_requested', 'changes_requested', 'block_loop_detected') "
-            "AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs s WHERE s.task_id = e.task_id) "
-            "AND NOT EXISTS (SELECT 1 FROM %s m WHERE m.event_id = e.id) "
-            "ORDER BY e.id" % _UNSUBSCRIBED_EVENTS_TABLE
+            "WHERE ( "
+            f"  ( e.kind IN ({_all_list}) "
+            "    AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs s "
+            "                    WHERE s.task_id = e.task_id) ) "
+            "  OR "
+            f"  ( e.kind IN ({_decision_list}) "
+            "    AND EXISTS (SELECT 1 FROM kanban_notify_subs s "
+            "                WHERE s.task_id = e.task_id) "
+            "    AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs s "
+            "                    WHERE s.task_id = e.task_id "
+            "                      AND s.created_at < e.created_at) "
+            "    AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs s "
+            "                    WHERE s.task_id = e.task_id "
+            "                      AND s.last_event_id < e.id) ) "
+            ") "
+            f"AND NOT EXISTS (SELECT 1 FROM {_table} m WHERE m.event_id = e.id) "
+            "ORDER BY e.id",
+            (*_DECISION_EVENT_KINDS, "completed", *_DECISION_EVENT_KINDS),
         ).fetchall()
     except sqlite3.Error:
         return []
