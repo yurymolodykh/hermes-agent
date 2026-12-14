@@ -190,8 +190,10 @@ for t in sorted(CAND):
         verdicts.append({
             "schema": sch, "table": name, "table_full": t, "column": col, "type": c["type"],
             "name_cats": "+".join(cats), "direct_fio": "да" if direct else "нет",
-            "sample_n": ival(src, "sample_n") if src is not smp else sample_n,
-            "nn_sample": ival(src, f"{a}_nn"), "total_rows": total, "total_nn": tn,
+            "sample_n": sample_n,
+            "nn_sample": sn, "total_rows": total, "total_nn": tn,
+            "probe_nn": (ival(src, f"{a}_nn") if src is not smp else None),
+            "probe_note": note_probe.strip() or None,
             "ratios": {k: round(v, 2) for k, v in r.items()},
             "mask": mask, "verdict": verdict,
             "category": "+".join(confirmed) if confirmed else "требует ручной проверки",

@@ -77,7 +77,7 @@ def build_queries(tbl, cands):
     qs.append((f"/*T={tbl}|K=total*/", f"SELECT {', '.join(tot)} FROM {sch}.\"{name}\""))
     # sample
     qs.append((f"/*T={tbl}|K=sample*/",
-               f"SELECT\n  {sample_select(cols)}\nFROM (SELECT * FROM {sch}.\"{name}\" LIMIT {SAMPLE_N}) s"))
+               f"SELECT\n  {sample_select(cols)}\nFROM (SELECT * FROM {sch}.\"{name}\" ORDER BY random() LIMIT {SAMPLE_N}) s"))
     return qs
 
 def run_batch(tables):
