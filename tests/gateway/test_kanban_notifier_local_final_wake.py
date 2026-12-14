@@ -95,8 +95,8 @@ def _notification(*, push: bool, passive: bool, kinds, delivery_mode=None, servi
 
 
 def _set_origin(monkeypatch, platform="local", chat="local-session"):
-    """Point ``_session_origin_chat`` at a fixed origin (the desktop creating conversation)."""
-    monkeypatch.setattr(n, "_session_origin_chat", lambda *a, **k: (platform, chat))
+    """Point the card's setting-chat binding at a fixed origin (the creating conversation)."""
+    monkeypatch.setattr(n, "_task_origin_binding", lambda task: (platform, chat))
 
 
 def test_final_completion_is_passive_on_a_chat_with_no_passive_delivery():

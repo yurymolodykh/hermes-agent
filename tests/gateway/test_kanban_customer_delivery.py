@@ -74,6 +74,14 @@ def _card_owned_by_anna() -> str:
                                  created_by="person/anna")
         for target in kc.notify_targets("person/anna"):
             kbn.add_notify_sub(conn, task_id=task_id, **target)
+        # The setting-chat binding IS the delivery address (owner rule 14.12.2026):
+        # Anna ordered the card from her own chat.
+        _t0 = kc.notify_targets("person/anna")[0]
+        conn.execute(
+            "UPDATE tasks SET origin_platform = ?, origin_chat_id = ? WHERE id = ?",
+            (_t0["platform"], _t0["chat_id"], task_id),
+        )
+        conn.commit()
         kb.complete_task(conn, task_id, result="Отчёт готов")
     return task_id
 

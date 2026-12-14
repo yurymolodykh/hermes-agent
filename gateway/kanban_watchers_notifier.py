@@ -523,49 +523,24 @@ def _owner_delivery_config() -> OwnerDeliveryConfig:
     return OwnerDeliveryConfig.from_config(kanban_cfg)
 
 
-def _session_origin_chat(runner: Any, profile: Optional[str], session_id: Any) -> tuple[str, str]:
-    """``(source_platform, chat_id)`` of the session that created a card, or ``("", "")``.
+def _task_origin_binding(task: Any) -> tuple[str, str]:
+    """``(platform, chat_id)`` of the card's setting-chat binding, or ``("", "")``.
 
-    The recipient rule needs to know which CONVERSATION a card was born in, and only the
-    session store has that: the board row carries a session id, not a chat. Read-only and
-    best-effort — an unreadable store returns nothing, which makes every caller treat the card
-    as origin-less (never suppressed) rather than guess a foreign owner.
+    The binding stamped on the task row (owner rule 14.12.2026) is the ONLY
+    legitimate delivery address of a card's results — the session store is no
+    longer consulted, because the binding is written at creation from the setting
+    context and inherited by children, while a session lookup can resolve to a
+    chat the card was merely discussed in afterwards. ``origin_platform ==
+    'unknown'`` (the explicit "address unrecoverable" marker) and empty columns
+    both mean unbound: an unbound card is journalled ``no-origin-chat``, never
+    delivered to a guessed or "similar" chat.
     """
-    sid = str(session_id or "").strip()
-    if not sid:
+    from hermes_cli.kanban_db import ORIGIN_UNKNOWN
+    platform = str(getattr(task, "origin_platform", "") or "").strip().lower()
+    chat_id = str(getattr(task, "origin_chat_id", "") or "").strip()
+    if not platform or platform == ORIGIN_UNKNOWN or not chat_id:
         return "", ""
-    homes: list[tuple[str, Any]] = []
-    try:
-        from gateway.run import _multiplex_profile_homes
-        homes = list(_multiplex_profile_homes(getattr(runner, "config", None)))
-    except Exception:
-        homes = []
-    if not homes:
-        try:
-            from hermes_constants import get_hermes_home
-            homes = [(profile or "default", get_hermes_home())]
-        except Exception:
-            return "", ""
-    ordered = [h for h in homes if not profile or h[0] == profile] + [h for h in homes if profile and h[0] != profile]
-    from pathlib import Path
-    for _name, home in ordered:
-        db_path = Path(home) / "state.db"
-        if not db_path.exists():
-            continue
-        db = None
-        try:
-            from hermes_state import SessionDB
-            db = SessionDB(db_path, read_only=True)
-            row = db.get_session(sid)
-        except Exception:
-            row = None
-        finally:
-            if db is not None:
-                with contextlib.suppress(Exception):
-                    db.close()
-        if row:
-            return str(row.get("source") or ""), str(row.get("chat_id") or "")
-    return "", ""
+    return platform, chat_id
 
 
 # --- Collection (runs in a worker thread) ---
@@ -777,12 +752,18 @@ class _Collector:
         try:
             _kbn()._ensure_unsubscribed_terminal_table(conn)
             for row in _kbn().unsubscribed_terminal_events(conn):
+                # An unbound card gets the more fundamental reason: its result has
+                # no legitimate recipient at all (owner rule 14.12.2026), not just
+                # a missing subscription.
+                task = self.kb.get_task(conn, row["task_id"])
+                unbound = not _task_origin_binding(task)[0]
+                reason = "no-origin-chat" if unbound else (row.get("reason") or "no-subscription")
                 if record_suppressed(
                     task_id=row["task_id"],
                     event_kind=row["event_kind"],
                     platform=f"board:{slug}",
                     chat_id="<no-subscription>",
-                    reason=row.get("reason") or "no-subscription",
+                    reason=reason,
                 ):
                     _kbn().mark_unsubscribed_terminal_event(
                         conn, event_id=row["event_id"],
@@ -925,21 +906,37 @@ class _Collector:
     def _apply_owner_policy(self, conn: Any, sub: dict, platform: str, events: list):
         """Keep only owner-facing events for a covered platform; journal every drop.
 
+        The setting-chat binding gate runs FIRST, on every platform: a card's
+        results may only be delivered to the chat the card is bound to (owner rule
+        14.12.2026). An unbound card (no binding, or the explicit ``unknown``
+        marker) has no legitimate recipient — every event is journalled
+        ``no-origin-chat`` and nothing is sent, instead of being delivered to a
+        "similar" or freshly-live chat.
+
         The claim already advanced the cursor, so a dropped event never comes back — the
-        suppression journal is what keeps that from being a silent loss. Every other
-        platform (desktop ``local``, api_server, cron) returns the events untouched.
+        suppression journal is what keeps that from being a silent loss. On a covered
+        platform (telegram) the owner classes then narrow the kept events further; every
+        other platform (desktop ``local``, api_server, cron) returns the bound events
+        untouched.
         """
-        if not self.owner_policy.covers(platform):
-            return events, {}
         task_id = sub["task_id"]
         task = self.kb.get_task(conn, task_id)
+        origin_platform, origin_chat = _task_origin_binding(task)
+        if not origin_platform:
+            for ev in events:
+                record_suppressed(
+                    task_id=task_id,
+                    event_kind=ev.kind,
+                    platform=platform,
+                    chat_id=sub.get("chat_id") or "",
+                    reason="no-origin-chat",
+                )
+            return [], {}
+        if not self.owner_policy.covers(platform):
+            return events, {}
         open_ancestor = has_open_ancestor(conn, task_id)
         # Who asked for this card: a card born in ANOTHER chat of this same platform must not
         # report into this one. Looked up once per subscription, not per event.
-        origin_platform, origin_chat = _session_origin_chat(
-            self.runner, sub.get("notifier_profile"),
-            getattr(task, "session_id", None) if task is not None else None,
-        )
         categories: dict = {}
         kept: list = []
         for ev in events:
@@ -1329,19 +1326,17 @@ class _KanbanNotification:
         return category
 
     def _decision_is_foreign(self) -> bool:
-        """Whether THIS chat is NOT the card's creating conversation, for a decision wake.
+        """Whether THIS chat is NOT the card's setting chat, for a decision wake.
 
-        A channel with no passive delivery (desktop ``local``) is not pre-filtered by the
-        owner policy's ``foreign_recipient`` gate, so without this a blocked card created in
-        another conversation — or created in a worker session this gateway cannot resolve —
-        wakes the LIVE conversation about somebody else's card. Fail-closed: an unresolvable
-        or cross-chat origin cannot prove this chat is the creator, so it must not wake.
+        Judged from the card's setting-chat binding (owner rule 14.12.2026): the
+        binding is the only legitimate recipient, so a channel that is not the
+        bound conversation must not wake. Fail-closed: an unbound card cannot
+        prove this chat is the setting chat, so it must not wake either — the
+        claim-time gate already journals such cards ``no-origin-chat``; this is
+        the defense-in-depth seam.
         """
         task = self.task
-        origin_platform, origin_chat = _session_origin_chat(
-            self.runner, self.sub.get("notifier_profile"),
-            getattr(task, "session_id", None) if task is not None else None,
-        )
+        origin_platform, origin_chat = _task_origin_binding(task)
         if foreign_recipient(
             origin_platform=origin_platform, origin_chat_id=origin_chat,
             target_platform=self.platform_str, target_chat_id=str(self.sub.get("chat_id") or ""),
@@ -1828,39 +1823,6 @@ class _KanbanNotification:
         except Exception as exc:  # health: allow BLE001 -- mirror must never break the delivery tick
             logger.warning("kanban notifier: owner mirror for %s failed: %s", self.task_id, exc)
 
-    def _owner_live_chat(self) -> str:
-        """The desktop chat the owner is working in right now (``""`` when unknown).
-
-        Delegates to :func:`gateway.wake.owner_live_chat` — the mission summary addresses the
-        same chat, and one lookup is the point (see that function's docstring).
-        """
-        from gateway.wake import owner_live_chat
-
-        return owner_live_chat(self.runner, self.sub_profile or "")
-
-    async def _mirror_to_owner_chat(self, text: str) -> None:
-        """Append a delivered report into the chat the owner works in, when it went elsewhere.
-
-        Owner rule 2026-12-11: a card's report reaches BOTH its own chat and the desktop chat
-        the owner has open. Never raises — the source delivery already succeeded and its cursor
-        advanced, so a mirror failure is a journal line, not a reason to rewind the claim.
-        """
-        if not text.strip():
-            return
-        target = await asyncio.to_thread(self._owner_live_chat)
-        if not target or target == str(self.sub.get("chat_id") or ""):
-            return
-        try:
-            from gateway.wake import persist_kanban_passive_delivery
-            await persist_kanban_passive_delivery(
-                self.runner, text=text, session_id=target,
-                notify_category="diagnostic" if self.wake_diagnostic else "result",
-            )
-            logger.info("kanban notifier: report for %s mirrored into owner chat %s",
-                        self.task_id, target)
-        except Exception as exc:  # health: allow BLE001 -- mirror must never break the tick
-            logger.warning("kanban notifier: owner-chat mirror for %s failed: %s", self.task_id, exc)
-
     async def _duplicate_to_author(self) -> None:
         """Duplicate the two author-facing classes to the author's Telegram (best-effort).
 
@@ -2093,18 +2055,13 @@ class _KanbanNotification:
                 )
                 return
 
-        # Delivery complete: mirror the report into the chat the owner works in (owner rule
-        # 2026-12-11) and only then advance the cursor — a mirror is best-effort and never
-        # rewinds, so it cannot turn a delivered report into a redelivered one.
-        if getattr(self.owner_policy, "mirror_to_owner_chat", False):
-            mirror_text = "\n\n".join(
-                m for m in (self.format_event(ev) for ev in self.d["events"]) if m
-            ) or self._passive_final_text()
-            await self._mirror_to_owner_chat(mirror_text)
-        # Owner rule 2026-12-14: the author's Telegram duplicate of the two classes (final
+        # Delivery complete: the author's Telegram duplicate of the two classes (final
         # artifacts / needs-attention) — best-effort, deduplicated, journaled; routine terminal
         # events are skipped with a reason. Runs before the cursor advances so a retry within
         # the row's window cannot double-send on top of a succeeded duplicate.
+        # The 2026-12-11 "mirror the report into the owner's live desktop chat" leg was removed
+        # with that cancelled rule — a card's result reaches its setting-chat binding and
+        # nowhere else.
         await self._duplicate_to_author()
         await self.advance()
         if not is_push:

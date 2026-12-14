@@ -264,6 +264,12 @@ def _subscribed_crashed_card(tmp_path, monkeypatch, status):
                              session_id="agent:main:telegram:dm:42")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42", user_id="42",
                            chat_type="dm", delivery_mode="notify+wake")
+        # Setting-chat binding = the chat the card was created in (owner rule 14.12.2026).
+        conn.execute(
+            "UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = '42' WHERE id = ?",
+            (tid,),
+        )
+        conn.commit()
         # Subscribe first, then book the failure (a new sub starts caught up to MAX(event id)).
         kb.claim_task(conn, tid)
         run_id = kb.get_task(conn, tid).current_run_id
@@ -350,6 +356,12 @@ def _subscribed_completed_card(tmp_path, monkeypatch, status):
                              session_id="agent:main:telegram:dm:42")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42", user_id="42",
                            chat_type="dm", delivery_mode="notify+wake")
+        # Setting-chat binding = the chat the card was created in (owner rule 14.12.2026).
+        conn.execute(
+            "UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = '42' WHERE id = ?",
+            (tid,),
+        )
+        conn.commit()
         kb.claim_task(conn, tid)
         run_id = kb.get_task(conn, tid).current_run_id
         conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "

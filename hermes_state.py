@@ -513,7 +513,13 @@ class SessionDB(
     _WRITE_RETRY_MIN_S, _WRITE_RETRY_MAX_S = 0.020, 0.150  # fast jitter for the first _SLOW_AFTER_S
     _WRITE_RETRY_SLOW_AFTER_S = 2.0
     _WRITE_RETRY_SLOW_MIN_S, _WRITE_RETRY_SLOW_MAX_S = 0.250, 1.000
-    # PASSIVE WAL checkpoint every N successful writes.
+    # PASSIVE WAL checkpoint floor (in successful writes): the per-write health checkpoint
+    # never runs MORE often than this even when config disables SQLite's auto-checkpoint
+    # (database.wal_autocheckpoint=0). The EFFECTIVE cadence is raised to the configured
+    # wal_autocheckpoint page threshold (default 4000, see _checkpoint_cadence_writes), so
+    # the manual PASSIVE checkpoint coincides with SQLite's own auto-checkpoint instead of
+    # re-writing the accumulated WAL into state.db every few minutes of load — the dominant
+    # state.db write-amplification driver (state-store io-audit; config_defaults.py note).
     _CHECKPOINT_EVERY_N_WRITES = 50
     # Bounded FTS ``'merge'`` (ms of lock each) instead of ``'optimize'`` (9-18s per index on a 10GB
     # DB, longer than a writer's patience); up to _COMMANDS_PER_PASS per index, stopping on no-progress.
@@ -1073,7 +1079,7 @@ class SessionDB(
                         raise
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
-                if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
+                if self._write_count % self._checkpoint_cadence_writes() == 0:
                     self._try_wal_checkpoint()
                 if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
                     self._try_incremental_merge_fts()
@@ -1497,6 +1503,32 @@ class SessionDB(
         if self._db_wal_generation_lost:
             return "a deleted WAL generation (split-brain)"
         return None
+
+    def _checkpoint_cadence_writes(self) -> int:
+        """Effective manual-PASSIVE-checkpoint cadence in successful writes.
+
+        Anchors the periodic PASSIVE checkpoint to the configured ``database.wal_autocheckpoint``
+        page threshold (default 4000, mirroring ``config_defaults``): SQLite auto-checkpoints at that
+        threshold anyway, so a manual checkpoint at the same cadence adds no extra WAL→state.db
+        rewrite (the dominant state.db write-amplification cost on a busy gateway). Floored at
+        ``_CHECKPOINT_EVERY_N_WRITES`` so a ``wal_autocheckpoint=0`` (disabled) setup still keeps a
+        bounded health checkpoint — WAL is never left to grow uncontrolled. Value is resolved once and
+        cached on the instance; the connection is long-lived and re-applies its pragmas on reopen.
+        """
+        cached = getattr(self, "_checkpoint_cadence_writes_cache", None)
+        if cached is not None:
+            return cached
+        cadence = self._CHECKPOINT_EVERY_N_WRITES
+        try:
+            from hermes_cli.config import cfg_get, load_config_readonly  # local: avoid a circular import
+            raw = cfg_get(load_config_readonly(), "database", "wal_autocheckpoint", default=None)
+            pages = int(str(raw).strip()) if raw is not None else 4000
+            if pages > 0:
+                cadence = max(pages, self._CHECKPOINT_EVERY_N_WRITES)
+        except Exception:
+            pass  # unreadable config -> keep the floor cadence
+        self._checkpoint_cadence_writes_cache = cadence
+        return cadence
 
     def _try_wal_checkpoint(self) -> None:
         """Best-effort PASSIVE WAL checkpoint; never raises. PASSIVE never blocks writers;

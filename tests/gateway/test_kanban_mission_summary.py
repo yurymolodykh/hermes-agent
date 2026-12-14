@@ -1,11 +1,15 @@
-"""One unified mission summary in the owner's home channels (t_79f5dc98).
+"""Mission summaries go to the chat each mission was SET in (t_cf237a1b).
 
-Owner complaint, measured: 48 card messages overnight spread over 7 chats, none in the chat
-the owner works in. The fix is one summary built from ``tasks`` + ``task_events``. What must
-hold — and each of these is one of the card's acceptance criteria:
+Owner rule (14.12): a mission is its ROOT card (the one with no parent), and the mission's
+summary fragment goes ONLY to that root's setting-chat binding (origin_platform/chat/thread)
+— never a guessed live/desktop chat. Missions are grouped by setting chat, one issue per chat;
+missions with no binding ('без адреса') reach the owner's Telegram in the general issue. What
+must hold — and each of these is one of the card's acceptance criteria:
 
-* the numbers in the summary equal an independent SQL query over the same window (the card
-  rejects a summary that disagrees with the board by even one);
+* each bound mission's fragment appears ONLY in its setting chat (no cross-chat leakage);
+* an unbound mission appears as a 'без адреса' row in the owner's Telegram and in no desktop
+  chat (the desktop leg is gone);
+* the numbers in the summary equal an independent SQL query over the same window;
 * a mission is a connected component, so a diamond graph counts a shared card once;
 * a night tick with no board events sends nothing;
 * the morning issue is sent even on a still board — the owner asked to SEE the zero;
@@ -223,8 +227,13 @@ def test_a_night_tick_with_events_sends_and_advances_the_ledger(board, monkeypat
     monkeypatch.setattr(kms, "_journal", lambda verdict, **kw: None)
     sent = []
 
-    async def _capture(runner, text, **kwargs):
-        sent.append(text)
+    async def _capture(runner, issues, *, kind, profile=None):
+        for issue in issues:
+            # On this unbound board every mission is ''без адреса'', so the only issue is
+            # the owner general one — which the group rendered for us already.
+            assert issue["address"] is None
+            sent.append(kms.render_summary(
+                issue["summary"], kind=kind, issue_no=issue.get("issue_no", 0)))
         return [{"platform": "telegram", "chat_id": "125805788", "ok": True, "detail": "123 chars"}]
 
     monkeypatch.setattr(kms, "deliver_summary", _capture)
@@ -246,8 +255,11 @@ def test_the_morning_issue_is_sent_even_on_a_still_board(board, monkeypatch, tmp
     monkeypatch.setattr(kms, "_journal", lambda verdict, **kw: None)
     sent = []
 
-    async def _capture(runner, text, **kwargs):
-        sent.append(text)
+    async def _capture(runner, issues, *, kind, profile=None):
+        for issue in issues:
+            assert issue["address"] is None
+            sent.append(kms.render_summary(
+                issue["summary"], kind=kind, issue_no=issue.get("issue_no", 0)))
         return [{"platform": "telegram", "chat_id": "125805788", "ok": True, "detail": "123 chars"}]
 
     monkeypatch.setattr(kms, "deliver_summary", _capture)
@@ -270,7 +282,7 @@ def test_a_send_that_reached_no_channel_does_not_consume_the_nights_slot(board, 
     monkeypatch.setattr(kms, "state_path", lambda home=None: tmp_path / "ledger.json")
     monkeypatch.setattr(kms, "_journal", lambda verdict, **kw: None)
 
-    async def _all_fail(runner, text, **kwargs):
+    async def _all_fail(runner, issues, *, kind, profile=None):
         return [{"platform": "telegram", "chat_id": "x", "ok": False, "detail": "no-adapter"}]
 
     monkeypatch.setattr(kms, "deliver_summary", _all_fail)
@@ -297,7 +309,7 @@ def test_the_tick_scopes_both_legs_to_the_profile_that_owns_the_owner_chat(board
     monkeypatch.setattr(kms, "owner_delivery_profile", lambda runner: "01-orchestrator")
     seen = {}
 
-    async def _capture(runner, text, *, profile=None):
+    async def _capture(runner, issues, *, kind, profile=None):
         seen["profile"] = profile
         return [{"platform": "telegram", "chat_id": "125805788", "ok": True, "detail": "1 chars"}]
 
@@ -487,11 +499,96 @@ def test_owner_chat_reports_no_owner_chat_when_nothing_is_live(tmp_path, monkeyp
     assert wake.owner_live_chat(object(), "") == ""
 
 
-def test_desktop_leg_without_an_owner_chat_journals_no_owner_chat():
-    """The journal must say ``local=no-owner-chat`` — the honest marker the owner reads."""
-    leg = asyncio.run(kms._send_desktop(object(), "", "текст"))
-    assert leg["ok"] is False
-    assert leg["detail"] == "no-owner-chat"
+def test_email_a_mission_is_grouped_to_its_setting_chat_and_unbound_to_the_owner(board, monkeypatch):
+    """The card's core rule (14.12): a mission's fragment goes ONLY where it was set.
+
+    Mission A (root A) is bound to telegram chat ``111``; Mission B (root B) is bound to a
+    DIFFERENT chat ``222``. ``group_issues`` must put them in two separate issues addressed to
+    ``111`` and ``222`` — never merged into one, never dropped into the owner general. A third
+    card with no origin binding lands in the owner general issue as ''без адреса''.
+    """
+    conn = board["conn"]
+    # Rebind the two mission roots to two different setting chats.
+    for tid, chat in ((board["root_a"], "111"), (board["root_b"], "222")):
+        conn.execute(
+            "UPDATE tasks SET origin_platform='telegram', origin_chat_id=?, origin_thread_id=NULL"
+            " WHERE id=?", (chat, tid))
+    # A third, unbound mission: a lone running card with no origin.
+    root_c = kb.create_task(conn, title="Миссия C: вне привязки", assignee="w5")
+    _set_status(conn, root_c, "running")
+    conn.commit()
+
+    summary = _summary(board)
+    issues = kms.group_issues(summary)
+    by_address = {tuple(sorted(issue["address"].items())) if issue["address"] else None: issue
+                  for issue in issues}
+    assert set(by_address) == {
+        None,
+        (("chat_id", "111"), ("platform", "telegram"), ("thread_id", None)),
+        (("chat_id", "222"), ("platform", "telegram"), ("thread_id", None)),
+    }
+    owner_issue = by_address[None]
+    assert [m["mission"] for m in owner_issue["missions"]] == [root_c]
+    assert all(m["origin"] is None for m in owner_issue["missions"])
+    # The owner general issue renders the unbound mission under 'без адреса'.
+    owner_text = kms.render_summary(owner_issue["summary"], kind="night")
+    assert "Без адреса" in owner_text and "Миссия C" in owner_text
+    # A bound chat's issue carries ONLY that chat's missions.
+    chat_111 = by_address[(("chat_id", "111"), ("platform", "telegram"), ("thread_id", None))]
+    chat_text = kms.render_chat_issue(chat_111["summary"], chat_111, kind="night")
+    assert "Миссия A" in chat_text
+    assert "Миссия B" not in chat_text and "Миссия C" not in chat_text
+
+
+def test_deliver_summary_sends_each_bound_issue_to_its_own_chat_and_no_desktop(monkeypatch):
+    """One issue per setting chat, sent to THAT chat; the owner general goes only to Telegram."""
+    import types
+
+    sent = []
+
+    class _Adapter:
+        async def send(self, chat_id, content, metadata=None):
+            sent.append((chat_id, content, metadata))
+            return types.SimpleNamespace(success=True)
+
+    runner = types.SimpleNamespace(adapters={})
+    from gateway import kanban_owner_mirror as kom
+    monkeypatch.setattr(
+        kom, "_telegram_adapter",
+        lambda runner, profile=None: _Adapter())
+    monkeypatch.setattr(kms, "_owner_telegram_chats", lambda: ["OWNER_TG"])
+
+    issues = [
+        {"address": {"platform": "telegram", "chat_id": "111", "thread_id": None},
+         "missions": [{"title": "Миссия A", "in_work": 1, "queued": 0, "completed": 0,
+                       "blocked": 0, "events": 0, "awaiting": []}],
+         "summary": {"window_start": 0, "window_end": 1, "events_in_window": 0,
+                     "missions_total": 2, "missions_omitted": 0,
+                     "missions": [{"origin": {"platform": "telegram", "chat_id": "111",
+                                             "thread_id": None}, "title": "Миссия A",
+                                  "in_work": 1, "queued": 0, "completed": 0, "blocked": 0,
+                                  "events": 0, "awaiting": []}],
+                     "awaiting": [],
+                     "totals": {"in_work": 1, "queued": 0, "completed": 0, "blocked": 0}}},
+        {"address": None,
+         "missions": [{"title": "Миссия C", "in_work": 1, "queued": 0, "completed": 0,
+                       "blocked": 0, "events": 0, "awaiting": []}],
+         "summary": {"window_start": 0, "window_end": 1, "events_in_window": 0,
+                     "missions_total": 2, "missions_omitted": 0,
+                     "missions": [{"origin": None, "title": "Миссия C",
+                                  "in_work": 1, "queued": 0, "completed": 0, "blocked": 0,
+                                  "events": 0, "awaiting": []}],
+                     "awaiting": [],
+                     "totals": {"in_work": 1, "queued": 0, "completed": 0, "blocked": 0}}},
+    ]
+    legs = asyncio.run(kms.deliver_summary(runner, issues, kind="night"))
+    bound = [s for s in sent if s[0] == "111"]
+    owner = [s for s in sent if s[0] == "OWNER_TG"]
+    assert len(bound) == 1 and "Миссия A" in bound[0][1]
+    assert len(owner) == 1 and "Без адреса" in owner[0][1] and "Миссия C" in owner[0][1]
+    # No desktop chat is ever written (the desktop leg is removed by the 14.12 rule).
+    assert not [s for s in legs if s["platform"] == "local"]
+    assert "local" not in {l["platform"] for l in legs}
 
 
 def test_a_legacy_iso_text_event_row_still_counts_in_the_window(board):
