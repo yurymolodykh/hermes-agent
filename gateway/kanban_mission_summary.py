@@ -202,11 +202,23 @@ def in_night_window(moment: datetime, settings: MissionSummarySettings) -> bool:
     return now >= start or now < end if start > end else start <= now < end
 
 
+def _night_started_previous_day(moment: datetime, settings: MissionSummarySettings) -> bool:
+    """Whether the night relevant to ``moment`` started on the previous calendar day.
+
+    The night window wraps past midnight (``night_start`` > ``night_end``), so the *tail of
+    the night* — the hours from midnight up to ``night_end`` — and everything else before the
+    next ``night_start`` (the daytime, including the morning just after ``night_end``) both
+    belong to the night that started the day before. Only once the clock passes ``night_start``
+    does a new night begin. Gating only on ``now < start`` (not also on ``now < end``) is what
+    rolls the morning issue back to the night that just ended instead of one dated in the future.
+    """
+    return _minutes_of_day(moment) < _hhmm_to_minutes(settings.night_start)
+
+
 def night_date(moment: datetime, settings: MissionSummarySettings) -> str:
     """The calendar date a night window belongs to (the date it started on)."""
-    start = _hhmm_to_minutes(settings.night_start)
     day = moment.date()
-    if _minutes_of_day(moment) < start and _minutes_of_day(moment) < _hhmm_to_minutes(settings.night_end):
+    if _night_started_previous_day(moment, settings):
         day = day - timedelta(days=1)
     return day.isoformat()
 
@@ -215,7 +227,7 @@ def night_window_start(moment: datetime, settings: MissionSummarySettings) -> fl
     """Epoch seconds of the night window this moment belongs to (its ``night_start`` wall-clock)."""
     start = _hhmm_to_minutes(settings.night_start)
     anchor = moment.replace(hour=start // 60, minute=start % 60, second=0, microsecond=0)
-    if _minutes_of_day(moment) < start and _minutes_of_day(moment) < _hhmm_to_minutes(settings.night_end):
+    if _night_started_previous_day(moment, settings):
         anchor = anchor - timedelta(days=1)
     return anchor.timestamp()
 
