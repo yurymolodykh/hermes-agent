@@ -347,6 +347,43 @@ def test_a_quota_wave_is_not_an_attempt(kanban_home: Path) -> None:
         assert _events(conn, tid, "routed_to_analysis") == []
 
 
+def test_worktree_ceiling_deferrals_are_not_attempts(kanban_home: Path) -> None:
+    """Incident replay (``t_03e1fd34``): three ``worktree_wait`` deferrals burned two разбор rounds.
+
+    The host deferred the spawn at the live-worktree ceiling (``worktree_ceiling_wait``,
+    ``retry_status=ready``) — the worker never started, so the card's shape is unmeasured,
+    exactly the ``key_slot_wait`` class. The deferrals must not count as runs or machine
+    volume, and the gate must stay silent.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="worktree ceiling victim", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        now = int(time.time())
+        for i in range(3):
+            # The dispatcher closes the deferred run with the retry status and a zero
+            # duration; a non-zero duration is also written here so the machine_seconds
+            # exclusion is pinned, not just the runs exclusion (0 == 0 passes either way).
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at, metadata) VALUES (?, ?, 'ready', 'worktree_wait', ?, ?, ?)",
+                (tid, "03-software-engineer", now - 300 + i * 60, now - 300 + i * 60 + 90,
+                 '{"reason": "live worktree ceiling reached"}'),
+            )
+        conn.commit()
+
+        stats = kbl.lifetime_stats(conn, tid)
+
+        assert stats["runs"] == 0, "a host deferral at the worktree ceiling is not an attempt"
+        assert stats["machine_seconds"] == 0, "a deferred spawn consumed no machine volume"
+        assert kbl.escalation_reason(stats) is None
+        assert kbl.escalate_if_stuck(conn, tid) is None, "no разбор for capacity deferrals"
+        card = kb.get_task(conn, tid)
+        assert card is not None and card.status == "ready"
+        assert _events(conn, tid, "routed_to_analysis") == []
+
+
 def test_the_same_three_deaths_as_timeouts_still_trip_the_gate(kanban_home: Path) -> None:
     """The exemption is the outcome, not the count: real work that timed out trips."""
     with kbc.connect() as conn:
