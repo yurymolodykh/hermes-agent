@@ -1113,7 +1113,7 @@ def _recover_session_origins(conn: sqlite3.Connection) -> int:
         conn.execute(
             "UPDATE tasks SET origin_platform=?, origin_chat_id=?, origin_thread_id=?, "
             "origin_user_id=?, origin_session_id=? WHERE id=? AND origin_platform IS NULL",
-            (*hit, r["id"]),
+            (*hit, r["session_id"], r["id"]),
         )
         recovered += 1
     return recovered

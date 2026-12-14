@@ -1927,10 +1927,6 @@ def test_backfill_recovers_and_marks_unknown(kanban_home, monkeypatch, tmp_path)
         kbn.add_notify_sub(conn, task_id=with_sub, platform="telegram",
                            chat_id="sub-chat", thread_id="3")
         parent = kb.create_task(conn, title="bound parent")
-        conn.execute(
-            "UPDATE tasks SET origin_platform='telegram', origin_chat_id='p-chat' "
-            "WHERE id = ?", (parent,),
-        )
         child = kb.create_task(conn, title="bare child")
         kb.link_tasks(conn, parent, child)
         orphan = kb.create_task(conn, title="nothing to recover")
@@ -1943,10 +1939,15 @@ def test_backfill_recovers_and_marks_unknown(kanban_home, monkeypatch, tmp_path)
             "'{\"owner_home_fallback\":true}', 1, 0)",
             (fallback_card,),
         )
-        # Simulate the pre-binding shape: wipe what creation stamped.
+        # Simulate the pre-binding shape: wipe what creation stamped, then put
+        # the parent's binding back (a card bound before the wipe stays bound).
         conn.execute("UPDATE tasks SET origin_platform = NULL, origin_chat_id = NULL, "
                      "origin_thread_id = NULL, origin_user_id = NULL, "
                      "origin_session_id = NULL")
+        conn.execute(
+            "UPDATE tasks SET origin_platform='telegram', origin_chat_id='p-chat' "
+            "WHERE id = ?", (parent,),
+        )
         # A state.db holding the creating session of ``with_session``.
         state = sqlite3.connect(tmp_path / "state.db")
         state.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, "

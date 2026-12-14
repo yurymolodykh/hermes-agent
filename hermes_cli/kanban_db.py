@@ -2015,7 +2015,7 @@ def finalize_origin(conn: sqlite3.Connection, task_id: str, *, stamp_unknown: bo
                 for col in ORIGIN_COLUMNS[:4]
             )
             + " WHERE id = ? AND origin_platform IS NULL",
-            (task_id, *([marker] * 4), task_id),
+            (*([marker] * 4), task_id),
         )
         if stamp_unknown:
             conn.execute(
