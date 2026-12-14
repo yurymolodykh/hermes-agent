@@ -1175,6 +1175,139 @@ def test_inherited_sub_for_open_child_stays_caught_up(kanban_home):
         conn.close()
 
 # ---------------------------------------------------------------------------
+# Late-subscription swallow (t_1d4fff59 / t_923fe40a, 14.12.2026): a card born
+# ``blocked`` whose subscription is inherited/created only AFTER the card moved
+# past the decision gets a caught-up watermark above the ``blocked`` event.
+# The event is then claimable by nobody — it must surface through the
+# ``sub-born-above-event`` collector branch so the suppression journal gets a
+# reason row instead of silence ("просто исчезло").
+# ---------------------------------------------------------------------------
+
+def _collector_rows(conn, tid, event_id):
+    from hermes_cli import kanban_db_notify as kbn
+    kbn._ensure_unsubscribed_terminal_table(conn)
+    return [r for r in kbn.unsubscribed_terminal_events(conn)
+            if r["task_id"] == tid and r["event_id"] == event_id]
+
+def test_late_inherited_sub_above_resolved_block_surfaces_for_suppression(kanban_home):
+    """t_923fe40a live repro: born blocked → unblocked → subscription arrives late."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="root", assignee=None)
+        _add_full_parent_sub(kb, conn, parent)
+        child = kb.create_task(
+            conn, title="born blocked, linked late", assignee="w1",
+            initial_status="blocked",
+        )
+        blocked_ev = _blocked_event_id(conn, child)
+        assert kb.unblock_task(conn, child)
+        kb.link_tasks(conn, parent, child)  # late inheritance: sub born above the block
+        subs = kbn.list_notify_subs(conn, child)
+        assert subs, "link_tasks must inherit the parent subscription"
+        assert int(subs[0]["last_event_id"]) >= blocked_ev, (
+            "the late subscription is born above the resolved block"
+        )
+        rows = _collector_rows(conn, child, blocked_ev)
+        assert rows, (
+            "a blocked event no subscription can claim must surface for "
+            "suppression journaling, not vanish"
+        )
+        assert rows[0]["reason"] == "sub-born-above-event", rows[0]
+    finally:
+        conn.close()
+
+def test_late_sub_while_card_still_blocked_keeps_decision_claimable(kanban_home):
+    """Control: a subscription created while the card is STILL blocked anchors below
+    the decision (t_1e3f4d3a fix) — claimable, so the collector must not journal it."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        child = kb.create_task(
+            conn, title="born blocked, late sub", assignee="w1", initial_status="blocked",
+        )
+        blocked_ev = _blocked_event_id(conn, child)
+        kbn.add_notify_sub(
+            conn, task_id=child, platform="telegram", chat_id="chat9",
+            user_id="u9", user_id_alt="alt9",
+        )
+        subs = kbn.list_notify_subs(conn, child)
+        assert int(subs[0]["last_event_id"]) < blocked_ev, (
+            "the still-blocked anchor must keep the decision claimable"
+        )
+        assert _collector_rows(conn, child, blocked_ev) == []
+    finally:
+        conn.close()
+
+def test_claimed_decision_is_not_collected_as_born_above(kanban_home):
+    """The claim is the fork into delivery or stale suppression; once a subscription
+    claimed the decision, the collector must never journal it as born-above."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="root", assignee=None)
+        _add_full_parent_sub(kb, conn, parent)
+        child = kb.create_task(
+            conn, title="born blocked child", assignee="w1",
+            parents=[parent], initial_status="blocked",
+        )
+        blocked_ev = _blocked_event_id(conn, child)
+        _, _, events = kbn.claim_unseen_events_for_sub(
+            conn, task_id=child, platform="telegram", chat_id="chat1",
+            thread_id="topic1", kinds=["blocked"],
+        )
+        assert [ev.kind for ev in events] == ["blocked"]
+        assert _collector_rows(conn, child, blocked_ev) == [], (
+            "a claimed decision has a trail; the collector must not re-journal it"
+        )
+    finally:
+        conn.close()
+
+def test_decision_predating_subscription_is_not_collected(kanban_home):
+    """Control for the pre-date guard: a subscription that existed when the block
+    fired and has since moved its watermark past it (claimed-and-delivered, incl.
+    rows predating claim-marking) must not be journalled."""
+    import hermes_cli.kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="live card", assignee="w1")
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="telegram", chat_id="chat5",
+            user_id="u5", user_id_alt="alt5",
+        )
+        # The subscription must PRE-DATE the block event for the guard to apply;
+        # inside one test second the epoch-second timestamps would be equal.
+        conn.execute(
+            "UPDATE kanban_notify_subs SET created_at = created_at - 3600 WHERE task_id = ?",
+            (tid,),
+        )
+        conn.commit()
+        kb.block_task(conn, tid, reason="need input", kind="needs_input")
+        blocked_ev = _blocked_event_id(conn, tid)
+        # Simulate the watermark having advanced past the decision (claim/delivery).
+        conn.execute(
+            "UPDATE kanban_notify_subs SET last_event_id = "
+            "(SELECT MAX(id) FROM task_events WHERE task_id = ?) WHERE task_id = ?",
+            (tid, tid),
+        )
+        conn.commit()
+        assert _collector_rows(conn, tid, blocked_ev) == []
+    finally:
+        conn.close()
+
+# ---------------------------------------------------------------------------
 # Stale done-subscription GC (purge_stale_done_notify_subs)
 # ---------------------------------------------------------------------------
 
