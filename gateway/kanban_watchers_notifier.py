@@ -1992,6 +1992,7 @@ class _KanbanNotification:
                         summary=self.mission_root,
                         artifacts_path=_kmt.artifacts_dir_path(),
                         source=self._wake_source() if self.is_push_adapter else None,
+                        runner=self.runner,
                     )
                     # A mission-terminal delivery never writes passive_local:final for its root.
                     continue

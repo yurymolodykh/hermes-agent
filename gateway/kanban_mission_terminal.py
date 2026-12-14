@@ -17,8 +17,12 @@ wait on).
 
 Delivery accounting is the board's delivery journal (``record_delivered``). A ``mission_terminal``
 row with a delivery outcome is the proof an event actually left; the absence of a row is the
-proof it did not (a failed wake that also failed its telegram fallback journals ``mission_terminal:fail``).
-It NEVER journals ``passive_local:final``: a mission closing is not a single card's final.
+proof it did not (a failed wake that also failed its history write AND its telegram copy journals
+``mission_terminal:fail``). When the wake fails for any reason the closing is FIRST durably
+recorded INTO the parent session's history (``mission_terminal:persisted`` — the guaranteed
+path that keeps a closed mission in its own session), and only if that history write ALSO fails
+does it fall back to a telegram-only ``mission_terminal:fallback``. It NEVER journals
+``passive_local:final``: a mission closing is not a single card's final.
 """
 
 import json
@@ -34,6 +38,12 @@ _TERMINAL_STATUSES = frozenset({"done", "archived"})
 _OPEN_STATUSES = frozenset({"todo", "ready", "running", "scheduled", "blocked", "review"})
 # Journal reasons this module writes.
 REASON = "mission_terminal"
+# The wake to the parent session failed but the closing was durably recorded INTO the parent
+# session's history (``mission_terminal:persisted``) — the new guaranteed path; a telegram copy
+# may or may not also have landed (the row's ``outcome`` says which). It is distinct from
+# ``mission_terminal:fallback`` (wake failed AND the history write failed, only a telegram copy
+# reached) and from ``mission_terminal:fail`` (nothing reached at all).
+REASON_PERSISTED = "mission_terminal:persisted"
 REASON_FALLBACK = "mission_terminal:fallback"
 REASON_FAIL = "mission_terminal:fail"
 # The reason a mission's terminal delivery was SKIPPED: this component already had its one
@@ -377,16 +387,21 @@ def should_deliver_mission(summary: dict) -> bool:
 
 
 def journal(reason: str, *, root_id: str, chat_id: str, platform: str,
-            artifacts: list[str], outcome: str = "") -> None:
-    """Write the delivery row; never raises (a journal failure is a logging problem)."""
+            artifacts: list[str], outcome: str = "") -> bool:
+    """Write the delivery row; never raises (a journal failure is a logging problem).
+
+    Returns True when the row landed, False when it could not be written — callers use the return
+    to decide whether the event actually LEFT (the journal row is the proof it did). A journal
+    failure must never raise into the tick and never cancel an independent channel's copy.
+    """
     try:
         from gateway.owner_delivery_policy import record_delivered
     except Exception:  # health: allow BLE001 -- never break the tick
         logger.warning("kanban mission terminal: delivery journal unavailable; outcome=%s", outcome)
-        return
-    record_delivered(
+        return False
+    return record_delivered(
         task_id=root_id, event_kind=REASON, platform=platform, chat_id=chat_id,
-        reason=reason, artifacts=[Path(p).name for p in artifacts],
+        reason=reason, artifacts=[Path(p).name for p in artifacts], outcome=outcome,
     )
 
 
@@ -436,6 +451,31 @@ async def _wake_attempts(adapter: Any, *, summary: dict, session_id: str,
     return f"{last_err!r} after {FALLBACK_ATTEMPTS} attempts"
 
 
+async def _persist_history(runner: Any, *, text: str, session_id: str) -> bool:
+    """Duably record the mission closing INTO the parent session's history; never raises.
+
+    Uses ``gateway.wake.persist_kanban_passive_delivery`` — the same passive path a closed-card
+    final uses: it writes a durable transcript ``display_kind`` row FIRST (so the closing stays in
+    the session's history even when the window is closed and no live route exists), then publishes
+    a live ``message.interim`` frame to the open window (a closed window keeps just the history).
+    It never starts an agent turn and never enters the turn FIFO. Returns True only when the
+    durable write landed; any failure (missing session/store, storage error) returns False and must
+    never cancel the independent telegram copy nor raise into the tick.
+    """
+    from gateway.wake import persist_kanban_passive_delivery
+    if runner is None:
+        return False
+    try:
+        await persist_kanban_passive_delivery(runner, text=text, session_id=session_id)
+        return True
+    except Exception as exc:  # health: allow BLE001 -- a broken history write must not kill the tick
+        logger.warning(
+            "kanban mission terminal: durable history write for session %s failed: %s",
+            session_id, exc,
+        )
+        return False
+
+
 async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id: str,
                                   session_id: str, profile: Optional[str] = None,
                                   notification_category: str = "result",
@@ -445,18 +485,28 @@ async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id
                                   summary: Optional[dict] = None,
                                   dedup_path: Any = None,
                                   artifacts_path: Any = None,
-                                  source: Any = None) -> str:
+                                  source: Any = None,
+                                  runner: Any = None) -> str:
     """Deliver the mission-terminal wake to ``session_id``; fall back to the reserved telegram
     chat after ``FALLBACK_ATTEMPTS`` failed wake turns.
 
     ``summary`` may be supplied already-collected (the notifier collects on its board
     connection and hands it over); otherwise it is collected read-only from ``db_path``.  Works on a
     connection (has ``.execute``) or a path.  Returns the reason written to the journal so callers
-    can tell ``mission_terminal`` (wake landed) from ``mission_terminal:fallback`` (wake failed,
-    telegram used) from ``mission_terminal:fail`` (both failed — the event did NOT leave; no
+    can tell ``mission_terminal`` (wake landed) from ``mission_terminal:persisted`` (wake failed
+    but the closing was durably recorded INTO the parent session's history) from
+    ``mission_terminal:fallback`` (wake failed AND the history write failed, only a telegram copy
+    reached) from ``mission_terminal:fail`` (nothing reached — the event did NOT leave; no
     delivery row is a proof of non-delivery) from ``mission_terminal:dedup`` (this component
     already had its one terminal delivery — no new row written). Never raises: delivery
     accounting is the journal, not an exception.
+
+    ``runner`` is the GatewayRunner the notifier owns (NOT the first ``adapter`` argument): when
+    the wake fails for any reason, the mission closing is durably recorded into ``session_id``'s
+    history via ``_persist_history`` (``persist_kanban_passive_delivery``) BEFORE the telegram
+    copy, so the closing stays in the session that spawned it even when the window is closed and
+    no live route exists. A broken history write must not cancel the telegram copy, and vice versa;
+    neither raises into the tick.
 
     ``dedup_path`` lets a caller route the durable dedup marker (defaults to
     ``dedup_journal_path()``); ``artifacts_path`` is where ``render_mission`` writes the full
@@ -502,19 +552,46 @@ async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id
                 artifacts=summary["artifacts"], outcome="wake")
         _mark_component_delivered(sig, dedup_path)
         return REASON
-    # Fallback: the reserved telegram chat.
-    try:
-        journal(REASON_FALLBACK, root_id=root_id, chat_id=fallback_chat,
-                platform=FALLBACK_TELEGRAM_PLATFORM, artifacts=summary["artifacts"],
-                outcome=err)
-        # The event LEFT (via the telegram fallback) — this component has had its one terminal
+    # Wake failed (any reason: no live route, WakeNotAccepted, storage_unavailable, …). The mission
+    # closing must STILL stay in the history of the session that spawned it, so record it there
+    # durably FIRST (order: durable write, then the interim frame persist publishes to any open
+    # window, then the telegram copy). The two channels are independent: a broken history write
+    # must not cancel the telegram copy, and vice versa; neither raises into the tick.
+    text = render_mission(summary, artifacts_path=artifacts_path)
+    history_written = await _persist_history(runner, text=text, session_id=session_id)
+    # Only the durable history write decides whether the primary outcome is ``persisted``
+    # (recorded in history) or ``fallback`` (telegram-only). A history write that failed must not
+    # cancel the telegram copy; neither path raises into the tick.
+    if history_written:
+        # The primary record IS the session history; the journal row names that session. A
+        # telegram copy may also land, but the persisted reason already proves the closing did
+        # not get lost — the requirement's "(+ Telegram)" arm. A broken JOURNAL (this row) never
+        # undoes the durable history write: the history row is independent of it.
+        journal(REASON_PERSISTED, root_id=root_id, chat_id=session_id, platform=platform,
+                artifacts=summary["artifacts"], outcome=f"history;wake:{err}")
+        # The event LEFT — in the session history — so this component has had its one terminal
         # delivery; a later root of it must not send a copy.
         _mark_component_delivered(sig, dedup_path)
-        logger.warning("kanban mission terminal: wake for %s failed; fell back to %s:%s — %s",
-                       root_id, FALLBACK_TELEGRAM_PLATFORM, fallback_chat, err)
+        logger.warning(
+            "kanban mission terminal: wake for %s failed (%s); recorded in session %s history",
+            root_id, err, session_id,
+        )
+        return REASON_PERSISTED
+    # The history write did not land; the telegram copy is the only remaining channel.
+    if journal(REASON_FALLBACK, root_id=root_id, chat_id=fallback_chat,
+               platform=FALLBACK_TELEGRAM_PLATFORM, artifacts=summary["artifacts"],
+               outcome=err):
+        # The event LEFT (via the telegram copy) — this component has had its one terminal
+        # delivery; a later root of it must not send a copy.
+        _mark_component_delivered(sig, dedup_path)
+        logger.warning("kanban mission terminal: wake for %s failed (%s); history write failed; "
+                       "fell back to %s:%s",
+                       root_id, err, FALLBACK_TELEGRAM_PLATFORM, fallback_chat)
         return REASON_FALLBACK
-    except Exception:  # health: allow BLE001 -- never raise to the tick
-        journal(REASON_FAIL, root_id=root_id, chat_id=fallback_chat,
-                platform=FALLBACK_TELEGRAM_PLATFORM, artifacts=summary["artifacts"],
-                outcome=err)
-        return REASON_FAIL
+    # Nothing left — neither history nor telegram: journal a fail and do NOT mark the component
+    # delivered, so a later close can try again. The event is never silently lost: the fail row
+    # carries the reason it did not arrive.
+    journal(REASON_FAIL, root_id=root_id, chat_id=fallback_chat,
+            platform=FALLBACK_TELEGRAM_PLATFORM, artifacts=summary["artifacts"],
+            outcome=err)
+    return REASON_FAIL

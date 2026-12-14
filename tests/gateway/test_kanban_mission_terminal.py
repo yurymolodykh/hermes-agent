@@ -211,7 +211,7 @@ def test_deliver_mission_terminal_falls_back_after_n_failures(monkeypatch):
     recorded = []
     monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
     monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
-                        lambda **kw: recorded.append(kw))
+                        lambda **kw: (recorded.append(kw), True)[1])
 
     runner = _PushAdapter(push=False)  # non-push: no SessionSource required; wake fails -> telegram fallback
     reason = asyncio.run(k.deliver_mission_terminal(
@@ -404,4 +404,185 @@ def test_many_artifacts_truncated_to_file(tmp_path):
     with open(full[0], encoding="utf-8") as fh:
         written = [ln for ln in fh.read().splitlines() if ln]
     assert written == arts, "the file holds EVERY artifact path, in order"
+
+
+# --- t_1d4fff59: a failed wake must durably persist into the parent session, not just Telegram ---
+
+
+class _RecordingStore:
+    def __init__(self):
+        self.rows = []
+
+    def append_to_transcript(self, session_id, message):
+        self.rows.append((session_id, message))
+
+
+class _FakeRunner:
+    """A GatewayRunner stand-in: carries a ``session_store`` (used by persist_kanban_passive_delivery)."""
+
+    def __init__(self, store=None):
+        self.session_store = store if store is not None else _RecordingStore()
+
+
+class _BrokenStore:
+    def append_to_transcript(self, session_id, message):
+        raise RuntimeError("storage_unavailable")
+
+
+class _WakeErr(Exception):
+    pass
+
+
+def _failing_wake(monkeypatch):
+    async def fake_deliver_wake(_adapter, **kw):
+        raise _WakeErr("storage_unavailable")
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+
+
+def test_failed_wake_persists_history_and_journals_persisted(monkeypatch, tmp_path):
+    """A closed mission whose wake fails is durably recorded INTO the parent session's history
+    (the closing stays in its own session) and journals ``mission_terminal:persisted`` — even
+    with no live route (the durable transcript row is what survives a closed window)."""
+    conn, root = _closed_mission()
+    recorded = []
+    _failing_wake(monkeypatch)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: (recorded.append(kw), True)[1])
+    runner = _FakeRunner()
+    summary = k.collect_mission(conn, root)
+    reason = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+
+    assert reason == "mission_terminal:persisted"
+    # The full wake text (stamp + reports + artifacts) is in the parent session's history.
+    assert len(runner.session_store.rows) == 1
+    sess, message = runner.session_store.rows[0]
+    assert sess == "sess-parent"
+    assert message["content"] == k.render_mission(summary)
+    for tid in ("m1", "m1b", "m1c"):
+        assert tid in message["content"]
+    assert "mission.pdf" in message["content"]
+    # It is a passive display row: never queued to the turn FIFO.
+    assert message["role"] == "user"
+    assert message["display_kind"] == "internal_notification"
+    # Journal row names the session, reason persisted.
+    assert any(r["reason"] == "mission_terminal:persisted" for r in recorded)
+    assert any(r["chat_id"] == "sess-parent" for r in recorded
+               if r["reason"] == "mission_terminal:persisted")
+    assert not any(r["reason"] == "mission_terminal:fail" for r in recorded)
+    # Dedup is set: a repeat of the same component is dedup'ed without a second history row.
+    again = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+    assert again == k.REASON_DEDUP
+    assert len(runner.session_store.rows) == 1
+    assert len([r for r in recorded if r["reason"] == "mission_terminal:persisted"]) == 1
+
+
+def test_failed_wake_persisted_history_no_turn_no_fifo(monkeypatch, tmp_path):
+    """Requirement 3: a FAILED wake that persists publishes a live interim frame AFTER the durable
+    write (order), never starts an agent turn, and puts nothing in the turn queue."""
+    conn, root = _closed_mission()
+    recorded = []
+    order = []
+    published = []
+
+    async def fake_deliver_wake(_adapter, **kw):
+        order.append("wake")
+        raise _WakeErr("no live route")
+
+    def fake_publish(session_id, ev_type, payload):
+        order.append("publish")
+        published.append((session_id, ev_type, payload))
+
+    store = _RecordingStore()
+    orig_append = store.append_to_transcript
+
+    def append_and_order(session_id, message):
+        order.append("durable")
+        orig_append(session_id, message)
+
+    store.append_to_transcript = append_and_order
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: (recorded.append(kw), True)[1])
+    monkeypatch.setattr("gateway.session_plugin_rpc.publish_session_event", fake_publish)
+    runner = _FakeRunner(store)
+
+    reason = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+
+    assert reason == "mission_terminal:persisted"
+    # Durable write happened BEFORE the live publish (order is load-bearing).
+    assert "durable" in order and "publish" in order
+    assert order.index("durable") < order.index("publish")
+    # The published interim frame matches the durable row's correlation id and text.
+    assert published and published[0][1] == "message.interim"
+    assert published[0][2]["text"] == store.rows[0][1]["content"]
+    assert published[0][2]["message_uid"] == store.rows[0][1]["display_metadata"]["message_uid"]
+    # No agent turn / no FIFO: the transcript row is a passive display row, never 'user' turn.
+    assert store.rows[0][1]["display_kind"] == "internal_notification"
+
+
+def test_failed_wake_persisted_and_telegram_both_available(monkeypatch, tmp_path):
+    """Requirement 4 (history OK × Telegram OK): both channels work, journal shows persisted, the
+    event is not lost, the tick does not raise."""
+    conn, root = _closed_mission()
+    recorded = []
+    _failing_wake(monkeypatch)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: (recorded.append(kw), True)[1])
+    runner = _FakeRunner()
+    reason = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+    assert reason == "mission_terminal:persisted"
+    assert len(runner.session_store.rows) == 1
+    assert any(r["reason"] == "mission_terminal:persisted" for r in recorded)
+
+
+def test_failed_wake_history_broken_telegram_ok_falls_back(monkeypatch, tmp_path):
+    """Requirement 4 (history NOT available × Telegram OK): a broken history write must NOT cancel
+    the telegram copy — the outcome is ``mission_terminal:fallback`` and the event still leaves."""
+    conn, root = _closed_mission()
+    recorded = []
+    _failing_wake(monkeypatch)
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        lambda **kw: (recorded.append(kw), True)[1])
+    runner = _FakeRunner(_BrokenStore())
+    reason = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+    assert reason == "mission_terminal:fallback"
+    assert any(r["reason"] == "mission_terminal:fallback" for r in recorded)
+    assert not any(r["reason"] == "mission_terminal:fail" for r in recorded)
+
+
+def test_failed_wake_history_and_telegram_both_fail(monkeypatch, tmp_path):
+    """Requirement 4 (history NOT available × Telegram NOT available): journal ``mission_terminal:fail``
+    with the reason — never a silent loss, never a raise into the tick."""
+    conn, root = _closed_mission()
+    recorded = []
+    _failing_wake(monkeypatch)
+
+    class _JournalNever:
+        def _record(self, **kw):
+            recorded.append(kw)
+            return False
+    monkeypatch.setattr("gateway.owner_delivery_policy.record_delivered",
+                        _JournalNever()._record)
+    runner = _FakeRunner(_BrokenStore())
+
+    reason = asyncio.run(k.deliver_mission_terminal(
+        object(), db_path=conn, root_id=root, session_id="sess-parent",
+        source=_fake_source(), dedup_path=tmp_path / "dedup.log", runner=runner))
+    assert reason == "mission_terminal:fail"
+    # The fail row carries the reason — the event is not silently lost; the component is NOT marked
+    # delivered, so a later close can try again.
+    fail_rows = [r for r in recorded if r["reason"] == "mission_terminal:fail"]
+    assert fail_rows and all(r.get("outcome") for r in fail_rows)
+
+
 

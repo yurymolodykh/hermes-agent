@@ -395,12 +395,16 @@ def record_delivered(
     path: Optional[Path] = None,
     now: Optional[float] = None,
     artifacts: Sequence[str] = (),
+    outcome: str = "",
 ) -> bool:
     """Append one jsonl row to the DELIVERY journal; never raises.
 
     Same shape as :func:`record_suppressed` so one reader can scan both, and the same rule: a
     journal failure is a logging problem, never a delivery problem. ``artifacts`` is the
     optional list of file names this row concerns, kept for the observability digests.
+    ``outcome`` is an optional free-text cause/outcome detail (e.g. why a delivery fell back or
+    failed) kept for the observability digests; a reader greps by ``reason`` and never depends on
+    ``outcome`` being present.
     """
     row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
@@ -410,6 +414,8 @@ def record_delivered(
         "chat_id": chat_id,
         "reason": reason,
     }
+    if outcome:
+        row["outcome"] = outcome
     if artifacts:
         row["artifacts"] = list(artifacts)
     try:
