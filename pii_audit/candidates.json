@@ -1,0 +1,682 @@
+{
+ "candidates": {
+  "nto.activity_tag": [
+   {
+    "column": "name",
+    "type": "text",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "nto.partner": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "nto.profile_cluster": [
+   {
+    "column": "name",
+    "type": "text",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "nto.profile_tag": [
+   {
+    "column": "name",
+    "type": "text",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "nto.season": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "nto.yacontest_problem": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "onti.account": [
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "onti.achievement": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "onti.role": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "onti.user": [
+   {
+    "column": "nick",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "surname",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "midname",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "contact",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "onti.vktemplate": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.auth_group": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.auth_permission": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.event_deferred_notifications_templates": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.file_meta": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.lock_namespace": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_achievementrole": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_education": [
+   {
+    "column": "full_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_email": [
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_eventfield": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_eventfinancing": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_fileupload": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_githubrepo": [
+   {
+    "column": "full_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_gitlabproject": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_kaggleprofile": [
+   {
+    "column": "display_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_legalentity": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "director",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "signer_email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "signer_phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "signer_first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "signer_last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "signer_middle_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_organization": [
+   {
+    "column": "full_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "contact_email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "contact_phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "contact_first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "contact_last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "contact_middle_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_persdatahash": [
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_personinfo": [
+   {
+    "column": "first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "middle_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_programminglanguage": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_stackoverflowbadge": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_stackoverflowtag": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_talentsqlquery": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_teamassignmentfield": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_teamperson": [
+   {
+    "column": "writer",
+    "type": "USER-DEFINED",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_telegramauth": [
+   {
+    "column": "first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "talent.package_user": [
+   {
+    "column": "first_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "last_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "middle_name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   },
+   {
+    "column": "snils",
+    "type": "character varying",
+    "cats": [
+     "СНИЛС"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "talent.package_usergir": [
+   {
+    "column": "parent_phone",
+    "type": "character varying",
+    "cats": [
+     "телефон"
+    ],
+    "direct_fio": false
+   },
+   {
+    "column": "parent_email",
+    "type": "character varying",
+    "cats": [
+     "email"
+    ],
+    "direct_fio": false
+   }
+  ],
+  "venue.tag": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ],
+  "venue.venue": [
+   {
+    "column": "name",
+    "type": "character varying",
+    "cats": [
+     "ФИО"
+    ],
+    "direct_fio": true
+   }
+  ]
+ },
+ "excluded_notes": {
+  "collect_phones": "флаг-настройка (собирать ли телефоны), не значение телефона",
+  "collect_snils": "флаг-настройка, не значение СНИЛС",
+  "phone_confirmed": "флаг подтверждения",
+  "no_middle_name": "булев флаг",
+  "notification_email_message": "текст уведомления, не адрес",
+  "emailcode_id": "id",
+  "kaggle_username": "логин сторонней платформы (по решению владельца id сторонних платформ не ПДн)",
+  "username": "логин сторонней платформы (kaggle/telegram)",
+  "telegram_id": "id сторонней платформы",
+  "short_name": "краткое название организации/сущности",
+  "name_with_type": "название гео-объекта с типом",
+  "codename": "машинное имя права",
+  "namespace": "служебное",
+  "signer_post": "должность, не ФИО",
+  "contact_link": "ссылка",
+  "is_personal": "булев флаг",
+  "person_id": "id",
+  "persons_count": "счётчик",
+  "cancellation_reason": "текст причины",
+  "requires_telegram": "флаг"
+ }
+}
