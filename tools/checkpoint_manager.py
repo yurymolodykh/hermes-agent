@@ -411,6 +411,98 @@ def _unstage_excluded(store: Path, working_dir, index_file: Path) -> tuple[str, 
     return _UNSTAGE_OK, ""
 
 
+def _gitignore_seg_match(segs: list[str], parts: list[str]) -> bool:
+    """Match rooted gitignore path segments against path parts, honouring ``**``
+    as a zero-or-more wildcard and ``*``/``?``/``[..]`` via ``fnmatchcase``."""
+
+    def rec(si: int, pi: int) -> bool:
+        if si == len(segs):
+            return pi == len(parts)
+        seg = segs[si]
+        if seg == "**":
+            return any(rec(si + 1, k) for k in range(pi, len(parts) + 1))
+        return pi < len(parts) and fnmatch.fnmatchcase(parts[pi], seg) and rec(si + 1, pi + 1)
+
+    return rec(0, 0)
+
+
+def _excluded_dir(store: Path, working_dir) -> Optional[str]:
+    """First ancestor (or ``working_dir`` itself) covered by a *directory*
+    exclusion from the store's ``info/exclude``, else ``None``.
+
+    ``git check-ignore`` cannot run against the bare store (it refuses to run
+    outside a work tree), so directory patterns (trailing ``/``, no leading
+    ``!``) are matched here in Python, component-wise.  Because the excludes
+    are rooted at the filesystem root for an absolute workdir, a slashless
+    directory pattern matches the *basename* of any ancestor, while a rooted
+    pattern (``cron/output/``) must match the full component chain; the last
+    matching rule wins so a later ``!foo/`` re-includes ``foo``.
+    """
+    exclude = store / "info" / "exclude"
+    try:
+        text = exclude.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    patterns: list[tuple[bool, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        neg = line.startswith("!")
+        body = line[1:].strip() if neg else line
+        if not body.endswith("/"):       # only a directory pattern can exclude a workdir
+            continue
+        patterns.append((neg, body[:-1]))
+    if not patterns:
+        return None
+    cand = _normalize_path(working_dir)
+    while True:
+        parts = list(cand.parts)
+        rel = parts[1:] if parts and parts[0] == "/" else parts
+        decision: Optional[bool] = None
+        for neg, pat in patterns:
+            if "/" in pat:
+                matched = _gitignore_seg_match(pat.split("/"), rel)
+            else:
+                matched = bool(rel) and fnmatch.fnmatchcase(rel[-1], pat)
+            if matched:
+                decision = neg
+        if decision is False:            # last matching rule excludes (not a negation)
+            return str(cand)
+        if cand.parent == cand:
+            break
+        cand = cand.parent
+    return None
+
+
+def _drop_excluded_project(store: Path, working_dir: str) -> bool:
+    """Remove a project registration for ``working_dir`` when it falls under an
+    excluded directory, so a path captured *before* it was excluded stops being
+    a store project.  Uses the same canonical path the pruner does — delete the
+    per-project ref, then the per-project index and metadata.  Nothing is
+    touched when ``working_dir`` is not excluded or not registered.
+
+    Must be called while the snapshot loop already holds the store lock (the
+    ``_take`` path does): it must not re-acquire it, and maintenance inside a
+    snapshot must never block or deadlock it.
+    """
+    if not _excluded_dir(store, working_dir):
+        return False
+    dir_hash = _project_hash(working_dir)
+    meta_path = _project_meta_path(store, dir_hash)
+    if not meta_path.exists():
+        return False
+    try:
+        _run_git(["update-ref", "-d", _ref_name(dir_hash)], store, str(store.parent),
+                 allowed_returncodes={128})
+        _unlink_quiet(_index_path(store, dir_hash))
+        _unlink_quiet(meta_path)
+    except Exception:                      # maintenance must never block a snapshot
+        logger.debug("Could not drop excluded project %s", working_dir, exc_info=True)
+        return False
+    return True
+
+
 def _ledger_path(store: Path, dir_hash: str) -> Path:
     return store / _LEDGERS_DIRNAME / f"{dir_hash}.json"
 
@@ -1724,6 +1816,18 @@ class CheckpointManager(LockHygiene):
         if err:
             logger.debug("Checkpoint store init failed: %s", err)
             self._record_failure(working_dir, "store init", err or "unknown")
+            return False
+
+        # A working directory that now falls under an excluded directory (e.g.
+        # ``cache/``) must never become (or stay) a store project, even if it was
+        # captured before the exclusion.  Drop any stale registration and skip,
+        # so a re-snapshot can't re-track it or grow the store with thrown-away
+        # cache data.
+        excluded = _excluded_dir(store, working_dir)
+        if excluded:
+            _drop_excluded_project(store, working_dir)
+            _note_skip(store, "excluded directory", working_dir,
+                       f"workdir under excluded directory {excluded!r}")
             return False
 
         _touch_project(store, working_dir)
