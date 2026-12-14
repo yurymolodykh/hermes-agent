@@ -105,6 +105,7 @@ async def test_notifier_retries_unaccepted_wake_without_repeating_pings(tmp_path
             tid = kb.create_task(conn, title=mode, assignee="worker", session_id=key)
             kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42",
                                user_id="42", chat_type="dm", delivery_mode=mode)
+            conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = '42' WHERE id = ?", (tid,))
             kb.complete_task(conn, tid, summary="handoff")
             tids[mode] = tid
     finally:
@@ -165,6 +166,7 @@ async def test_suppressed_ping_has_no_sent_receipt_but_wake_executes(tmp_path, m
         tid = kb.create_task(conn, title="failure", assignee="worker", session_id=key)
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42",
                           user_id="42", chat_type="dm", delivery_mode="notify+wake")
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = '42' WHERE id = ?", (tid,))
         kb.block_task(conn, tid, reason="worker failure", kind="transient")
     finally:
         conn.close()

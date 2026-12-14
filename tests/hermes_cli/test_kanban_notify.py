@@ -208,6 +208,8 @@ async def test_notifier_notify_plus_wake_sends_and_wakes(kanban_home):
             conn, task_id=active_tid, platform="telegram", chat_id="chat1",
             delivery_mode="notify+wake",
         )
+        conn.execute("UPDATE tasks SET origin_platform = 'telegram', origin_chat_id = 'chat1' WHERE id = ?", (active_tid,))
+        conn.commit()
         kb.block_task(conn, passive_tid, reason="passive block")
         kb.block_task(conn, active_tid, reason="active block")
     finally:

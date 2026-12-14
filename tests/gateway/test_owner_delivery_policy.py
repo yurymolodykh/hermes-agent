@@ -1084,3 +1084,24 @@ def test_same_chat_origin_is_not_foreign(run_tick, monkeypatch):
     run_tick(adapter, _policy())
     assert len(adapter.sent) == 1
     assert run_tick.rows() == []
+
+
+def test_unbound_card_is_journalled_no_origin_chat_and_never_delivered(run_tick):
+    """Критерий 3 (t_76779c24): карточка без привязки постановки не имеет законного
+    адресата — событие уходит в журнал с ``no-origin-chat`` и ни в один чат не
+    доставляется (правило владельца 14.12.2026; эвристика «свежий живой чат» убрана)."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="card without an address", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (tid,))
+        kb._append_event(conn, tid, "completed", {"summary": "Готово"})
+        conn.commit()
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.sent == [], "an unbound card must not report into any chat"
+    assert adapter.documents == []
+    rows = run_tick.rows()
+    assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "no-origin-chat")]
