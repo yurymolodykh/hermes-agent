@@ -327,6 +327,29 @@ def test_daytime_ticks_stay_silent():
     assert silent.kind == ""
 
 
+def test_morning_window_rolls_back_to_the_night_that_just_ended(board):
+    """t_16c32351 (independent review): a morning issue used today's ``night_start`` as the
+    window start — which, just after ``night_end``, is in the FUTURE relative to ``window_end``,
+    so the overnight window was EMPTY and every morning summary claimed "0 событий / доска
+    стояла" even after a busy night. The morning must cover the night that just ended, i.e. roll
+    back to yesterday's ``night_start`` (and keep ``window_start <= window_end``).
+    """
+    _seed_window_events(board)
+    settings = kms.MissionSummarySettings(night_start="21:00", night_end="09:00")
+    moment = _dt("2026-12-12T09:04:16")  # 09:04 MSK: past night_end 09:00, inside the morning grace
+    plan = kms.plan_tick(moment.timestamp(), {}, settings, now_dt=moment)
+    assert plan.kind == "morning"
+    # The window is a real, non-empty range: prev night_start (21:00 yesterday) <= window_end (now).
+    assert plan.window_start <= plan.window_end
+    assert plan.window_start == int(datetime.fromisoformat("2026-12-11T21:00:00").timestamp())
+    # The overnight events land inside it, so the issue is NOT the false "доска стояла".
+    summary = kms.collect_summary(board["db"], window_start=plan.window_start,
+                                  window_end=plan.window_end)
+    assert summary["events_in_window"] >= 3  # completed + commented + blocked (heartbeat excluded)
+    assert summary["totals"]["completed"] >= 1
+    assert summary["missions_total"] == 2  # missions_total is a live status count, not window-gated
+
+
 # --- the shared desktop address ----------------------------------------------------------
 
 
