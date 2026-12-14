@@ -47,6 +47,69 @@ class TestSmallContextThresholdFloor:
         assert comp.threshold_tokens == 150_000
 
 
+class TestConfigurableSmallCtxThreshold:
+    """``compression.small_ctx_threshold``: the raise-only floor is configurable, absent = 0.75."""
+
+    def test_key_absent_keeps_the_historical_floor(self):
+        with patch.object(cc, "get_model_context_length", return_value=262_144):
+            comp = ContextCompressor(
+                model="deepseek-v4-flash", threshold_percent=0.65, quiet_mode=True,
+                model_thresholds={"deepseek-v4-flash": 0.65},
+            )
+            _ = comp.context_length  # lazy: the floor lands on first window resolution
+            assert comp.threshold_percent == 0.75
+            assert comp.threshold_tokens == 196_608
+
+    def test_zero_disables_the_raise_so_the_model_ratio_applies(self):
+        with patch.object(cc, "get_model_context_length", return_value=262_144):
+            comp = ContextCompressor(
+                model="deepseek-v4-flash", threshold_percent=0.65, quiet_mode=True,
+                model_thresholds={"deepseek-v4-flash": 0.65}, small_ctx_threshold=0,
+            )
+            _ = comp.context_length
+            assert comp.threshold_percent == 0.65
+            assert comp.threshold_tokens == 170_393
+
+    def test_positive_value_replaces_the_floor(self):
+        # Raise-only: an override above the floor is the user's intent and stays.
+        with patch.object(cc, "get_model_context_length", return_value=128_000):
+            comp = ContextCompressor(
+                model="m", threshold_percent=0.50, quiet_mode=True, small_ctx_threshold=0.80,
+            )
+            _ = comp.context_length
+            assert comp.threshold_percent == 0.80
+        # Below the floor: raised to the configured floor, not to the historical 0.75.
+        with patch.object(cc, "get_model_context_length", return_value=128_000):
+            comp = ContextCompressor(
+                model="m", threshold_percent=0.50, quiet_mode=True, small_ctx_threshold=0.70,
+            )
+            _ = comp.context_length
+            assert comp.threshold_percent == 0.70
+
+    def test_large_windows_are_unaffected(self):
+        with patch.object(cc, "get_model_context_length", return_value=1_000_000):
+            comp = ContextCompressor(
+                model="big", threshold_percent=0.40, quiet_mode=True,
+                model_thresholds={"big": 0.40}, small_ctx_threshold=0,
+            )
+            assert comp.threshold_tokens == 400_000
+
+    def test_model_threshold_tokens_still_caps_below_the_ratio(self):
+        with patch.object(cc, "get_model_context_length", return_value=131_072):
+            comp = ContextCompressor(
+                model="halogen-qwen3.8-flash-next", threshold_percent=0.95, quiet_mode=True,
+                model_thresholds={"halogen-qwen3.8-flash-next": 0.95},
+                model_threshold_tokens={"halogen-qwen3.8-flash-next": 120_000},
+                small_ctx_threshold=0,
+            )
+            assert comp.threshold_tokens == 120_000
+
+    def test_static_helper_two_positional_callers_keep_the_default(self):
+        # conversation_compression.py / tui_gateway call with two positional args.
+        assert ContextCompressor._effective_threshold_percent(262_144, 0.65) == 0.75
+        assert ContextCompressor._effective_threshold_percent(262_144, 0.65, 0) == 0.65
+
+
 class TestReasoningExcludedFromSummarizer:
     def test_serializer_drops_inline_think_blocks(self):
         comp = _make(128_000)

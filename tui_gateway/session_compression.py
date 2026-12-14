@@ -51,6 +51,15 @@ def _default_threshold_tokens_cap():
     return (DEFAULT_CONFIG.get("compression") or {}).get("threshold_tokens")
 
 
+def _default_small_ctx_threshold() -> float:
+    """The small-context floor a fresh agent build installs when the key is absent: DEFAULT_CONFIG's
+    ``compression.small_ctx_threshold`` (agent_init reads the MERGED config, so key removal here must
+    restore the same value a rebuilt agent would derive — #117093 pattern)."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    return (DEFAULT_CONFIG.get("compression") or {}).get("small_ctx_threshold")
+
+
 def _derived_default_threshold_percent(agent: Any, compression: dict) -> float:
     """Default compaction threshold when ``compression.threshold`` is unset. Mirrors agent_init: ctor
     global default, then per-model resolution (Codex autoraise etc.) via the SAME
@@ -123,6 +132,11 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         raw = compression.get(key, default)
         with contextlib.suppress(TypeError, ValueError):
             setattr(cc, key, max(min_value, default if raw is None else int(raw)))
+    # small_ctx_threshold: the raise-only floor for <512K windows. Absent → the shipped default
+    # (0.75); <= 0 disables the raise. Applied before the percent re-derivation below.
+    cc.small_ctx_threshold = cc._coerce_small_ctx_threshold(
+        compression.get("small_ctx_threshold", _default_small_ctx_threshold())
+    )
     with contextlib.suppress(TypeError, ValueError):
         ratio_raw = compression.get("target_ratio", _compressor_ctor_default("summary_target_ratio", 0.20))
         cc.summary_target_ratio = max(0.10, min(float(ratio_raw), 0.80))
@@ -145,7 +159,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         getattr(agent, "model", "") or "", cc.model_thresholds, pct, getattr(agent, "provider", "") or "",
     )
     try:
-        cc.threshold_percent = cc._effective_threshold_percent(cc.context_length, base)
+        cc.threshold_percent = cc._effective_threshold_percent(cc.context_length, base, cc.small_ctx_threshold)
     except Exception:
         cc.threshold_percent = pct
     # Same scoping rule as construction and the switch path: the pin describes the configured default

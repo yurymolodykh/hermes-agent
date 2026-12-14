@@ -1934,16 +1934,16 @@ def _lower_threshold_to_aux_context(
     # Mirror the compressor's threshold math (percent floor, output reservation, 64K floor): a suggestion it
     # would override is silently ignored and this warning reappears every session. External engines: keep it plain.
     # The "lower the threshold" suggestion must survive the built-in trigger recomputation (#67422):
-    # _effective_threshold_percent() raises sub-75% values back up for main windows under 512K, and
-    # _compute_threshold_tokens() further applies the output-token reservation, the 64K floor, and the
-    # degenerate-window guard. Recommending a value those would override is silently ignored and this
-    # warning would reappear every session — so mirror the compressor's own math and only offer the option
-    # when the recomputed trigger actually fits the auxiliary model's context.
+    # _effective_threshold_percent() raises sub-floor values back up for main windows under 512K (the
+    # live compressor's `small_ctx_threshold`; no raise at all when it is <= 0) and
+    # _compute_threshold_tokens() applies the reservation/64K floor/degenerate guard — mirror both so
+    # the option is only offered when the recomputed trigger fits the auxiliary model's context.
     from agent.context_compressor import ContextCompressor as _CC
     recomputed_threshold = None
     if main_ctx and isinstance(compressor, _CC):
         recomputed_threshold = _CC._compute_threshold_tokens(
-            main_ctx, _CC._effective_threshold_percent(main_ctx, safe_pct / 100),
+            main_ctx,
+            _CC._effective_threshold_percent(main_ctx, safe_pct / 100, getattr(compressor, "small_ctx_threshold", None)),
             getattr(compressor, "max_tokens", None),
         )
     threshold_suggestion_viable = recomputed_threshold is None or recomputed_threshold <= aux_context
