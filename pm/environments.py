@@ -413,6 +413,49 @@ def project_python(project_root: Path) -> Path:
     return venv_python(selected_venv(project_root))
 
 
+def committed_environment_ok(project_root: Path, *, _windows: bool | None = None) -> tuple[bool, str]:
+    """Preflight: is this install's dependency environment fully committed?
+
+    A unit's ``ExecStart`` bakes ``<environment>/workspace/.hermes/bin/hermes``
+    from the committed selection, so an update that rewrites the unit to point
+    at a generation that was never committed turns the next gateway start into
+    a ``NoCommittedEnvironment`` crash. This predicate is the guard an update
+    runs *before* rewriting the unit: the venv fact is present and complete,
+    the interpreter is on disk, and the generation resolves under the install's
+    own ``environments/`` tree. Returns ``(True, "")`` on a committed install,
+    else ``(False, <why: run 'hermes pm repair'>)``.
+    """
+    root = Path(project_root).resolve()
+    facts = runtime_facts_path(root)
+    if not facts.is_file():
+        return False, "no dependency environment is committed for this install; run 'hermes pm repair'"
+    try:
+        data = json.loads(facts.read_text(encoding="utf-8-sig"))
+        packages = data.get("packages") or {}
+        venv = packages.get("venv") or {}
+    except (OSError, ValueError) as exc:
+        return False, f"cannot read dependency environment facts; run 'hermes pm repair' ({exc})"
+    environment = venv.get("environment")
+    if not isinstance(environment, str) or not environment:
+        return False, "dependency facts record no committed environment; run 'hermes pm repair'"
+    extras = venv.get("extras")
+    resolved_lock = venv.get("resolved_lock")
+    if not isinstance(resolved_lock, str) or not resolved_lock:
+        return False, ("dependency facts lack a resolved lock; run 'hermes pm repair'")
+    if not isinstance(extras, list) and extras is not None:
+        return False, "dependency facts have a malformed extras record; run 'hermes pm repair'"
+    gen = install_state_dir(root) / "environments"
+    env_path = Path(environment).resolve()
+    if not env_path.is_relative_to(gen.resolve()):
+        return False, f"dependency environment is outside this install: {env_path}; run 'hermes pm repair'"
+    if not env_path.is_dir():
+        return False, f"committed dependency environment is missing on disk: {env_path}; run 'hermes pm repair'"
+    python = venv_python(env_path, windows=_windows)
+    if not python.is_file():
+        return False, f"committed venv interpreter is missing: {python}; run 'hermes pm repair'"
+    return True, ""
+
+
 def _payload_store_python(root: Path) -> Path | None:
     """A sealed payload's own interpreter when a venv must not be entered through its own."""
     payload = _payload_manifest(root)

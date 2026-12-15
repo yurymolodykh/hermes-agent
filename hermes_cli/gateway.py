@@ -71,6 +71,7 @@ from hermes_cli.setup import (
 )
 from hermes_cli.colors import Colors, color
 from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gateway_pid
+from hermes_cli.gateway_unit_preflight import _systemd_cli_bits, preflight_unit_rewrite_target
 logger = logging.getLogger(__name__)
 
 # Shared ``subprocess.run`` kwargs for text-mode probes (stdout/stderr captured, decode-tolerant).
@@ -1306,12 +1307,6 @@ def _read_gateway_runtime_status() -> dict | None:
     except Exception:
         return None
     return state if isinstance(state, dict) else None
-
-
-def _systemd_cli_bits(system: bool) -> tuple[str, str, str]:
-    """``(sudo_prefix, scope_flag, user_flag)`` for printed hints: ``("sudo ", " --system", "")`` in
-    system scope, ``("", "", "--user ")`` in user scope."""
-    return ("sudo ", " --system", "") if system else ("", "", "--user ")
 
 
 def _wait_for_systemd_service_restart(
@@ -3336,6 +3331,11 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
 
     # Structural variant: refuse ANY temp-dir HERMES_HOME (manual E2E homes lack the pytest markers).
     if gateway_service_owner.refuse_temp_home_service_write(new_unit, "systemd unit"):
+        return False
+
+    # Never rewrite ExecStart onto an install with no committed dependency environment: that just
+    # resurrects the NoCommittedEnvironment crash (t_18b6c3e2). Refuse; only `hermes pm repair` fixes it.
+    if not preflight_unit_rewrite_target(PROJECT_ROOT, system):
         return False
 
     _prepare_service_launcher(system=system, run_as_user=expected_user)
