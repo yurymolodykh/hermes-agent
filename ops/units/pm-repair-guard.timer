@@ -1,0 +1,11 @@
+[Unit]
+Description=Тик pm-repair-guard (детект NoCommittedEnvironment в журнале шлюза)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+RandomizedDelaySec=15
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

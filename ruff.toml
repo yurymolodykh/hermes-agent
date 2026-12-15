@@ -469,6 +469,11 @@ select = [
 "apps/desktop/electron/fixtures/**" = ["TID251"]
 "pm/**" = ["TID251"]
 "tests/pm/**" = ["TID251"]
+# pm-repair-guard is a disaster-recovery tool: it must run on the host's system python
+# (3.10 on the fleet host) because the hermes interpreter is exactly what may be broken when
+# it runs. datetime.UTC (UP017) and the zero-offset rewrite (FURB162) need 3.11, so this file
+# keeps timezone.utc and stays runnable where a 3.11+ interpreter is not guaranteed.
+"ops/bin/pm-repair-guard.py" = ["UP017", "FURB162"]
 
 [lint.mccabe]
 max-complexity = 20
