@@ -107,6 +107,27 @@ class TestV2Parsing:
         # plugin still loads
         assert mgr._plugins["modern"].enabled or mgr._plugins["modern"].error
 
+    def test_capability_declaring_fields_are_recognized(self, hermes_home, caplog):
+        # ``provides_middleware`` is a legitimate sibling of provides_tools/provides_hooks; a manifest
+        # declaring it must not be spammed with "unknown manifest field(s) ignored".
+        _write_plugin(
+            hermes_home / "plugins", "caps",
+            manifest_extra={
+                "manifest_version": 2,
+                "provides_tools": ["a_tool"],
+                "provides_hooks": ["pre_tool_call"],
+                "provides_middleware": [],
+            },
+        )
+        _enable(hermes_home, ["caps"])
+        with caplog.at_level(logging.WARNING):
+            mgr = PluginManager()
+            mgr.discover_and_load()
+        assert mgr._plugins["caps"].enabled
+        assert "unknown manifest field" not in caplog.text
+        assert "provides_middleware" not in caplog.text
+
+
     def test_unknown_field_in_v2_warns_but_loads(self, hermes_home, caplog):
         _write_plugin(
             hermes_home / "plugins", "modern",
@@ -586,3 +607,32 @@ class TestDirectoryPluginKeepsIdentityOverEntryPoint:
         rows = [r for r in _discover_all_plugins() if r[0] == "twin"]
         assert [r[3] for r in rows] == ["user"]
         assert str(rows[0][4]).endswith("plugins/twin")
+
+
+class TestDesktopOnlyPluginIsManifestOnly:
+    """A desktop-only plugin (``plugin.yaml`` is metadata beside ``desktop/plugin.js``, no ``__init__.py``,
+    no ``dashboard/manifest.json``) has no agent-side Python to import: it must load cleanly as
+    manifest-only instead of failing with ``No __init__.py``."""
+
+    def test_desktop_only_loads_without_init_warning(self, hermes_home, caplog):
+        plugin = _write_plugin(hermes_home / "plugins", "tokstat")
+        (plugin / "__init__.py").unlink()
+        (plugin / "desktop").mkdir()
+        (plugin / "desktop" / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+        _enable(hermes_home, ["tokstat"])
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            mgr = PluginManager()
+            mgr.discover_and_load()
+        assert mgr._plugins["tokstat"].enabled
+        assert "No __init__.py" not in caplog.text
+
+    def test_agent_plugin_with_init_still_imports(self, hermes_home, caplog):
+        # A desktop half does not mask a real Python payload: with __init__.py present the plugin is
+        # NOT manifest-only and its register() still runs.
+        plugin = _write_plugin(hermes_home / "plugins", "both")
+        (plugin / "desktop").mkdir()
+        (plugin / "desktop" / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+        _enable(hermes_home, ["both"])
+        mgr = PluginManager()
+        mgr.discover_and_load()
+        assert mgr._plugins["both"].enabled

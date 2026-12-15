@@ -591,7 +591,7 @@ class PluginLoaderMixin:
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
+            if in_host and not self._is_manifest_only(manifest):
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
                                          entrypoint=manifest.source not in {"user", "project"})
                 return True
@@ -599,8 +599,8 @@ class PluginLoaderMixin:
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
             if module is None and manifest.source in {"user", "project", "bundled"}:
-                if self._is_manifest_only_language_pack(manifest):
-                    return True  # pure pack: locales/ is the whole plugin, no register() to run
+                if self._is_manifest_only(manifest):
+                    return True  # pure pack: locales/ (or a desktop-only folder) is the whole plugin
                 module = self._load_directory_module(manifest, module_name=module_name)
             elif module is None:
                 module = self._load_entrypoint_module(manifest)
@@ -651,11 +651,21 @@ class PluginLoaderMixin:
         self._plugins[plugin_key] = loaded
 
     @staticmethod
-    def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:
-        """A ``provides_locales`` plugin with no ``__init__.py`` is complete without Python — like a
-        manifest-only desktop plugin, it loads from its declared files alone."""
-        return bool(manifest.provides_locales and manifest.path
-                    and not (Path(manifest.path) / "__init__.py").is_file())
+    def _is_manifest_only(manifest: PluginManifest) -> bool:
+        """A plugin with no agent-side Python payload is complete without a ``register()`` and loads
+        from its declared files alone, so skip the Python import instead of failing on a missing
+        ``__init__.py``. Two such shapes (mirror of ``plugins_cmd_inspect``'s ``_AGENT_PAYLOAD_FILES``):
+        a language pack (``provides_locales`` + ``locales/``), or a desktop-only plugin whose
+        ``plugin.yaml`` is metadata beside ``plugin.js``/``desktop/plugin.js`` and which then loads
+        nothing on the agent side."""
+        if not manifest.path:
+            return False
+        p = Path(manifest.path)
+        has_agent_payload = (p / "__init__.py").is_file() or (p / "dashboard" / "manifest.json").is_file()
+        if has_agent_payload:
+            return False
+        desktop_only = (p / "plugin.js").is_file() or (p / "desktop" / "plugin.js").is_file()
+        return bool(manifest.provides_locales) or desktop_only
 
     def _register_declared_locales(self, manifest: PluginManifest, ctx) -> None:
         """``provides_locales`` -> ``ctx.register_locale_dir(<plugin>/locales)``; a declared id with no file
