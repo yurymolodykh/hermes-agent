@@ -114,9 +114,13 @@ class TestOrdering:
 
 
 class TestCoalescing:
-    def test_backlog_coalesces_and_sums_match(self, db):
+    def test_backlog_coalesces_and_sums_match(self, db, monkeypatch):
         """When a backlog forms, same-route deltas merge into fewer applies
-        while totals stay exact."""
+        while totals stay exact. The accumulation window is disabled here so
+        the first enqueue claims immediately (the batching window itself is
+        covered by test_state_flush_batching.py); this test isolates the
+        slow-writer coalescing behaviour."""
+        monkeypatch.setattr(SessionDB, "_TOKEN_WRITER_BATCH_WINDOW_SECONDS", 0.0)
         db.create_session("s-c", "test")
 
         apply_calls = []

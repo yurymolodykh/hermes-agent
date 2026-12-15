@@ -5,6 +5,7 @@ import hashlib
 
 import logging
 import re
+import time
 from contextlib import nullcontext
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,6 +31,18 @@ from agent.transcript_repair import sync_flushed_message_markers
 
 
 logger = logging.getLogger("run_agent")  # origin module's name: log records / caplog filters unchanged
+
+# State-flush accumulation window (seconds). An incremental flush that is not a durability fence may wait
+# this long for the next forced flush instead of committing its own SQLite transaction — the rows stay
+# un-marked in the transcript and the next flush writes them in its own transaction. A tool loop used to
+# commit twice per round (tool-call row before the side effects, tool result after); the result flush now
+# rides the next round's forced pre-tool flush, halving state.db commits on a busy profile.
+# What the window can cost: if the process dies between a tool result and the next forced flush, the
+# durable transcript is missing at most this window of the turn's tail — the accepted loss budget for
+# this batching (WAL + synchronous=NORMAL still make everything already committed durable). Every fence
+# (pre-tool side effects, turn end, compression, session rotation) passes force=True and never waits.
+# 0 disables the batching and restores one commit per flush.
+STATE_FLUSH_WINDOW_SECONDS = 30.0
 
 # Flags marking ephemeral recovery scaffolding the loop pops before appending the real response.
 # Persistence must skip them or a resumed session replays synthetic turns / breaks prefix-cache reuse.
@@ -540,10 +553,32 @@ class SessionPersistenceMixin:
 
     _repair_message_sequence = _forward("agent.agent_runtime_helpers", "repair_message_sequence")
 
-    def _flush_messages_to_session_db(self, messages: list[dict], conversation_history: Optional[list[dict]] = None):
-        """Serialize direct and turn-boundary session flushes per agent."""
+    def _flush_messages_to_session_db(self, messages: list[dict], conversation_history: Optional[list[dict]] = None,
+                                      *, force: bool = True):
+        """Serialize direct and turn-boundary session flushes per agent.
+
+        ``force=False`` marks a non-fence incremental flush (a tool result): inside
+        ``STATE_FLUSH_WINDOW_SECONDS`` of the last write it is folded into the next flush instead of
+        committing its own transaction, and this returns True (deferred, not failed) so callers keep the
+        "False means persistence broke" contract. Every durability fence keeps the default ``force=True``.
+        """
         with _persist_lock(self):
-            return self._flush_messages_to_session_db_unlocked(messages, conversation_history)
+            if not force and self._state_flush_window_defers():
+                return True
+            flushed = self._flush_messages_to_session_db_unlocked(messages, conversation_history)
+            if flushed is not False:
+                self._state_flush_last_write_mono = time.monotonic()
+            return flushed
+
+    def _state_flush_window_defers(self) -> bool:
+        """True when a non-fence flush may wait for the next flush instead of writing now."""
+        window = STATE_FLUSH_WINDOW_SECONDS
+        if window <= 0:
+            return False
+        last = getattr(self, "_state_flush_last_write_mono", None)
+        if last is None:
+            return False  # nothing written this turn yet: this flush is the window's anchor
+        return (time.monotonic() - last) < window
 
     def _flush_messages_to_session_db_unlocked(
         self, messages: list[dict], conversation_history: Optional[list[dict]] = None, _adoption_budget: int = 1,

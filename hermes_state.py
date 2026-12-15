@@ -529,6 +529,13 @@ class SessionDB(
     _IMPORT_MAX_SESSION_BYTES, _IMPORT_MAX_TOTAL_BYTES = 5 * 1024 * 1024, 25 * 1024 * 1024
     # Accounting workers retire when idle so a bound-method target can't keep an abandoned SessionDB alive.
     _TOKEN_WRITER_IDLE_SECONDS = 30.0
+    # Accumulation window for the async token writer (seconds). A turn queues one delta per API call and
+    # the writer used to claim it the instant it landed — one SQLite commit per API call, about half of all
+    # state.db commits on a busy profile (measured: 20 of 42 commits over a 10-round tool loop). Holding the
+    # queue for this window folds a burst into ONE write. Nothing durable is lost: the deltas are accounting,
+    # every write barrier (``flush_token_counts``, ``close``, the atexit drain) breaks the window early, and
+    # a crash loses at most this window of token totals — never a transcript row. 0 disables the batching.
+    _TOKEN_WRITER_BATCH_WINDOW_SECONDS = 30.0
 
     @staticmethod
     def _store_system_prompt(conn, system_prompt: Optional[str]) -> Optional[str]:
@@ -660,6 +667,10 @@ class SessionDB(
         self._token_queue_cond = threading.Condition(threading.Lock())
         self._token_writer_thread: Optional[threading.Thread] = None
         self._token_writer_stop = self._token_writer_busy = False
+        # Accumulation-window bookkeeping (guarded by _token_queue_cond): monotonic stamp of the oldest
+        # un-applied delta, and the "a barrier is waiting" flag that cuts the window short.
+        self._token_queue_since: Optional[float] = None
+        self._token_flush_requested = False
         self._token_atexit_hook: Optional[Callable[[], None]] = None
         # Opened via hermes_state_registry.acquire(): close() releases a refcount instead.
         # Set True when this instance is opened via hermes_state_registry.acquire(). Makes close() a no-op so the
