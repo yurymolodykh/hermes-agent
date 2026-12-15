@@ -1,0 +1,129 @@
+{
+ "checked_at": "2026-12-15T17:49:19+0300",
+ "mode": "dry-run",
+ "source": "scan",
+ "candidates": [
+  {
+   "path": "/home/hermes/.cache/uv/interpreter-v4",
+   "bytes": 5268,
+   "mtime": 1795882867.087,
+   "age_h": 406.5,
+   "class": "user-cache",
+   "why": "~/.cache/uv старше 7 дней",
+   "would": true
+  },
+  {
+   "path": "/tmp/body_t_fb71f466.md",
+   "bytes": 4744,
+   "mtime": 1797321568.202,
+   "age_h": 6.8,
+   "class": "tmp",
+   "why": "/tmp старше 6 ч",
+   "would": true
+  },
+  {
+   "path": "/tmp/body_t_70599b06.md",
+   "bytes": 4600,
+   "mtime": 1797321563.749,
+   "age_h": 6.8,
+   "class": "tmp",
+   "why": "/tmp старше 6 ч",
+   "would": true
+  },
+  {
+   "path": "/tmp/targets.pkl",
+   "bytes": 388,
+   "mtime": 1797324354.827,
+   "age_h": 6.1,
+   "class": "tmp",
+   "why": "/tmp старше 6 ч",
+   "would": true
+  },
+  {
+   "path": "/home/hermes/.cache/uv/CACHEDIR.TAG",
+   "bytes": 43,
+   "mtime": 1795882866.725,
+   "age_h": 406.5,
+   "class": "user-cache",
+   "why": "~/.cache/uv старше 7 дней",
+   "would": true
+  },
+  {
+   "path": "/tmp/fixture_t_d0df4dd6_b/.hermes/hermes-agent/.build/webapp-workspace",
+   "bytes": 1,
+   "mtime": 1796626124.48,
+   "age_h": 200.0,
+   "min_age_hours": 72.0,
+   "class": "build",
+   "why": "каталог сборки без активности 72 ч (восстанавливается переустановкой зависимостей)",
+   "would": true
+  },
+  {
+   "path": "/home/hermes/.cache/uv/sdists-v10",
+   "bytes": 0,
+   "mtime": 1795882866.726,
+   "age_h": 406.5,
+   "class": "user-cache",
+   "why": "~/.cache/uv старше 7 дней",
+   "would": true
+  },
+  {
+   "path": "/home/hermes/.cache/pnpm",
+   "bytes": 0,
+   "mtime": 1796507397.806,
+   "age_h": 233.0,
+   "class": "cache-prune",
+   "action": "pnpm-store-prune",
+   "cmd": [
+    "/home/hermes/.hermes/tools/pnpm-12.15.0-linux-x64/pnpm",
+    "store",
+    "prune"
+   ],
+   "env": {},
+   "why": "pnpm store prune для ~/.cache/pnpm",
+   "would": true
+  }
+ ],
+ "refused": [
+  {
+   "path": "/tmp/fixture_t_d0df4dd6_b/.hermes/hermes-agent/apps/desktop/dist-webapp",
+   "bytes": 7,
+   "mtime": 1796626124.48,
+   "age_h": 200.0,
+   "min_age_hours": 72.0,
+   "class": "build",
+   "why": "валидный dist-webapp без активности 72 ч",
+   "refused": "webapp build protection: нет валидной готовой сборки в месте обслуживания шлюзом"
+  }
+ ],
+ "freed_bytes": 15044,
+ "free_before_bytes": 67089301504,
+ "free_after_bytes": 67089301504,
+ "free_gib": 62.5,
+ "classes": [
+  {
+   "class": "tmp",
+   "objects": 3,
+   "bytes": 9732,
+   "refused": 0
+  },
+  {
+   "class": "user-cache",
+   "objects": 3,
+   "bytes": 5311,
+   "refused": 0
+  },
+  {
+   "class": "build",
+   "objects": 1,
+   "bytes": 1,
+   "refused": 1
+  },
+  {
+   "class": "cache-prune",
+   "objects": 1,
+   "bytes": 0,
+   "refused": 0
+  }
+ ]
+}

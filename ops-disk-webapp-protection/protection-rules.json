@@ -1,0 +1,21 @@
+{
+  "_doc": "Явная protect-запись for webapp assembly (t_d0df4dd6). Защищает от удаления .build/webapp-workspace (node_modules веб-сборки) и валидные бандлы apps/desktop/dist-webapp, НЕ ослабляя обычный reclaim для других безопасных категорий. Семантика условная: protected paths держатся только пока НИГДЕ в месте обслуживания шлюзом нет валидной готовой сборки (index.html + отсутствие маркера .hermes-stale). Пути, которые реально использует шлюз (9120/login) — из findings t_3949dd88 (docs/ops-disk-webapp-protection-findings.md, 15-sre-qa): HERMES_WEBAPP_DIST, <HH>/<AGENT_DIR>/apps/desktop/dist-webapp, <HH>/installs/*/environments/*/workspace/apps/desktop/dist-webapp.",
+  "webapp_build_protection": true,
+  "_disable_hint": "ОТКАТ: webapp_build_protection=false вернёт штатное поведение (workspace/бандлы reclaimable как класс build); удаление этой записи из правил — тоже откат.",
+  "webapp_gateway_dist_dirs": [],
+  "protected_webapp_paths": [
+    ".build/webapp-workspace",
+    "apps/desktop/dist-webapp"
+  ],
+  "protected_webapp_rel_descriptor": {
+    "workspace": ".build/webapp-workspace",
+    "dist_bundle": "apps/desktop/dist-webapp",
+    "gateway_serving_root": [
+      "${HERMES_WEBAPP_DIST}",
+      "<HH>/hermes-agent/apps/desktop/dist-webapp",
+      "<HH>/installs/*/environments/*/workspace/apps/desktop/dist-webapp"
+    ],
+    "valid_bundle_marker": "index.html present and no .hermes-stale",
+    "live_gateway_path_verified": "/home/hermes/.hermes/installs/019d0d114d22b7e6/environments/5bc270555bc14b52841cf6d6b2284f60/workspace/apps/desktop/dist-webapp"
+  }
+}
