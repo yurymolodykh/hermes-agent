@@ -210,7 +210,7 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
     _maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
     try:
-        persisted = agent._flush_messages_to_session_db(messages) is not False
+        persisted = agent._flush_messages_to_session_db(messages, force=False) is not False
         if not persisted:
             agent._incremental_persistence_failed = True
             # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
@@ -1167,7 +1167,9 @@ def _commit_tool_result(
 
     if not blocked:
         # ``tool.completed`` projects AFTER the canonical append + flush so resume can
-        # reconstruct the result even if the UI bridge dies mid-projection.
+        # reconstruct the result even if the UI bridge dies mid-projection. The flush above is
+        # inside the accumulation window (STATE_FLUSH_WINDOW_SECONDS), so "durable" here means
+        # durable by the next forced flush at the latest — the accepted ≤window crash tail.
         _safe_callback(
             agent.tool_progress_callback, "Tool progress",
             "tool.completed", function_name, None, None, duration=tool_duration, is_error=is_error, result=function_result,

@@ -147,9 +147,10 @@ def run_tool_round(
         ]
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
-    # block if a destructive tool restarts Hermes.
+    # block if a destructive tool restarts Hermes. force=True: this is the durability fence the
+    # accumulation window must never defer (it is what makes the window's crash tail bounded).
     try:
-        _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history)
+        _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history, force=True)
     except Exception as exc:
         _tool_turn_persisted = False
         from hermes_state import classify_persistence_error

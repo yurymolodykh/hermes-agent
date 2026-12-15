@@ -137,6 +137,10 @@ class SessionUsageMixin:
             writer_alive = thread is not None and thread.is_alive()
             writer_stopped = self._token_writer_stop and not writer_alive
             if not writer_stopped:
+                if not self._token_queue:
+                    # Start of an accumulation window: the writer holds the queue this long
+                    # (see _TOKEN_WRITER_BATCH_WINDOW_SECONDS) so a burst becomes one write.
+                    self._token_queue_since = time.monotonic()
                 self._token_queue.append((session_id, kwargs))
                 if not writer_alive:
                     # Daemon so exit never hangs on accounting; the atexit hook drains
@@ -188,6 +192,12 @@ class SessionUsageMixin:
             return True
         batch = None
         with self._token_queue_cond:
+            # A caller that actually waits is a durability barrier: cut the writer's accumulation
+            # window short so it claims now instead of holding the batch to the window boundary.
+            # timeout=0 (flush_for_read) deliberately tolerates staleness and must not cut it.
+            if timeout > 0:
+                self._token_flush_requested = True
+                self._token_queue_cond.notify_all()
             deadline = time.monotonic() + timeout
             while self._token_queue or self._token_writer_busy:
                 # A live writer is authoritative even when stop-flagged: draining here would
@@ -199,6 +209,8 @@ class SessionUsageMixin:
                     self._token_writer_busy = True
                     batch = list(self._token_queue)
                     self._token_queue.clear()
+                    self._token_queue_since = None
+                    self._token_flush_requested = False
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -207,6 +219,29 @@ class SessionUsageMixin:
         if batch:
             self._apply_claimed_batch(batch)
         return True
+
+    def _token_accumulation_wait_locked(self) -> float:
+        """Seconds the writer must keep holding the queued batch (caller holds ``_token_queue_cond``).
+
+        ``0.0`` means claim now: a barrier is waiting, the writer is stopping, the window is
+        disabled, or the oldest delta has already aged past the window.
+        """
+        if self._token_flush_requested or self._token_writer_stop:
+            return 0.0
+        window = self._TOKEN_WRITER_BATCH_WINDOW_SECONDS
+        if window <= 0 or self._token_queue_since is None:
+            return 0.0
+        return max(0.0, self._token_queue_since + window - time.monotonic())
+
+    def _claim_token_batch_locked(self) -> list:
+        """Pop the queued batch. ``busy`` is set BEFORE clearing: flush's lock-free fast path must
+        never see "empty and idle" while a popped batch is unapplied."""
+        self._token_writer_busy = True
+        batch = list(self._token_queue)
+        self._token_queue.clear()
+        self._token_queue_since = None
+        self._token_flush_requested = False
+        return batch
 
     def _token_writer_loop(self) -> None:
         while True:
@@ -223,11 +258,14 @@ class SessionUsageMixin:
                 if not self._token_queue:
                     self._token_writer_thread = None
                     return  # stop requested and fully drained
-                # busy BEFORE clearing the queue: flush's lock-free fast path must never see
-                # "empty and idle" while a popped batch is unapplied.
-                self._token_writer_busy = True
-                batch = list(self._token_queue)
-                self._token_queue.clear()
+                # Accumulation window: fold the per-API-call deltas of a turn into one commit instead
+                # of one commit per API call. Re-loop on wake so a barrier/stop that arrived during the
+                # wait claims immediately, and so deltas queued during the wait join this batch.
+                hold = self._token_accumulation_wait_locked()
+                if hold > 0:
+                    self._token_queue_cond.wait(hold)
+                    continue
+                batch = self._claim_token_batch_locked()
             self._apply_claimed_batch(batch)
 
     def _apply_token_batch(self, batch: list[tuple[str, dict[str, Any]]]) -> None:
