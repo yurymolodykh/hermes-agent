@@ -71,3 +71,53 @@
 локальными нейромоделями и прочими процессами на 4–8 ГБ; при необходимости
 сначала дождаться её завершения (обёртка держит демоны только на время прогона и
 гасит их после).
+
+
+---
+
+## pm-repair-guard — авто-ремонт среды зависимостей
+
+<a id="pm-repair-guard-авто-ремонт-среды-зависимостей"></a>
+
+15.12.2026 08:09–09:58 `hermes-gateway.service` падал 976 раз со строкой
+`hermes: no dependency environment is committed for this install; run `hermes pm repair`` —
+единственное лечение (`hermes pm repair`) никто не запускал, systemd бесконечно повторял
+обречённый старт. Guard закрывает разрыв, не открывая худшего: чинит ровно по этой одной
+детерминированной строке и никогда не уходит в repair-loop.
+
+`ops/bin/pm-repair-guard.py` — standalone, только stdlib (не импортирует hermes: чинит ту
+среду, которую импортирующий hermes требовал бы). Один тик на запуск; периодичность задаёт
+`ops/units/pm-repair-guard.timer` (каждые 2 мин, user-timer).
+
+Контракт тика:
+
+1. **Детект** точной подстроки `no dependency environment is committed for this install`
+   только в свежих логах: журнал `journalctl --user -u hermes-gateway.service` по курсору
+   + опциональные `--log-file` по байтовому офсету. Любая другая ошибка — не его бизнес.
+2. **Гейты**: активный плановый дренаж (`.cron-maintenance-window.json`, свежий
+   `.gateway-planned-stop.json`) → пропуск; cooldown 600 с; бюджет 3 ремонта / 3600 с →
+   exit 4 и тишина до человека; single-flight flock.
+3. **Ремонт** `hermes pm repair`, затем best-effort `systemctl --user reset-failed`/restart
+   юнита (снять start-limit), затем **реальный health-check**: unix-socket `identify`
+   (`$HERMES_HOME/gateway.sock`) ИЛИ HTTP `/health` (8642) с поллингом — коду выхода guard
+   не верит.
+4. **Запись**: причина (найденная строка), вердикты гейтов, rc и health — в
+   `~/.hermes/pm-repair-guard.state.json` и аудит `~/.hermes/logs/pm-repair-guard.jsonl`.
+   Пропуск (дренаж/cooldown/лок) строку ошибки не потребляет — после дренажа она всё ещё
+   видна следующему тику.
+
+Коды выхода: 0 — делать нечего / гейт сработал / ремонт+здоров; 3 — ремонт был, health не
+подтверждён; 4 — бюджет исчерпан, нужен человек; 1 — ошибка самого guard.
+
+Сухой прогон (ничего не исполняет, курсоры не двигает):
+
+    /usr/bin/python3 ops/bin/pm-repair-guard.py --dry-run --json
+
+Установка на хост (user unit, по образцу message-archive-maintenance):
+
+    cp ops/units/pm-repair-guard.{service,timer} ~/.config/systemd/user/
+    systemctl --user daemon-reload && systemctl --user enable --now pm-repair-guard.timer
+
+Тесты: `scripts/run_tests.sh tests/ops/test_pm_repair_guard.py` (синтетические логи,
+инъекции времени/подпроцессов/проб; покрывают «нет ошибки — нет ремонта», «ровно один
+ремонт за окно», «бюджет останавливает loop», дренаж, dry-run, health-check).
