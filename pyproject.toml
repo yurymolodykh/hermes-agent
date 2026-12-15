@@ -763,6 +763,8 @@ include = [
   "hermes_platform.*",
   "hermes_agent",
   "hermes_agent.*",
+  "hermes_acl",
+  "hermes_acl.*",
   "pm",
   "pm.*",
   "tools",

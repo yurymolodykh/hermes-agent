@@ -423,3 +423,33 @@ def test_automatic_frontends_use_requested_snapshot_not_current_checkout(tmp_pat
     monkeypatch.setattr(stage, "stage_native", lambda args: 0)
     assert stage.main(["--out", str(tmp_path / "out"), "--ref", revision]) == 0
     assert len(built_sources) == 4
+
+
+def test_hermes_acl_is_a_discoverable_packaging_pattern():
+    """Regression: ``import hermes_acl.policy`` from an editable install raised
+    ModuleNotFoundError because ``hermes_acl`` was absent from
+    ``[tool.setuptools.packages.find].include`` (only the source tree had it).
+    The editable finder builds its MAPPING from that include list, so the package
+    must be declared AND resolve to a real package directory under the repo."""
+    import fnmatch
+    import tomllib
+
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    include = metadata["tool"]["setuptools"]["packages"]["find"]["include"]
+    # The include list is the single source the packaging/editable generation
+    # maps into the install. The ``hermes_acl.*`` pattern covers any actual
+    # subpackages (directories carrying an ``__init__.py``) under ``hermes_acl``;
+    # it is required alongside the top-level entry so a later subpackage added
+    # there is not silently dropped from generated installs again.
+    assert "hermes_acl" in include
+    assert "hermes_acl.*" in include
+    # The generated package list must include a real package directory, or the
+    # declaration would be dead config and the editable MAPPING still empty.
+    top_level = [
+        name for name in os.listdir(ROOT)
+        if os.path.isdir(ROOT / name)
+        and os.path.isfile(ROOT / name / "__init__.py")
+        and any(fnmatch.fnmatch(name, pattern) for pattern in include)
+    ]
+    assert "hermes_acl" in top_level
+    assert (ROOT / "hermes_acl" / "__init__.py").is_file()
