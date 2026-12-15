@@ -44,6 +44,16 @@ def _disable_background_titles(monkeypatch):
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *args, **kwargs: None)
 
 
+@pytest.fixture(autouse=True)
+def _pin_flush_window_off(monkeypatch):
+    # This module pins the durability/ordering/mechanism contracts of the
+    # flush path: every flush here must write immediately so crash/Orderer
+    # guarantees hold exactly. The batching WINDOW itself (which deliberately
+    # defers non-fence flushes up to STATE_FLUSH_WINDOW_SECONDS) is covered by
+    # tests/hermes_state/test_state_flush_batching.py, not here.
+    monkeypatch.setattr("agent.session_persistence.STATE_FLUSH_WINDOW_SECONDS", 0.0)
+
+
 def _make_tool_defs(*names: str) -> list:
     return [
         {
@@ -141,8 +151,8 @@ def test_run_conversation_flushes_assistant_tool_call_before_execution():
     # assertion does not depend on later mutations.
     flush_snapshots: list[list] = []
 
-    def _record_flush(messages, conversation_history=None):
-        flush_snapshots.append(copy.deepcopy(messages))
+    def _record_flush(flush_messages, conversation_history=None, force=True):
+        flush_snapshots.append(copy.deepcopy(flush_messages))
 
     agent._flush_messages_to_session_db = MagicMock(side_effect=_record_flush)
 
@@ -289,7 +299,8 @@ def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     assert result["turn_exit_reason"] == "session_persistence_failed"
     assert result["failure_reason"] == "session_persistence_failed:locked"
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
-    assert "busy" in result["error"].lower()
+    # The wording talks about busy storage (localized "занято"/"busy"), NOT disk space.
+    assert ("busy" in result["error"].lower() or "занято" in result["error"].lower())
     assert "disk" not in result["error"].lower()
 
 
@@ -354,7 +365,7 @@ def test_execute_tool_calls_sequential_flushes_each_tool_result_before_next_disp
         events.append(("dispatch", kwargs.get("tool_call_id")))
         return f"result-{kwargs.get('tool_call_id')}"
 
-    def _record_flush(flush_messages, conversation_history=None):
+    def _record_flush(flush_messages, conversation_history=None, force=True):
         # Snapshot the tail tool result that triggered this flush.
         tail = flush_messages[-1]
         events.append(("flush", tail.get("role"), tail.get("tool_call_id")))
@@ -627,7 +638,7 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     flushed_tool_ids: list = []
     flush_lengths: list = []
 
-    def _record_flush(flush_messages, conversation_history=None):
+    def _record_flush(flush_messages, conversation_history=None, force=True):
         flushed_tool_ids.append(flush_messages[-1]["tool_call_id"])
         flush_lengths.append(len([m for m in flush_messages if m.get("role") == "tool"]))
 
