@@ -1044,12 +1044,13 @@ class GatewayStartupMixin:
         with _log_suppressed(logging.DEBUG, "acl inheritance startup log failed", exc_info=True):
             import hermes_acl_scope
             import hermes_state_owner_scope
+            from gateway.run_startup_acl_notice import acl_home_holds_sessions, acl_is_profile_home
             from hermes_cli.profiles import profiles_to_serve
 
             flipped = [name for name, home in profiles_to_serve(bool(self.config.multiplex_profiles))
-                       if self._acl_is_profile_home(home)
+                       if acl_is_profile_home(home)
                        and hermes_acl_scope.acl_enabled_is_inherited(home)]
-            affected = [name for name in flipped if self._acl_home_holds_sessions(name)]
+            affected = [name for name in flipped if acl_home_holds_sessions(name)]
             if not affected:
                 return
             # Read the machine-source list from the policy module, never restate it here: the list
@@ -1073,32 +1074,6 @@ class GatewayStartupMixin:
                 else f" (and {len(flipped) - len(affected)} more with no stored sessions)",
                 ", ".join(machine),
             )
-
-    def _acl_is_profile_home(self, home) -> bool:
-        """Whether *home* is a real profile home, not a side-effect shell inside ``profiles/``.
-
-        ``profiles_to_serve`` trusts ``named_profile_has_identity``, whose marker set includes a
-        bare ``SOUL.md`` and ``state.db`` — enough for ``cron/``, ``logs/``, ``skills/``,
-        ``sessions/``, ``p``, ``pairing`` and the media cache dirs, which a home bootstrap creates
-        among the profiles. The platform's own discovery marker for a profile directory is its
-        ``config.yaml`` (``hermes_cli.kanban_db`` uses exactly that), so the notice uses it too: a
-        shell without a config has no ACL block to inherit and no server of its own.
-        """
-        return (Path(home) / "config.yaml").is_file()  # config-reader: ok — profile directory discovery marker
-
-    def _acl_home_holds_sessions(self, name: str) -> bool:
-        """Whether profile *name*'s store has at least one session row (read-only, never raises)."""
-        with _log_suppressed(logging.DEBUG, f"session count for {name} failed", exc_info=True):
-            import sqlite3
-            from hermes_cli.profiles import get_profile_dir
-
-            db = Path(get_profile_dir(name)) / "state.db"
-            if not db.is_file():
-                return False
-            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
-                return bool(conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone())
-        return False
-
 
     def _start_log_retired_session_reset(self) -> None:
         """Warn per served profile whose config still declares an idle/daily ``session_reset``,
@@ -1587,6 +1562,9 @@ class GatewayStartupMixin:
         race against the gateway it was replacing, and nothing retried).
         """
         from gateway.run import _write_runtime_status_quiet
+        from gateway.run_startup_api_server_guard import fail_fast_api_server
+        if fail_fast_api_server(self, startup_nonretryable_errors):
+            return True
         if connected_count != 0:
             if startup_nonretryable_errors:
                 # Parked fatal failures never heal on their own, so the platforms still serving must

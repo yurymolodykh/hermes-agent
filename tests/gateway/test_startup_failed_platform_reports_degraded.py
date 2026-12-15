@@ -15,6 +15,7 @@ import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
+from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 from gateway.run import GatewayRunner
 from gateway.status import flush_runtime_status_async, read_runtime_status
 from tests.waiting import async_wait_until
@@ -45,11 +46,54 @@ class _PortTakenAdapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-class _HealthyAdapter(BasePlatformAdapter):
-    """The messaging platform that keeps the gateway useful — and used to hide the failure."""
+class _HealthyApiAdapter(BasePlatformAdapter):
+    """A healthy api_server: the critical surface, so a sibling's failure is not hidden behind it."""
 
     def __init__(self):
-        super().__init__(PlatformConfig(enabled=True, token="***"), Platform.TELEGRAM)
+        super().__init__(PlatformConfig(enabled=True, extra={"port": 8642}), Platform.API_SERVER)
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        return True
+
+    async def disconnect(self) -> None:
+        self._mark_disconnected()
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        raise NotImplementedError
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id}
+
+
+class _FatalNonApiAdapter(BasePlatformAdapter):
+    """Any NON-api_server platform that fails non-retryably and is parked, not fail-fast."""
+
+    def __init__(self, platform):
+        super().__init__(PlatformConfig(enabled=True, token="***"), platform)
+        self._platform = platform
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        self._set_fatal_error(
+            "platform_auth_error", "The platform rejected the credential.", retryable=False,
+        )
+        return False
+
+    async def disconnect(self) -> None:
+        self._mark_disconnected()
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        raise NotImplementedError
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id}
+
+
+class _HealthyAdapter(BasePlatformAdapter):
+    """A messaging platform that connects cleanly."""
+
+    def __init__(self, platform=Platform.TELEGRAM):
+        super().__init__(PlatformConfig(enabled=True, token="***"), platform)
+        self._platform = platform
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         return True
@@ -102,7 +146,81 @@ async def _start_then_lose_the_only_platform(monkeypatch, tmp_path, code):
 
 
 def _runner_with_one_parked_platform(monkeypatch, tmp_path) -> GatewayRunner:
+    """A NON-api_server platform fails non-retryably while the critical api_server connects."""
     return _runner(
+        monkeypatch, tmp_path,
+        {
+            Platform.TELEGRAM: PlatformConfig(enabled=True, token="***"),
+            Platform.API_SERVER: PlatformConfig(enabled=True, extra={"port": 8642}),
+        },
+        lambda platform, platform_config: (
+            _FatalNonApiAdapter(Platform.TELEGRAM) if platform is Platform.TELEGRAM
+            else _HealthyApiAdapter()
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_parked_platform_is_logged_at_error_and_the_run_is_degraded(monkeypatch, tmp_path, caplog):
+    """A NON-api_server configured platform that never came up is reported at ERROR (not the WARNING
+    that hid it) and the runtime state says ``degraded`` while the surviving api_server keeps the
+    gateway alive. Suspicion is reserved for api_server, which fails fast instead (below)."""
+    runner = _runner_with_one_parked_platform(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.ERROR):
+        ok = await runner.start()
+    try:
+        assert ok is True, "the working api_server keeps the gateway alive; only reporting changes"
+        assert runner.should_exit_cleanly is False
+        assert any(
+            record.levelno >= logging.ERROR and "telegram" in record.getMessage()
+            for record in caplog.records
+        )
+        state = read_runtime_status()
+        assert state["gateway_state"] == "degraded"
+        assert state["platforms"]["telegram"]["state"] == "fatal"
+        assert state["platforms"]["telegram"]["error_code"] == "platform_auth_error"
+        assert state["platforms"]["api_server"]["state"] == "connected"
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_sole_parked_platform_keeps_the_gateway_up_degraded(monkeypatch, tmp_path, caplog):
+    """A sole NON-api_server platform failing non-retryably (no ownership conflict) must not exit 78:
+    local clients and cron need the gateway, so the platform is parked and the run reports ``degraded``.
+    api_server is the one exception — it fails fast (see the tests below)."""
+    runner = _runner(
+        monkeypatch, tmp_path,
+        {Platform.TELEGRAM: PlatformConfig(enabled=True, token="***")},
+        lambda platform, platform_config: _FatalNonApiAdapter(Platform.TELEGRAM),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        ok = await runner.start()
+    try:
+        assert ok is True
+        assert (runner.should_exit_cleanly, runner.exit_code) == (False, None)
+        assert any(
+            record.levelno >= logging.ERROR and "telegram" in record.getMessage()
+            for record in caplog.records
+        )
+        state = read_runtime_status()
+        assert state["gateway_state"] == "degraded"
+        assert state["platforms"]["telegram"]["state"] == "fatal"
+        assert state["platforms"]["telegram"]["error_code"] == "platform_auth_error"
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_api_server_port_in_use_at_boot_fails_fast_exit_78(monkeypatch, tmp_path, caplog):
+    """P0 regression: the api_server losing the bind race for 8642 must NOT be silently parked into a
+    half-up DEGRADED gateway — the fix (critical public surface fails fast, not park) that hid the
+    outage before. It fails fast: exit 78 (a permanent stop under systemd RestartPreventExitStatus),
+    even when a messaging platform connected and would otherwise keep the gateway "running".
+    """
+    runner = _runner(
         monkeypatch, tmp_path,
         {
             Platform.API_SERVER: PlatformConfig(enabled=True, extra={"port": 8642}),
@@ -113,35 +231,28 @@ def _runner_with_one_parked_platform(monkeypatch, tmp_path) -> GatewayRunner:
         ),
     )
 
-
-@pytest.mark.asyncio
-async def test_parked_platform_is_logged_at_error_and_the_run_is_degraded(monkeypatch, tmp_path, caplog):
-    """A configured platform that never came up is reported at ERROR (not the WARNING that hid it)
-    and the runtime state says ``degraded`` while the surviving platform keeps the gateway alive."""
-    runner = _runner_with_one_parked_platform(monkeypatch, tmp_path)
-
     with caplog.at_level(logging.ERROR):
         ok = await runner.start()
     try:
-        assert ok is True, "the working platform keeps the gateway alive; only reporting changes"
-        assert runner.should_exit_cleanly is False
+        assert ok is True  # start() requests the clean fatal exit; main() raises SystemExit(78)
+        assert runner.should_exit_cleanly is True
+        assert runner.exit_code == GATEWAY_FATAL_CONFIG_EXIT_CODE
         assert any(
             record.levelno >= logging.ERROR and "api_server" in record.getMessage()
             for record in caplog.records
         )
         state = read_runtime_status()
-        assert state["gateway_state"] == "degraded"
+        assert state["gateway_state"] == "startup_failed"
         assert state["platforms"]["api_server"]["state"] == "fatal"
         assert state["platforms"]["api_server"]["error_code"] == "api_server_port_in_use"
-        assert state["platforms"]["telegram"]["state"] == "connected"
     finally:
         await runner.stop()
 
 
 @pytest.mark.asyncio
-async def test_sole_parked_platform_keeps_the_gateway_up_degraded(monkeypatch, tmp_path, caplog):
-    """Every enabled platform failing non-retryably (no ownership conflict) must not exit 78: local
-    clients and cron need the gateway, so the platform is parked and the run reports ``degraded``."""
+async def test_sole_api_server_port_in_use_fails_fast_exit_78(monkeypatch, tmp_path, caplog):
+    """The api_server is critical even when it is the only configured platform: port in use at boot is
+    a fail-fast exit 78, not a parked-DEGRADED gateway with no public API at all."""
     runner = _runner(
         monkeypatch, tmp_path,
         {Platform.API_SERVER: PlatformConfig(enabled=True, extra={"port": 8642})},
@@ -152,13 +263,14 @@ async def test_sole_parked_platform_keeps_the_gateway_up_degraded(monkeypatch, t
         ok = await runner.start()
     try:
         assert ok is True
-        assert (runner.should_exit_cleanly, runner.exit_code) == (False, None)
+        assert runner.should_exit_cleanly is True
+        assert runner.exit_code == GATEWAY_FATAL_CONFIG_EXIT_CODE
         assert any(
             record.levelno >= logging.ERROR and "api_server" in record.getMessage()
             for record in caplog.records
         )
         state = read_runtime_status()
-        assert state["gateway_state"] == "degraded"
+        assert state["gateway_state"] == "startup_failed"
         assert state["platforms"]["api_server"]["state"] == "fatal"
         assert state["platforms"]["api_server"]["error_code"] == "api_server_port_in_use"
     finally:
