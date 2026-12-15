@@ -31,6 +31,12 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
 
 `just test-all` is the explicit full-suite form.
 
+> **Card worktree with an old / base-diverged build (inputs differ from the parent checkout):**
+> use `scripts/run_card_tests.sh tests/<path>/test_<name>.py -q`. It inherits the parent's
+> `.venv` (correctly resolved via `hermes_worktree_parent`) even when its
+> `pyproject.toml/uv.lock/pm/lock.json` diverge, and isolates `HERMES_HOME` for you.
+
+
 - **Flake policy:** a failing FILE is retried once in a fresh subprocess (`--file-retries`;
   `HERMES_TEST_FILE_RETRIES=0` disables); a worker killed by signal or the file timeout is never
   retried (relaunching a runaway doubles the damage). Pass-on-retry is green but printed under `⚠ FLAKY`
