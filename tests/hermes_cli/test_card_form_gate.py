@@ -177,3 +177,36 @@ def test_tool_skips_the_gate_without_a_body(board, fake_script):
     fake_script(3)
     out = json.loads(kt._handle_create({"title": "маркер", "assignee": "peer"}))
     assert out["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# Заголовок-мусор (аудит платформы 12.2026): «big», «c», «cli big», «[ПРОБА]»
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("junk_title", ["big", "c", "cli", "cli big", "[ПРОБА]", "test"])
+def test_check_title_flags_junk(junk_title):
+    from hermes_cli.card_form_gate import check_title
+    assert check_title(junk_title), f"{junk_title!r} должен быть помечен как мусор"
+
+
+@pytest.mark.parametrize("good_title", ["Д5", "Р14 — исправить X", "Ремонт канала",
+                                       "D2 история карточек за 14 дней", "Проверить маршрутизацию"])
+def test_check_title_allows_real_titles(good_title):
+    from hermes_cli.card_form_gate import check_title
+    assert check_title(good_title) is None, f"{good_title!r} не должен помечаться"
+
+
+def test_check_title_flags_empty():
+    from hermes_cli.card_form_gate import check_title
+    assert check_title("   ")
+
+
+def test_pass_title_remark_surfaces(fake_script):
+    from hermes_cli.card_form_gate import check_card_form
+    fake_script(0)
+    r = check_card_form("cli big", "## Приёмка\n1. команда → ответ", "03-software-engineer")
+    assert r["verdict"] == "PASS" and r["blocked"] is False
+    assert r["title_remark"]
+    clean = check_card_form("Ремонт канала", "## Приёмка\n1. команда → ответ", "03-software-engineer")
+    assert clean["title_remark"] is None
+

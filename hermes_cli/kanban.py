@@ -496,6 +496,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
         print(form_gate.get("text") or "", file=sys.stderr)
     elif form_gate.get("warning"):
         print(f"⚠  kanban: {form_gate['warning']}", file=sys.stderr)
+    elif form_gate.get("title_remark"):
+        print(f"⚠  kanban: {form_gate['title_remark']}", file=sys.stderr)
 
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
@@ -1604,6 +1606,40 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
                              ("task_id", "ok", "reason", "fanout", "child_ids", "new_title"), _decompose_ok_line)
 
 
+def _cmd_archive_stale(args: argparse.Namespace) -> int:
+    """Автоархив нестартованных карточек старше ``--older-than-hours``.
+
+    Мусор «создано-не-стартовало» (поставлено, но ни разу не взято в работу, старше
+    порога) уходит в архив — терминально, как `done`. По умолчанию только перечисляет
+    (`--dry-run`), реальная архивация — явным ``--apply``, чтобы расписание/оператор
+    не заархивировали лишнего одним прогоном.
+    """
+    hours = int(getattr(args, "older_than_hours", 0) or 36)
+    apply = bool(getattr(args, "apply", False))
+    from hermes_cli import kanban_archive_stale as kstale
+
+    with kbc.connect_closing() as conn:
+        res = kstale.find_never_started(
+            conn, older_than_seconds=max(1, hours * 3600),
+        )
+    prefix, action = ("была бы архивирована", "dry-run") if not apply else ("архивирована", "apply")
+    if not res:
+        print(f"Нет нестартованных карточек старше {hours} ч — архив не нужен.")
+        return 0
+    archived = None
+    if apply:
+        with kbc.connect_closing() as conn:
+            archived = kstale.archive_never_started(
+                conn, older_than_seconds=max(1, hours * 3600),
+            )["archived"]
+    print(f"Нестартованных карточек старше {hours} ч: {len(res)} ({action}).")
+    for tid in res:
+        print(f"  {tid}  {prefix}" + ("" if not apply else " → archived"))
+    if archived is not None:
+        print(f"Архивировано: {len(archived)}")
+    return 0
+
+
 _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
@@ -1618,6 +1654,7 @@ _HANDLERS = {
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,
     "archive": _cmd_archive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,
+    "archive-stale": _cmd_archive_stale,
     "daemon": _cmd_daemon, "watch": _cmd_watch, "stats": _cmd_stats,
     "log": _cmd_log, "runs": _cmd_runs, "heartbeat": _cmd_heartbeat,
     "assignees": _cmd_assignees, "notify-subscribe": _cmd_notify_subscribe,

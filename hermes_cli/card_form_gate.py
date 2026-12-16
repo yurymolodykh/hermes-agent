@@ -25,6 +25,7 @@ Fail-open: если скрипт проверки не найден, не зап
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,41 @@ def gate_disabled() -> bool:
     return (os.environ.get(MODE_ENV) or "").strip().lower() in {"off", "0", "false", "no"}
 
 
+#: Пометки проб/маркеров — заголовок без смысла, только чтобы «попробовать» канал.
+_PROBE_TITLE = re.compile(r"(?i)\[?\s*(?:проб[а-я]*|probe|test|тест|провер)[а-я]*\s*\]?")
+#: «Словечко»: одна лексема, которая ничего не называет без цифры/номера (big, c, cli).
+_TOKEN = re.compile(r"^[^\W\d_]+$", re.UNICODE)
+
+
+def check_title(title: str) -> Optional[str]:
+    """Замечание к заголовку-мусору (неблокирующее) или ``None``.
+
+    Аудит платформы (12.2026) зафиксировал мусорные заголовки «big», «c», «cli big»,
+    «[ПРОБА]» — карточки-пробы без смысла, которые только шумят в очереди. Это совет,
+    а не отказ: бэк-стоп формы не должен рушить постановку из-за одной строки. Пустой
+    заголовок (``""``/whitespace) тоже помечается — он бесполезен на доске.
+
+    Честное правило, без ложных срабатываний на рабочие короткие заголовки («Д5»,
+    «Р14»): помечается либо явная проба/`[ПРОБА]`, либо «словечко» без цифры длиной
+    ≤4 (big, c, cli), либо пустой заголовок.
+    """
+    t = (title or "").strip()
+    if not t:
+        return "заголовок пуст — назови поставку (что и для кого), а не оставляй пустую строку"
+    if _PROBE_TITLE.fullmatch(t):
+        return (f"заголовок {t!r} выглядит пробой/пометкой канала, а не поставкой — "
+                "назови проверяемую поставку, иначе карточка уйдёт в автоархив как "
+                "нестартованная (мусор «создано-не-стартовало»)")
+    # «Словечко/набор словечек» без цифры и без разделителей поставки (big, c, cli,
+    # «cli big») — заголовок без смысла, только шум. «Д5», «Р14 — исправить X» не ловятся:
+    # в них есть цифра или длинное слово.
+    if len(t) <= 12 and len(words := [w for w in re.split(r"[\s/|,;:«»\"'`()\[\]]+", t) if w]) <= 3:
+        if all(len(w) <= 4 and _TOKEN.fullmatch(w) for w in words):
+            return (f"заголовок {t!r} — короткие слова без номера/контекста; добавь, что именно "
+                    "делаем (аудит платформы: «big», «c», «cli big» — мусор, засорял очередь)")
+    return None
+
+
 def check_card_form(
     title: str,
     body: str,
@@ -123,7 +159,7 @@ def check_card_form(
         cmd += ["--assignee", str(assignee)]
     try:
         proc = subprocess.run(
-            cmd, input=str(body or ""), capture_output=True, text=True, timeout=timeout,
+            cmd, input=str(body or ""), capture_output=True, text=True, timeout=timeout, check=False,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -136,8 +172,10 @@ def check_card_form(
     if rc not in VERDICTS:
         return {"rc": None, "verdict": "UNCHECKED", "blocked": False, "text": text[:4000],
                 "warning": f"проверка формы вернула неизвестный код {rc}", "script": str(script)}
+    _remark = check_title(title)
     return {"rc": rc, "verdict": VERDICTS[rc], "blocked": rc in BLOCKING,
-            "text": text, "warning": "", "script": str(script)}
+            "text": text, "warning": "", "script": str(script),
+            "title_remark": _remark}
 
 
 def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
@@ -159,5 +197,12 @@ def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
     )
 
 
-__all__ = ["check_card_form", "gate_disabled", "find_script", "rejection_message",
-           "VERDICTS", "BLOCKING"]
+__all__ = [
+    "BLOCKING",
+    "VERDICTS",
+    "check_card_form",
+    "check_title",
+    "find_script",
+    "gate_disabled",
+    "rejection_message",
+]
