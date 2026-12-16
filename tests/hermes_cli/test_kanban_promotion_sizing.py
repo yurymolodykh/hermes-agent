@@ -221,6 +221,41 @@ def test_explicit_max_runtime_beats_the_default(kanban_home: Path) -> None:
         assert kb.get_task(conn, tid).max_runtime_seconds == 900
 
 
+def test_default_budget_is_two_hours_and_three_hours_needs_an_explicit_exception(
+    kanban_home: Path,
+) -> None:
+    """The ordinary card default is 7200 s (2x the ~1-hour target); the old 10800 s
+    ceiling survives only as an explicit per-card exception.
+
+    Repair card t_ec5537d6 (platform audit r28 §4.3): 1111 cards got a 3-hour budget and
+    hangs ran silently to it. The default now defaults to 7200 s and 10800 s must be
+    named on the card to apply. The default value is pinned against the live constant so
+    an implementation copy cannot drift; the exception is pinned to the exact old ceiling
+    because that is the explicit value the repair preserves.
+    """
+    from hermes_cli.kanban_db import DEFAULT_MAX_RUNTIME_SECONDS
+
+    assert DEFAULT_MAX_RUNTIME_SECONDS == 7_200, DEFAULT_MAX_RUNTIME_SECONDS
+
+    with kbc.connect() as conn:
+        default = kb.create_task(
+            conn, title="ordinary card", assignee="03-software-engineer",
+        )
+        assert kb.get_task(conn, default).max_runtime_seconds == DEFAULT_MAX_RUNTIME_SECONDS
+        row = conn.execute(
+            "SELECT max_runtime_seconds FROM tasks WHERE id = ?", (default,)
+        ).fetchone()
+        assert row[0] == 7_200
+
+        # The wide ceiling is still reachable, but only when explicitly requested.
+        wide = kb.create_task(
+            conn, title="wide card", assignee="03-software-engineer",
+            max_runtime_seconds=10_800,
+        )
+        assert kb.get_task(conn, wide).max_runtime_seconds == 10_800
+
+
+
 def test_preexisting_null_row_stays_uncapped(kanban_home: Path) -> None:
     """Cards created before this default keep NULL (= no wall): the default is
     written at creation only, so nothing rescales an existing board."""

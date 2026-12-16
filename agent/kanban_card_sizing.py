@@ -119,8 +119,10 @@ CALIBRATION_P80_MINUTES = {0: 61, 3: 81, 4: 79, 5: 90, 6: 86}
 CARD_MINUTE_TARGET = 50
 # Wall-clock cap assumed when a card names none and ``hermes_cli.kanban_db`` cannot be
 # imported (the CLI package is optional for this module). It is a last-resort stand-in,
-# never the policy: the live value is read from the DB constant on each call.
-FALLBACK_MAX_RUNTIME_SECONDS = 10800
+# never the policy: the live value is read from the DB constant on each call. Mirrors
+# ``kanban_db.DEFAULT_MAX_RUNTIME_SECONDS`` (7200 s since repair t_ec5537d6); keep them
+# in sync so the sizing answer never quotes a dead ceiling.
+FALLBACK_MAX_RUNTIME_SECONDS = 7200
 
 _ACCEPTANCE_HEADING = re.compile(
     r"(?im)^\s*(?:#+\s*)?(?:\*\*)?\s*(?:приёмка|приемка|acceptance|критерии|"

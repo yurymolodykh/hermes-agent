@@ -386,20 +386,24 @@ def _resolve_rate_limit_cooldown_seconds() -> int:
 DEFAULT_BOARD = "default"
 
 # Hard wall-clock fuse written into every card created without an explicit
-# ``max_runtime_seconds``. POLICY (owner decision, 23.11.2026 — «3 часа ставь лимит»):
-# three hours is the ceiling of patience; ONE hour stays the planning TARGET, not a
-# limit. The board's median run is ~37 min, ~30 % of runs exceed 60 min and 15 % exceed
-# 90 — so a fuse AT the target kills cards the planner merely underestimated. The fuse
-# only stops runaway work, never a card that is close to done.
+# ``max_runtime_seconds``. POLICY (owner decision, refreshed 16.12.2026 by repair
+# card t_ec5537d6 after the platform audit r28 §4.3): the DEFAULT for an ordinary card is
+# TWO hours (7200 s = 2x the ~1-hour planning target); 10800 s («3 часа») remains
+# available ONLY as an explicit per-card exception by passing
+# ``max_runtime_seconds=10800`` (or the model-fuse override) — it is no longer the
+# default. The board's median run is ~37 min and simple cards finish 30–45 min, so a
+# fuse AT the 1-hour planning target kills cards the planner merely underestimated; 7200
+# stops runaway work without strangling a card that is close to done. 10800 as a wide
+# ceiling is preserved for genuinely large cards that explicitly opt in.
 #
 # INVARIANT — the hard fuse must be >= the soft budget, or the soft signal is dead code:
 # the wrap-up notice fires at 80 % of ``agent.run_budget_seconds``
 # (``_maybe_inject_run_budget_wrapup``) and the dispatcher kills the run at this fuse.
-# With the 3-hour budget the live pair is 10800 s soft / 8640 s notice / 10800 s fuse —
-# reachable, and the notice arrives ~36 min before the kill. Keep any ``run_budget_seconds``
-# (main config: 10800; profile overrides may be lower, e.g. 5400 -> notice at 4320) below
+# With the default 2-hour fuse the live pair is 7200 s soft (when configured) /
+# 5760 s notice / 7200 s fuse. Keep any ``run_budget_seconds``
+# (main config default: None; profile overrides may set it) below
 # this fuse; a budget above it makes the notice unreachable and the run is simply killed.
-DEFAULT_MAX_RUNTIME_SECONDS = 10800
+DEFAULT_MAX_RUNTIME_SECONDS = 7200
 _CURRENT_BOARD_OVERRIDE: ContextVar[str | None] = ContextVar(
     "hermes_kanban_current_board_override", default=None,
 )
