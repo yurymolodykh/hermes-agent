@@ -81,6 +81,11 @@ def test_bootstrap_repairs_before_dependency_activation(tmp_path, monkeypatch, m
     assert recorded is not None
     saved_lock = Path(recorded["resolved_lock"]).read_bytes()
     saved_project = Path(recorded["resolved_lock"]).with_name("pyproject.toml").read_bytes()
+    # The committed selection also records the manifest at the install-state level: the
+    # repair of a tree that later loses pyproject.toml/uv.lock restores exactly these files.
+    from pm.recovery import dependency_manifest_dir
+    assert (dependency_manifest_dir(core) / "pyproject.toml").read_bytes() == saved_project
+    assert (dependency_manifest_dir(core) / "uv.lock").read_bytes() == saved_lock
     old_site = site_packages(old)
     activated_old = tmp_path / "activated-damaged-dependencies"
     if marker_name in {".update-incomplete", ".lazy-refresh-incomplete"}:

@@ -123,6 +123,32 @@ def test_broken_environment_keeps_explicit_repair_entry_reachable(tmp_path, monk
         assert "Traceback" not in result.stderr
 
 
+def test_uncommitted_environment_exits_config_not_retryable(tmp_path, monkeypatch):
+    """The 15.12.2026 crash loop: a doomed start exited 1, so Restart=always spun 976 starts.
+
+    A dependency environment that is not committed is permanent — only ``hermes pm repair``
+    fixes it — so the launcher exits EX_CONFIG (78), which parks the gateway unit
+    (RestartPreventExitStatus=78) instead of respawning the doomed start forever.
+    """
+    import os
+    import subprocess
+    import sys
+
+    from pm.environments import runtime_facts_path
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    repo = Path(__file__).resolve().parents[2]
+    record = runtime_facts_path(repo)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"packages": {"venv": {"environment": str(tmp_path / "missing")}}}))
+    code = "import sys; sys.argv = ['hermes', 'gateway', 'run']; import hermes_bootstrap; print('bootstrap-ready')"
+    result = subprocess.run([sys.executable, "-c", code], env=dict(os.environ),
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 78, result.stderr
+    assert "run `hermes pm repair`" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_manual_repair_bypasses_damaged_generation_activation(tmp_path, monkeypatch):
     import os
     import subprocess

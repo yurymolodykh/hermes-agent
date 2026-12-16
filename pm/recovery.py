@@ -2,11 +2,73 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 from pm.package import InstallError
+
+
+#: The files that decide the dependency set, recorded beside the facts so a tree that
+#: loses them can still be repaired (see :func:`restore_dependency_manifest`).
+DEPENDENCY_MANIFEST_FILES = ("pyproject.toml", "uv.lock")
+
+
+def dependency_manifest_dir(project_root: Path) -> Path:
+    """The install's recorded copy of the dependency manifest, beside ``facts.json``.
+
+    It lives at the install-state level, not inside a generation: generations come and go
+    with every rebuild and GC, while this record must outlive the environment it repairs.
+    """
+    from pm.environments import install_state_dir
+
+    return install_state_dir(project_root) / "manifest"
+
+
+def record_dependency_manifest(project_root: Path) -> None:
+    """Snapshot the manifest files the tree currently holds; a file it lacks is skipped.
+
+    Called on every committed selection: the record always describes the inputs the
+    current environment was resolved against, so a later repair replays those, not a
+    graph discovered from a half-restored tree.
+    """
+    dest = dependency_manifest_dir(project_root)
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in DEPENDENCY_MANIFEST_FILES:
+        try:
+            data = (Path(project_root) / name).read_bytes()
+        except OSError:
+            continue
+        tmp = dest / f"{name}.tmp"
+        tmp.write_bytes(data)
+        os.replace(tmp, dest / name)
+
+
+def restore_dependency_manifest(project_root: Path) -> list[str]:
+    """Put back manifest files the tree lost; files it still holds are never touched.
+
+    A torn update or a wiped workspace can leave the tree without ``pyproject.toml``
+    while its install state survives; the repair then had nothing to resolve against and
+    no way to say so (#146370). Returns the restored names — the caller re-checks the
+    tree itself, because an empty result means either nothing was missing or no record
+    exists, and only the tree can tell those apart.
+    """
+    src = dependency_manifest_dir(project_root)
+    restored: list[str] = []
+    for name in DEPENDENCY_MANIFEST_FILES:
+        target = Path(project_root) / name
+        if target.exists():
+            continue
+        try:
+            data = (src / name).read_bytes()
+        except OSError:
+            continue
+        tmp = target.with_name(f"{name}.restoring.{os.getpid()}")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+        restored.append(name)
+    return restored
 
 
 STARTUP_IMPORTS = (

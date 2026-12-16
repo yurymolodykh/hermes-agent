@@ -573,7 +573,7 @@ class RelaunchExit(SystemExit):
     relaunched = True
 
 
-from pm.environments import activate_dependencies, install_state_permission_message
+from pm.environments import activate_dependencies, committed_environment_ok, install_state_permission_message
 from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
@@ -616,6 +616,18 @@ if not _pm_repair:
             raise SystemExit(1) from None
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
             print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)
-            raise SystemExit(1) from None
+            # A dependency environment that is not committed is permanent: only
+            # `hermes pm repair` fixes it, and a supervisor that respawns the doomed
+            # start just spins (15.12.2026: Restart=always spun 976 starts in 109 min).
+            # EX_CONFIG parks the systemd unit (RestartPreventExitStatus=78) and the s6
+            # finish script; a transient failure on a committed environment keeps exit 1
+            # so a restart can still heal it.
+            try:
+                committed = committed_environment_ok(_root)[0]
+            except (RuntimeError, OSError):
+                # A record that cannot be read is no committed environment either: the
+                # printed remedy stands, and respawning cannot fix what repair must.
+                committed = False
+            raise SystemExit(1 if committed else 78) from None
 install_happy_eyeballs_socket_connect()
 export_scratch_tmp_env()
