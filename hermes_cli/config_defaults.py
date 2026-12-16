@@ -80,6 +80,10 @@ DEFAULT_CONFIG = {
         # Optional one-time model-visible checkpoint warning before a finite turn cap is exhausted.
         # null = off; set a ratio strictly between 0 and 1 (for example, 0.75).
         "budget_warning_ratio": None,
+        # Hard iteration cap for light requests (short tool-free справка/письмо, the same
+        # class as the fast lane). The turn runs with 4-6 model calls, then stops with the
+        # best answer plus a note (Д5-3, t_b3d3a555). Set enabled: false to opt out.
+        "light_task_budget": {"enabled": True, "max_iterations": 5},
         # Wall-clock budget (seconds) per run. null = off. When set: one-time wrap-up notice at 80%
         # elapsed; implicit provider stale timeouts capped to remaining budget. CLI equivalent:
         # `hermes chat --run-budget N`.

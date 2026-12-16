@@ -179,12 +179,15 @@ def _resolve_budget_fallback(
     budget_exhausted = (
         api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0
     )
+    # A light-task turn cap (agent.light_budget, card t_b3d3a555) stops the loop long
+    # before max_iterations; name the cap that actually applied in every exit label.
+    _cap = getattr(agent, "_light_turn_budget", None) or agent.max_iterations
     preserved_verification_fallback = False
     if (
         final_response is None and budget_exhausted and not interrupted and not failed
         and str(_turn_exit_reason) in {"unknown", "budget_exhausted"}
     ):
-        _turn_exit_reason = f"max_iterations_reached({api_call_count}/{agent.max_iterations})"
+        _turn_exit_reason = f"max_iterations_reached({api_call_count}/{_cap})"
         if _pending_verification_response:
             # A verification gate withheld a composed answer, then the budget ran out:
             # preserve it rather than make another fallible call. The explicit pending
@@ -199,12 +202,12 @@ def _resolve_budget_fallback(
         else:
             # _handle_max_iterations makes one extra toolless request for a summary.
             agent._emit_diagnostic_status(
-                f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                f"⚠️ Iteration budget exhausted ({api_call_count}/{_cap}) "
                 "— asking model to summarise"
             )
             if not agent.quiet_mode:
                 agent._safe_print(
-                    f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                    f"\n⚠️  Iteration budget exhausted ({api_call_count}/{_cap}) "
                     "— requesting summary...", diagnostic=True,
                 )
             _summary_start = time.time()
@@ -218,6 +221,18 @@ def _resolve_budget_fallback(
                 interrupted = True
                 _turn_exit_reason = interrupted_during_api_call_reason(agent)
                 final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{time.time() - _summary_start:.1f}s elapsed)."
+            if (
+                getattr(agent, "_light_turn_budget", None)
+                and isinstance(final_response, str) and final_response.strip()
+            ):
+                # Light-task note: the answer is the best available at the cap, not a
+                # finished full loop — say so in the reply itself (Д5-3: "с пометкой").
+                try:
+                    _note = agent._format_turn_completion_explanation(_turn_exit_reason) or ""
+                except Exception:
+                    _note = ""
+                if _note:
+                    final_response = final_response.rstrip() + "\n\n⚠️ " + _note
 
     # A kanban worker must record a terminal outcome whether or not a fallback path
     # was eligible, so the dispatcher learns the worker could not complete. Only the
@@ -747,7 +762,8 @@ def finalize_turn(
         final_response is not None
         and not failed
         and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+        and (api_call_count < (getattr(agent, "_light_turn_budget", None) or agent.max_iterations)
+             or str(_turn_exit_reason).startswith("text_response("))
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
