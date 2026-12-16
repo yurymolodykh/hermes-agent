@@ -929,6 +929,9 @@ _LATER_TASK_COLUMNS = (
     # deadline (a manual park, never woken by the tick). Wake mechanism:
     # ``hermes_cli.kanban_db_schedule``.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # Epoch before which a worktree-capacity-deferred card may not be re-claimed (anti-flood
+    # parking floor set by ``kanban_db_dispatch._defer_for_worktree_capacity``); NULL = no floor.
+    ("worktree_wait_until", "worktree_wait_until INTEGER"),
     # Shared provider queue hand-out (``kanban_db_provider_slots``); NULL = unassigned.
     ("assigned_provider", "assigned_provider TEXT"),
     ("assigned_model", "assigned_model TEXT"),
