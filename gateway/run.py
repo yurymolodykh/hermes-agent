@@ -1941,6 +1941,7 @@ os.environ["HERMES_TURN_LEASE_TIMEOUT"] = str(_DEFAULT_CONFIG["agent"]["gateway_
 # over .env for these keys; a `not in os.environ` guard would let stale .env entries shadow config.
 _AGENT_ENV_BRIDGE = {
     "gateway_timeout": "HERMES_AGENT_TIMEOUT",
+    "gateway_timeout_automation": "HERMES_AGENT_TIMEOUT_AUTOMATION",
     "gateway_turn_lease_timeout": "HERMES_TURN_LEASE_TIMEOUT",
     "gateway_timeout_warning": "HERMES_AGENT_TIMEOUT_WARNING",
     "gateway_notify_interval": "HERMES_AGENT_NOTIFY_INTERVAL",

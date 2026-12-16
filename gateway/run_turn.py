@@ -1326,18 +1326,51 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 return False
         return False
 
+    def _run_agent_turn_is_unattended(self, turn_ctx: TurnContext) -> bool:
+        """True when the admission this turn is executing is an unattended producer (cron / kanban
+        card / oneshot / webhook, per ``session_unattended_unknown.is_unattended``): nobody is
+        waiting on it, so an eventless dead delivery should settle on the short automation deadline
+        instead of the interactive one. Interactive turns (no admission / unknown) keep the default.
+
+        Failures fall back to False (the interactive default) — a lookup must never widen a timed
+        turn past the safe short deadline."""
+        session_id = turn_ctx.session_id
+        if not session_id:
+            return False
+        try:
+            from gateway.session_authorities import active_authority
+            from gateway.session_unattended_unknown import is_unattended
+            from hermes_state_runtime import list_session_admissions
+            authority = active_authority(self)
+            db = getattr(authority, "db", None)
+            if db is None:
+                return False
+            # The admission this turn is executing is the in-flight ``started`` row of its session.
+            rows = list_session_admissions(db, session_id=session_id, pending_only=False)
+            return any(is_unattended(row) for row in rows if row["status"] == "started")
+        except Exception:
+            return False
+
     def _run_agent_start_turn_worker(self, turn_ctx: TurnContext, run_sync: Callable[[], Any]) -> GatewayRunner._RunAgentWorker:
         """Schedule ``run_sync`` on the executor plus the inactivity watchdog thread.
 
         *Inactivity* timeout (agent.gateway_timeout / HERMES_AGENT_TIMEOUT, env wins; 0 = unlimited),
-        not wall-clock. The daemon watchdog is independent of asyncio: cgroup memory reclaim can
-        starve the loop that runs the normal timeout poll."""
+        not wall-clock. An unattended admission (cron / kanban card / oneshot / webhook) uses the
+        short automation deadline (agent.gateway_timeout_automation / HERMES_AGENT_TIMEOUT_AUTOMATION,
+        default 450 s): an orphaned delivery is a loss nobody awaits, so it should settle fast and
+        visibly. Interactive turns keep the default 1800 s. The daemon watchdog is independent of
+        asyncio: cgroup memory reclaim can starve the loop that runs the normal timeout poll."""
         from gateway.run import _float_env, _watch_gateway_turn_inactivity
         from tools.process_registry import process_registry
         agent_holder, session_key, run_generation = turn_ctx.agent_holder, turn_ctx.session_key, turn_ctx.run_generation
+        _deadline = (
+            _float_env("HERMES_AGENT_TIMEOUT_AUTOMATION", 450)
+            if self._run_agent_turn_is_unattended(turn_ctx)
+            else _float_env("HERMES_AGENT_TIMEOUT", 1800)
+        )
         _agent_timeout, _agent_warning = (
             v if v > 0 else None
-            for v in (_float_env("HERMES_AGENT_TIMEOUT", 1800), _float_env("HERMES_AGENT_TIMEOUT_WARNING", 900))
+            for v in (_deadline, _float_env("HERMES_AGENT_TIMEOUT_WARNING", 900))
         )
 
         # background=true processes survive a turn: reap only children created by THIS turn on timeout.
@@ -1438,6 +1471,15 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _cur_tool = _activity.get("current_tool")
         _iter_n = _activity.get("api_call_count", 0)
         _iter_max = _activity.get("max_iterations", 0)
+        # An unattended delivery settling on its own short deadline is a silent loss to nobody: one
+        # INFO line with the source/principal and the idle duration makes the loss observable, not
+        # just the ``AUTOMATION_INTERRUPTED_NOTICE`` text a viewer never sees.
+        if self._run_agent_turn_is_unattended(turn_ctx):
+            _prin = getattr(turn_ctx.source, "user_id", None) or "?"
+            logger.info(
+                "Automation turn interrupted as lost: source=%s principal=%s idle=%.0fs session=%s",
+                getattr(turn_ctx.source, "platform", "?"), _prin, _secs_ago, session_key,
+            )
         # Operator-facing log keeps the raw resolved value; only the user-facing lines hide the sentinel.
         logger.error(
             "Agent idle for %.0fs (timeout %.0fs) in session %s "
