@@ -250,23 +250,32 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.
                 await self._persist_prompt_pins(session_key, _run_start_session_id)
-            agent_result = await self._run_agent(
-                message=message_text, context_prompt=prepared.context_prompt, history=history, source=_turn_source,
-                session_id=_run_start_session_id, session_key=session_key,
-                run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
-                inbound_message_id=str(event.message_id) if event.message_id else None,
-                channel_prompt=_turn_channel_prompt, moa_config=getattr(event, "_moa_config", None),
-                title_user_message=prepared.title_user_message,
-                persist_user_message=prepared.persist_user_message,
-                persist_user_timestamp=prepared.persist_user_timestamp,
-                persist_user_display_kind=prepared.persist_user_display_kind,
-                reply_expected=event.reply_expected,
-                persist_user_display_metadata={
-                    "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
-                message_type=event.message_type,
-                scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
-            )
+            agent_result = None
+            if not event.internal:
+                # Fast lane (t_87d502da): a deterministic tool-free request answers on the short
+                # profile; any miss falls through to the ordinary full pipeline below.
+                from gateway.run_turn_fast_lane import fast_lane_attempt
+                agent_result = await fast_lane_attempt(
+                    self, message_text, history, _turn_source, is_internal=event.internal,
+                )
+            if agent_result is None:
+                agent_result = await self._run_agent(
+                    message=message_text, context_prompt=prepared.context_prompt, history=history, source=_turn_source,
+                    session_id=_run_start_session_id, session_key=session_key,
+                    run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
+                    inbound_message_id=str(event.message_id) if event.message_id else None,
+                    channel_prompt=_turn_channel_prompt, moa_config=getattr(event, "_moa_config", None),
+                    title_user_message=prepared.title_user_message,
+                    persist_user_message=prepared.persist_user_message,
+                    persist_user_timestamp=prepared.persist_user_timestamp,
+                    persist_user_display_kind=prepared.persist_user_display_kind,
+                    reply_expected=event.reply_expected,
+                    persist_user_display_metadata={
+                        "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
+                        **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
+                    message_type=event.message_type,
+                    scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
+                )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
 
             # A queued (/queue) chain answered the LAST message of the chain, so the outer final
