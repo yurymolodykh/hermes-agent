@@ -90,10 +90,15 @@ RC = 0
 $ /usr/bin/python3 -m pytest -q tests/test_mission_graph_lint.py tests/test_mission_autopilot_graphlint.py
 tests/test_mission_graph_lint.py .........                               [ 69%]
 tests/test_mission_autopilot_graphlint.py ....                           [100%]
-13 passed in 2.08s
+13 passed in 1.87s
 RC = 0
 ```
 (`evidence/pytest_output.txt`.)
+
+## Линт
+
+`ruff check mission_graph_lint/` — 0 находок; pre-commit lefthook (guard card
+artifacts, secret scan, lint python, import guard) прошёл на коммите `53e0c367ae`.
 
 ## Ограничения и что не делалось
 
