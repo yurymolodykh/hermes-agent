@@ -216,6 +216,13 @@ class DispatchResult:
     added, or an explicit sanction clears it."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
+    crash_loop_dlq: list[tuple[str, int, int]] = field(default_factory=list)
+    """``(task_id, wasteful_runs, limit)`` dead-lettered by the crash-loop DLQ
+    guard: the card accumulated ``wasteful_runs`` non-successful runs (crashed /
+    timed_out / non-infrastructure spawn_failed / blocked) since its last
+    ``completed`` run, at/over ``limit``, so the dispatcher parked it in
+    ``blocked`` with an explicit ``crash_loop_dlq`` event instead of respawning
+    it into another doomed run."""
     auto_blocked: list[str] = field(default_factory=list)
     """Task ids auto-blocked by the spawn-failure circuit breaker."""
     timed_out: list[str] = field(default_factory=list)
@@ -2429,6 +2436,27 @@ self-resolve (re-queued on the transient clearing / parent completion); a
 # card that would have succeeded moments later.
 _SAME_CAUSE_BLOCKING_OUTCOMES = {"blocked", "spawn_failed"}
 
+# ---------------------------------------------------------------------------
+# Crash-loop dead-letter (DLQ) guard
+# ---------------------------------------------------------------------------
+#
+# The ``consecutive_failures`` breaker only counts *card-fault* outcomes: host
+# drops (``host_interrupted``/``owner_lost``/``worker_lost``), code skew,
+# rate-limit cooldowns and infrastructure spawn refusals are deliberately never
+# counted, so a card that keeps soft-looping through one of those can accumulate
+# an unbounded number of non-successful runs (audit platform-audit-2026-12: 1670
+# non-successful runs duplicating work). That is not a card fault per attempt, but
+# it is still wasted work the platform should eventually dead-letter instead of
+# respawning forever. Every OUTCOME below means actual worker effort was spent
+# without success; the DLQ cap counts them since the card's last ``completed``
+# run and, at the limit, parks the card in ``blocked`` with an explicit
+# ``crash_loop_dlq`` dead-letter event instead of respawning it again.
+_CRASH_LOOP_DLQ_OUTCOMES = {"crashed", "timed_out", "spawn_failed", "blocked", "protocol_violation"}
+
+# Hard cap on wasteful (non-successful) runs since the card's last completion.
+# Overridable per-instance with ``kanban.crash_loop_run_limit``.
+CRASH_LOOP_DLQ_RUN_LIMIT = 4
+
 # Task-event kinds that prove the card's work inputs were touched AFTER the
 # blocking run ended — an edit of body/title, a human comment (sanction), a
 # handoff to a different assignee, or fresh reviewer feedback. Any of these
@@ -2546,6 +2574,82 @@ def _apply_same_cause_refusal(
     _kb._append_event(conn, task_id, "dispatch_refused_same_cause", {
         "cause": cause, "reblock_kind": kind,
         "verdict": "reason_not_changed",
+    })
+
+
+def _crash_loop_run_limit_setting() -> int:
+    """``kanban.crash_loop_run_limit`` from config, else ``CRASH_LOOP_DLQ_RUN_LIMIT``.
+
+    Mirrors the ``kanban.failure_limit`` reading so the dead-letter cap is what the
+    operator wrote, never a silent module default; values below 1 fall through to
+    the default (a 0/negative cap would dead-letter every first failure).
+    """
+    try:
+        from hermes_cli.kanban_ops import _kanban_config
+        value = int((_kanban_config() or {}).get("crash_loop_run_limit", CRASH_LOOP_DLQ_RUN_LIMIT))
+        return value if value >= 1 else CRASH_LOOP_DLQ_RUN_LIMIT
+    except Exception:  # health: allow BLE001 -- a bad setting must never block dispatch
+        return CRASH_LOOP_DLQ_RUN_LIMIT
+
+
+def check_crash_loop_dlq(
+    conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
+) -> Optional[int]:
+    """Return the wasteful-run count when ``task_id`` exceeds the crash-loop DLQ
+    cap, else ``None``.
+
+    Counts every run whose ``outcome`` is in ``_CRASH_LOOP_DLQ_OUTCOMES`` (work
+    actually spent without success) since the card's most recent ``completed``
+    run — or since the card's first run when it has never completed. A
+    ``completed`` run resets the streak: prior waste is moot, the card demonstrably
+    can succeed, and the count restarts from there. This catches the soft loops the
+    ``consecutive_failures`` breaker misses on purpose (host drops, code skew,
+    rate-limit cooldown, infrastructure refusals are never counted), so a card
+    cannot respawn into an unbounded chain of doomed runs (1670 non-successful
+    runs measured by platform-audit-2026-12). Caller parks the card in ``blocked``
+    with an explicit ``crash_loop_dlq`` dead-letter event. ``lane != 'ready'`` is
+    never dead-lettered here.
+    """
+    if lane != "ready":
+        return None
+    limit = _crash_loop_run_limit_setting()
+    placeholders = ", ".join("?" for _ in _CRASH_LOOP_DLQ_OUTCOMES)
+    count = conn.execute(
+        "SELECT COUNT(*) FROM task_runs "
+        "WHERE task_id = ? AND outcome IS NOT NULL "
+        f"AND outcome IN ({placeholders}) "
+        "AND (ended_at IS NULL OR ended_at >= ("
+        "   SELECT COALESCE(MAX(ended_at), 0) FROM task_runs "
+        "   WHERE task_id = ? AND outcome = 'completed'))",
+        (task_id, *_CRASH_LOOP_DLQ_OUTCOMES, task_id),
+    ).fetchone()
+    n = int(count[0]) if count is not None else 0
+    if n < limit:
+        return None
+    return n
+
+
+def _apply_crash_loop_dlq(conn: sqlite3.Connection, task_id: str, count: int) -> None:
+    """Dead-letter ``task_id`` in ``blocked`` with an explicit ``crash_loop_dlq``.
+
+    The card has spent ``count`` non-successful runs since its last completion and
+    must not be respawned again until a human or owner intervenes. The card is
+    parked in ``blocked`` (a real status, no schema change) and the event names
+    the dead-letter so ``hermes kanban tail`` shows why it stopped. ``block_kind``
+    is ``capability`` — not a provider/auth failure but a persistent loop that
+    needs eyes. A body edit, comment or unblock clears it like any block.
+    """
+    conn.execute(
+        "UPDATE tasks SET status = 'blocked', block_kind = 'capability', "
+        "current_run_id = NULL "
+        "WHERE id = ? AND status = 'ready'",
+        (task_id,),
+    )
+    _kb._append_event(conn, task_id, "crash_loop_dlq", {
+        "wasteful_runs": count,
+        "limit": CRASH_LOOP_DLQ_RUN_LIMIT,
+        "outcomes": sorted(_CRASH_LOOP_DLQ_OUTCOMES),
+        "verdict": "retry_exhausted_dlq",
     })
 
 
@@ -3059,6 +3163,20 @@ def _dispatch_lane_task(
         if not dry_run:
             with _kb.write_txn(conn):
                 _apply_same_cause_refusal(conn, task_id, same_cause, cause=same_cause)
+        return False
+
+    # Crash-loop dead-letter guard: the card already spent enough non-successful
+    # runs since its last completion (incl. the soft loops the failure breaker
+    # never counts). Respawn now would only burn another run; park it in
+    # ``blocked`` with an explicit ``crash_loop_dlq`` dead-letter event. Sits
+    # AFTER the same-cause guard so a card refused for its own cause is reported
+    # as such.
+    dlq_count = check_crash_loop_dlq(conn, task_id, lane=lane)
+    if dlq_count is not None:
+        result.crash_loop_dlq.append((task_id, dlq_count, CRASH_LOOP_DLQ_RUN_LIMIT))
+        if not dry_run:
+            with _kb.write_txn(conn):
+                _apply_crash_loop_dlq(conn, task_id, dlq_count)
         return False
 
     # Key-pool slot gate: a card reserves ONE API key for its whole run and may
