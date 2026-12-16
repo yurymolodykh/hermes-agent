@@ -1969,6 +1969,15 @@ DEFAULT_CONFIG = {
         # the owner-wait clamp cut it to 450; shipping it as the documented value made the operator
         # believe a 530s gate was safe when it produced 611s of silence and ``owner_lost``.
         "restart_gate_timeout": 420,
+        # Ceiling (seconds) for the CARD wait when the stop is a PLANNED, owner-sanctioned code
+        # activation (in-band restart request or the external drain marker the activation window
+        # writes before stopping the gateway). Planned stops get a long fuse so running cards can
+        # finish on their own instead of being interrupted; an unplanned (emergency) stop keeps the
+        # short ``restart_gate_timeout`` above. Clamped into [restart_gate_timeout, 1800]; the same
+        # leashes (owner-silence budget, TimeoutStopSec, watchdog) still clamp it and log when they
+        # do — raise HERMES_KANBAN_OWNER_WAIT_SECONDS and TimeoutStopSec together to make the full
+        # planned ceiling usable (t_2a93da51).
+        "restart_gate_timeout_planned": 1500,
         # Separate ceiling (seconds) for the live chat/managed *turn* half of the same open
         # condition (``cards + turns <= restart_gate_max_running``). A turn is a user-facing reply
         # that resumes on the next message, so holding an interactive restart for the full card

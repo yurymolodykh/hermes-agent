@@ -267,6 +267,125 @@ def running_task_count_all_boards() -> int:
     return total
 
 
+#: The reason stamped on every card the gate returns to the queue when its wait expires. The
+#: explicit marker that separates "the host stopped me" from a real executor failure (t_2a93da51):
+#: the card goes back to the queue with this text, NOT to ``blocked``, and no failure is counted.
+GATE_INTERRUPT_REASON = "прервано остановкой шлюза по истечении ожидания"
+
+#: Titles the owner notice lists in full; beyond it the list is counted, not truncated silently.
+_NOTICE_MAX_TITLES = 10
+
+
+def requeue_running_cards_on_timeout(reason: str = GATE_INTERRUPT_REASON) -> list[dict]:
+    """Return every ``running`` card to the queue because the gate's wait expired.
+
+    The gate timeout used to mean "proceed to the drain anyway": the drain killed the workers and
+    the crash sweep — running only AFTER the restart — decided their fate. This function acts
+    while the gateway is still alive and knows WHY the work dies, mirroring the crash sweep's
+    host-interrupt booking (``kanban_db_dispatch`` ``host_interrupted`` path): release to
+    ``_retry_status_for_run`` (ready/review), close the run as ``interrupted``, stamp
+    ``last_failure_error`` with the reason and do NOT touch ``consecutive_failures`` — an
+    interruption by the host is not the card's failure and must not spend the retry budget.
+
+    The live worker keeps its process until the drain kills it; its later board writes are fenced
+    by the cleared claim, and the post-restart crash sweep skips the card because it is no longer
+    ``running`` — no double-booking, no double-worker (dispatch is paused for the whole stop).
+
+    Returns ``[{"board", "task_id", "title", "status"}, ...]`` for the cards actually released.
+    Never raises: a board or card that cannot be written is logged and left to the crash sweep.
+    """
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli import kanban_db_connect as _kbc
+
+    try:
+        boards = _kb.list_boards(include_archived=False)
+    except Exception:  # health: allow BLE001 -- an unreadable registry leaves the cards to the sweep
+        logger.warning("kanban gate timeout requeue: cannot enumerate boards", exc_info=True)
+        return []
+    slugs = ([m.get("slug") or _kb.DEFAULT_BOARD for m in boards] if boards is not None
+             else [_kb.DEFAULT_BOARD])
+    requeued: list[dict] = []
+    for slug in slugs:
+        try:
+            conn = _kbc.connect(board=slug)
+        except Exception:  # health: allow BLE001 -- one unreadable board never stops the release
+            logger.warning("kanban gate timeout requeue: skipping unreadable board %r", slug, exc_info=True)
+            continue
+        try:
+            try:
+                rows = conn.execute(
+                    "SELECT id, title FROM tasks WHERE status = 'running' ORDER BY id"
+                ).fetchall()
+            except Exception:  # health: allow BLE001 -- unreadable rows leave this board to the sweep
+                logger.warning("kanban gate timeout requeue: cannot read board %r", slug, exc_info=True)
+                continue
+            for row in rows:
+                task_id = row["id"]
+                title = row["title"] or task_id
+                try:
+                    with _kbc.write_txn(conn):
+                        retry_status = _kb._retry_status_for_run(conn, task_id)
+                        cur = conn.execute(
+                            "UPDATE tasks SET status = ?, claim_lock = NULL, claim_expires = NULL, "
+                            "worker_pid = NULL, worker_started_at = NULL, last_failure_error = ? "
+                            "WHERE id = ? AND status = 'running'",
+                            (retry_status, reason, task_id),
+                        )
+                        if cur.rowcount != 1:
+                            continue  # completed or re-claimed between the read and the write
+                        run_id = _kb._end_run(
+                            conn, task_id, outcome="interrupted", status="interrupted",
+                            error=reason,
+                            metadata={"requeued_by": "shutdown-gate-timeout", "host_interrupted": True},
+                        )
+                        _kb._append_event(
+                            conn, task_id, "interrupted",
+                            {"host_interrupted": True, "interrupt_message": reason,
+                             "requeued_by": "shutdown-gate-timeout", "retry_status": retry_status},
+                            run_id=run_id,
+                        )
+                    requeued.append({"board": slug, "task_id": task_id, "title": title,
+                                     "status": retry_status})
+                except Exception:  # health: allow BLE001 -- one unwritable card never stops the rest
+                    logger.warning("kanban gate timeout requeue: card %s on board %r failed",
+                                   task_id, slug, exc_info=True)
+        finally:
+            with suppress(Exception):
+                conn.close()
+    if requeued:
+        logger.warning(
+            "kanban gate timeout: returned %d running card(s) to the queue: %s",
+            len(requeued), ", ".join(item["task_id"] for item in requeued),
+        )
+    return requeued
+
+
+def gate_interrupt_notice_text(cards: int, turns: int, requeued: list[dict]) -> str:
+    """The owner notice for a gate timeout: counts, titles, how many went back to the queue.
+
+    Pure (no I/O) so the contract "the owner sees how many and WHICH works were interrupted"
+    is testable without a transport. Empty string when nothing was live.
+    """
+    total = int(cards) + int(turns)
+    if total <= 0:
+        return ""
+    lines = [
+        f"⚠ Остановка шлюза: ожидание истекло, прервано работ: {total} "
+        f"(карточек: {int(cards)}, диалогов: {int(turns)})."
+    ]
+    if requeued:
+        lines.append(f"Возвращено в очередь: {len(requeued)}.")
+        for item in requeued[:_NOTICE_MAX_TITLES]:
+            lines.append(f"— {item.get('title') or '?'} ({item.get('task_id', '?')})")
+        if len(requeued) > _NOTICE_MAX_TITLES:
+            lines.append(f"— … и ещё {len(requeued) - _NOTICE_MAX_TITLES}")
+    else:
+        lines.append("В очередь ничего не возвращено — судьбу карточек разберёт "
+                     "crash-sweep после подъёма шлюза.")
+    lines.append(f"Причина: {GATE_INTERRUPT_REASON}.")
+    return "\n".join(lines)
+
+
 def _owner_silence_budget_s() -> float | None:
     """The worker's owner-silence budget (``HERMES_KANBAN_OWNER_WAIT_SECONDS``, floored at 600s).
 
@@ -334,6 +453,69 @@ class GatewayKanbanRunningGateMixin:
 
         disengage_restart_gate()
 
+    def _planned_activation(self) -> bool:
+        """True when this stop is a planned, owner-sanctioned activation.
+
+        Two sanctioned signals, both written BEFORE the stop arrives: the in-band restart request
+        (``hermes update``, ``/restart`` — ``_restart_requested``) and the external drain marker
+        the code-activation window writes before stopping the gateway (``.drain_request.json`` —
+        ``_external_drain_active`` while the watcher holds it, ``drain_requested()`` reads the
+        marker itself). Everything else — a bare SIGTERM from systemd, an operator kill, a host
+        shutdown — is an emergency and keeps the short ceiling.
+        """
+        if getattr(self, "_restart_requested", False):
+            return True
+        if getattr(self, "_external_drain_active", False):
+            return True
+        try:
+            from gateway.drain_control import drain_requested
+
+            return bool(drain_requested())
+        except Exception:  # health: allow BLE001 -- an unreadable marker reads as an emergency
+            return False
+
+    async def _handle_gate_timeout(self, cards: int, turns: int) -> None:
+        """The wait expired: release the running cards to the queue, then tell the owner.
+
+        Never raises — the stop path continues to the drain regardless; a card this function
+        could not release is still booked by the post-restart crash sweep exactly as before.
+        """
+        requeued: list[dict] = []
+        try:
+            requeued = await asyncio.to_thread(requeue_running_cards_on_timeout)
+        except Exception:  # health: allow BLE001 -- a failed release must not wedge the stop
+            logger.warning("kanban gate timeout requeue failed", exc_info=True)
+        try:
+            text = gate_interrupt_notice_text(cards, turns, requeued)
+            if text:
+                await self._notify_owner_gate_interrupts(text)
+        except Exception:  # health: allow BLE001 -- an undeliverable notice never blocks the stop
+            logger.warning("kanban gate: owner interruption notice failed", exc_info=True)
+
+    async def _notify_owner_gate_interrupts(self, text: str) -> None:
+        """Send the interruption notice to every live home channel (best effort).
+
+        The gate runs at the start of ``stop()`` while adapters are still connected — the same
+        window ``_announce_termination`` uses, and the same canonical sender. Going through
+        ``_send_home_channel_message`` (GatewayNotificationsMixin) is not cosmetic: it resolves
+        the thread metadata a forum-topic home needs and the relay/non-conversational markers.
+        A raw ``transport.send`` without ``metadata`` raises TypeError inside
+        ``DeliveryTransport.send`` (the argument is required, gateway/delivery.py), and this
+        best-effort path would swallow it — the owner would silently never hear. The canonical
+        sender logs its own per-channel failures and returns a bool.
+        """
+        transports = getattr(self, "_home_channel_transports", None)
+        sender: Any = getattr(self, "_send_home_channel_message", None)
+        if not callable(transports) or not callable(sender):
+            return
+        sent = 0
+        entries: Any = transports()
+        for platform, _platform_cfg, home, transport in entries:
+            if await sender(platform, home, transport, text,
+                            "kanban gate: interruption notice failed on %s chat %s: %s"):
+                sent += 1
+        logger.info("kanban gate: interruption notice delivered to %d home channel(s)", sent)
+
     def _kanban_gate_ceiling_s(self, ctx: Any) -> tuple[float, float]:
         """``(ceiling_s, configured_s)`` — the CARD wait budget after clamping under every hard leash.
 
@@ -373,7 +555,17 @@ class GatewayKanbanRunningGateMixin:
         from gateway.restart import restart_gate_settings
 
         settings = restart_gate_settings()
-        configured = settings.timeout_s
+        # A planned, owner-sanctioned stop gets the long fuse (``restart_gate_timeout_planned``)
+        # so running cards can finish on their own; an emergency stop keeps the short one. The
+        # leashes below (owner-silence budget, watchdog, TimeoutStopSec) clamp whichever half was
+        # chosen and log when they do — the planned ceiling is only as long as those budgets allow.
+        planned = self._planned_activation()
+        configured = settings.planned_timeout_s if planned else settings.timeout_s
+        if planned and settings.planned_timeout_s > settings.timeout_s:
+            logger.info(
+                "kanban gate: planned activation — card ceiling %.0fs (emergency ceiling %.0fs)",
+                settings.planned_timeout_s, settings.timeout_s,
+            )
         if configured <= 0:  # deliberate disable: read the count once, proceed
             return 0.0, configured
         # An explicit per-restart budget cap (``runner._restart_gate_budget_override``, set by the
@@ -576,6 +768,11 @@ class GatewayKanbanRunningGateMixin:
                     "ordinary drain",
                     running, cards, turns, elapsed, card_ceiling_s, turn_budget_s, configured_s,
                 )
+                # The wait expired with cards still over the threshold: the drain is about to kill
+                # their workers. Release them NOW, while this process knows WHY they die — back to
+                # the queue with an explicit shutdown-interruption reason, no failure counted —
+                # and tell the owner what was interrupted (t_2a93da51).
+                await self._handle_gate_timeout(cards, turns)
                 self._record_gate_leftover(ctx, running, 0.0)
                 return running, True
             if turn_wait_started is not None and turn_budget_s > 0:
