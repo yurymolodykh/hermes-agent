@@ -555,6 +555,49 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = ctx.process_task_id, ctx.process_baseline
         ctx.tools_holder[0] = getattr(agent, "tools", None)  # transcript logging
 
+    def _wire_confirm_start(self, ctx, stream_delta_cb):
+        """Arm the confirm-start replica + TTFT metrics for this turn (or pass through).
+
+        Returns the (possibly wrapped) ``stream_delta_cb``.  Only armed when
+        ``gateway.confirm_start != "off"`` and there is a delta sink to signal the first
+        token (so the timer always has a cancel boundary).  The replica goes only to
+        interactive human turns under ``auto``; ``on`` allows every streamed turn.
+        """
+        try:
+            from gateway.turn_confirm_start import (
+                StartConfirmation, interactive_human_turn, resolve_confirm_start_policy,
+            )
+        except Exception:
+            return stream_delta_cb
+        if stream_delta_cb is None:
+            return stream_delta_cb
+        mode, delay_ms = resolve_confirm_start_policy(ctx.user_config)
+        if mode == "off":
+            return stream_delta_cb
+        adapter = self._runner._delivery_adapter_for(ctx.source)
+        if adapter is None:
+            return stream_delta_cb
+        platform = getattr(getattr(ctx.source, "platform", None), "value", None)
+        confirm = StartConfirmation(
+            adapter=adapter,
+            chat_id=getattr(ctx.source, "chat_id", ""),
+            session=ctx.session_key,
+            source=platform or "",
+            mode=mode,
+            delay_ms=delay_ms,
+            interactive=interactive_human_turn(ctx),
+            schedule=self._schedule,
+            metadata=ctx._status_thread_metadata,
+        )
+        confirm.arm()
+
+        def _confirm_delta(text, _orig=stream_delta_cb, _confirm=confirm):
+            if text is not None:
+                _confirm.mark_first_token()
+            return _orig(text)
+
+        return _confirm_delta
+
     # ── blocking prompts from the agent thread (approval / clarify) ─────────────────────────
 
     def _close_native_stream_boundary(self, reason: str, placeholder: str | None = None, reopen: bool = False) -> bool:
@@ -1375,6 +1418,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if pending_fallback_notice:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
+        # Confirm-start replica + TTFT metrics (gateway.confirm_start).  When the first
+        # token is late the gateway answers with a deterministic ack; the first token
+        # cancels it and both feed the [latency] log.  Armed only when there is a delta
+        # sink — without one there is no first-token boundary to cancel the timer, so a
+        # stale replica could outlive the turn.  Never touches the prompt or stream=True.
+        stream_delta_cb = self._wire_confirm_start(ctx, stream_delta_cb)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
