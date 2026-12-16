@@ -1,0 +1,18 @@
+--- тик 1 rc=0
+[2026-12-16T13:13:38] автопилот миссии:
+  - ГРАФ: миссия t_500775a4 — дефектов 4 → t_ee2f7e66
+
+--- тик 2 rc=0
+[2026-12-16T13:13:44] автопилот миссии:
+  - РАЗГОН: ready=1, running=0 → dispatch exit=0 Reclaimed:    0
+Crashed:      0
+Timed out:    0
+Stale:        0
+Auto-blocked: 0
+Promoted:     1
+Spawned:      2
+  - t_ee2f7e66  ->  01-orchestrator  @ /home/her
+  - ГРАФ: миссия t_500775a4 — дефектов 4 → t_ee2f7e66
+
+карточки graphlint: [('t_ee2f7e66', 'Разбор графа миссии t_500775a4', 'running', 'graphlint:t_500775a4', '01-orchestrator')]
+всего: 1

@@ -1,0 +1,10 @@
+RC=0
+============================= test session starts ==============================
+platform linux -- Python 3.10.12, pytest-6.2.5, py-1.10.0, pluggy-0.13.0
+rootdir: /home/hermes/.hermes/profiles/01-orchestrator/scripts
+collected 13 items
+
+tests/test_mission_graph_lint.py .........                               [ 69%]
+tests/test_mission_autopilot_graphlint.py ....                           [100%]
+
+============================== 13 passed in 1.87s ==============================
