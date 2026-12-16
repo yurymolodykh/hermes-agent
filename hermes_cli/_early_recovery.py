@@ -1451,20 +1451,46 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
     marker_paths = (root / ".update-incomplete", root / ".lazy-refresh-incomplete", missing_marker)
     markers = [path for path in marker_paths if path.is_file()]
 
-    if not (root / "pyproject.toml").is_file() or not (explicit or markers or _missing_environment(root)):
+    manifest_restored = False
+    if not (root / "pyproject.toml").is_file():
+        # #146370: a tree that lost its manifest can still be repaired from the copy the
+        # last committed sync recorded — restore it instead of no-op'ing out of the repair.
+        from pm.recovery import restore_dependency_manifest
+
+        manifest_restored = bool(restore_dependency_manifest(root))
+        if manifest_restored:
+            print("hermes: the tree had lost its dependency manifest; restored it from the "
+                  "copy recorded at the last commit", file=sys.stderr)
+    if not (root / "pyproject.toml").is_file():
+        if explicit:
+            print(f"hermes pm repair: cannot repair — pyproject.toml is missing at {root} and "
+                  "this install recorded no dependency manifest to restore it from; restore "
+                  "the tree first (reinstall, or `hermes update` from a working entry point)",
+                  file=sys.stderr)
         return False
+    if not (explicit or manifest_restored or markers or _missing_environment(root)):
+        return False
+
     lock = _claim_recovery_lock(root)
     if lock is None:
+        if explicit:
+            print("hermes pm repair: another repair is running; try again once it finishes",
+                  file=sys.stderr)
         return False
     try:
         # Recheck after locking: another launch can finish between discovery and claim.
         markers = [path for path in marker_paths if path.is_file()]
         if not markers:
-            if not explicit and not _missing_environment(root):
+            if not explicit and not manifest_restored and not _missing_environment(root):
                 return False
             missing_marker.write_text('{"attempts": 0}', encoding="utf-8")
             markers = [missing_marker]
+        # An update process owns the tree while its marker is held by a live pid; repairing
+        # under it would race the very sync that is writing the environment.
         if any(_marker_owner_is_live(marker) for marker in markers):
+            if explicit:
+                print("hermes pm repair: a running update owns this tree; try again once it "
+                      "finishes", file=sys.stderr)
             return False
         if not explicit and any(_read_marker_attempts(marker) >= _EARLY_CORE_INSTALL_MAX_ATTEMPTS for marker in markers):
             print("hermes: automatic dependency repair retry limit reached; run `hermes pm repair`", file=sys.stderr)

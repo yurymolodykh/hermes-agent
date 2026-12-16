@@ -855,6 +855,11 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
     except BaseException:
         recover_publication(paths.repo_root())
         raise
+    # Record the manifest this selection was resolved against: a tree that later loses
+    # pyproject.toml/uv.lock can still be repaired from it (#146370, pm.recovery).
+    from pm.recovery import record_dependency_manifest
+
+    record_dependency_manifest(paths.repo_root())
 
 
 def _refuse_declined(package, extras: Optional[list[str]], *, explicit: bool) -> None:
