@@ -193,3 +193,48 @@ class TestQuotedContainerValues:
             "plugins": {"enabled": ["a"]},
         })
         assert not [i for i in issues if "quoted string" in i.message]
+
+
+class TestWebBackendVsDisabledPlugin:
+    """web.search_backend/extract_backend/backend naming a bundled provider whose plugin is in
+    plugins.disabled fails at the first web call; surface it at startup (#99199 family)."""
+
+    def _patch_bundled(self, monkeypatch, tmp_path):
+        """Point get_bundled_plugins_dir at a temp tree carrying a web/searxng provider manifest."""
+        web = tmp_path / "web" / "searxng"
+        web.mkdir(parents=True, exist_ok=True)
+        (web / "plugin.yaml").write_text(
+            "name: web-searxng\nkind: backend\nprovides_web_providers:\n  - searxng\n",
+            encoding="utf-8",
+        )
+        import hermes_cli.plugins as plugins_mod
+        monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path)
+
+    def test_backend_names_disabled_provider_plugin_is_an_error(self, monkeypatch, tmp_path):
+        """The audit scenario: web.search_backend=searxng while web/searxng is disabled."""
+        self._patch_bundled(monkeypatch, tmp_path)
+        issues = validate_config_structure({
+            "web": {"search_backend": "searxng"},
+            "plugins": {"disabled": ["verified-execution", "web/searxng"]},
+        })
+        errors = [i.message for i in issues if i.severity == "error"]
+        assert any("web.search_backend is set to 'searxng'" in m and "web/searxng" in m for m in errors), errors
+        assert any("hermes plugins enable web/searxng" in i.hint for i in issues if i.severity == "error")
+
+    def test_enabled_provider_plugin_is_not_flagged(self, monkeypatch, tmp_path):
+        """The fixed state: the provider plugin is enabled, not disabled — no false positive."""
+        self._patch_bundled(monkeypatch, tmp_path)
+        issues = validate_config_structure({
+            "web": {"search_backend": "searxng"},
+            "plugins": {"enabled": ["web/searxng"], "disabled": ["verified-execution"]},
+        })
+        assert not [i for i in issues if i.severity == "error" and "plugins.disabled" in i.message]
+
+    def test_unrelated_disabled_plugin_is_not_flagged(self, monkeypatch, tmp_path):
+        """A disabled plugin that provides no configured backend must not be reported."""
+        self._patch_bundled(monkeypatch, tmp_path)
+        issues = validate_config_structure({
+            "web": {"search_backend": "searxng"},
+            "plugins": {"disabled": ["verified-execution"]},
+        })
+        assert not [i for i in issues if i.severity == "error" and "plugins.disabled" in i.message]
