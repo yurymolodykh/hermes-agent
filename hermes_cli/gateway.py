@@ -3492,12 +3492,15 @@ def _get_restart_gate_timeout() -> float:
 
     Read from the same config the gateway itself reads at stop time, so the generated unit and the
     gate that runs under it agree. An unreadable/missing value yields the shipped default; the gate
-    is what matters and a unit sized short would SIGKILL it mid-wait.
+    is what matters and a unit sized short would SIGKILL it mid-wait. The PLANNED-activation ceiling
+    (``restart_gate_timeout_planned``) counts too: a planned stop may wait that long, so the unit's
+    ``TimeoutStopSec`` has to cover the longer of the two or the planned fuse is a lie.
     """
     from gateway.restart import restart_gate_settings
 
     try:
-        return float(restart_gate_settings().timeout_s)
+        settings = restart_gate_settings()
+        return max(float(settings.timeout_s), float(settings.planned_timeout_s))
     except Exception:  # health: allow BLE001 -- a broken config must not produce a short unit
         return DEFAULT_GATEWAY_RESTART_GATE_TIMEOUT
 

@@ -519,6 +519,11 @@ def restart_gate_paused(*, home=None) -> bool:
 #: stop budget on supervision instead of teardown.
 RESTART_GATE_MAX_POLL_INTERVAL_S = 5.0
 
+#: Hard cap on the PLANNED-stop card ceiling (``kanban.restart_gate_timeout_planned``). The owner
+#: window for a sanctioned code activation is minutes, not hours: past this the wait itself becomes
+#: the incident (workers burn their owner-silence budget, systemd's patience, the operator's time).
+RESTART_GATE_PLANNED_MAX_S = 1800.0
+
 
 @dataclass(frozen=True)
 class RestartGateSettings:
@@ -544,6 +549,10 @@ class RestartGateSettings:
     #: ``None`` = "no separate turn budget was resolved" → the gate falls back to ``timeout_s``,
     #: i.e. the pre-split behaviour. ``0.0`` is an explicit "the turn half never waits".
     turn_timeout_s: float | None = None
+    #: Card ceiling for a PLANNED, owner-sanctioned stop (code activation / in-band restart).
+    #: Always ``>= timeout_s`` (a planned stop never waits less than an emergency one) and capped
+    #: at ``RESTART_GATE_PLANNED_MAX_S``; the gate's own leashes clamp it further and log.
+    planned_timeout_s: float = 1500.0
 
     @property
     def effective_turn_timeout_s(self) -> float:
@@ -591,14 +600,22 @@ def restart_gate_settings(cfg=None) -> RestartGateSettings:
     poll_interval_s = raw_poll if raw_poll > 0 else 1.0
     poll_interval_s = min(poll_interval_s, RESTART_GATE_MAX_POLL_INTERVAL_S)
     default_turn_s = float(DEFAULT_CONFIG["kanban"]["restart_gate_turn_timeout"])
-    turn_timeout_s = _parse_timeout_keeping_zero(
-        node.get("restart_gate_turn_timeout"), default_turn_s, finite=True,
+    turn_timeout_s = min(
+        _parse_timeout_keeping_zero(
+            node.get("restart_gate_turn_timeout"), default_turn_s, finite=True,
+        ), timeout_s,
     )
-    if turn_timeout_s > timeout_s:
-        turn_timeout_s = timeout_s
+    # Planned (owner-sanctioned) card ceiling: never below the emergency ceiling, capped at the
+    # hard 1800s so a misconfigured value cannot hold the gateway open past the operator's window.
+    # ``timeout_s == 0`` is the documented gate disable — the planned half honors it.
+    default_planned_s = float(DEFAULT_CONFIG["kanban"]["restart_gate_timeout_planned"])
+    planned_raw = _parse_timeout_keeping_zero(
+        node.get("restart_gate_timeout_planned"), default_planned_s, finite=True,
+    )
+    planned_timeout_s = 0.0 if timeout_s <= 0 else min(max(planned_raw, timeout_s), RESTART_GATE_PLANNED_MAX_S)
     return RestartGateSettings(
         max_running=max_running, timeout_s=timeout_s, poll_interval_s=poll_interval_s,
-        turn_timeout_s=turn_timeout_s,
+        turn_timeout_s=turn_timeout_s, planned_timeout_s=planned_timeout_s,
     )
 
 
