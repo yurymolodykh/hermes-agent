@@ -87,6 +87,10 @@ DEFAULT_CONFIG = {
         # Gateway inactivity timeout (seconds). Only fires when the agent is completely idle — not
         # while calling tools or receiving API responses. 0 = unlimited.
         "gateway_timeout": 1800,
+        # Gateway inactivity timeout for UNATTENDED admissions only (cron, kanban card, oneshot,
+        # webhook): an eventless delivery nobody awaits settles fast and visibly instead of hanging
+        # for the interactive 1800 s. 0 = unlimited. Interactive turns always use gateway_timeout.
+        "gateway_timeout_automation": 450,
         # Max seconds an alias routing key waits for the active turn holding the same session lease;
         # on expiry the message is rejected with a resend notice. Keep short: Telegram dispatches
         # sequentially, so a waiter delays unrelated topics. Non-positive -> 5s.
