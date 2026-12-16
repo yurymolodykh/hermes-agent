@@ -2493,6 +2493,13 @@ DEFAULT_CONFIG = {
             # (default: the capped text is what the model is replayed on the next turn).
             "history_tool_output_max_chars": 0,
         },
+        # Deterministic "confirm-start" replica from the gateway when the first model
+        # token takes longer than confirm_start_delay_ms: the user gets an immediate,
+        # model-free ack ("thinking…") instead of silence.  Never enters the system
+        # prompt and never enables agent stream=True.  "auto" = interactive human
+        # turns only; "on" = every streamed turn; "off" = current behaviour.
+        "confirm_start": "auto",
+        "confirm_start_delay_ms": 2000,
     },
     # Real-time token streaming to messaging platforms (gateway; restart after enabling). Off by
     # default: costs extra edit/draft API calls per response.
