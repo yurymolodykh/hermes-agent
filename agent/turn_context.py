@@ -676,8 +676,12 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
 )
 
 
-def _reset_per_turn_agent_state(agent: Any) -> None:
-    """Reset retry counters, guardrails, iteration and run budgets at turn start."""
+def _reset_per_turn_agent_state(agent: Any, *, user_message: Any = None) -> None:
+    """Reset retry counters, guardrails, iteration and run budgets at turn start.
+
+    ``user_message`` lets the opt-in light-task budget (``agent.light_budget``) cap this
+    turn's iteration budget for a short tool-free справка/письмо request; the base cap is
+    restored before the next turn. Tests calling without it keep the base budget."""
     for name, value in _PER_TURN_RESET_STATE:
         setattr(agent, name, value)
     agent._turn_failed_file_mutations = {}
@@ -716,6 +720,14 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         agent._replay_startup_warnings()
 
     agent.iteration_budget = IterationBudget(agent.max_iterations)
+    agent._light_turn_budget = None
+    if user_message is not None:
+        with suppress(Exception):
+            from agent.light_budget import light_budget_for_turn
+            _light_cap = light_budget_for_turn(user_message)
+            if _light_cap is not None:
+                agent.iteration_budget = IterationBudget(_light_cap)
+                agent._light_turn_budget = _light_cap
     # Wall-clock run budget: stamped only when configured (one wrap-up notice per run).
     agent._run_budget_started_at = (
         time.time() if getattr(agent, "run_budget_seconds", None) else None
@@ -1248,7 +1260,7 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
-    _reset_per_turn_agent_state(agent)
+    _reset_per_turn_agent_state(agent, user_message=user_message)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
