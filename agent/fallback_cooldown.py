@@ -10,6 +10,18 @@ logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit})
 
+# Reasons whose repeated failures mean the primary is *likely still down*, so the circuit
+# breaker should park it for an extended exponential cooldown instead of letting every next
+# turn re-burn request timeouts on it. This is letovo's real failure mode (APITimeout/SSL
+# UNEXPECTED_EOF → FailoverReason.timeout), which rate-limit-only arming ignored: the fallback
+# chain switched to the reserve provider but the primary was re-selected next turn and the
+# whole slow timeout dance replayed. Timeout/connection/SSL, overload (503/529) and server
+# 5xx are all in TRANSIENT_REASONS (the provider is expected back), so a cooldown is honest —
+# it gates *when* we retry the primary, never *whether*.
+_COOLDOWN_ARMING_REASONS = _RATE_LIMIT_FAILOVER_REASONS | frozenset({
+    FailoverReason.timeout, FailoverReason.overloaded, FailoverReason.server_error,
+})
+
 
 def _provider_reset_delay(reset_at) -> float | None:
     """Seconds until the provider-declared reset, or None when missing/invalid/expired."""
@@ -51,9 +63,13 @@ def _arm_rate_limit_cooldown(
     convert through a duration so wall-clock epoch values never enter the monotonic comparison.
     Missing, invalid, or expired provider resets retain the 60s → 2m → ... → 4h fallback.
     Only arm when leaving the primary: chain-switching from an active fallback means the primary
-    was not the failing source. Return the armed cooldown in seconds, or None when not armed.
+    was not the failing source. ``reason`` covers rate-limit failovers (which prefer the provider's
+    declared reset) AND transient transport faults (timeout/overload/5xx — letovo's APITimeout and
+    SSL UNEXPECTED_EOF), which follow the exponential backoff so a persistently-down primary is
+    parked instead of re-timed-out every turn. Return the armed cooldown in seconds, or None when
+    not armed.
     """
-    if reason not in _RATE_LIMIT_FAILOVER_REASONS:
+    if reason not in _COOLDOWN_ARMING_REASONS:
         return None
     current_provider = (getattr(agent, "provider", "") or "").strip().lower()
     primary_provider = ((agent._primary_runtime or {}).get("provider") or "").strip().lower()
@@ -70,7 +86,7 @@ def _arm_rate_limit_cooldown(
         source = "exponential fallback"
     agent._rate_limited_until = time.monotonic() + backoff_seconds
     logging.info(
-        "Rate-limit backoff level %d: cooldown %d s (%.1f min, backoff#%d, %s)",
+        "Provider cooldown level %d: %d s (%.1f min, backoff#%d, %s)",
         backoff_count, backoff_seconds, backoff_seconds / 60, backoff_count + 1, source,
     )
     return backoff_seconds
