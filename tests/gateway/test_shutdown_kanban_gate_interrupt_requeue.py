@@ -27,7 +27,10 @@ import time
 import pytest
 
 import gateway.run_shutdown_kanban_gate as gate_mod
+from gateway.config import Platform
+from gateway.delivery import DeliveryTransport
 from gateway.restart import RestartGateSettings
+from gateway.run_notifications import GatewayNotificationsMixin
 from hermes_cli import kanban_db_connect as kbc
 
 NOW = int(time.time())
@@ -160,12 +163,14 @@ def test_notice_lists_every_title_up_to_the_cap_then_counts():
 
 # ─── the gate end-to-end: timeout → release → notice ───
 
-class _NoticeTransport:
-    def __init__(self):
-        self.sent: list[tuple[str, str, str]] = []
+class _NoticeAdapter:
+    """Records what reached the wire; mirrors the real adapter ``send`` contract."""
 
-    async def send(self, platform, chat_id, text, **_kw):
-        self.sent.append((platform, chat_id, text))
+    def __init__(self):
+        self.sent: list[tuple] = []
+
+    async def send(self, chat_id, content, metadata=None):
+        self.sent.append((chat_id, content, metadata))
 
         class _R:
             success = True
@@ -175,20 +180,30 @@ class _NoticeTransport:
 
 class _Home:
     chat_id = "111222"
+    thread_id = "42"  # forum-topic home: the notice must carry its thread metadata
 
 
-class _GateRunner(gate_mod.GatewayKanbanRunningGateMixin):
-    """Minimal runner: scripted live count, one recording home-channel transport."""
+class _GateRunner(GatewayNotificationsMixin, gate_mod.GatewayKanbanRunningGateMixin):
+    """Minimal runner: scripted live count, the REAL canonical sender (GatewayNotificationsMixin)
+    over the REAL ``DeliveryTransport`` (gateway/delivery.py) wrapping a recording adapter.
+    The transport contract is not faked: ``DeliveryTransport.send`` requires ``metadata``, so a
+    caller that bypasses the canonical sender or forgets the metadata fails HERE, not silently
+    in production (the D1 defect the reviewer caught)."""
 
     def __init__(self, running: int):
         self._running = running
-        self.transport = _NoticeTransport()
+        self.adapter = _NoticeAdapter()
+        self.transport = DeliveryTransport(self.adapter, None, Platform.TELEGRAM)
 
     def _kanban_running_count(self) -> int:
         return self._running
 
+    def _thread_metadata_for_target(self, platform, chat_id, thread_id, *,
+                                    chat_type=None, reply_to_message_id=None, adapter=None):
+        return {"thread_id": thread_id} if thread_id else None
+
     def _home_channel_transports(self):
-        return [("telegram", {}, _Home(), self.transport)]
+        yield (Platform.TELEGRAM, {}, _Home(), self.transport)
 
 
 class _Ctx:
@@ -224,9 +239,10 @@ async def test_gate_timeout_end_to_end_requeues_and_notifies(kanban_home, monkey
         assert int(row["consecutive_failures"]) == fails
         assert gate_mod.GATE_INTERRUPT_REASON in (row["last_failure_error"] or "")
     conn.close()
-    assert len(runner.transport.sent) == 1
-    platform, chat_id, text = runner.transport.sent[0]
-    assert (platform, chat_id) == ("telegram", "111222")
+    assert len(runner.adapter.sent) == 1
+    chat_id, text, metadata = runner.adapter.sent[0]
+    assert chat_id == "111222"
+    assert metadata == {"thread_id": "42"}, "a forum-topic home must receive its thread metadata"
     assert "прервано работ: 2" in text
     assert "Собрать отчёт" in text and "Проверить данные" in text
     assert "Возвращено в очередь: 2" in text

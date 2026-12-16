@@ -496,24 +496,24 @@ class GatewayKanbanRunningGateMixin:
         """Send the interruption notice to every live home channel (best effort).
 
         The gate runs at the start of ``stop()`` while adapters are still connected — the same
-        window ``_announce_termination`` uses. A send that fails is logged, never raised.
+        window ``_announce_termination`` uses, and the same canonical sender. Going through
+        ``_send_home_channel_message`` (GatewayNotificationsMixin) is not cosmetic: it resolves
+        the thread metadata a forum-topic home needs and the relay/non-conversational markers.
+        A raw ``transport.send`` without ``metadata`` raises TypeError inside
+        ``DeliveryTransport.send`` (the argument is required, gateway/delivery.py), and this
+        best-effort path would swallow it — the owner would silently never hear. The canonical
+        sender logs its own per-channel failures and returns a bool.
         """
         transports = getattr(self, "_home_channel_transports", None)
-        if not callable(transports):
+        sender: Any = getattr(self, "_send_home_channel_message", None)
+        if not callable(transports) or not callable(sender):
             return
         sent = 0
         entries: Any = transports()
         for platform, _platform_cfg, home, transport in entries:
-            try:
-                result = await transport.send(platform, str(home.chat_id), text)
-            except Exception:  # health: allow BLE001 -- one dead transport never stops the notice
-                logger.warning("kanban gate: interruption notice failed on %s", platform, exc_info=True)
-                continue
-            if getattr(result, "success", True):
+            if await sender(platform, home, transport, text,
+                            "kanban gate: interruption notice failed on %s chat %s: %s"):
                 sent += 1
-            else:
-                logger.warning("kanban gate: interruption notice not delivered on %s: %s",
-                               platform, getattr(result, "error", None))
         logger.info("kanban gate: interruption notice delivered to %d home channel(s)", sent)
 
     def _kanban_gate_ceiling_s(self, ctx: Any) -> tuple[float, float]:
