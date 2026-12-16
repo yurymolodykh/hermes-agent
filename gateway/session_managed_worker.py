@@ -653,7 +653,7 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        argv = [sys.executable, '-m', 'agent.managed_worker']
+        argv = [sys.executable, '-P', '-m', 'agent.managed_worker']
         process = await acquire_process(subprocess.Popen, _restart_safe_managed_argv(argv, ref.session_id),
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
