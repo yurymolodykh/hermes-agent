@@ -1,0 +1,13 @@
+DIR   .orphan-6707df60015aa042-20261121T160427
+DIR   019d0d114d22b7e6
+LINK  05560c90e58f069a -> /home/hermes/.hermes/installs/745d02289f904ac5
+LINK  3e1475fd5abdcab9 -> /home/hermes/.hermes/installs/7aabe53441e68a50
+LINK  4523fc82dcd5dd25 -> /home/hermes/.hermes/installs/7aabe53441e68a50
+LINK  45b361aa865adbb6 -> /home/hermes/.hermes/installs/7aabe53441e68a50
+DIR   745d02289f904ac5
+DIR   7aabe53441e68a50
+LINK  9ec525a6ff7539bc -> /home/hermes/.hermes/installs/019d0d114d22b7e6
+LINK  d6b08a1b2468a225 -> /home/hermes/.hermes/installs/7aabe53441e68a50
+LINK  d88eaa57b8adc257 -> /home/hermes/.hermes/installs/7aabe53441e68a50
+LINK  ddff22687b22d00d -> /home/hermes/.hermes/installs/745d02289f904ac5
+LINK  e4ea00483922802f -> /home/hermes/.hermes/installs/7aabe53441e68a50
