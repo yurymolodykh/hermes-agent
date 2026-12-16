@@ -1339,6 +1339,9 @@ def _handle_create(args: dict, **kw) -> str:
                          "advice": (form_gate.get("text") or "")[:1200]}
         elif form_gate.get("warning"):
             form_note = {"verdict": "UNCHECKED", "warning": form_gate["warning"]}
+        elif form_gate.get("title_remark"):
+            # Заголовок-мусор (аудит платформы 12.2026): PASS-тело, но заголовок — проба/словечко.
+            form_note = {"verdict": "PASS", "title_remark": form_gate["title_remark"]}
         subscribed = _maybe_auto_subscribe(conn, new_tid)
         customer_subscribed = _subscribe_card_customer(conn, new_tid)
         # Close the setting-chat binding: the deferred route (this surface owns

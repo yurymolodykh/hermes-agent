@@ -140,6 +140,39 @@ def board_stats(conn: sqlite3.Connection) -> dict:
     }
 
 
+def closure_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Честная метрика закрытия: создано / закрыто.
+
+    Аудит платформы (12.2026) зафиксировал занижение метрики «создано X / закрыто Y»:
+    учёт шёл только по `status='done'` и игнорировал `archived`, хотя это терминальное
+    закрытие. Формально закрыто = `done` (достигнут вердикт) **плюс** `archived`
+    (архивировано — тоже терминально, работа не в очереди). `archived` не «потеря»:
+    оно так же снимает карточку с доски, как `done`.
+
+    Считает всё по всей таблице (архив тоже входит — именно его игнорирование
+    занижало цифру). Для метрики закрытия важны и `done`, и `archived`; остальные
+    статусы приводятся справочно через ``total``, а ``open`` = `total - done - archived`.
+    """
+    rows = conn.execute("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")
+    total = 0
+    done = 0
+    archived = 0
+    for row in rows:
+        total += int(row["n"])
+        if row["status"] == "done":
+            done = int(row["n"])
+        elif row["status"] == "archived":
+            archived = int(row["n"])
+    return {
+        "total": total,
+        "done": done,
+        "archived": archived,
+        # Формальное терминальное закрытие — и то и другое.
+        "terminally_closed": done + archived,
+        "open": total - done - archived,
+    }
+
+
 def task_age(task: Any) -> dict:
     """Return age metrics for a single task. All values are seconds or None."""
     now = int(time.time())
@@ -151,5 +184,5 @@ def task_age(task: Any) -> dict:
     }
 
 
-__all__: tuple[str, ...] = ("board_stats", "counts_by_assignee", "task_age")
+__all__: tuple[str, ...] = ("board_stats", "closure_counts", "counts_by_assignee", "task_age")
 _ = Optional  # keep the typing import meaningful for annotated callers
