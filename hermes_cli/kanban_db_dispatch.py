@@ -2251,6 +2251,7 @@ def _defer_for_worktree_capacity(
     stayed ``ready``. The next tick re-claims and re-attempts it.
     """
     retry_status = _kb._retry_status_for_run(conn, task_id, run_id)
+    park_until = _kbw.worktree_capacity_park_target(int(time.time()))
     with _kb.write_txn(conn):
         conn.execute(
             "UPDATE tasks SET status = ?, claim_lock = NULL, claim_expires = NULL, "
@@ -2268,6 +2269,13 @@ def _defer_for_worktree_capacity(
             _kb._append_event(
                 conn, task_id, "worktree_ceiling_wait",
                 {"reason": reason, "retry_status": retry_status},
+            )
+        # Backpressure/parking floor: while it is set (future epoch) ``_lane_rows`` skips the card,
+        # so a saturated ceiling does not re-claim the same cards on the next tick. 0 = parking off.
+        if park_until:
+            conn.execute(
+                "UPDATE tasks SET worktree_wait_until = ? WHERE id = ?",
+                (park_until, task_id),
             )
 
 
@@ -3146,6 +3154,14 @@ def _dispatch_lane_task(
             result.auto_blocked.append(claimed.id)
         return False
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
+    # The slot was actually granted — clear any worktree-capacity parking floor so the
+    # spawn proceeds and a later run isn't wrongly held by a stale ``worktree_wait_until``.
+    if claimed.workspace_kind == "worktree":
+        with _kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET worktree_wait_until = NULL WHERE id = ? AND claim_lock IS ?",
+                (claimed.id, claimed.claim_lock),
+            )
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
@@ -3419,12 +3435,22 @@ def _tick_spawn_budget(
     return True, spawn_budget
 
 
-def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
-    """Unclaimed rows of one lane in dispatch order."""
+def _lane_rows(conn: sqlite3.Connection, status: str, *, now: Optional[int] = None) -> list[sqlite3.Row]:
+    """Unclaimed rows of one lane in dispatch order.
+
+    A card parked for worktree capacity (``worktree_wait_until`` in the future,
+    set by :func:`_defer_for_worktree_capacity`) is skipped: a saturated
+    ``max_live_worktrees`` ceiling must not re-claim the same cards on every tick
+    (anti-flood backpressure). ``now`` is injectable for tests.
+    """
+    if now is None:
+        now = int(time.time())
     return conn.execute(
-        "SELECT id, assignee, created_by, provider_override, model_override FROM tasks "
+        "SELECT id, assignee, created_by, provider_override, model_override, worktree_wait_until FROM tasks "
         f"WHERE status = '{status}' AND claim_lock IS NULL "
-        "ORDER BY priority DESC, created_at ASC"
+        "AND (worktree_wait_until IS NULL OR worktree_wait_until <= ?) "
+        "ORDER BY priority DESC, created_at ASC",
+        (now,),
     ).fetchall()
 
 

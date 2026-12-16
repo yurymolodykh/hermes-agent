@@ -2005,6 +2005,17 @@ DEFAULT_CONFIG = {
         # message instead of a generic refusal (same ``worktree_ceiling_wait`` wait semantics; disk
         # frees up when running cards finish). 0 disables the disk check. Default 20 GiB.
         "min_free_disk_bytes": 20 * 1024 * 1024 * 1024,
+        # Worktree-capacity backpressure (repair per platform-audit-2026-12, "потолок живых ворктри").
+        # When a card hits ``max_live_worktrees`` (or the disk floor) it is deferred back to ``ready``;
+        # without a floor the next tick (~30 s) re-claims and re-defers the SAME cards every tick while
+        # the ceiling stays full — a hot re-claim loop that floods the journal (audit: 1438
+        # ``capacity_wait``). A deferred card is parked until ``now + base + U(0, jitter)`` seconds
+        # (``worktree_wait_until`` on the ``tasks`` row); ``_lane_rows`` skips cards still inside the
+        # window, so a saturated ceiling spaces re-claims instead of hammering them each tick. The
+        # jitter de-phases the wave so slots free in a staggered pattern. 0 disables both (verbose
+        # back-pressure off; parking floor 0).
+        "worktree_capacity_defer_base_seconds": 20,
+        "worktree_capacity_defer_jitter_seconds": 30,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,

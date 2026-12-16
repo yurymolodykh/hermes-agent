@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -171,13 +172,70 @@ def test_wave_defers_without_attempt_loss_and_eventually_runs(
         kb.complete_task(conn, running[0], summary="done")
         assert _live_count(conn, repo) == ceiling - 1  # the done card is no longer live
 
-        # Re-dispatch the extra -> now it runs (live count back at ceiling).
+        # The deferred card is parked for the backpressure window; simulate the parking
+        # floor elapsing so `_lane_rows` returns it again, then it runs (live count back
+        # at ceiling). (The parking floor itself is covered by its own test below.)
+        conn.execute("UPDATE tasks SET worktree_wait_until = ? WHERE id = ?", (int(time.time()) - 1, extra))
         result2 = kbd.DispatchResult()
         _dispatch(monkeypatch, conn, extra, result2, spawned, repo)
         assert extra in spawned
         assert _live_count(conn, repo) == ceiling
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 1b. Backpressure parking (repair, platform-audit-2026-12 "потолок живых ворктри"):
+#     a ceiling-deferred card is parked (worktree_wait_until in the future) and
+#     _lane_rows skips it until the parking floor elapses — no per-tick re-claim flood.
+# ---------------------------------------------------------------------------
+
+def test_worktree_capacity_defer_parks_card_and_lane_rows_skip_until_elapsed(
+        kanban_home, tmp_path, monkeypatch, sparse_off):
+    repo = _make_repo(tmp_path)
+    conn = kbc.connect()
+    try:
+        ceiling = kbw._config_max_live_worktrees()
+        monkeypatch.setattr(kbw, "worktree_capacity_park_target", lambda now: now + 60)
+        running = []
+        for i in range(ceiling):
+            tid = _make_worktree_card(conn, f"park-runner-{i}", repo)
+            claimed = kb.claim_task(conn, tid)
+            ws, _branch = kbw._resolve_worktree_workspace(claimed, conn=conn)
+            kbw.set_workspace_path(conn, tid, str(ws))
+            running.append(tid)
+        assert _live_count(conn, repo) == ceiling
+
+        # Defer one card on the full ceiling -> worktree_wait_until is parked in the future.
+        extra = _make_worktree_card(conn, "park-extra", repo)
+        before = int(time.time())
+        result = kbd.DispatchResult()
+        spawned: list[str] = []
+        _dispatch(monkeypatch, conn, extra, result, spawned, repo)
+        assert extra in result.skipped_worktree_capacity
+        parked = conn.execute(
+            "SELECT worktree_wait_until FROM tasks WHERE id=?", (extra,)).fetchone()["worktree_wait_until"]
+        assert parked is not None and parked >= before + 60
+
+        # While parked, _lane_rows does NOT return the card -> it is not re-claimed.
+        ids = [r["id"] for r in kbd._lane_rows(conn, "ready", now=before + 1)]
+        assert extra not in ids
+
+        # Once the floor elapses it is claimable again.
+        ids_after = [r["id"] for r in kbd._lane_rows(conn, "ready", now=before + 61)]
+        assert extra in ids_after
+    finally:
+        conn.close()
+
+
+def test_worktree_capacity_park_disabled_with_zero_window(kanban_home, monkeypatch, sparse_off):
+    """A ``(0,0)`` defer window disables parking: ``worktree_capacity_park_target`` stays 0,
+    so ``_lane_rows`` never defers a deferred card's re-claim."""
+    monkeypatch.setattr(
+        kbw, "_canonical_worktree_defer_window",
+        lambda: (0, 0),
+    )
+    assert kbw.worktree_capacity_park_target(1000) == 0
 
 
 # ---------------------------------------------------------------------------

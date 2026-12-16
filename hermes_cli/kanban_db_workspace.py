@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -918,6 +919,43 @@ def _config_min_free_disk_bytes() -> int:
     except (TypeError, ValueError):
         return _MIN_FREE_DISK_BYTES
     return ival if ival >= 0 else _MIN_FREE_DISK_BYTES
+
+
+def _canonical_worktree_defer_window() -> tuple[int, int]:
+    """``(base, jitter)`` seconds for the worktree-capacity parking floor.
+
+    ``_defer_for_worktree_capacity`` parks a ceiling-deferred card until
+    ``now + base + U(0, jitter)`` so a saturated ``max_live_worktrees`` ceiling
+    spaces re-claims instead of re-claiming the same cards on every tick.
+    ``(0, 0)`` disables parking; negative values fall back to the defaults.
+    """
+    from hermes_cli.config_defaults import DEFAULT_CONFIG as _def
+    try:
+        from hermes_cli.config import load_config_readonly
+        k = (load_config_readonly() or {}).get("kanban", {})
+    except Exception:
+        k = {}
+    try:
+        base = int(k.get("worktree_capacity_defer_base_seconds", _def["kanban"]["worktree_capacity_defer_base_seconds"]))
+    except (TypeError, ValueError):
+        base = _def["kanban"]["worktree_capacity_defer_base_seconds"]
+    try:
+        jitter = int(k.get("worktree_capacity_defer_jitter_seconds", _def["kanban"]["worktree_capacity_defer_jitter_seconds"]))
+    except (TypeError, ValueError):
+        jitter = _def["kanban"]["worktree_capacity_defer_jitter_seconds"]
+    if base < 0:
+        base = _def["kanban"]["worktree_capacity_defer_base_seconds"]
+    if jitter < 0:
+        jitter = _def["kanban"]["worktree_capacity_defer_jitter_seconds"]
+    return base, jitter
+
+
+def worktree_capacity_park_target(now: int) -> int:
+    """Epoch until which a worktree-capacity-deferred card is parked (0 = No park)."""
+    base, jitter = _canonical_worktree_defer_window()
+    if base <= 0 and jitter <= 0:
+        return 0
+    return now + base + int(random.uniform(0, jitter))
 
 
 def _card_has_live_worktree(status: Optional[str]) -> bool:

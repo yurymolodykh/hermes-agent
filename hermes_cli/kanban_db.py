@@ -865,6 +865,7 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch deadline of a parked card; NULL = none
+    worktree_wait_until: Optional[int] = None  # epoch before which a worktree-capacity-deferred card may not be re-claimed; NULL = none
     # Dispatcher hand-out from the shared provider queue (not the human pin).
     assigned_provider: Optional[str] = None
     assigned_model: Optional[str] = None
@@ -897,6 +898,7 @@ _TASK_REQUIRED_COLUMNS = (
 _TASK_EPOCH_COLUMNS = (
     "created_at", "started_at", "completed_at", "claim_expires", "last_heartbeat_at",
     "scheduled_until",  # absent on a pre-migration row -> ``_row_get`` yields None
+    "worktree_wait_until",
 )
 # Later-added columns read as NULL when absent from the row.
 _TASK_OPTIONAL_COLUMNS = (
@@ -1129,6 +1131,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- and cleared by the wake itself (``woken_by_timer``), by ``unblock`` and on
     -- completion — so one deadline produces exactly one wake.
     scheduled_until      INTEGER,
+    -- Epoch before which a worktree-capacity-deferred card may NOT be re-claimed. Set by
+    -- ``kanban_db_dispatch._defer_for_worktree_capacity`` to ``now + worktree_capacity_defer_base
+    -- + U(0, jitter)`` so a saturated ``max_live_worktrees`` ceiling parks a deferred card instead
+    -- of re-claiming it on every tick (backpressure/anti-flood). NULL = no floor. Cleared on a
+    -- successful spawn.
+    worktree_wait_until   INTEGER,
     -- Shared queue's hand-out for this run (``kanban_db_provider_slots``); the
     -- ``*_override`` columns stay the human's pin. Cleared when the run ends.
     assigned_provider    TEXT,
