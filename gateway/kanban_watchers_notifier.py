@@ -967,6 +967,10 @@ class _Collector:
                     self.owner_policy.suppress_summary_only_completion
                     and self._platform_supports_passive_delivery(platform)
                 ),
+                # Per-platform gate (defense in depth with the notifier gate above): the pure
+                # decision layer itself never suppresses ``final:summary`` for the desktop
+                # ``local`` chat the card was born in — see ``classify_kanban_event``.
+                platform=platform,
             )
             if category is None:
                 # Journal the dropped artifact basenames too, so the owner digest can name

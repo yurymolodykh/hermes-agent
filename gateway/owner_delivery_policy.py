@@ -272,11 +272,19 @@ def classify_kanban_event(
     artifacts: Optional[Iterable[Any]] = None,
     extensions: Optional[Sequence[str]] = None,
     suppress_summary_only: bool = False,
+    platform: str = "",
 ) -> tuple[Optional[str], str]:
     """``(category, reason)`` for one kanban event; category ∈ ``decision|final|None``.
 
     ``suppress_summary_only`` is the explicit opt-out of a summary-only completion (a card
     that finished with text and no file); by default that text handoff IS the card's result.
+
+    ``platform`` is the delivery platform the event would reach (e.g. ``local`` for the
+    desktop chat, ``telegram``). It feeds the per-platform gate below: the summary-only
+    opt-out is permitted on platforms that can actually deliver a file (Telegram), but is
+    never applied to the desktop ``local`` channel — the card is born there, its ``send()``
+    is a no-op, so its text handoff IS the whole result and suppressing it hides the card's
+    outcome entirely.
 
     ``reason`` is the machine-readable why, written to the suppression journal for every
     event that returns ``None`` so nothing disappears silently.
@@ -350,6 +358,11 @@ def classify_kanban_event(
         if summary:
             # No artifacts were declared at all on the handoff — the card finished with text
             # and a summary, and ``suppress_summary_only`` hides that text-only completion.
+            # The per-platform gate overrides the opt-out for the desktop ``local`` channel:
+            # a card born there has no file transport, so its text handoff IS the result and
+            # must ride out as ``final:summary``. Telegram keeps the configured suppression.
+            if (platform or "").strip().lower() == "local":
+                return "final", "final:summary"
             return None, f"{REASON_NO_ARTIFACT_COMPLETION}:no_artifacts:summary_only"
         # HEAD's spelling stays untouched: the suppression journal is already written with it.
         return None, "service:empty_completed"

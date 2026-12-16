@@ -224,6 +224,42 @@ def test_no_artifacts_declared_is_a_distinct_reason():
     assert reason == "no_artifact_completion:no_artifacts:summary_only"
 
 
+def test_desktop_local_summary_only_is_final_despite_suppress_opt_out():
+    """A summary-only completion for the desktop ``local`` chat is NEVER suppressed.
+
+    Per-platform gate: a card born in the desktop chat has no file transport (its ``send()``
+    is a no-op), so its text handoff IS the whole result. Even with ``suppress_summary_only``
+    on, it must classify as ``final:summary`` so it reaches ``passive_final_kinds`` and the
+    desktop chat. (Acceptance: desktop card with text and no file → ``final`` for ``local``.)
+    """
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"summary": "итог оркестратора о прохождении миссии"},
+        has_open_ancestor=False,
+        suppress_summary_only=True,
+        platform="local",
+    )
+    assert category == "final"
+    assert reason == "final:summary"
+
+
+def test_telegram_summary_only_stays_suppressed():
+    """Telegram keeps the configured ``suppress_summary_only`` opt-out.
+
+    The per-platform gate must NOT leak the desktop exception to Telegram: a summary-only
+    completion there is still suppressed, so file-only delivery holds on telegram.
+    """
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"summary": "итог"},
+        has_open_ancestor=False,
+        suppress_summary_only=True,
+        platform="telegram",
+    )
+    assert category is None
+    assert reason == "no_artifact_completion:no_artifacts:summary_only"
+
+
 def test_single_markdown_report_is_final_on_default_list():
     """Acceptance #2: a card with one ``.md`` report is ``final`` on the DEFAULT list."""
     category, reason = classify_kanban_event(
