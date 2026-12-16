@@ -3755,6 +3755,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
     stderr_path = handoff_dir / f"{execution_id}.stderr"
     command = [
         sys.executable,
+        "-P",
         "-m",
         "cron.scheduler",
         "--external-worker-file",
