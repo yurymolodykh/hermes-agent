@@ -192,7 +192,9 @@ def test_deliver_mission_terminal_wakes_assistant_and_journals(monkeypatch):
         assert tid in text
     n_preview = len([ln for ln in text.splitlines() if ln.startswith("::preview{file=")])
     summary = k.collect_mission(conn, root)
-    assert n_preview == len(summary["artifacts"]) == 4  # paths == artifacts count
+    # Default platform is ``local`` → human итог: at most ONE preview (not a preview per artifact).
+    assert text == k.render_mission(summary, digest=k.DIGEST_HUMAN)
+    assert n_preview <= 1
     # Acceptance 3: journal row present, reason mission_terminal, NO passive_local:final.
     assert recorded, "journal row must exist"
     assert all(r["reason"] == "mission_terminal" for r in recorded)
@@ -459,7 +461,8 @@ def test_failed_wake_persists_history_and_journals_persisted(monkeypatch, tmp_pa
     assert len(runner.session_store.rows) == 1
     sess, message = runner.session_store.rows[0]
     assert sess == "sess-parent"
-    assert message["content"] == k.render_mission(summary)
+    # Default platform is ``local`` → the durable history row carries the HUMAN итог.
+    assert message["content"] == k.render_mission(summary, digest=k.DIGEST_HUMAN)
     for tid in ("m1", "m1b", "m1c"):
         assert tid in message["content"]
     assert "mission.pdf" in message["content"]
@@ -583,6 +586,127 @@ def test_failed_wake_history_and_telegram_both_fail(monkeypatch, tmp_path):
     # delivered, so a later close can try again.
     fail_rows = [r for r in recorded if r["reason"] == "mission_terminal:fail"]
     assert fail_rows and all(r.get("outcome") for r in fail_rows)
+
+
+# --- t_295b0b5a: human mission итог for the desktop ``local`` channel + status folding -----------
+
+
+def _spec_like_summary() -> dict:
+    """A summary shaped like the real t_a8e0d86f data: 14 cards, 18 artifact paths with the
+    measured service residue (2 copies of one HTML, a build .py, 5 QA-reports, 7 screenshots,
+    plus the business finals) — so the human итог acceptance probe has the real shape."""
+    arts = [
+        # business finals (2-3 business files incl. a duplicate HTML copy + executive summary)
+        "/home/hermes/.../09-web/vleo-eco-synthesis/vleo-full-analysis.html",
+        "/home/hermes/github-downloads/vleo_economics/out/rgz-2026-12-vleo-eco/vleo-full-analysis.html",  # duplicate of the same final
+        "/home/hermes/.../09-web/vleo-eco-synthesis/vleo-full-analysis.pdf",
+        "/home/hermes/.../09-web/vleo-eco-synthesis/executive-summary.md",
+        "/home/hermes/.../09-web/vleo-eco-synthesis/executive-summary.html",
+        # service residue to exclude
+        "/home/hermes/.../09-web/vleo-eco-synthesis/build_exec_new.py",
+        "/home/hermes/.../qa/report-1.md",
+        "/home/hermes/.../qa/report-2.md",
+        "/home/hermes/.../qa/report-3.md",
+        "/home/hermes/.../qa/report-4.md",
+        "/home/hermes/.../qa/report-5.md",
+        "/home/hermes/.../screenshots/shot-1.png",
+        "/home/hermes/.../screenshots/shot-2.png",
+        "/home/hermes/.../screenshots/shot-3.png",
+        "/home/hermes/.../screenshots/shot-4.png",
+        "/home/hermes/.../screenshots/shot-5.png",
+        "/home/hermes/.../screenshots/shot-6.png",
+        "/home/hermes/.../screenshots/shot-7.png",
+    ]
+    cards = []
+    for i in range(14):
+        cards.append({"id": f"t_{i:02d}", "assignee": f"{7:02d}-document-producer", "status": "done",
+                      "verdict": f"Полный итог подготовлен и приложен. Отчёт: /r/{i}.md" if i < 6
+                                 else "Миссия подготовлена: отчёт и справка сданы"})
+    return {"root": "t_00", "terminal": True, "cards": cards, "artifacts": arts, "unclosed": []}
+
+
+def test_mission_digest_mode_defaults():
+    # Desktop ``local`` defaults to human; everything else (telegram) stays legacy; an explicit
+    # config value wins.
+    assert k.mission_digest_mode("local") == k.DIGEST_HUMAN
+    assert k.mission_digest_mode("telegram") == k.DIGEST_LEGACY
+    assert k.mission_digest_mode("local", config_value="legacy") == k.DIGEST_LEGACY
+    assert k.mission_digest_mode("telegram", config_value="human") == k.DIGEST_HUMAN
+
+
+def test_select_business_artifacts_excludes_service_and_dupes():
+    business = k.select_business_artifacts(_spec_like_summary()["artifacts"])
+    # QA/screenshots/build-.py are excluded; the duplicate HTML collapses to one canonical copy.
+    joined = "\n".join(business).lower()
+    assert "/qa/" not in joined
+    assert "/screenshots/" not in joined
+    assert not any(p.endswith(".py") for p in business)
+    # The duplicate HTML final (same basename in two dirs) collapses to exactly one canonical copy.
+    dup = [p for p in business if p.endswith("vleo-full-analysis.html")]
+    assert len(dup) == 1, f"duplicate final must collapse to one: {dup}"
+    # Business finals survive: итоговый документ and executive summary are present.
+    names = {p.split("/")[-1] for p in business}
+    assert "vleo-full-analysis.html" in names
+    assert "executive-summary.md" in names
+
+
+def test_render_mission_human_acceptance_shape(tmp_path):
+    """Acceptance 1: the ``local`` итог is ≤2500 chars, ≤1 ``::preview``, has no qa/screenshots/.py
+    or duplicate final, and names the full-digest file that physically holds 14 cards + all paths."""
+    summary = _spec_like_summary()
+    out = k.render_mission(summary, artifacts_path=tmp_path / "dir", digest=k.DIGEST_HUMAN)
+    assert len(out) <= 2500, f"human итог too long: {len(out)}"
+    n_preview = out.count("::preview{file=")
+    assert n_preview <= 1
+    # The criterion is about *paths*: the file list must not carry qa/screenshots/.py paths.
+    fileblock = out.split("Файлы:", 1)[1].split("Полный дайджест:", 1)[0] if "Файлы:" in out else ""
+    assert "/qa/" not in fileblock
+    assert "/screenshots/" not in fileblock
+    assert not any(ln.strip().endswith(".py") for ln in fileblock.splitlines())
+    # Full digest file: named in the message, physically exists, holds 14 card lines + all 18 paths.
+    digest_path = [ln.split("Полный дайджест: ", 1)[1].strip() for ln in out.splitlines()
+                  if ln.startswith("Полный дайджест: ")]
+    assert digest_path, "message must name the full-digest file"
+    with open(digest_path[0], encoding="utf-8") as fh:
+        text = fh.read()
+    card_lines = [ln for ln in text.splitlines() if " :: " in ln]
+    assert len(card_lines) == 14
+    for path in summary["artifacts"]:
+        assert path in text, f"full digest must keep every path: {path}"
+
+
+def test_render_mission_legacy_keeps_one_preview_per_artifact():
+    """Acceptance 3: legacy keeps the historical one-``::preview``-per-artifact wall."""
+    summary = _spec_like_summary()
+    out = k.render_mission(summary, digest=k.DIGEST_LEGACY)
+    n_preview = out.count("::preview{file=")
+    assert n_preview == len(summary["artifacts"])
+
+
+def test_fold_status_events_one_line_not_n():
+    """Acceptance 4: N status-change events across a mission fold into ONE summary line, not N."""
+    line = k.fold_status_events(_spec_like_summary()["cards"])
+    assert line.startswith("Этап закрыт: 14 карточек — ")
+    # The counts by исполнитель profile prefix sum to the number of cards.
+    counts_part = line.split("— ", 1)[1]
+    assert "07: " in counts_part
+    total = sum(int(seg.split(": ")[1]) for seg in counts_part.split(", "))
+    assert total == 14
+    import re as _re
+    assert _re.fullmatch(r"Этап закрыт: 14 карточек — (07: \d+(, 07: \d+)*)", line)
+    # A mission with nothing closed folds to nothing (no line).
+    assert k.fold_status_events([{"id": "x", "status": "running"}]) == ""
+
+
+def test_mission_digest_config_reader_never_raises_and_respects_value(monkeypatch):
+    """The digest switch reads ``kanban.mission_terminal.digest``; an unreadable config keeps the
+    platform default."""
+    import gateway.kanban_mission_terminal as _km
+    monkeypatch.setattr("hermes_cli.config.load_config",
+                        lambda: {"kanban": {"mission_terminal": {"digest": "legacy"}}})
+    assert _km._digest_config_value() == "legacy"
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert _km._digest_config_value() is None
 
 
 

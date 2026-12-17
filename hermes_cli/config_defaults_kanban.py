@@ -66,6 +66,17 @@ def mission_summary_default() -> dict:
     }
 
 
+def mission_terminal_default() -> dict:
+    """``kanban.mission_terminal`` — the terminal mission-итог format for the desktop ``local``
+    channel. ``digest``: ``human`` (default for ``local``: a compact human-readable report with
+    at most one ``::preview`` plus a durable full-digest file) or ``legacy`` (the historical
+    one-``::preview``-per-artifact wall). The switch is one config line; telegram keeps legacy.
+    """
+    return {
+        "digest": "human",
+    }
+
+
 def provider_slots_defaults() -> dict:
     """``kanban.provider_order`` and friends: the shared provider queue.
 

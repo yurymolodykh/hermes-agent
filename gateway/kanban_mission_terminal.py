@@ -68,6 +68,79 @@ MAX_INLINE_ARTIFACTS = 30
 FALLBACK_TELEGRAM_PLATFORM = "telegram"
 FALLBACK_TELEGRAM_CHAT = "125805788"
 
+# The mission-итог format switch (``kanban.mission_terminal.digest``): ``human`` (default for
+# the desktop ``local`` channel — a compact human-readable report plus a durable full-digest
+# file) or ``legacy`` (the historical one-``::preview``-per-artifact wall). Telegram keeps
+# ``legacy``; one config line flips a channel back to the old behaviour.
+DIGEST_HUMAN = "human"
+DIGEST_LEGACY = "legacy"
+
+
+def mission_digest_mode(platform: Any, *, config_value: Any = None) -> str:
+    """Resolve the wanted mission-итог format for ``platform``.
+
+    An explicit ``config_value`` (``kanban.mission_terminal.digest``) wins; otherwise the
+    desktop ``local`` channel defaults to ``human`` and everything else (telegram, …) stays
+    ``legacy`` — the historical wall-of-paths keeps existing channels byte-for-byte.
+    """
+    if config_value in (DIGEST_HUMAN, DIGEST_LEGACY):
+        return config_value
+    return DIGEST_HUMAN if str(platform or "local").lower() == "local" else DIGEST_LEGACY
+
+
+def _digest_config_value() -> Optional[str]:
+    """``kanban.mission_terminal.digest`` from config; ``None`` when unset or unreadable.
+
+    Never raises — an unreadable config keeps the platform default. Reads the canonical
+    user-config loader the gateway/Kanban surfaces already use.
+    """
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        kanban = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+        value = (kanban.get("mission_terminal") or {}).get("digest") if isinstance(kanban.get("mission_terminal"), dict) else None
+        return value if value in (DIGEST_HUMAN, DIGEST_LEGACY) else None
+    except Exception:  # health: allow BLE001 -- an unreadable config keeps the platform default
+        return None
+
+
+# --- human-mode file selection ----------------------------------------------------------
+# A closed mission's artifact fan-out carries a lot of *process* residue (QA-reports, screenshots,
+# build/generator scripts, copies of the same final in several directories). The ``local`` итог
+# must present only the *business* finals — human-readable, at most one ``::preview``, no wall.
+_SERVICE_PATH_MARKERS = ("/qa/", "/screenshots/", "/build/", "/build_exec", "/logs/", "/tmp/")
+_SERVICE_SUFFIXES = (".py", ".log")
+
+
+def is_service_path(p: Any) -> bool:
+    """True for an artifact path the human итог must not display (QA/screenshots/service script)."""
+    text = str(p or "").replace("\\", "/").lower()
+    if not text:
+        return True
+    if text.endswith(_SERVICE_SUFFIXES):
+        return True
+    return any(marker in text for marker in _SERVICE_PATH_MARKERS)
+
+
+def select_business_artifacts(paths: list[str]) -> list[str]:
+    """Drop service residue and duplicate finals, keep order, canonical path survives once.
+
+    ``\"/qa/\"``/``\"/screenshots/\"``/``.py`` paths are excluded outright; two copies of the same
+    final (same basename in different directories) collapse to the first occurrence — the canonical
+    path the owner should open.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in paths:
+        if is_service_path(p):
+            continue
+        key = Path(p).name or str(p)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
 
 # --- read side ---------------------------------------------------------------------------
 
@@ -290,25 +363,34 @@ def _component_delivered(sig: tuple[str, ...], path: Any) -> bool:
 # --- rendering ---------------------------------------------------------------------------
 
 
-def render_mission(summary: dict, *, artifacts_path: Any = None) -> str:
+def render_mission(summary: dict, *, artifacts_path: Any = None,
+                   digest: str = DIGEST_LEGACY, platform: Any = None) -> str:
     """The wake text for a closed mission, grouped by assignee, artifacts as absolute paths.
 
-    Cards are grouped by assignee so a multi-owner mission reads as one digest per исполнитель
-    instead of one flat id list. The desktop channel cannot attach files
-    (``attaches_files = False``), so each artifact is named as a path the desktop renders —
-    absolute, one per line — and, where the extension the desktop previews, as a
-    ``::preview{file=\"…\"}`` directive. When ``len(artifacts) > MAX_INLINE_ARTIFACTS`` the
-    message keeps at most ``MAX_INLINE_ARTIFACTS`` paths inline and writes the FULL list to a
-    separate file under ``artifacts_path`` (the path of every artifact, absolute) whose path is
-    named in the message; a wall of a hundred paths never drowns the verdict. ``artifacts_path``
-    may be a directory to write into or a file path; ``None`` keeps every path inline (the
-    read-only probe and small missions keep their exact count).
+    ``digest`` picks the format: ``legacy`` (default — the historical render, so existing
+    channels and tests keep their exact output) or ``human`` (the desktop ``local`` итог: a
+    compact stamp, one substantive line per исполнитель from the card verdict, only the
+    business finals with at most one ``::preview``, and a named durable full-digest file).
+    When ``digest`` is ``human`` the full digest (every card line + every artifact path) is
+    ALWAYS written to a file under ``artifacts_path`` and its path named in the message, so
+    nothing the inline report trims is lost.
+
+    In ``legacy`` mode cards are grouped by assignee; each artifact is named as a path the
+    desktop renders — absolute, one per line — and, where the extension the desktop previews,
+    as a ``::preview{file=\\\"…\\\"}`` directive. When ``len(artifacts) > MAX_INLINE_ARTIFACTS``
+    the message keeps at most ``MAX_INLINE_ARTIFACTS`` paths inline and writes the FULL list to
+    a separate file under ``artifacts_path`` whose path is named in the message.
+    ``artifacts_path`` may be a directory to write into or a file path; ``None`` keeps every
+    path inline in legacy mode. ``platform`` names the delivery channel (only consulted when
+    ``digest`` is left at its non-default sentinel; callers normally resolve it via
+    :func:`mission_digest_mode`).
     """
+    if digest not in (DIGEST_HUMAN, DIGEST_LEGACY):
+        digest = mission_digest_mode(platform)
+    if digest == DIGEST_HUMAN:
+        return _render_mission_human(summary, artifacts_path=artifacts_path)
+
     lines: list[str] = []
-    # The first line is the mission stamp: end-state + «с приёмкой N из M». A terminal
-    # mission is stamped against each closed card's verdict; a non-terminal one against
-    # the cards that are already closed. Fall back to the historical wording if the stamp
-    # could not be built (a dict produced outside collect_mission).
     stamp = summary.get("stamp_first_line")
     if stamp:
         lines.append(stamp)
@@ -316,7 +398,6 @@ def render_mission(summary: dict, *, artifacts_path: Any = None) -> str:
         lines.append(f"Миссия {summary['root']} закрыта — все карточки завершены:")
     else:
         lines.append(f"Миссия {summary['root']} не отправлена как завершённая — есть незакрытые карточки:")
-    # Group cards by assignee: each исполнитель gets one line block, stable within it.
     groups: dict[str, list[dict]] = {}
     for card in summary["cards"]:
         groups.setdefault(card["assignee"] or "—", []).append(card)
@@ -339,6 +420,127 @@ def render_mission(summary: dict, *, artifacts_path: Any = None) -> str:
         for p in artifacts:
             lines.append(_artifact_line(p))
     return "\n".join(lines)
+
+
+def _render_mission_human(summary: dict, *, artifacts_path: Any = None) -> str:
+    """The desktop ``local`` mission итог: compact, human-readable, business-clean.
+
+    * one stamp line (the mission end-state + «с приёмкой N из M»);
+    * one substantive line per исполнитель about what was done, drawn from the card verdict
+      (human first line, trimmed — never a machine dump);
+    * the business finals as plain absolute paths, with at most ONE ``::preview`` (the main
+      итоговый файл), the rest by path in text;
+    * the full digest (every card + every artifact path) written to a file under
+      ``artifacts_path`` and its path named in the message — nothing is lost.
+    """
+    root = summary.get("root") or "?"
+    lines: list[str] = []
+    stamp = summary.get("stamp_first_line")
+    if stamp:
+        lines.append(stamp)
+    elif summary["terminal"]:
+        lines.append(f"Миссия {root} закрыта — все карточки завершены.")
+    else:
+        lines.append(f"Миссия {root} не завершена — есть незакрытые карточки.")
+    if summary.get("unclosed"):
+        lines.append(f"Незакрытые карточки: {', '.join(summary['unclosed'])}")
+
+    # The N per-card status-change notifications fold into ONE line (local channel): the terminal
+    # итог counts the closed cards per исполнитель instead of a status message per card.
+    folded = fold_status_events(summary["cards"])
+    if folded:
+        lines.append(folded)
+
+    # One substantive line per исполнитель: the first line of the card verdict in human form.
+    for assignee in sorted({(c.get("assignee") or "—") for c in summary["cards"]}):
+        lines.append(_human_assignee_line(assignee, summary["cards"]))
+
+    # The business finals: at most one preview (the main итоговый файл), the rest by path.
+    business = select_business_artifacts(summary["artifacts"])
+    if business:
+        lines.append("Файлы:")
+        for i, path in enumerate(business):
+            lines.append(_artifact_line(path) if i == 0 else path)
+
+    # The durable full digest: every card line + every artifact path, named in the message.
+    digest_path = _write_mission_digest(summary, artifacts_path)
+    if digest_path:
+        lines.append(f"Полный дайджест: {digest_path}")
+    return "\n".join(lines)
+
+
+def _human_assignee_line(assignee: str, cards: list[dict], *, line_limit: int = 320) -> str:
+    """One substantive line about what ``assignee`` did, from their closed cards' verdicts.
+
+    Joins each card's verdict first line (human prose, trimmed) so the whole ``local`` итог stays a
+    compact readable report (under the 2500-char acceptance bound) instead of a machine verdict
+    dump; a card with no verdict contributes just its id.
+    """
+    mine = [c for c in cards if (c.get("assignee") or "—") == assignee]
+    parts: list[str] = []
+    for card in mine:
+        verdict = (card.get("verdict") or "").strip().splitlines()[0] if (card.get("verdict") or "").strip() else ""
+        if verdict:
+            parts.append(_trim_human(verdict, 90))
+        else:
+            parts.append(card.get("id", "?"))
+    joined = "; ".join(parts)
+    return f"{assignee}: {_trim_human(joined, line_limit)}"
+
+
+def _trim_human(text: str, limit: int = 180) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def fold_status_events(cards: list[dict]) -> str:
+    """The single summary line that replaces N per-card status-change messages on ``local``.
+
+    A mission's cards close in a connected component; instead of one «[kanban] Task … status
+    changed» per card, the terminal итог names them in one line: ``Этап закрыт: 14 карточек —
+    07: 5, 08: 2, …`` counting cards per исполнитель (by its leading ``NN`` profile prefix).
+    Returns ``\"\"`` when there is nothing to fold (no closed cards).
+    """
+    closed = [c for c in cards if str(c.get("status") or "").lower() in _TERMINAL_STATUSES]
+    if not closed:
+        return ""
+    counts: dict[str, int] = {}
+    for card in closed:
+        assignee = card.get("assignee") or ""
+        prefix = assignee.split("-", 1)[0][:2] if assignee and assignee[:2].isdigit() else (assignee or "—")
+        counts[prefix] = counts.get(prefix, 0) + 1
+    body = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+    return f"Этап закрыт: {len(closed)} карточек — {body}"
+
+
+def _write_mission_digest(summary: dict, artifacts_path: Any) -> str:
+    """Write the full mission digest (every card line + every artifact path) and return its path.
+
+    The file holds EVERY card with its verdict (one line each) and EVERY artifact path (one per
+    line), so the inline ``local`` report may trim freely without losing anything. Returns the
+    absolute path (the acceptance check ``test -f`` passes against it); ``\"\"`` on any failure
+    (never raises — a hidden digest must not break the wake).
+    """
+    try:
+        root = summary.get("root") or "mission"
+        target = Path(artifacts_path) if artifacts_path is not None else None
+        if target is None:
+            return ""
+        if target.suffix:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            target = target / f"mission-{root}-full-digest.txt"
+        with target.open("w", encoding="utf-8") as fh:
+            for card in summary["cards"]:
+                fh.write(f"{card['id']} :: {card.get('assignee') or ''} :: {card.get('status') or '?'}"
+                         f" :: {(card.get('verdict') or '').replace(chr(10), ' ')}\n")
+            for p in summary["artifacts"]:
+                fh.write(str(p) + "\n")
+        return str(target)
+    except OSError as exc:  # health: allow BLE001 -- a hidden digest must never break the wake
+        logger.warning("kanban mission terminal: cannot write full digest: %s", exc)
+        return ""
 
 
 def _artifact_line(p: str) -> str:
@@ -408,6 +610,7 @@ def journal(reason: str, *, root_id: str, chat_id: str, platform: str,
 async def _wake_attempts(adapter: Any, *, summary: dict, session_id: str,
                          profile: Optional[str], notification_category: str,
                          metadata: dict, artifacts_path: Any = None,
+                         digest: str = DIGEST_LEGACY,
                          source: Any = None) -> Optional[str]:
     """Deliver the mission wake to the parent session; None on success, the error text on fail.
 
@@ -428,7 +631,7 @@ async def _wake_attempts(adapter: Any, *, summary: dict, session_id: str,
             "parent-session wake (pass source= from the notifier subscription)"
         )
 
-    text = render_mission(summary, artifacts_path=artifacts_path)
+    text = render_mission(summary, artifacts_path=artifacts_path, digest=digest)
     last_err: Optional[BaseException] = None
     for attempt in range(1, FALLBACK_ATTEMPTS + 1):
         try:
@@ -542,10 +745,11 @@ async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id
     meta = dict(metadata or {})
     meta.setdefault("kanban_card_id", root_id)
     meta.setdefault("kanban_event_kinds", ["mission_terminal"])
+    digest = mission_digest_mode(platform, config_value=_digest_config_value())
     err = await _wake_attempts(
         adapter, summary=summary, session_id=session_id, profile=profile,
         notification_category=notification_category, metadata=meta,
-        artifacts_path=artifacts_path, source=source,
+        artifacts_path=artifacts_path, digest=digest, source=source,
     )
     if err is None:
         journal(REASON, root_id=root_id, chat_id=session_id, platform=platform,
@@ -557,7 +761,7 @@ async def deliver_mission_terminal(adapter: Any, *, db_path: Any = None, root_id
     # durably FIRST (order: durable write, then the interim frame persist publishes to any open
     # window, then the telegram copy). The two channels are independent: a broken history write
     # must not cancel the telegram copy, and vice versa; neither raises into the tick.
-    text = render_mission(summary, artifacts_path=artifacts_path)
+    text = render_mission(summary, artifacts_path=artifacts_path, digest=digest)
     history_written = await _persist_history(runner, text=text, session_id=session_id)
     # Only the durable history write decides whether the primary outcome is ``persisted``
     # (recorded in history) or ``fallback`` (telegram-only). A history write that failed must not

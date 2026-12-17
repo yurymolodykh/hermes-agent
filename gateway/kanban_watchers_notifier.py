@@ -1876,6 +1876,11 @@ class _KanbanNotification:
             msg = self.format_event(ev)
             if msg is None:
                 continue
+            # On the desktop ``local`` channel the per-card status-change pings fold into the ONE
+            # terminal mission итог line (``fold_status_events``) instead of one message per
+            # status change; skip them here so the desktop does not accumulate a status wall.
+            if self.platform_str == "local" and getattr(ev, "kind", "") == "status":
+                continue
             # Non-push adapters (api_server) always report SendResult(success=False)
             # from send(); treating that as failure would drop the sub forever and
             # make the wake path unreachable. Skip the doomed send; the self-post

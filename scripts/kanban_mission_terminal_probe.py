@@ -34,13 +34,16 @@ def main() -> int:
     args = ap.parse_args()
 
     from hermes_cli.kanban_db import kanban_db_path
-    from gateway.kanban_mission_terminal import connect_ro, collect_mission, render_mission
+    from gateway.kanban_mission_terminal import (
+        DIGEST_HUMAN, artifacts_dir_path, connect_ro, collect_mission, render_mission,
+    )
 
     db = Path(args.db) if args.db else kanban_db_path()
     if not db or not os.path.exists(str(db)):
         print(f"PROBE: no board db at {db}", file=sys.stderr)
         return 2
 
+    artifacts_dir = artifacts_dir_path()
     roots = _find_mission_roots(str(db))
     closed = []
     for root in roots:
@@ -56,7 +59,9 @@ def main() -> int:
         print(json.dumps(closed, ensure_ascii=False, indent=2))
     else:
         for summary in closed:
-            print(render_mission(summary))
+            # The desktop ``local`` итог: human mode (compact report + full-digest file), the
+            # acceptance probe mirrors exactly what the ``local`` channel would deliver.
+            print(render_mission(summary, artifacts_path=artifacts_dir, digest=DIGEST_HUMAN))
             print("-" * 40)
 
     if args.json:

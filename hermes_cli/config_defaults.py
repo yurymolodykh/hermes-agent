@@ -9,6 +9,7 @@ from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_kanban import (
     code_card_guards_default,
     mission_summary_default,
+    mission_terminal_default,
     owner_delivery_policy_default,
     provider_slots_defaults,
 )
@@ -1940,6 +1941,10 @@ DEFAULT_CONFIG = {
         # One unified picture of the active missions, into the owner's home channels, on a
         # night cadence plus one morning issue (see kanban.mission_summary below).
         "mission_summary": mission_summary_default(),
+        # The TERMINAL mission-итог (whole-component close) format for the desktop ``local``
+        # channel: ``human`` (compact report + full-digest file) | ``legacy`` (old wall of
+        # ``::preview``). Telegram keeps ``legacy``. See kanban.mission_terminal below.
+        "mission_terminal": mission_terminal_default(),
         # Tree-wide model pin: a task filed from a chat whose model is listed here is worked
         # by cards that all run on that model (root card + every child a worker files), and
         # those cards get their wall-clock fuse multiplied by ``time_multiplier``. Read from
