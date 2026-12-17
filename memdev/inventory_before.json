@@ -1,0 +1,702 @@
+{
+  "generated_at": "2026-12-17 15:18:13",
+  "summary": {
+    "profiles_with_upgreat_memory": 37,
+    "profiles_with_index": 26,
+    "index_files_total": 78,
+    "index_MB_total": 268.43,
+    "content_sig_groups": {
+      "2d5861cfb0d22b72249ac31e887830c8": {
+        "count": 19,
+        "profiles": [
+          "01-aleksei-tumanov",
+          "01-alexander-shashkov",
+          "01-alexander-yakovlev",
+          "01-anastasia-abramova",
+          "01-anastasia-zaichikova",
+          "01-bogatiy",
+          "01-dmitry-borodulin",
+          "01-ekaterina-zaitseva",
+          "01-evgenia-venina",
+          "01-evgeny-gerasimov",
+          "01-grigory-sergeev",
+          "01-kurilenko",
+          "01-maria-safronova",
+          "01-mikhail-shashkov",
+          "01-novikov",
+          "01-sergei-lobanov",
+          "01-tatiana-maksimova",
+          "01-vladimir-molodykh",
+          "01-vladimir-smirnov"
+        ]
+      },
+      "973955d669a014d410bc90276b120ecd": {
+        "count": 1,
+        "profiles": [
+          "01-ksenia-kozlovskaya"
+        ]
+      },
+      "42b3c86cda51f0830483a11026a96c51": {
+        "count": 1,
+        "profiles": [
+          "01-maksim-matrosov"
+        ]
+      },
+      "75b0abfa89c6523300a1312a9d480442": {
+        "count": 1,
+        "profiles": [
+          "01-orchestrator"
+        ]
+      },
+      "e6ccb52ab52c1bdddbb1cd08e518ef2c": {
+        "count": 1,
+        "profiles": [
+          "02-hermes-platform"
+        ]
+      },
+      "e3b0c44298fc1c149afbf4c8996fb924": {
+        "count": 11,
+        "profiles": [
+          "03-software-engineer",
+          "04-web-researcher",
+          "06-contest-methodologist",
+          "07-document-producer",
+          "08-visual-media-designer",
+          "09-independent-reviewer",
+          "11-fast-answers",
+          "12-archaeologist",
+          "13-uas-expert",
+          "14-space-systems-engineer",
+          "16-personal"
+        ]
+      },
+      "3b525807ad95d76f15089b774d1292ac": {
+        "count": 1,
+        "profiles": [
+          "05-rag-knowledge-engineer"
+        ]
+      },
+      "70b898d40b40686b1dede5b12a79aea2": {
+        "count": 1,
+        "profiles": [
+          "10-skill-librarian"
+        ]
+      },
+      "159c6a8973996f73e68b1687ff6fcd2f": {
+        "count": 1,
+        "profiles": [
+          "15-sre-qa"
+        ]
+      }
+    },
+    "content_sig_group_count": 9,
+    "memory_db_sha_groups_count": 32,
+    "memory_db_unique_sha": false
+  },
+  "profiles": [
+    {
+      "profile": "01-aleksei-tumanov",
+      "dir": "/home/hermes/.hermes/profiles/01-aleksei-tumanov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:48:22",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "567cbb1e8597b0f4cb6e6a9bba3f3e9a89989130aecb869759038513b1d77d1d",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-alexander-shashkov",
+      "dir": "/home/hermes/.hermes/profiles/01-alexander-shashkov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:48:33",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "567cbb1e8597b0f4cb6e6a9bba3f3e9a89989130aecb869759038513b1d77d1d",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-alexander-yakovlev",
+      "dir": "/home/hermes/.hermes/profiles/01-alexander-yakovlev/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:48:48",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "026243fc4ae8f1851fe40f5bef5a395faed7561c39956a2f74ffab6263383f83",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-anastasia-abramova",
+      "dir": "/home/hermes/.hermes/profiles/01-anastasia-abramova/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:48:54",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "13555f860e3ef80125d3069ce39b849dbb3cbe9c6016917aeadcdd07e688809e",
+        "items": 357,
+        "size": 622592
+      },
+      "total_bytes": 12827356
+    },
+    {
+      "profile": "01-anastasia-zaichikova",
+      "dir": "/home/hermes/.hermes/profiles/01-anastasia-zaichikova/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:02",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "8b115131d447b4c68d422fade59f07b18662fe8f4b4b09f665f295f5888a00a2",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-bogatiy",
+      "dir": "/home/hermes/.hermes/profiles/01-bogatiy/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:09",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "836cc14bd55b9256c0d32f5300796c332077d9aca7d4c0b97c75b38ae2d92077",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-dmitry-borodulin",
+      "dir": "/home/hermes/.hermes/profiles/01-dmitry-borodulin/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:14",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "57635915c6ff57539e3841b38919aceb0453b85eddb74a405a423a434b920b69",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-ekaterina-zaitseva",
+      "dir": "/home/hermes/.hermes/profiles/01-ekaterina-zaitseva/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:21",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "b9e7cdca2f8dea87ea7f3fdf0a1c5e80b088e32cea4517dfebf4bb7b39b35f9d",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-evgenia-venina",
+      "dir": "/home/hermes/.hermes/profiles/01-evgenia-venina/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:28",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "d0cf0819d72ef56d59c60ac912bfe95c39efd416490c7f6be1168dd7d87ff9dc",
+        "items": 357,
+        "size": 622592
+      },
+      "total_bytes": 12827356
+    },
+    {
+      "profile": "01-evgeny-gerasimov",
+      "dir": "/home/hermes/.hermes/profiles/01-evgeny-gerasimov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:49:54",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "57635915c6ff57539e3841b38919aceb0453b85eddb74a405a423a434b920b69",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-grigory-sergeev",
+      "dir": "/home/hermes/.hermes/profiles/01-grigory-sergeev/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:50:15",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "57635915c6ff57539e3841b38919aceb0453b85eddb74a405a423a434b920b69",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-ksenia-kozlovskaya",
+      "dir": "/home/hermes/.hermes/profiles/01-ksenia-kozlovskaya/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12176152,
+      "index_mtime": "2026-12-13 16:50:54",
+      "gen_sig": "973955d669a014d410bc90276b120ecd",
+      "content_sig": "973955d669a014d410bc90276b120ecd",
+      "searchable": 349,
+      "db": {
+        "sha256": "b97e7d3c3d89ed6840cd74960a294f1d81fa0db480a479a3a82d19b5e83e4894",
+        "items": 358,
+        "size": 626688
+      },
+      "total_bytes": 12836308
+    },
+    {
+      "profile": "01-kurilenko",
+      "dir": "/home/hermes/.hermes/profiles/01-kurilenko/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:51:21",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "047aa3c42fa02c0c2d4bb194f45fa2a1991a973eda9bca24e5bbd2417c799c51",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-maksim-matrosov",
+      "dir": "/home/hermes/.hermes/profiles/01-maksim-matrosov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12181008,
+      "index_mtime": "2026-12-13 16:51:34",
+      "gen_sig": "42b3c86cda51f0830483a11026a96c51",
+      "content_sig": "42b3c86cda51f0830483a11026a96c51",
+      "searchable": 350,
+      "db": {
+        "sha256": "290cad0756b0e7588e3491ed9bae0dbee507dabd66c408644d28ea1326814c3a",
+        "items": 359,
+        "size": 618496
+      },
+      "total_bytes": 12832972
+    },
+    {
+      "profile": "01-maria-safronova",
+      "dir": "/home/hermes/.hermes/profiles/01-maria-safronova/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:51:47",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "ed2cd48fcb12a89cc4bf09b1a66a6ceb9ba9f5a3359985bc96344cf9f109b93a",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-mikhail-shashkov",
+      "dir": "/home/hermes/.hermes/profiles/01-mikhail-shashkov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:54:56",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "823cc0da2681d00cf1f33c94fff5941ce8d0dc495e8d52cbe594aefb60ee8fa0",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-novikov",
+      "dir": "/home/hermes/.hermes/profiles/01-novikov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:55:15",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "d5108220eaea5d2b829412444db63475ee1fd8be0e56ed370aa495d8106dde7b",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-orchestrator",
+      "dir": "/home/hermes/.hermes/profiles/01-orchestrator/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12677008,
+      "index_mtime": "2026-12-17 03:41:22",
+      "gen_sig": "75b0abfa89c6523300a1312a9d480442",
+      "content_sig": "75b0abfa89c6523300a1312a9d480442",
+      "searchable": 499,
+      "db": {
+        "sha256": "af91ff227962554ac7a540568123c49ee43a9fbc069a24b501f051bbc43762ef",
+        "items": 545,
+        "size": 4632576
+      },
+      "total_bytes": 165108282
+    },
+    {
+      "profile": "01-sergei-lobanov",
+      "dir": "/home/hermes/.hermes/profiles/01-sergei-lobanov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:55:30",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "cddb2eb047d411e1f89bafc6662ad9e801f54ee7454a6ef1e7916640d7a8c88c",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-tatiana-maksimova",
+      "dir": "/home/hermes/.hermes/profiles/01-tatiana-maksimova/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:55:43",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "823cc0da2681d00cf1f33c94fff5941ce8d0dc495e8d52cbe594aefb60ee8fa0",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-vladimir-molodykh",
+      "dir": "/home/hermes/.hermes/profiles/01-vladimir-molodykh/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:56:00",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "b9e7cdca2f8dea87ea7f3fdf0a1c5e80b088e32cea4517dfebf4bb7b39b35f9d",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "01-vladimir-smirnov",
+      "dir": "/home/hermes/.hermes/profiles/01-vladimir-smirnov/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 12171296,
+      "index_mtime": "2026-12-13 16:56:14",
+      "gen_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "content_sig": "2d5861cfb0d22b72249ac31e887830c8",
+      "searchable": 348,
+      "db": {
+        "sha256": "624a48366bb3c5aeed29bf995cd2487453c0503cdd015951e9afb1126b55c741",
+        "items": 357,
+        "size": 618496
+      },
+      "total_bytes": 12823260
+    },
+    {
+      "profile": "02-hermes-platform",
+      "dir": "/home/hermes/.hermes/profiles/02-hermes-platform/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 67515,
+      "index_mtime": "2026-12-13 16:56:16",
+      "gen_sig": "e6ccb52ab52c1bdddbb1cd08e518ef2c",
+      "content_sig": "e6ccb52ab52c1bdddbb1cd08e518ef2c",
+      "searchable": 3,
+      "db": {
+        "sha256": "82eb165b6f99ffb7458c3fd43560790fbdc5928c43b1356034968fb016f5da0f",
+        "items": 3,
+        "size": 45056
+      },
+      "total_bytes": 190723
+    },
+    {
+      "profile": "03-software-engineer",
+      "dir": "/home/hermes/.hermes/profiles/03-software-engineer/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "de9f61141cf4c4ac8dbe4816b3169a05ec66de936cdcb414520395c5c64e2bc7",
+        "items": 0,
+        "size": 57344
+      },
+      "total_bytes": 90112
+    },
+    {
+      "profile": "04-web-researcher",
+      "dir": "/home/hermes/.hermes/profiles/04-web-researcher/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "fd1579539756a09d393231ddc0aab89cb5e5257f96d1168820a6bf52180e4bd5",
+        "items": 0,
+        "size": 45056
+      },
+      "total_bytes": 94336
+    },
+    {
+      "profile": "05-rag-knowledge-engineer",
+      "dir": "/home/hermes/.hermes/profiles/05-rag-knowledge-engineer/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 28622,
+      "index_mtime": "2026-12-16 22:59:09",
+      "gen_sig": "3b525807ad95d76f15089b774d1292ac",
+      "content_sig": "3b525807ad95d76f15089b774d1292ac",
+      "searchable": 2,
+      "db": {
+        "sha256": "e0b0adc536b2c15724cd8f5cec420ae939eb9485213ffe435f2a0d1f34741945",
+        "items": 2,
+        "size": 40960
+      },
+      "total_bytes": 102382
+    },
+    {
+      "profile": "06-contest-methodologist",
+      "dir": "/home/hermes/.hermes/profiles/06-contest-methodologist/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "019faeb610f88724d831dc885efe2d9cdaf96de22c086863a5c32189449c4e6b",
+        "items": 0,
+        "size": 40960
+      },
+      "total_bytes": 73728
+    },
+    {
+      "profile": "07-document-producer",
+      "dir": "/home/hermes/.hermes/profiles/07-document-producer/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "1e8cd4feec799e12ad2e734920c990ca515a5a8e0fa67794b9a6b5ac13ff91cb",
+        "items": 0,
+        "size": 49152
+      },
+      "total_bytes": 81920
+    },
+    {
+      "profile": "08-visual-media-designer",
+      "dir": "/home/hermes/.hermes/profiles/08-visual-media-designer/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "0fafc2bd59cba67b76739711617e8965a5aa27db1b2462cedf5b22ba40827ce6",
+        "items": 0,
+        "size": 32768
+      },
+      "total_bytes": 82048
+    },
+    {
+      "profile": "09-independent-reviewer",
+      "dir": "/home/hermes/.hermes/profiles/09-independent-reviewer/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "42285ee79a270769780b40d7753787ad0eeba8f0e4d44b25a853aaeba6784983",
+        "items": 0,
+        "size": 53248
+      },
+      "total_bytes": 86016
+    },
+    {
+      "profile": "10-skill-librarian",
+      "dir": "/home/hermes/.hermes/profiles/10-skill-librarian/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 18538,
+      "index_mtime": "2026-12-17 03:41:34",
+      "gen_sig": "70b898d40b40686b1dede5b12a79aea2",
+      "content_sig": "70b898d40b40686b1dede5b12a79aea2",
+      "searchable": 1,
+      "db": {
+        "sha256": "690a770e95afc2942945e3910accd6d88ec86833600f6a21c0d41aa4c4b42236",
+        "items": 1,
+        "size": 40960
+      },
+      "total_bytes": 92298
+    },
+    {
+      "profile": "11-fast-answers",
+      "dir": "/home/hermes/.hermes/profiles/11-fast-answers/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "e9699be4d3fd9a82870e0f30104ebb52f782d17e74b708948f6b9a137fa4c7b4",
+        "items": 0,
+        "size": 32768
+      },
+      "total_bytes": 65536
+    },
+    {
+      "profile": "12-archaeologist",
+      "dir": "/home/hermes/.hermes/profiles/12-archaeologist/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "517cc501983854fa41d03316b63d8d1b8f648b5c6b37a5515126aeb4cda8ba17",
+        "items": 0,
+        "size": 40960
+      },
+      "total_bytes": 73728
+    },
+    {
+      "profile": "13-uas-expert",
+      "dir": "/home/hermes/.hermes/profiles/13-uas-expert/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "ce9f846e75792dead2f9f59df4822eb0d1c3ca33b66b6f81f7193c91047fb248",
+        "items": 0,
+        "size": 32768
+      },
+      "total_bytes": 65536
+    },
+    {
+      "profile": "14-space-systems-engineer",
+      "dir": "/home/hermes/.hermes/profiles/14-space-systems-engineer/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "5a7eb84518ccc33110cc290c32a2c3247b4d64418a22ac44520aaabdfd1e33a4",
+        "items": 0,
+        "size": 32768
+      },
+      "total_bytes": 65536
+    },
+    {
+      "profile": "15-sre-qa",
+      "dir": "/home/hermes/.hermes/profiles/15-sre-qa/upgreat-memory",
+      "index_files": 3,
+      "index_bytes": 21954,
+      "index_mtime": "2026-12-13 16:56:16",
+      "gen_sig": "159c6a8973996f73e68b1687ff6fcd2f",
+      "content_sig": "159c6a8973996f73e68b1687ff6fcd2f",
+      "searchable": 1,
+      "db": {
+        "sha256": "dd9423b960fd7b0de98c21d48b354e3ae41cc46d79acad05a78df2f89321a00a",
+        "items": 1,
+        "size": 32768
+      },
+      "total_bytes": 87522
+    },
+    {
+      "profile": "16-personal",
+      "dir": "/home/hermes/.hermes/profiles/16-personal/upgreat-memory",
+      "index_files": 0,
+      "index_bytes": 0,
+      "index_mtime": null,
+      "gen_sig": null,
+      "content_sig": "e3b0c44298fc1c149afbf4c8996fb924",
+      "searchable": 0,
+      "db": {
+        "sha256": "98dec9c43c219e7978f15acf1e445c1c3ade827e9aaef3d5d911b5151254fc84",
+        "items": 0,
+        "size": 32768
+      },
+      "total_bytes": 65536
+    }
+  ],
+  "root_shared": {
+    "root_shared_dir": "/home/hermes/.hermes/upgreat-memory",
+    "exists": true,
+    "index_files": 3,
+    "index_bytes": 12544144,
+    "gen_sig": "266b4bc1ec96c35e6bb5a4b2615bdf5b",
+    "db": {
+      "sha256": "657510a72af4623b9389d27fd54cb4393c8440c9eecbaab749afabf0c6ac1c04",
+      "items": 442,
+      "size": 4894720
+    }
+  }
+}

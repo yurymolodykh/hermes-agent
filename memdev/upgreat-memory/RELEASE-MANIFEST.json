@@ -1,7 +1,7 @@
 {
  "name": "upgreat-memory",
  "version": "0.2.6",
- "generated_at": "2026-12-08T05:58:29.064254+00:00",
+ "generated_at": "2026-12-17T12:51:55.404468+00:00",
  "source": "local Up Great development; no upstream Git repository",
  "runtime_dependencies": {
   "numpy": "2.4.3",
@@ -56,8 +56,8 @@
   },
   {
    "path": "lsa_semantic.py",
-   "sha256": "3cd1eea5f74c951e4c95585533295cb0f63ffec87b83b01580ec30cb0f0cc509",
-   "size": 17997
+   "sha256": "7413b22574fa82acb840fc72cee24ea913207b07d66119d7aec583b0861f3f3e",
+   "size": 22980
   },
   {
    "path": "memory_operator.py",
@@ -81,8 +81,8 @@
   },
   {
    "path": "reindex.py",
-   "sha256": "de1438c9ce80faa7e0fc0ff6c0b22b9ea58b8d45d392b2d43f06d48c36667101",
-   "size": 11531
+   "sha256": "79cdff66e466323ffddc36eb78305f7df5aba7d00485d0028b41859e559789f2",
+   "size": 12090
   },
   {
    "path": "retrieval.py",
