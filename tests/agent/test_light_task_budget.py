@@ -26,11 +26,15 @@ def _cfg(enabled=True, max_iterations=5):
     return {"agent": {"light_task_budget": {"enabled": enabled, "max_iterations": max_iterations}}}
 
 
-def test_config_absent_uses_defaults_and_malformed_is_off():
-    assert load_light_budget_config({}) == (True, 5)
-    assert load_light_budget_config({"agent": {}}) == (True, 5)
+def test_config_absent_is_off_and_malformed_is_off():
+    # Owner decision 17.12.2026: the code default is DISABLED — an absent/empty section
+    # must never apply the 5-iteration cap, and a new profile without the section gets 240.
+    assert load_light_budget_config({}) == (False, 5)
+    assert load_light_budget_config({"agent": {}}) == (False, 5)
     assert load_light_budget_config(_cfg(enabled=False)) == (False, 5)
     assert load_light_budget_config({"agent": {"light_task_budget": "bad"}}) == (False, 5)
+    # and the turn-level helper returns None for a short text request under empty config
+    assert light_budget_for_turn("привет", config={}) is None
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(1, LIGHT_BUDGET_MIN), (4, 4), (6, 6), (50, LIGHT_BUDGET_MAX), ("5", 5), ("x", 5), (True, 5)])

@@ -3,20 +3,21 @@
 Latency is ~linear in the number of model calls (Д5): a 20-50-cycle loop turns a
 справка/письмо into an hour. For the light class — the same deterministic predicate the
 fast lane uses (``agent.fast_lane.needs_tools``: a short, tool-free text request) — the
-turn starts with a small hard iteration budget (4-6 by default). On exhaustion the
-ordinary budget stop applies: one toolless summary request, then the best available
-answer with an explicit note. The budget stops further tool rounds; it never silently
-drops the answer.
+turn starts with a small hard iteration budget (4-6). On exhaustion the ordinary budget
+stop applies: one toolless summary request, then the best available answer with an
+explicit note. The budget stops further tool rounds; it never silently drops the answer.
 
-Config (``config.yaml``) — enabled by default, so the repair applies without a config
-edit; a profile can switch it off::
+Owner decision 17.12.2026 (t_566dbb5b): the mechanism must never fire by default. The
+code default is DISABLED; an explicit ``enabled: true`` in a profile re-enables it.
+
+Config (``config.yaml``) — disabled by default; a profile can opt in::
 
     agent:
       light_task_budget:
         enabled: true
         max_iterations: 5    # clamped to 4..6
 
-An absent section means the defaults (enabled, 5); a malformed section means off.
+An absent section means OFF (disabled); a malformed section means off.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import Any, Optional
 LIGHT_BUDGET_MIN = 4
 LIGHT_BUDGET_MAX = 6
 LIGHT_BUDGET_DEFAULT = 5
-LIGHT_BUDGET_ENABLED_DEFAULT = True
+LIGHT_BUDGET_ENABLED_DEFAULT = False
 
 
 def _section(config: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -39,8 +40,8 @@ def load_light_budget_config(config: Optional[dict[str, Any]] = None) -> tuple[b
     """Return ``(enabled, max_iterations)``.
 
     No ``config`` argument reads this profile's config through the config backend; an
-    unreadable config disables the cap (never guess a budget). An absent section keeps
-    the defaults; a malformed (non-dict) section disables it.
+    unreadable config disables the cap (never guess a budget). An absent section is OFF
+    (the feature defaults to disabled); a malformed (non-dict) section disables it.
     """
     if config is None:
         try:
