@@ -169,6 +169,10 @@ DEFAULT_EXCLUDES = [
     "logs/",
     "cache/",
     "attachments/",
+    # backup dirs created by sudo/service ops (nm-connections etc.) are root:root,
+    # unreadable to git from hermes — never let them fail `git add -A` checkpoints.
+    "backups/",
+    "state-snapshots/",
 ]
 
 # Git subprocess timeout (seconds).
