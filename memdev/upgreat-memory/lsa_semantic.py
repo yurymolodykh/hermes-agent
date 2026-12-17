@@ -54,6 +54,34 @@ def _log2(x: float) -> float:
     return math.log2(x)
 
 
+# One index for all profiles: the cache set is content-addressed (lsa_index_<sig>), so
+# profiles whose searchable set is identical share ONE set of files under the Hermes
+# root instead of keeping a byte-identical copy each. A profile keeps only the tiny
+# ``current_index.sig`` pointer; the set itself lives in this shared host-level dir.
+_SHARED_CACHE_DIRNAME = "lsa-cache"
+SHARED_INDEX_RETENTION_SECONDS = 7 * 86400
+
+
+def shared_cache_dir_for(data_dir: Path) -> Path | None:
+    """Shared host-level index-cache dir for a profile data dir, or None.
+
+    A profile data dir is ``<root>/profiles/<name>/upgreat-memory``; the shared cache is
+    ``<root>/upgreat-memory/lsa-cache`` (one per installation root, next to the shared
+    ONNX model catalog). Any other layout (tests, a standalone data dir) has no shared
+    cache and keeps the index local — the caller passes the result explicitly.
+    """
+    data_dir = Path(data_dir)
+    if data_dir.name != "upgreat-memory":
+        return None
+    profile_home = data_dir.parent
+    if profile_home.parent.name != "profiles":
+        return None
+    root = profile_home.parent.parent
+    if not (root / "profiles").is_dir():
+        return None
+    return root / "upgreat-memory" / _SHARED_CACHE_DIRNAME
+
+
 def content_signature(items: list[dict], text_of) -> str:
     """Stable signature over the *content* of the searchable set: sorted (id, text).
 
@@ -72,9 +100,17 @@ def content_signature(items: list[dict], text_of) -> str:
 class LocalLsaSemantic:
     """Incremental char-ngram TF-IDF + LSA semantic embedder, single-set disk cache."""
 
-    def __init__(self, model_name: str, cache_dir: Path):
+    def __init__(self, model_name: str, cache_dir: Path, *, shared_cache_dir: Path | None = None):
         self.model_name = model_name + "|char-wb-3-5-tfidf-lsa"
-        self._cache_dir = Path(cache_dir)
+        # The pointer (current_index.sig) stays per profile; the content-addressed set
+        # of index files lives in the shared host-level cache when one exists, so two
+        # profiles with the same content share ONE set of files. An explicit
+        # shared_cache_dir overrides the layout probe (tests); passing None keeps the
+        # old profile-local layout for standalone data dirs.
+        self._pointer_dir = Path(cache_dir)
+        shared = Path(shared_cache_dir) if shared_cache_dir is not None else shared_cache_dir_for(self._pointer_dir)
+        self._shared_cache = shared is not None
+        self._cache_dir = shared if shared is not None else self._pointer_dir
         self._features: list[str] = []
         self._feature_index: dict[str, int] = {}
         self._idf: Any = None
@@ -91,8 +127,25 @@ class LocalLsaSemantic:
         base = self._cache_dir / f"lsa_index_{sig}"
         return base.with_suffix(".npz"), base.with_suffix(".json"), base.with_suffix(".pkl")
 
+    def existing_set_paths(self, sig: str) -> tuple[Path, Path, Path] | None:
+        """Complete index set for *sig*: shared cache first, then a legacy local copy.
+
+        A profile that still carries a pre-migration profile-local set (``lsa_index_*``
+        beside its memory.db) stays readable without a rebuild; the shared set wins when
+        both exist. Returns None unless all three files are present.
+        """
+        candidates = [self._cache_dir]
+        if self._shared_cache and self._pointer_dir != self._cache_dir:
+            candidates.append(self._pointer_dir)
+        for directory in candidates:
+            base = directory / f"lsa_index_{sig}"
+            paths = (base.with_suffix(".npz"), base.with_suffix(".json"), base.with_suffix(".pkl"))
+            if all(p.is_file() for p in paths):
+                return paths
+        return None
+
     def _pointer_path(self) -> Path:
-        return self._cache_dir / "current_index.sig"
+        return self._pointer_dir / "current_index.sig"
 
     # ------------------------------------------------ read-only helpers (hot path)
     @property
@@ -118,13 +171,13 @@ class LocalLsaSemantic:
         """Age in seconds of the ready generation, or None when it is absent/incomplete."""
         if not sig:
             return None
-        stamps = []
-        for path in self.cache_paths(sig):
-            try:
-                stamps.append(path.stat().st_mtime)
-            except OSError:
-                return None  # generation is incomplete on disk
-        return time.time() - max(stamps)
+        paths = self.existing_set_paths(sig)
+        if paths is None:
+            return None
+        try:
+            return time.time() - max(p.stat().st_mtime for p in paths)
+        except OSError:
+            return None
 
     def load_current(self) -> bool:
         """Read the ready generation (pointer -> set) into memory. Pure read path.
@@ -138,7 +191,10 @@ class LocalLsaSemantic:
         sig = self.current_signature()
         if not sig:
             return False
-        npz, meta, pkl = self.cache_paths(sig)
+        paths = self.existing_set_paths(sig)
+        if paths is None:
+            return False
+        npz, meta, pkl = paths
         return self._try_load(npz, meta, pkl, sig)
 
     # ---------------------------------------------------------- sklearn lazy
@@ -271,8 +327,16 @@ class LocalLsaSemantic:
         self._ensure_imp()
         if sig == self._sig and self._matrix is not None:
             return True
-        npz, meta, pkl = self.cache_paths(sig)
-        if self._try_load(npz, meta, pkl, sig):
+        paths = self.existing_set_paths(sig)
+        if paths is not None and self._try_load(paths[0], paths[1], paths[2], sig):
+            # A shared-cache hit must still point this profile at the ready set: another
+            # profile may have built it, so this profile's pointer is written without
+            # any build (the second profile never refits or rewrites the set).
+            try:
+                self._cache_dir.mkdir(parents=True, exist_ok=True)
+                self._pointer_path().write_text(sig, "utf-8")
+            except OSError:
+                pass
             return True
         if not self._features:
             if not self._fit_full(items, text_of):
@@ -377,12 +441,46 @@ class LocalLsaSemantic:
     def _cleanup_generations(self) -> None:
         if not self._sig:
             return
+        if self._shared_cache:
+            # The shared content-addressed cache is used by every profile: a set this
+            # profile no longer points at may still be the ready generation of another
+            # profile with the same content. Only age-expired sets are removed, and only
+            # when no profile's pointer names them.
+            self._prune_shared_expired()
+            return
         keep = {self.cache_paths(self._sig)[i] for i in range(3)}
         for name in ("npz", "json", "pkl"):
             for candidate in self._cache_dir.glob(f"lsa_index_*.{name}"):
                 if candidate not in keep:
                     try:
                         candidate.unlink()
+                    except OSError:
+                        pass
+
+    def _prune_shared_expired(self) -> None:
+        """Remove sets in the shared cache older than the retention window and unreferenced."""
+        now = time.time()
+        referenced: set[str] = set()
+        profiles_dir = self._pointer_dir.parent.parent
+        if profiles_dir.name == "profiles":
+            for ptr in profiles_dir.glob("*/upgreat-memory/current_index.sig"):
+                try:
+                    referenced.add(ptr.read_text("utf-8").strip())
+                except OSError:
+                    continue
+        for suffix in ("npz", "json", "pkl"):
+            for candidate in self._cache_dir.glob(f"lsa_index_*.{suffix}"):
+                sig = candidate.name[len("lsa_index_"):].split(".", 1)[0]
+                if sig in referenced or sig == self._sig:
+                    continue
+                try:
+                    if now - candidate.stat().st_mtime < SHARED_INDEX_RETENTION_SECONDS:
+                        continue
+                except OSError:
+                    continue
+                for ext in ("npz", "json", "pkl"):
+                    try:
+                        (self._cache_dir / f"lsa_index_{sig}.{ext}").unlink()
                     except OSError:
                         pass
 

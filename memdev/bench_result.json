@@ -1,0 +1,58 @@
+{
+  "before_live_plugin": {
+    "label": "before",
+    "plugin": "/home/hermes/.hermes/plugins/upgreat-memory",
+    "root": "/home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/mem-index-bench/root-before",
+    "lines": {
+      "p1": "прогрев: p1: построено поколение 2d5861cfb0d2 за 3.9 с, индекс: поколение 2d5861cfb0d2, корпус 348 записей, семантика вкл",
+      "p2": "прогрев: p2: построено поколение 2d5861cfb0d2 за 3.4 с, индекс: поколение 2d5861cfb0d2, корпус 348 записей, семантика вкл"
+    },
+    "wall_s": {
+      "p1": 4.28,
+      "p2": 3.82
+    },
+    "index_files": {
+      "p1": [
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.json",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.npz",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.pkl"
+      ],
+      "p2": [
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.json",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.npz",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.pkl"
+      ],
+      "shared_lsa_cache": []
+    },
+    "pointers": {
+      "p1": "2d5861cfb0d22b72249ac31e887830c8",
+      "p2": "2d5861cfb0d22b72249ac31e887830c8"
+    }
+  },
+  "after_worktree_plugin": {
+    "label": "after",
+    "plugin": "/home/hermes/.hermes/hermes-agent/.worktrees/t_0ab9f308/memdev/upgreat-memory",
+    "root": "/home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/mem-index-bench/root-after",
+    "lines": {
+      "p1": "прогрев: p1: построено поколение 2d5861cfb0d2 за 3.3 с, индекс: поколение 2d5861cfb0d2, корпус 348 записей, семантика вкл, источник сборка",
+      "p2": "прогрев: p2: построено поколение 2d5861cfb0d2 за 1.2 с, индекс: поколение 2d5861cfb0d2, корпус 348 записей, семантика вкл, источник общий кэш"
+    },
+    "wall_s": {
+      "p1": 3.69,
+      "p2": 1.52
+    },
+    "index_files": {
+      "p1": [],
+      "p2": [],
+      "shared_lsa_cache": [
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.json",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.npz",
+        "lsa_index_2d5861cfb0d22b72249ac31e887830c8.pkl"
+      ]
+    },
+    "pointers": {
+      "p1": "2d5861cfb0d22b72249ac31e887830c8",
+      "p2": "2d5861cfb0d22b72249ac31e887830c8"
+    }
+  }
+}

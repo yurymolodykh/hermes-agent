@@ -96,6 +96,11 @@ def _read_corpus(name: str):
     content_sig = content_signature(items, _search_text_of)
     embedder = LocalLsaSemantic("upgreat-local-lsa", data_dir)
     gen_sig = embedder.current_signature()
+    # A pointer alone is not a ready generation: the content-addressed set lives in the
+    # shared host-level cache and may be gone (pruned/never written). Treat a dangling
+    # pointer as «поколения нет», so the next run rebuilds instead of reporting a SKIP.
+    if gen_sig is not None and embedder.generation_age(gen_sig) is None:
+        gen_sig = None
     return items, content_sig, gen_sig, None
 
 
@@ -148,6 +153,7 @@ def _build_one(name: str) -> str:
     from provider import _search_text_of
 
     embedder = LocalLsaSemantic("upgreat-local-lsa", _profile_data_dir(name))
+    shared_hit = bool(content_sig) and embedder.existing_set_paths(content_sig) is not None
     started = time.monotonic()
     ok = embedder.index_searchable(items, _search_text_of)
     elapsed = time.monotonic() - started
@@ -155,9 +161,10 @@ def _build_one(name: str) -> str:
         return f"{name}: ОШИБКА: построение индекса вернуло False"
     new_sig = embedder.current_signature() or content_sig or "нет"
     semantic = "вкл" if (embedder.current_signature() == content_sig) else "выкл"
+    source = "общий кэш" if shared_hit else "сборка"
     return (f"{name}: построено поколение {str(new_sig)[:12]} за {elapsed:.1f} с, "
             f"индекс: поколение {str(new_sig)[:12]}, корпус {len(items)} записей, "
-            f"семантика {semantic}")
+            f"семантика {semantic}, источник {source}")
 
 
 def _mark(name: str, line: str, content_sig: str | None = None, count: int | None = None) -> None:
