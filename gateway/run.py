@@ -4515,17 +4515,31 @@ def _housekeeping_session_db_idle_sweep(runner=None) -> None:
 
 
 def _profiles_root_for(homes) -> Optional[Path]:
-    """The common ``profiles`` directory shared by *homes* (each home is ``profiles/<name>``)."""
+    """The common ``profiles`` directory shared by *homes* (each home is ``profiles/<name>``).
+
+    A multiplexed gateway serves the ``default`` profile whose home is the hermes root itself
+    (``<root>``) alongside the named profiles at ``<root>/profiles/<name>``. The default home is the
+    *container's parent*, so ``home.parent`` differs (``<root>'s parent`` vs ``<root>/profiles``) even
+    though every served profile still shares ONE ``profiles`` directory. That directory is the one
+    shared by all the NAMED profile homes; the default/root home sits in it or above it and is never a
+    ``profiles/<name>`` entry the idle sweep must close (its state.db is launch-kept separately).
+    """
     if not homes:
         return None
-    # ``<root>/profiles/<name>`` → the container is the parent of each home only when they share it.
-    candidates = set()
-    for _name, home in homes:
+    # Every named profile home ``<profiles>/<name>`` pins the container to ``home.parent``; the
+    # default/root home must not widen it.
+    container_by_parent: dict = {}
+    for name, home in homes:
         if not home:
             return None
-        candidates.add(Path(home).parent)
-    if len(candidates) == 1:
-        return candidates.pop()
+        container_by_parent.setdefault(Path(home).parent, []).append(name)
+    named = {p for p, names in container_by_parent.items() if any(n != "default" for n in names)}
+    if len(named) == 1:
+        return named.pop()
+    # No distinct named profiles: no ``profiles/<name>`` subtree to differ over — fall back to the
+    # single shared parent (single/default-profile gateway), matching prior behaviour.
+    if len(container_by_parent) == 1:
+        return next(iter(container_by_parent))
     return None
 
 
