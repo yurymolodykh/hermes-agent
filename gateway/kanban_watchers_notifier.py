@@ -1352,7 +1352,11 @@ class _KanbanNotification:
         """The rendered final-event message recorded into a no-passive-delivery chat (desktop).
 
         Independent of ``synth`` (which only exists when a decision wakes): this is what the
-        chat shows passively for the completed/final events of this batch.
+        chat shows passively for the completed/final events of this batch. A final deliverable
+        must carry its own substance (the summary/result and artifact names, mirroring
+        ``_owner_facing_text`` for policy channels) — a bare "status changed" row without the
+        result was the 16.12 defect: the delivery journal recorded the row as delivered while
+        the chat showed no итог (cause card t_154b3c1b, §1).
         """
         task, sub = self.task, self.sub
         title = self.title
@@ -1362,6 +1366,26 @@ class _KanbanNotification:
             task_id=sub["task_id"], status=status, title=title,
             assignee=task.assignee if task else "", board=self.board_slug,
         )
+        # Carry the final events' summary/result and artifact basenames into the passive row so
+        # the setting chat sees the mission/card result, not just a status line.
+        summary = ""
+        artifacts = []
+        for ev in getattr(self, "d", {}).get("events", ()):
+            payload = getattr(ev, "payload", None) or {}
+            if not summary:
+                summary = str(payload.get("summary") or "").strip()
+            artifacts.extend(
+                Path(p).name for p in artifact_paths(payload.get("artifacts") or ())
+            )
+        if not summary and task is not None:
+            summary = str(getattr(task, "result", "") or "").strip()
+        if summary and summary[:60] not in msg:
+            msg += "\n" + _first_line(summary, 400)
+        if artifacts:
+            msg += "\n" + t(
+                "gateway.kanban.wake.artifacts",
+                artifacts=", ".join(dict.fromkeys(artifacts)),
+            )
         return msg + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def event_category(self, ev: Any) -> Optional[str]:

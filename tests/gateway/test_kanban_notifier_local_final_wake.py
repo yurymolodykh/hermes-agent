@@ -205,6 +205,46 @@ def test_a_foreign_final_still_lands_passively_but_never_wakes(monkeypatch):
     assert "completed" in note.passive_final_kinds
 
 
+def test_passive_final_text_carries_the_result_summary():
+    """Regression for t_154b3c1b §1: a passive desktop row for a completed card must show the
+    card's result, not just "[kanban] Task X status changed". The 16.12 defect journalled the row
+    as delivered while the chat showed no итог. The summary comes from the final event's payload
+    (falling back to ``task.result``)."""
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {"summary": "готово: отчёт собран"}
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert "готово: отчёт собран" in text
+    # No turn is run for a passive final, but the chat must still see the substance.
+    assert "completed" not in note.wake_kinds
+    assert "completed" in note.passive_final_kinds
+
+
+def test_passive_final_text_falls_back_to_task_result():
+    """A completed event without a payload summary (legacy row) must fall back to the card's own
+    stored result so the setting chat still sees the итог."""
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {}  # no payload summary → task.result ("итог")
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert "итог" in text
+
+
+def test_passive_final_text_lists_artifact_names():
+    """The passive row must name the delivered artifacts, so a result with files is not shown as a
+    bare status line."""
+    from pathlib import Path
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {
+        "summary": "готово",
+        "artifacts": [str(Path("/tmp/report-2026.pdf")), str(Path("/tmp/report-2026.pdf"))],
+    }
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert "готово" in text
+    assert "report-2026.pdf" in text
+
+
 def test_live_local_adapter_declares_no_passive_delivery():
     """The real desktop adapter is the case that made the fix inert — assert on the class.
 
