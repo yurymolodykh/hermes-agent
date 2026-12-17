@@ -74,6 +74,7 @@ class OwnerDeliveryConfig:
     platforms: tuple[str, ...] = ("telegram",)
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
     suppress_summary_only_completion: bool = False
+    suppress_terminal_assignees: tuple[str, ...] = ()
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -86,12 +87,14 @@ class OwnerDeliveryConfig:
         platforms = _string_tuple(raw.get("platforms"), cls.platforms)
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
         suppress_summary = raw.get("suppress_summary_only_completion", False)
+        suppress_assignees = _string_tuple(raw.get("suppress_terminal_assignees"), ())
         return cls(
             enabled=enabled,
             platforms=platforms,
             artifact_extensions=extensions,
             suppress_summary_only_completion=(
                 suppress_summary if isinstance(suppress_summary, bool) else False),
+            suppress_terminal_assignees=suppress_assignees,
         )
 
     def covers(self, platform: str) -> bool:
@@ -263,6 +266,19 @@ def _block_kind(payload: Optional[Mapping[str, Any]]) -> str:
     return _payload_value(payload, "kind", "block_kind").lower()
 
 
+def _is_terminal_assignee(task: Any, suppress_terminal_assignees: Sequence[str]) -> bool:
+    """Whether a completed card belongs to a lane the owner names as terminal/analysis noise.
+
+    Fail-open: an empty list suppresses nothing, so a subject-delivery card in the same
+    profile is never silenced by accident (AC-6, owner decision 16.12).
+    """
+    if not suppress_terminal_assignees or task is None:
+        return False
+    assignee = str(getattr(task, "assignee", "") or "").strip().lower()
+    return bool(assignee) and assignee in {a.strip().lower() for a in suppress_terminal_assignees}
+
+
+# health: allow CC -- AC-6 (owner decision 16.12) adds the named-lane terminal branch
 def classify_kanban_event(
     *,
     kind: str,
@@ -273,6 +289,7 @@ def classify_kanban_event(
     extensions: Optional[Sequence[str]] = None,
     suppress_summary_only: bool = False,
     platform: str = "",
+    suppress_terminal_assignees: Sequence[str] = (),
 ) -> tuple[Optional[str], str]:
     """``(category, reason)`` for one kanban event; category ∈ ``decision|final|None``.
 
@@ -325,6 +342,11 @@ def classify_kanban_event(
     if kind == "completed":
         if has_open_ancestor:
             return None, "service:intermediate_card"
+        if _is_terminal_assignee(task, suppress_terminal_assignees):
+            # The owner's lane rule: terminal/artifact notifications of analytical and
+            # operational analysis cards (postmortems, incident investigations, review
+            # breakdowns) are machine flow for a class of cards the operator names.
+            return None, "service:analysis_card"
         raw_artifacts = artifacts
         if raw_artifacts is None:
             # Accept the paths straight off the event payload: that is where the handoff
@@ -595,6 +617,63 @@ def _classify_cron_message(
     # (e) A short, substantive report with no artifact and no alert is still the
     # "here is what I looked at" class the owner removed — suppress and name it.
     return None, f"{REASON_ROUTINE_DIGEST}:report_without_artifact"
+
+
+# --- assistant session-reply classification (AC-5) -----------------------------------
+
+#: Machine-reason tag for a card-creation bookkeeping wrapper the owner asked to silence.
+REASON_CARD_CREATION_WRAPPER = "session_reply:card_creation_wrapper"
+
+#: Verbs and nouns that mark an assistant reply as the *bookkeeping wrapper of posting a card*:
+#: it announces the kanban_create / kanban_link step the model just performed. These are the
+#: exact phrases the owner named (16.12) as managerial noise. Matched case-insensitively as
+#: substrings, so the list is short and every entry is a real phrase, never a lone word that
+#: could appear in substantive prose.
+_CARD_CREATION_WRAPPER_MARKERS = (
+    "body now pass",
+    "creating the card via kanban_create",
+    "card t_",  # "Card t_b3fed3b1 created (ready, …)"
+    " card created (ready",
+    "created (ready,",
+    "now link it as the",
+    "enforces the same form gate",
+    "form gate",
+    "sanity passed",
+    "and notify that card",
+)
+
+
+def classify_session_reply(text: str) -> tuple[Optional[str], str]:
+    """``(class, reason)`` for one *assistant* reply on its way to a covered chat.
+
+    The owner's Telegram channel is not only fed card events and cron reports — it is the live
+    chat where a worker narrates its own steps. A reply that is PURE card-creation bookkeeping
+    ("Body now PASS… creating the card via kanban_create…", "Card t_… created (ready, …). Now
+    link it …") is managerial noise the owner asked to keep out of the chat (AC-5, 16.12): it
+    returns ``None`` and the caller journals it as suppressed.
+
+    **Fail-open by construction:** the classifier returns the delivered class (``CLASS_SESSION_REPLY``
+    = keep current behaviour) unless the message (a) is short, (b) names a card-creation/link
+    phrase, and (c) carries no deliverable and no decision/question content. Any substantive reply,
+    any question, any artifact path, or a long report passes through untouched. An empty message
+    is never suppressed by this rule (it is handled elsewhere) — it just gets the delivered class so
+    this function alone can never blank a chat.
+    """
+    body = (text or "").strip()
+    if not body:
+        return CLASS_SESSION_REPLY, "session_reply:empty"
+    if len(body) > 600:
+        # A long reply is a real deliverable/answer, not a one-line wrapper.
+        return CLASS_SESSION_REPLY, "session_reply:long"
+    # (a) A decision/question is never wrapper noise.
+    if _text_has_any(body, _CRON_QUESTION_MARKERS) or _CRON_TRAILING_QUESTION_RE.search(body):
+        return CLASS_SESSION_REPLY, "session_reply:question"
+    if _CRON_HARD_FAILURE_RE.search(body) or _report_names_artifact(body):
+        return CLASS_SESSION_REPLY, "session_reply:attention"
+    low = body.lower()
+    if not any(m in low for m in _CARD_CREATION_WRAPPER_MARKERS):
+        return CLASS_SESSION_REPLY, "session_reply:ordinary"
+    return None, REASON_CARD_CREATION_WRAPPER
 
 
 def digest_key_for(job_id: str, text: str) -> str:

@@ -39,6 +39,11 @@ def owner_delivery_policy_default() -> dict:
         "enabled": True,
         "platforms": ["telegram"],
         "artifact_extensions": list(OWNER_DELIVERY_ARTIFACT_EXTENSIONS),
+        # Operator-named analytical/operational lanes (postmortems, incident investigations,
+        # review breakdowns): their terminal/artifact notifications are machine flow for the
+        # owner and stay in the suppression journal instead of the Telegram chat. Fail-open:
+        # an empty list suppresses nothing. Desktop (local) is never covered by this policy.
+        "suppress_terminal_assignees": [],
     }
 
 

@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- AC-6 lane probe (owner decision 16.12): threads
+# ``suppress_terminal_assignees`` through both classification seams (+3 over main 2071).
 """Kanban notifier: claim terminal task events per subscription and deliver them.
 
 ``GatewayKanbanWatchersMixin._kanban_notifier_watcher`` owns the loop and
@@ -971,6 +973,13 @@ class _Collector:
                 # decision layer itself never suppresses ``final:summary`` for the desktop
                 # ``local`` chat the card was born in — see ``classify_kanban_event``.
                 platform=platform,
+                # AC-6 is Telegram-only (owner goal: desktop ``local`` unchanged): the
+                # analysis-lane suppression never applies to any other covered platform,
+                # even when the policy itself lists it (``platforms: [telegram, local]``).
+                suppress_terminal_assignees=(
+                    self.owner_policy.suppress_terminal_assignees
+                    if str(platform).strip().lower() == "telegram" else ()
+                ),
             )
             if category is None:
                 # Journal the dropped artifact basenames too, so the owner digest can name
@@ -1326,7 +1335,9 @@ class _KanbanNotification:
     def _classify_kind(self, ev: Any) -> Optional[str]:
         """``decision`` / ``final`` / ``None`` for an event not pre-classified by the owner policy."""
         from gateway.owner_delivery_policy import classify_kanban_event
-        category, _reason = classify_kanban_event(kind=ev.kind, payload=getattr(ev, "payload", None))
+        category, _reason = classify_kanban_event(
+            kind=ev.kind, payload=getattr(ev, "payload", None),
+            suppress_terminal_assignees=getattr(self.owner_policy, "suppress_terminal_assignees", ()))
         return category
 
     def _decision_is_foreign(self) -> bool:

@@ -316,6 +316,31 @@ class StreamTransportMixin:
         last edit.  Transport order: native frame → draft frame → edit existing → first
         send; a transport returns None to fall through to the next."""
         text = self._clean_for_display(text)
+        # AC-5: the owner asked to keep card-creation bookkeeping wrappers ("Body now PASS …
+        # creating the card via kanban_create …", "Card t_… created (ready, …). Now link it …")
+        # out of the owning messaging chat; they are managerial noise, handled in the
+        # suppression journal instead. Fail-open gate: only the turn-FINAL text (never an
+        # interim frame), only a Telegram adapter, only when the owner policy covers telegram,
+        # and only when the WHOLE reply is the wrapper (the classifier returns None exactly then).
+        # A reply with any real content, a question, an artifact, or any other platform passes
+        # through untouched; local/desktop is never covered.
+        if finalize and is_turn_final and self._is_telegram_owner_delivery():
+            try:
+                from gateway.owner_delivery_policy import (
+                    CLASS_SESSION_REPLY, classify_session_reply, record_suppressed,
+                )
+                category, reason = classify_session_reply(text)
+                if category is None:
+                    record_suppressed(
+                        task_id=getattr(self, "_turn_id", ""),
+                        event_kind="session_reply", platform="telegram",
+                        chat_id=self.chat_id, reason=reason,
+                    )
+                    self._mark_final_delivered()
+                    return True  # delivered = kept out of the chat, journalled instead
+            except Exception:  # health: allow BLE001 -- AC-5 is best-effort, never breaks a reply
+                logger.debug("AC-5 session-reply gate error; delivering normally: %s",
+                             self._turn_id, exc_info=True)
         # Stream-is-the-message draft frames must stay prefix-stable: a closing ```
         # on a mid-code-block frame makes frame N not a prefix of N+1 and the
         # connector re-appends the whole snapshot.  The final is still fence-closed.
@@ -368,6 +393,26 @@ class StreamTransportMixin:
             return await self._edit_existing(text, finalize=finalize, is_turn_final=is_turn_final)
         except Exception as e:
             logger.error("Stream send/edit error: %s", e)
+            return False
+
+    def _is_telegram_owner_delivery(self) -> bool:
+        """Whether this consumer delivers a *turn final* into the owner's Telegram chat.
+
+        The AC-5 gate never applies to interim frames (checked by the caller), never to a
+        non-Telegram adapter, and never when ``kanban.owner_delivery_policy`` does not cover
+        telegram. Reading the policy at call time keeps ``enabled`` a live rollback. Fail-open:
+        any exception or missing platform treats the message as non-covered and delivers it.
+        """
+        try:
+            platform = getattr(getattr(self, "adapter", None), "platform", None)
+            value = getattr(platform, "value", platform)
+            if str(value).strip().lower() != "telegram":
+                return False
+            from gateway.owner_delivery_policy import owner_delivery_config
+            return bool(owner_delivery_config().covers("telegram"))
+        except Exception:  # health: allow BLE001 -- fail open: never break a reply
+            logger.debug("AC-5 platform/policy gate failed open for chat %s",
+                         getattr(self, "chat_id", "?"), exc_info=True)
             return False
 
     async def _native_push(self, text: str, *, finalize: bool, is_turn_final: bool,

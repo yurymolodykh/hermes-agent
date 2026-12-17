@@ -18,10 +18,13 @@ from gateway.config import Platform
 from gateway.owner_delivery_policy import (
     CLASS_FINAL_ARTIFACT,
     CLASS_NEEDS_ATTENTION,
+    CLASS_SESSION_REPLY,
     DEFAULT_ARTIFACT_EXTENSIONS,
     OwnerDeliveryConfig,
+    REASON_CARD_CREATION_WRAPPER,
     classify_kanban_event,
     classify_message,
+    classify_session_reply,
     digest_key_for,
     digest_was_delivered,
     filter_artifacts,
@@ -49,6 +52,98 @@ def test_intermediate_card_completion_is_not_delivered():
     )
     assert category is None
     assert "intermediate" in reason
+
+
+class _Task:
+    def __init__(self, assignee=None, title=""):
+        self.assignee = assignee
+        self.title = title
+
+
+def test_analysis_card_final_is_suppressed_when_assignee_is_operator_named():
+    # AC-6: terminal/artifact notifications of operator-named analysis/operational lanes are
+    # machine flow and must not reach the Telegram owner; the classifier is fail-open.
+    category, reason = classify_kanban_event(
+        kind="completed",
+        payload={"artifacts": ["/tmp/gateway-2026-12-15-postmortem.md"], "summary": "ИТОГ разбора"},
+        has_open_ancestor=False,
+        task=_Task(assignee="09-independent-reviewer"),
+        suppress_terminal_assignees=("09-independent-reviewer",),
+    )
+    assert category is None
+    assert reason == "service:analysis_card"
+
+
+def test_subject_delivery_card_final_is_not_suppressed_even_with_suppress_list():
+    # A subject-delivery card in a lane NOT operator-named still delivers its final — the list is
+    # the whole boundary, never a blanket ban.
+    category, _reason = classify_kanban_event(
+        kind="completed",
+        payload={"artifacts": ["/tmp/report.pdf"], "summary": "Готово"},
+        has_open_ancestor=False,
+        task=_Task(assignee="02-hermes-platform"),
+        suppress_terminal_assignees=("09-independent-reviewer",),
+    )
+    assert category == "final"
+
+
+def test_analysis_suppress_list_defaults_open():
+    # Default (empty) suppress list suppresses nothing: pre-existing behaviour is intact.
+    category, _reason = classify_kanban_event(
+        kind="completed",
+        payload={"artifacts": ["/tmp/report.md"], "summary": "ИТОГ"},
+        has_open_ancestor=False,
+        task=_Task(assignee="09-independent-reviewer"),
+    )
+    assert category == "final"
+
+
+def test_owner_delivery_config_reads_suppress_terminal_assignees():
+    cfg = OwnerDeliveryConfig.from_config({
+        "owner_delivery_policy": {
+            "enabled": True,
+            "suppress_terminal_assignees": ["09-independent-reviewer", "06-contest-methodologist"],
+        }
+    })
+    assert "09-independent-reviewer" in cfg.suppress_terminal_assignees
+
+
+# --- AC-5: assistant card-creation wrappers stay out of the owning chat -----------------
+
+
+def test_card_creation_wrapper_reply_is_suppressed():
+    """The two wrappers the owner cited (16.12) are managerial noise, not delivered."""
+    wrap1 = ("Body now PASS (2 AC, 2001 chars) and sanity passed. Creating the card via "
+             "kanban_create (enforces the same form gate): ")
+    wrap2 = ("Card t_b3fed3b1 created (ready, 02-hermes-platform, dir=/home/hermes/.hermes). "
+             "Now link it as the build prerequisite of the measurement card and notify that card.")
+    assert classify_session_reply(wrap1) == (None, REASON_CARD_CREATION_WRAPPER)
+    assert classify_session_reply(wrap2) == (None, REASON_CARD_CREATION_WRAPPER)
+
+
+def test_session_reply_with_real_content_is_never_suppressed():
+    # A deliverable, a question, a long answer, or an ordinary reply passes through untouched.
+    assert classify_session_reply("Итог готов: /home/hermes/report.pdf")[0] == CLASS_SESSION_REPLY
+    assert classify_session_reply("Нужно решение: какой вариант оставить для финальной постановки?")[0] == CLASS_SESSION_REPLY
+    assert classify_session_reply(" ".join(["содержательный ответ"] * 50))[0] == CLASS_SESSION_REPLY
+    assert classify_session_reply("Карточка построена, задачи расписаны, продолжаю по плану.")[0] == CLASS_SESSION_REPLY
+
+
+def test_session_reply_empty_never_suppressed():
+    # This rule alone must never blank a chat: an empty reply is not wrapper noise.
+    assert classify_session_reply("")[0] == CLASS_SESSION_REPLY
+
+
+def test_session_reply_wrapper_journalled(tmp_path):
+    """AC-5 acceptance: the wrapper is classified as suppressed and goes to the journal with
+    ``event_kind=session_reply``. The Telegram-only scope is enforced by the delivery gate
+    (``_send_or_edit``), not by the pure classifier; local/desktop never consults it."""
+    log = tmp_path / "logs" / "delivery-policy-suppressed.log"
+    record_suppressed(task_id="t_w", event_kind="session_reply", platform="telegram",
+                      chat_id="chat-1", reason=REASON_CARD_CREATION_WRAPPER, path=log)
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["reason"] == REASON_CARD_CREATION_WRAPPER
+    assert rows[0]["event_kind"] == "session_reply"
 
 
 def test_root_completion_with_deliverable_and_source_files():
@@ -420,7 +515,8 @@ def _sub(task_id, platform, chat_id="chat-1", mode="notify+wake"):
         conn.close()
 
 
-def _completed_task(summary="Готово", artifacts=None, *, parent_open=False, platform="telegram"):
+def _completed_task(summary="Готово", artifacts=None, *, parent_open=False, platform="telegram",
+                    assignee="worker"):
     """A card whose ``completed`` event is on the journal.
 
     The event is appended directly: dependency gating refuses to complete a card that
@@ -432,7 +528,7 @@ def _completed_task(summary="Готово", artifacts=None, *, parent_open=False
     try:
         if parent_open:
             parent = kb.create_task(conn, title="parent card", assignee="worker")
-        tid = kb.create_task(conn, title="child card", assignee="worker")
+        tid = kb.create_task(conn, title="child card", assignee=assignee)
         if parent_open:
             kb.link_tasks(conn, parent_id=parent, child_id=tid)
         _sub(tid, platform)
@@ -829,6 +925,32 @@ def test_local_platform_completion_delivers_as_before(run_tick, platform, enum):
     assert delivered["payload"]["artifacts"] == [md], "no extension filter off Telegram"
     assert delivered["task"] is not None
     assert run_tick.rows() == [], "nothing suppressed for a non-covered platform"
+
+
+def test_analysis_lane_suppressed_on_telegram_only_not_local(run_tick):
+    """D8: policy platforms [telegram, local] + suppress_terminal_assignees.
+
+    AC-6 (analysis-lane terminal suppression) is Telegram-only: the desktop ``local``
+    chat must still receive the completion of a 09-independent-reviewer card, while the
+    same event on Telegram is suppressed as ``service:analysis_card``.
+    """
+    policy = OwnerDeliveryConfig(
+        enabled=True, platforms=("telegram", "local"),
+        suppress_terminal_assignees=("09-independent-reviewer", "15-sre-qa"),
+    )
+    _completed_task(summary="ИТОГ разбора", artifacts=["/tmp/postmortem.md"], platform="local",
+                    assignee="09-independent-reviewer")
+    local_adapter = RecordingAdapter()
+    run_tick(local_adapter, policy, platform=Platform.LOCAL)
+    assert len(local_adapter.sent) == 1, "local must still receive the terminal analysis-lane card"
+    assert run_tick.rows() == [], "AC-6 suppression is Telegram-only"
+
+    _completed_task(summary="ИТОГ разбора", artifacts=["/tmp/postmortem.md"], platform="telegram",
+                    assignee="09-independent-reviewer")
+    tg_adapter = RecordingAdapter()
+    run_tick(tg_adapter, policy, platform=Platform.TELEGRAM)
+    assert tg_adapter.sent == [], "on Telegram the analysis-lane card is suppressed"
+    assert [r["reason"] for r in run_tick.rows()] == ["service:analysis_card"]
 
 
 @pytest.mark.parametrize("kind", ["crashed", "commented", "review_requested"])
