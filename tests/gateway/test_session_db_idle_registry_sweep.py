@@ -94,3 +94,26 @@ def test_sweep_under_logs_refcount_when_idle_generation_is_kept_open(tmp_path, c
     assert any("refcount" in r.message and "state.db" in r.message
                for r in caplog.records), "sweep must report the refcount that keeps the idle gen open"
     registry.close_all()
+
+
+def test_sweep_under_names_extra_holder_call_site_at_info(tmp_path, caplog):
+    """t_99681bdc: the sweep line is visible at the configured INFO level and NAMES the call
+    site of the extra holder (file:line func), so the owner window yields the holder, not only
+    a refcount. A silent INFO log never shows the line — debug was invisible in production."""
+    home = tmp_path / "h2"
+    profiles = home / "profiles"
+    dbp = profiles / "idle-held"
+    dbp.mkdir(parents=True)
+    registry.acquire(dbp / "state.db")
+    registry.acquire(dbp / "state.db")  # extra holder whose call site must be named below
+    old = time.time() - 1000
+    os.utime(dbp / "state.db", (old, old))
+    with caplog.at_level(logging.INFO, logger="hermes_state_registry"):
+        registry.sweep_idle_under(profiles, idle_seconds=1.0, keep_paths=[])
+    records = [r for r in caplog.records if "session-db idle sweep" in r.getMessage()]
+    assert records, "sweep line must be emitted at INFO"
+    assert records[0].levelno == logging.INFO
+    message = records[0].getMessage()
+    assert "refcount=2" in message and "mtime_age=" in message
+    assert "extra_holders=" in message and "test_sweep_under_names_extra_holder_call_site_at_info" in message
+    registry.close_all()

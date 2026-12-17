@@ -68,7 +68,7 @@ class _TeardownBarrier:
 class _Generation:
     """One shared SessionDB generation: instance, refcount, file identity."""
 
-    __slots__ = ("db", "identity", "path", "refcount", "retired")
+    __slots__ = ("db", "extra_callers", "identity", "path", "refcount", "retired")
 
     def __init__(self, path: Path, db: SessionDB, identity: Optional[tuple[int, int]]) -> None:
         self.path = path
@@ -76,6 +76,36 @@ class _Generation:
         self.refcount = 1
         self.identity = identity
         self.retired = False
+        # ``file:line func <- ...`` for the first few EXTRA holders of this generation
+        # (t_99681bdc): the sweep names WHO pinned the idle database instead of only the
+        # refcount. Bounded so a long-lived generation cannot grow a stack log.
+        self.extra_callers: list[str] = []
+
+
+def _compact_caller_frames(limit: int = 6) -> str:
+    """``file.py:line func <- ...`` of the Python frames that called into the registry."""
+    try:
+        import traceback
+
+        frames = [
+            f"{Path(fr.filename).name}:{fr.lineno} {fr.name}"
+            for fr in traceback.extract_stack()[:-2]
+            if Path(fr.filename).name != "hermes_state_registry.py"
+        ]
+        return " <- ".join(frames[-limit:]) or "unknown"
+    except Exception:  # diagnostic only: never break acquire()
+        return "unknown"
+
+
+def _record_extra_caller(generation: _Generation, limit: int = 8) -> None:
+    """Remember the call site of an extra holder (first ``limit`` per generation)."""
+    try:
+        if len(generation.extra_callers) < limit:
+            site = _compact_caller_frames()
+            if site not in generation.extra_callers:
+                generation.extra_callers.append(site)
+    except Exception:  # diagnostic only
+        pass
 
 
 _lock = threading.Lock()
@@ -222,6 +252,7 @@ def acquire(db_path: Optional[Path] = None) -> SessionDB:
                     _retired[id(generation.db)] = generation
                 else:
                     generation.refcount += 1
+                    _record_extra_caller(generation)
                     return generation.db
             teardown = _tearing_down.get(path)
             if teardown is not None:
@@ -257,6 +288,7 @@ def acquire(db_path: Optional[Path] = None) -> SessionDB:
                 existing = _generations.get(path)
                 if existing is not None:  # Defensive: installed by explicit registry manipulation mid-open.
                     existing.refcount += 1
+                    _record_extra_caller(existing)
                     winner = existing.db
                 else:
                     _generations[path] = _Generation(path, db, identity)
@@ -440,10 +472,12 @@ def sweep_idle_under(directory: str | Path, idle_seconds: float, keep_paths=()) 
                     age = now - path.stat().st_mtime
                 except OSError:
                     age = float("nan")
-                logger.debug(
+                logger.info(
                     "session-db idle sweep: keeping %s open at refcount=%d (line 426: only "
-                    "single-holder generations may be idle-closed); mtime_age=%.0fs",
-                    path, generation.refcount, age)
+                    "single-holder generations may be idle-closed); mtime_age=%.0fs; "
+                    "extra_holders=%s",
+                    path, generation.refcount, age,
+                    " | ".join(generation.extra_callers) or "unknown")
                 continue
             try:
                 if (now - path.stat().st_mtime) <= idle_seconds:
