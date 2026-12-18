@@ -303,8 +303,21 @@ def worker_route(policy, construct):
     # before — it authenticates the frozen route it was bound with.
     pooled = runtime.get('key_pool') is not None
     wire_key = runtime.get('api_key') if pooled else (construct['api_key'] or runtime.get('api_key'))
-    return {'api_key': wire_key, 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+    result = {'api_key': wire_key, 'base_url': runtime.get('base_url'), 'api_mode': api_mode}
+    provider_overrides = runtime.get('request_overrides')
+    if provider_overrides:
+        # The named provider's ``extra_body`` (``providers.<name>.extra_body`` — the only way
+        # some endpoints enable thinking) rides ``request_overrides``. The in-process turn
+        # forwards them via ``_runtime_agent_kwargs``; dropping them here left kanban workers on
+        # ``providers.deepseek-kb`` shipping zero reasoning tokens while the interactive path
+        # (same entry resolved as ``custom``) shipped them (t_fc227530). A static fast tier
+        # already on the kwargs merges OVER the provider's — the same direction as
+        # ``gateway/run_turn_prepare._resolve_turn_agent_config`` (fast-tier keys are top-level
+        # service_tier/speed and never collide with extra_body).
+        from hermes_cli.config import _deep_merge
+        result['request_overrides'] = _deep_merge(dict(provider_overrides),
+                                                  dict(construct.get('request_overrides') or {}))
+    return result
 
 
 def checkpoint_agent_kwargs(config):

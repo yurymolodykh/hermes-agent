@@ -151,3 +151,55 @@ def test_named_endpoint_plumbing_failure_keeps_the_unpooled_runtime(monkeypatch,
     assert runtime['api_key'] == 'launch-background-key'
     assert any('per-card key to a named endpoint' in r.message % r.args if r.args else
                'per-card key to a named endpoint' in r.message for r in caplog.records)
+
+
+# --- provider extra_body must reach the worker (t_fc227530) -------------------------
+# Live defect: providers.deepseek-kb.extra_body.chat_template_kwargs is the ONLY way the
+# KB endpoint enables thinking (top-level reasoning_effort is ignored there). The named
+# runtime carries it in request_overrides; worker_route dropped the key, so every kanban
+# worker on deepseek-kb shipped reasoning_tokens=0 while the interactive path (same entry
+# resolved as provider=custom, request_overrides forwarded) shipped 64+.
+
+KB_EXTRA_BODY = {'chat_template_kwargs': {'thinking': True, 'enable_thinking': True,
+                                          'reasoning_effort': 'medium'}}
+
+
+def _patch_named_with_extra_body(monkeypatch):
+    named = {**NAMED_RUNTIME, 'request_overrides': {'extra_body': dict(KB_EXTRA_BODY)}}
+    monkeypatch.setattr('hermes_cli.runtime_provider_custom._resolve_named_custom_runtime',
+                        lambda **kwargs: dict(named))
+    from agent import kanban_key_pool
+    monkeypatch.setattr(kanban_key_pool, 'apply_card_key', lambda runtime: runtime)
+
+
+def test_worker_route_forwards_the_named_provider_extra_body(monkeypatch):
+    from gateway.session_worker_construct import worker_route
+
+    _patch_named_with_extra_body(monkeypatch)
+    overrides = worker_route(_worker_policy(), {'api_key': 'launch-background-key'})
+    assert overrides['request_overrides'] == {'extra_body': KB_EXTRA_BODY}
+
+
+def test_worker_route_merges_fast_tier_over_the_provider_extra_body(monkeypatch):
+    """A static fast tier already on the kwargs survives the provider's overrides, merged in
+    the same direction as the in-process turn (_resolve_turn_agent_config): fast wins."""
+    from gateway.session_worker_construct import worker_route
+
+    _patch_named_with_extra_body(monkeypatch)
+    overrides = worker_route(_worker_policy(), {'api_key': 'k',
+                                                'request_overrides': {'service_tier': 'priority'}})
+    assert overrides['request_overrides'] == {'extra_body': KB_EXTRA_BODY,
+                                              'service_tier': 'priority'}
+
+
+def test_worker_route_without_provider_overrides_keeps_the_fast_tier(monkeypatch):
+    """No provider extra_body: the key is not returned, so the kwargs' fast-tier value
+    (routing_agent_kwargs) passes through the spread untouched."""
+    from agent import kanban_key_pool
+    from gateway.session_worker_construct import worker_route
+
+    _patch_named(monkeypatch)  # NAMED_RUNTIME carries no request_overrides
+    monkeypatch.setattr(kanban_key_pool, 'apply_card_key', lambda runtime: runtime)
+    overrides = worker_route(_worker_policy(), {'api_key': 'k',
+                                                'request_overrides': {'service_tier': 'priority'}})
+    assert 'request_overrides' not in overrides
