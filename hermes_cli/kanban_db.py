@@ -4725,7 +4725,9 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
     return "ready" if _parents_satisfied(conn, task_id) else "todo"
 
 
-def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
+def unblock_task(
+    conn: sqlite3.Connection, task_id: str, *, _recovery_txn: bool = False,
+) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
     when that is where it left off), closing any leaked run first.
 
@@ -4735,7 +4737,7 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
     the body (or write ``РАЗМЕР-ОБОСНОВАНИЕ:``) and the park releases itself.
     """
     now = int(time.time())
-    with write_txn(conn):
+    with write_txn(conn, allow_nested=_recovery_txn):
         if (
             kanban_db_sizing.parked_by_gate(conn, task_id)
             and kanban_db_sizing.gate_on_promotion(conn, task_id) is not None

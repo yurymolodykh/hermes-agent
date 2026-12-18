@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Безопасное возобновление карточек: переходы (карточка t_df6d70ab).
 
 Реализация ПЕРЕХОДОВ отдельно от диагностики (`diagnose.py`). `diagnose.py`
@@ -101,12 +100,12 @@ class Decision:
 class DecisionLog:
     """Журнал решений и идемпотентности: повтор без изменения не исполняет переход."""
     def __init__(self) -> None:
-        self.rows: List[Decision] = []
+        self.rows: list[Decision] = []
         self._seen: set = set()      # (incident, normalized_cause, input_version, card)
         self._episode_owner_asked: set = set()   # episode_id -> уже запрошен владелец (<=1)
 
     def add(self, ep: Episode, verdict: Verdict, action: str, ok: bool, note: str) -> Decision:
-        d = Decision(episode=ep.task_id, card=ep.task_id, incident=verdict.incident_id,
+        d = Decision(episode=ep.task_id, card=ep.task_id, incident=link_incident(ep, verdict),
                      action=action, ok=ok, note=note, index=len(self.rows) + 1)
         self.rows.append(d)
         return d
@@ -137,6 +136,23 @@ def link_incident(ep: Episode, verdict: Verdict) -> str:
     """Идентификатор СВЯЗЫВАНИЯ инцидента: ключ — нормализованная причина + область,
     чтобы два эпизода одной причины в одной области давали ОДИН инцидент (АВ-3)."""
     return incident_id(normalize_cause(ep.reason), verdict.area)
+
+
+def recovery_decision(reason: str, kind: str | None, evidence: str | None) -> dict:
+    """Evaluate a current block against an operator's attestation of repair.
+
+    A repeated observation is not evidence of remediation. Only transient
+    blocks are eligible; permissions, missing inputs and other kinds still
+    require their own resolution path.
+    """
+    incident = incident_id(normalize_cause(reason), kind or "unclassified")
+    if kind != "transient" or not reason.strip():
+        action = "ineligible"
+    elif not evidence:
+        action = "unchanged"
+    else:
+        action = "resume"
+    return {"incident": incident, "action": action, "version": MODULE_VERSION}
 
 
 def _claim(card: Card) -> str:
@@ -240,7 +256,7 @@ def run_transition(ep: Episode, verdict: Verdict, board: Board,
         queue.attempts += 1
         log.mark(ep, verdict)
         return log.add(ep, verdict, "probe", True,
-                       f"инцидент {verdict.incident_id}: независимая проба засчитана, дублей не создано")
+                       f"инцидент {link_incident(ep, verdict)}: независимая проба засчитана, дублей не создано")
 
     elif cause == "неясная постановка или гейт":
         # Уточнение через разрешённый источник; одной карточки, без прав.
@@ -285,5 +301,12 @@ def hash_of(module_file: str) -> str:
     return hashlib.sha256(open(module_file, "rb").read()).hexdigest()
 
 
-__all__ = ["Card", "Queue", "Access", "DecisionLog", "run_transition", "MECHANISM_ENABLED",
-           "MODULE_VERSION"]
+__all__ = [
+    "MECHANISM_ENABLED",
+    "MODULE_VERSION",
+    "Access",
+    "Card",
+    "DecisionLog",
+    "Queue",
+    "run_transition",
+]

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Верификация безопасного возобновления карточек (карточка t_df6d70ab).
 
 Прогоняет контрольные сценарии АВ-1..АВ-5 и ПР-1 (build-result.md:26-33) на
@@ -116,7 +115,6 @@ def ab3():
     board.history.append(ep1)                       # ep2 становится "один отказ у нескольких"
     v2 = diagnose(ep2, board)
     # один инцидент связан с двумя эпизодами (связывание по норм. причине + области)
-    same_incident = link_incident(ep1, v1) == link_incident(ep2, v2)
     card_b = Card(id="c3b", assignee="03-software-engineer")
     q.cards["c3b"] = card_b
     d1 = run_transition(ep1, v1, board, q, Access("robot", True), log, source_stub=s(calls))
@@ -126,12 +124,14 @@ def ab3():
     attempts_after = q.attempts
     cards_after = set(q.cards)
     # повтор ep1 с неизменным входом не должен прибавить попыток и карточек
+    same_incident = (d1.incident == d2.incident == d_rep.incident
+                     == link_incident(ep1, v1) == link_incident(ep2, v2))
     ok = (same_incident and v2.cause == "один технический отказ у нескольких карточек"
           and d1.action in ("retry_assignee", "probe")
           and d_rep.action == "repeat_noop" and attempts_after == 2
           and cards_after == {"c3a", "c3b"} and q.attempts == 2
           and len(calls) == 0)
-    return {"passed": ok, "incident_ids": {"ep1": v1.incident_id, "ep2": v2.incident_id},
+    return {"passed": ok, "incident_ids": {"ep1": d1.incident, "ep2": d2.incident},
             "cause_ep2": v2.cause,
             "decisions": [r.as_dict() for r in log.rows],
             "attempts": q.attempts, "cards_after_repeat": sorted(cards_after)}

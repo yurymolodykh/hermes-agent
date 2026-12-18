@@ -1272,6 +1272,19 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     if rc:
         return rc
     reason = _stripped_or_none(getattr(args, "reason", None))
+    event_id = getattr(args, "recover_block", None)
+    evidence = _stripped_or_none(getattr(args, "repair_evidence", None))
+    if event_id is not None:
+        if len(ids) != 1 or event_id <= 0 or reason:
+            return _err("kanban unblock: recovery requires one task, a positive event ID, and no reason note", 2)
+        from hermes_cli.kanban_recovery import recover_block
+
+        with kbc.connect_closing() as conn:
+            decision = recover_block(conn, ids[0], event_id, evidence)
+        print(f"{ids[0]}: {decision}")
+        return 0 if decision in {"resumed", "unchanged", "already_recorded"} else 1
+    if evidence is not None:
+        return _err("kanban unblock: --repair-evidence requires --recover-block", 2)
     author = _profile_author() if reason else None
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
