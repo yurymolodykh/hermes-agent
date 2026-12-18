@@ -168,6 +168,18 @@ def test_expired_attestation_unknown(env):
     assert verdict["verdict"] == "unknown"
 
 
+def test_dispatch_explicit_actor_contract(env):
+    tid = _declared_card(env)
+    assert kap.get_attestation(env, tid)["subject"] == ALICE
+    for actor in (None, "", ALICE):
+        result = kap.preflight(env, tid, "dispatch", actor_subject=actor)
+        assert result["verdict"] == "deferred", result
+    result = kap.preflight(env, tid, "dispatch", actor_subject=BOB)
+    assert result["verdict"] == "unknown", result
+    assert "actor_mismatch" in result["reasons"]
+    assert kap.preflight(env, tid, "post_parent")["verdict"] == "unknown"
+
+
 def test_subject_mismatch_unknown(env):
     conn = env
     tid = _declared_card(conn)

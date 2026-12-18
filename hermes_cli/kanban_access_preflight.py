@@ -305,6 +305,8 @@ def preflight(
     att = get_attestation(conn, task_id) or {}
     if phase == "create":
         actor = _REQUEST_BOUNDARY.get()
+    elif phase == "dispatch" and actor_subject is not None:
+        actor = actor_subject
     else:
         actor = _confirmed_worker_subject(conn, task_id, moments) or None
     verdicts: list[str] = []
