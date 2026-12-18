@@ -3242,6 +3242,16 @@ def _dispatch_lane_task(
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds)
     if claimed is None:
         return False
+    # Access preflight (t_c03cde04, п. 10): the executor subject the worker tour will
+    # run as is taken from the card's attestation; the default spawner exports it as
+    # HERMES_SESSION_ACTOR_ID so the worker's own preflight sees a verified actor.
+    try:
+        from hermes_cli import kanban_access_preflight as _kap
+
+        if _kap.enabled():
+            claimed.access_executor_subject = _kap.executor_subject(conn, claimed.id)
+    except Exception:  # health: allow BLE001 -- the env hint must never fail a dispatch
+        pass
     if assignment is not None:
         _kbslots.apply_assignment(conn, claimed, assignment, slot_counts)
     _note_pool_handout(assignment, slot_cfg, pool_tally)
@@ -4106,6 +4116,11 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     from gateway.session_context import _VAR_MAP
     for key in _VAR_MAP:
         env.pop(key, None)
+    # Access preflight (t_c03cde04, п. 10): the executor subject is the card's attested
+    # initiator subject, exported ONLY here and only when the preflight is on.
+    _executor_subject = getattr(task, "access_executor_subject", None)
+    if _executor_subject:
+        env["HERMES_SESSION_ACTOR_ID"] = str(_executor_subject)
 
     # Inject HERMES_HOME so the worker reads the profile-scoped config.yaml:
     # without it the child's get_hermes_home() falls back to the DEFAULT

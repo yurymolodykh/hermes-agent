@@ -873,6 +873,10 @@ class Task:
     # Dispatcher hand-out from the shared provider queue (not the human pin).
     assigned_provider: Optional[str] = None
     assigned_model: Optional[str] = None
+    # Access preflight (t_c03cde04, п. 10): executor subject taken from the card's
+    # attestation at dispatch time; exported as HERMES_SESSION_ACTOR_ID to the worker.
+    # Runtime-only, never persisted, None unless kanban.access_preflight is on.
+    access_executor_subject: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -1250,6 +1254,31 @@ CREATE INDEX IF NOT EXISTS idx_runs_task             ON task_runs(task_id, start
 CREATE INDEX IF NOT EXISTS idx_runs_status           ON task_runs(status);
 CREATE INDEX IF NOT EXISTS idx_attachments_task      ON task_attachments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notify_task           ON kanban_notify_subs(task_id);
+
+-- Access preflight (t_c03cde04, contract пп. 4/8): the initiator attestation written
+-- only at the confirmed request boundary, and the card's declared object registry.
+CREATE TABLE IF NOT EXISTS kanban_identity_attestations (
+    task_id         TEXT PRIMARY KEY,
+    subject         TEXT NOT NULL,
+    issued_at       INTEGER NOT NULL,
+    expires_at      INTEGER NOT NULL,
+    source          TEXT NOT NULL,
+    policy_revision TEXT NOT NULL,
+    attestor        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kanban_task_access_objects (
+    task_id           TEXT NOT NULL,
+    object_ref        TEXT NOT NULL,
+    operation         TEXT NOT NULL,
+    purpose           TEXT NOT NULL,
+    initiator_subject TEXT,
+    expires_at        INTEGER,
+    revoked           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (task_id, object_ref, operation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_access_objects_task  ON kanban_task_access_objects(task_id);
 """
 
 
@@ -1479,6 +1508,8 @@ def create_task(
     origin: Optional[dict] = None,
     completion_contract: Optional[str] = None,
     allow_duplicate_title: bool = False,
+    access_objects: Optional[Iterable[dict]] = None,
+    attestation_subject: Optional[str] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1690,6 +1721,30 @@ def create_task(
                         "provider_override": provider_override,
                     },
                 )
+                # Access preflight (t_c03cde04, contract пп. 4–12) — behind the config
+                # flag (default off). The attestation is written only when the surface
+                # holds a verified request subject; a card declaring an object registry
+                # is refused when the preflight cannot answer allow (fail closed).
+                if attestation_subject or access_objects:
+                    from hermes_cli import kanban_access_preflight as _kap
+
+                    if _kap.enabled():
+                        if attestation_subject:
+                            _kap.record_attestation(conn, task_id, attestation_subject)
+                        if access_objects:
+                            _kap.declare_objects(conn, task_id, access_objects)
+                        _pending_parent = any(
+                            _task_status(conn, pid) not in ("done", "archived") for pid in parents
+                        )
+                        _gate = _kap.preflight(
+                            conn, task_id, "create", pending_parent=_pending_parent,
+                        )
+                        _append_event(conn, task_id, "access_preflight", _gate)
+                        if _gate["verdict"] in ("unknown", "deny"):
+                            raise ValueError(
+                                f"access preflight refused the card: verdict={_gate['verdict']}"
+                                f" reasons={','.join(str(r) for r in _gate['reasons'])}"
+                            )
                 if dup_bypassed:
                     _append_event(conn, task_id, "title_dedupe_bypassed", {
                         "duplicate_of": dup_bypassed,
@@ -2954,6 +3009,38 @@ def claim_task(
             )
             _append_event(conn, task_id, "claim_rejected", {"reason": "parents_not_done"})
             return None
+        # Access preflight (t_c03cde04, contract пп. 3–12): a card that DECLARES
+        # required materials does not reach the executor until access_check.evaluate
+        # answers allow; a card without a registry is `not_applicable` and passes
+        # untouched (legacy flow). Parked as needs_input — a human/confirmed identity
+        # is what unblocks it, not another identical dispatch tick.
+        from hermes_cli import kanban_access_preflight as _kap
+
+        if _kap.enabled():
+            _has_parents = conn.execute(
+                "SELECT 1 FROM task_links WHERE child_id = ? LIMIT 1", (task_id,),
+            ).fetchone() is not None
+            _gate = _kap.preflight(
+                conn, task_id, "post_parent" if _has_parents else "dispatch",
+                actor_subject=_kap.executor_subject(conn, task_id), now=now,
+            )
+            if _gate["verdict"] in ("unknown", "deny"):
+                _parked = conn.execute(
+                    "UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
+                    "block_recurrences = COALESCE(block_recurrences, 0) + 1 "
+                    "WHERE id = ? AND status = 'ready'", (task_id,),
+                ).rowcount
+                _append_event(conn, task_id, "access_preflight_refused", _gate)
+                if _parked:
+                    _append_event(conn, task_id, "blocked", {
+                        "kind": "needs_input",
+                        "reason": (
+                            f"access_preflight_refused verdict={_gate['verdict']}"
+                            f" reasons={','.join(str(r) for r in _gate['reasons'])}"
+                        ),
+                        "source_status": "ready",
+                    })
+                return None
         # Close a leaked prior run so the CAS below doesn't strand it.
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",

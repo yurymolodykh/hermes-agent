@@ -521,6 +521,9 @@ class CreateTaskBody(BaseModel):
     provider_override: Optional[str] = None
     reasoning_effort: Optional[str] = None  # none|minimal|…|ultra; None inherits the profile's level
     project_id: Optional[str] = None  # None inherits the board's scoped project (if any)
+    # Access preflight (t_c03cde04, п. 4): explicit object registry of the card; None =
+    # no declared materials (the legacy, `not_applicable` path).
+    access_objects: Optional[list[dict[str, Any]]] = None
 
 
 def _subscribe_customer(conn: sqlite3.Connection, task_id: str, created_by: str) -> None:
@@ -550,7 +553,21 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # with multi-user identity on, the request's verified subject; otherwise the legacy
         # literal, so turning the flag off restores the old row byte for byte.
         created_by = kanban_customer.creator_label(kanban_customer.LEGACY_DASHBOARD_LABEL, request)
-        task_id = kanban_db.create_task(conn, created_by=created_by, board=board, **payload.model_dump())
+        # Access preflight (t_c03cde04, п. 8): the confirmed request identity is the ONLY
+        # place an initiator attestation comes from; absent a verified subject it stays
+        # None and a card that declares materials is refused (fail closed).
+        attestation_subject = None
+        try:
+            from hermes_cli import kanban_access_preflight as _kap
+            if _kap.enabled():
+                from hermes_acl_scope import request_identity_subject
+                attestation_subject = (request_identity_subject(request) or "").strip() or None
+        except Exception:
+            log.warning("kanban dashboard: access preflight identity probe failed", exc_info=True)
+        task_id = kanban_db.create_task(
+            conn, created_by=created_by, board=board,
+            attestation_subject=attestation_subject, **payload.model_dump(),
+        )
         _subscribe_customer(conn, task_id, created_by)
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
