@@ -105,13 +105,36 @@ def policy_revision() -> str:
 
 
 def _caller_subject() -> str:
-    """The turn's actor (``HERMES_SESSION_ACTOR_ID``) or ``""`` outside a worker turn."""
+    """Return the ambient turn subject; this alone does not authenticate a worker."""
     try:
         from hermes_acl_scope import caller_subject
 
         return str(caller_subject() or "").strip()
     except Exception:  # health: allow BLE001 -- no scope module means no actor
         return ""
+
+
+def _confirmed_worker_subject(conn, task_id: str, now: float) -> str:
+    """Confirm the turn identity against the dispatcher's run-specific binding."""
+    import hmac
+    import os
+
+    subject = _caller_subject()
+    nonce = os.environ.get("HERMES_KANBAN_RUN_NONCE", "")
+    run_id = os.environ.get("HERMES_KANBAN_RUN_ID", "")
+    if not subject or not nonce or not run_id or os.environ.get("HERMES_KANBAN_TASK") != str(task_id):
+        return ""
+    try:
+        row = conn.execute(
+            "SELECT subject, nonce_hash, issued_at, expires_at FROM kanban_worker_bindings "
+            "WHERE run_id=? AND task_id=?", (run_id, str(task_id)),
+        ).fetchone()
+    except Exception:  # health: allow BLE001 -- unavailable binding fails closed
+        return ""
+    if (not row or row[0] != subject or not row[2] <= now < row[3]
+            or not hmac.compare_digest(row[1], hashlib.sha256(nonce.encode()).hexdigest())):
+        return ""
+    return subject
 
 
 def _multi_user() -> bool:
@@ -282,14 +305,10 @@ def preflight(
     att = get_attestation(conn, task_id) or {}
     if phase == "create":
         actor = _REQUEST_BOUNDARY.get()
-    elif actor_subject is not None and phase == "dispatch":
+    elif phase == "dispatch" and actor_subject is not None:
         actor = actor_subject
     else:
-        # The actor is NEVER inferred from the attestation itself: only an explicit
-        # executor subject (the claim path, п. 10) or the ambient worker-turn actor
-        # (HERMES_SESSION_ACTOR_ID) count. A bare CLI/script call with neither sees an
-        # empty actor and gets `unknown` — `allow` is unreachable from that context.
-        actor = _caller_subject() or None
+        actor = _confirmed_worker_subject(conn, task_id, moments) or None
     verdicts: list[str] = []
     reasons: list[str] = []
     for obj in objects:

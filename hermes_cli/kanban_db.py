@@ -1267,6 +1267,15 @@ CREATE TABLE IF NOT EXISTS kanban_identity_attestations (
     attestor        TEXT
 );
 
+CREATE TABLE IF NOT EXISTS kanban_worker_bindings (
+    run_id INTEGER PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    nonce_hash TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kanban_task_access_objects (
     task_id           TEXT NOT NULL,
     object_ref        TEXT NOT NULL,
@@ -2985,6 +2994,23 @@ def _claim_and_open_run(
     return run_id
 
 
+def post_parent_access_gate(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    """Authorize declared materials inside the bound worker, before its turn."""
+    from hermes_cli import kanban_access_preflight as access
+
+    if not access.enabled() or not access.list_objects(conn, task_id):
+        return None
+    parents = conn.execute(
+        "SELECT t.status FROM task_links l LEFT JOIN tasks t ON t.id=l.parent_id WHERE l.child_id=?",
+        (task_id,),
+    ).fetchall()
+    pending = any(row[0] not in ("done", "archived") for row in parents)
+    gate = access.preflight(conn, task_id, "post_parent", pending_parent=pending)
+    with write_txn(conn):
+        _append_event(conn, task_id, "access_preflight", gate)
+    return gate
+
+
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
@@ -3016,10 +3042,7 @@ def claim_task(
         from hermes_cli import kanban_access_preflight as _kap
 
         if _kap.enabled():
-            _gate = _kap.preflight(
-                conn, task_id, "dispatch",
-                actor_subject=_kap.executor_subject(conn, task_id), now=now,
-            )
+            _gate = _kap.preflight(conn, task_id, "dispatch", now=now)
             if _gate["verdict"] in ("unknown", "deny"):
                 _parked = conn.execute(
                     "UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "

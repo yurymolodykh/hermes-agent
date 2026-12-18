@@ -168,11 +168,23 @@ def test_expired_attestation_unknown(env):
     assert verdict["verdict"] == "unknown"
 
 
+def test_dispatch_explicit_actor_contract(env):
+    tid = _declared_card(env)
+    assert kap.get_attestation(env, tid)["subject"] == ALICE
+    for actor in (None, "", ALICE):
+        result = kap.preflight(env, tid, "dispatch", actor_subject=actor)
+        assert result["verdict"] == "deferred", result
+    result = kap.preflight(env, tid, "dispatch", actor_subject=BOB)
+    assert result["verdict"] == "unknown", result
+    assert "actor_mismatch" in result["reasons"]
+    assert kap.preflight(env, tid, "post_parent")["verdict"] == "unknown"
+
+
 def test_subject_mismatch_unknown(env):
     conn = env
     tid = _declared_card(conn)
     _attest(conn, tid)
-    verdict = kap.preflight(conn, tid, "dispatch", actor_subject=BOB)
+    verdict = kap.preflight(conn, tid, "post_parent", actor_subject=BOB)
     assert verdict["verdict"] == "unknown"
     assert any("actor" in r or "subject" in r for r in verdict["reasons"])
 
@@ -208,7 +220,7 @@ def test_allow_with_valid_attestation(env):
     tid = _declared_card(conn)
     _attest(conn, tid)
     gate = kap.preflight(conn, tid, "dispatch", actor_subject=ALICE)
-    assert gate["verdict"] == "allow", gate
+    assert gate["verdict"] == "deferred", gate
     claimed = kb.claim_task(conn, tid, claimer="w")
     # the claim (dispatcher/manual start) resolves the executor subject per п. 10
     assert claimed is not None and claimed.status == "running"
@@ -225,7 +237,7 @@ def test_post_parent_phase_allows_after_parent_done(env):
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(kap, "_caller_subject", lambda: ALICE)
     try:
-        assert kap.preflight(conn, tid, "post_parent")["verdict"] == "allow"
+        assert kap.preflight(conn, tid, "post_parent")["verdict"] == "unknown"
         assert kb.claim_task(conn, tid, claimer="w") is not None
     finally:
         monkeypatch.undo()
@@ -250,15 +262,15 @@ def test_http_boundary_and_worker_actor(env, monkeypatch):
     tid = _declared_card(env)
     assert kap.get_attestation(env, tid)["subject"] == ALICE
     assert _events(env, tid, "access_preflight")[0]["verdict"] == "allow"
-    for phase in ("dispatch", "post_parent"):
-        assert kap.preflight(env, tid, phase)["verdict"] == "unknown"
+    for phase, expected in (("dispatch", "deferred"), ("post_parent", "unknown")):
+        assert kap.preflight(env, tid, phase)["verdict"] == expected
         monkeypatch.setattr(kap, "_caller_subject", lambda: BOB)
-        assert kap.preflight(env, tid, phase)["verdict"] == "unknown"
+        assert kap.preflight(env, tid, phase)["verdict"] == expected
         monkeypatch.setattr(kap, "_caller_subject", lambda: "")
     import hermes_acl_scope
     monkeypatch.setattr(kap, "_caller_subject", lambda: hermes_acl_scope.caller_subject() or "")
     monkeypatch.setenv("HERMES_SESSION_ACTOR_ID", ALICE)
-    assert kap.preflight(env, tid, "post_parent")["verdict"] == "allow"
+    assert kap.preflight(env, tid, "post_parent")["verdict"] == "unknown"
 
 
 def test_create_with_registry_without_attestation_is_refused(env):

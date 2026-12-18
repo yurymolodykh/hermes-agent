@@ -60,7 +60,9 @@ def evaluate(request: Request) -> Decision:
             or request.attestation_expires_at <= request.now
             or request.attestation_policy_revision != request.policy_revision):
         return result("unknown", "attestation_invalid")
-    if request.actor_subject != request.attestation_subject:
+    if request.actor_subject and request.actor_subject != request.attestation_subject:
+        return result("unknown", "actor_mismatch")
+    if request.phase != "dispatch" and not request.actor_subject:
         return result("unknown", "actor_mismatch")
     if (not request.object_ref or not request.purpose
             or request.operation not in ("read", "copy")
@@ -71,10 +73,12 @@ def evaluate(request: Request) -> Decision:
         return result("deny", "revoked")
     if request.expires_at <= request.now:
         return result("deny", "expired")
+    if request.phase == "dispatch":
+        return result("deferred", "authorization_deferred")
     if request.authorize is None:
         return result("unknown", "policy_unavailable")
     try:
-        allowed = request.authorize(request.attestation_subject, request.object_ref, request.operation)
+        allowed = request.authorize(request.actor_subject, request.object_ref, request.operation)
     except Exception:
         return result("unknown", "policy_error")
     if allowed is not True:

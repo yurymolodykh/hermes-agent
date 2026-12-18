@@ -178,6 +178,8 @@ def bind_worker_context(frame):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
         return
+    for key in ('HERMES_SESSION_ACTOR_ID', 'HERMES_KANBAN_RUN_NONCE'):
+        os.environ.pop(key, None)
     if frame['policy']['source'] != 'kanban':
         raise ValueError('invalid_kanban_policy')
     env = {'HERMES_KANBAN_TASK': context['task_id'], 'HERMES_KANBAN_BOARD': context['board'],
@@ -203,6 +205,30 @@ def bind_worker_context(frame):
             if (task is None or task.status != 'running' or task.current_run_id != context['run_id']
                     or task.claim_lock != context['claim_lock']):
                 raise RuntimeStoreError('stale_kanban_claim')
+            from hermes_cli import kanban_access_preflight as access
+            if access.enabled():
+                subject = access.executor_subject(conn, task.id)
+                run = conn.execute('SELECT task_id, status, claim_lock, started_at FROM task_runs WHERE id=?',
+                                   (context['run_id'],)).fetchone()
+                import time
+                now = int(time.time())
+                attestation = access.get_attestation(conn, task.id) or {}
+                runtime = task.max_runtime_seconds or 3600
+                deadline = min(int(attestation.get('expires_at') or 0),
+                               int(run['started_at'] or 0) + int(runtime)) if run else 0
+                if (subject and run and run['task_id'] == task.id and run['status'] == 'running'
+                        and run['claim_lock'] == task.claim_lock and deadline > now
+                        and int(attestation.get('issued_at') or 0) <= now):
+                    import hashlib
+                    import secrets
+                    nonce = secrets.token_bytes(32).hex()
+                    conn.execute('INSERT INTO kanban_worker_bindings '
+                                 '(run_id, task_id, subject, nonce_hash, issued_at, expires_at) '
+                                 'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET '
+                                 'task_id=excluded.task_id, subject=excluded.subject, nonce_hash=excluded.nonce_hash, '
+                                 'issued_at=excluded.issued_at, expires_at=excluded.expires_at',
+                                 (context['run_id'], task.id, subject, hashlib.sha256(nonce.encode()).hexdigest(), now, deadline))
+                    env.update(HERMES_SESSION_ACTOR_ID=subject, HERMES_KANBAN_RUN_NONCE=nonce)
             # The dispatcher's spawned worker stays the run's pid (reclaim, timeout and operator
             # kills target it; ``_watch_submitter`` ties this interpreter's life to it). The bound
             # interpreter is recorded beside it so a sweep can tell when the attempt is truly gone.
@@ -217,8 +243,12 @@ def bind_worker_context(frame):
     expires = json.loads(claimed[0]).get('expires') if claimed else None
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
-    _watch_submitter(Path(context['db']), context['run_id'])
     os.environ.update(env)
+    with connect_closing(Path(context['db'])) as conn:
+        gate = kb.post_parent_access_gate(conn, context['task_id'])
+    if gate is not None and gate['verdict'] != 'allow':
+        raise RuntimeStoreError('post_parent_access_refused')
+    _watch_submitter(Path(context['db']), context['run_id'])
     os.chdir(context['workspace'])
 
 
