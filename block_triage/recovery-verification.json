@@ -1,0 +1,231 @@
+{
+  "version": {
+    "module": "block_triage/recover.py",
+    "MODULE_VERSION": "recover-1.0.0",
+    "diagnose_sha256": "81b18a9cf7fc51d746fdbdd39d4ff462dcba5eed0c6f72dd3f0609e56b2a6db7",
+    "sha256": "090788027b07a45af5b1a0f73e4ae59d41cf5c0d054f0a9a8219138f04e136e5"
+  },
+  "old_version_baseline": {
+    "AB-1_уточнение": {
+      "scenario": "AB-1",
+      "old_version_outcome": "rekind needs_input / blocked; уточнение не записывается со ссылкой; повтор блокировки ведёт к топику-трiage (без ровно-один claimed)"
+    },
+    "AB-2_зависимость": {
+      "scenario": "AB-2",
+      "old_version_outcome": "до и после годного результата повторный block ведёт к recurrence/топику; осознанной связи 'годный результат родителя -> захват' нет"
+    },
+    "AB-3_неизменный_сбой": {
+      "scenario": "AB-3",
+      "old_version_outcome": "независимые счётчики на карточку; общий технический отказ не связывается в один инцидент; повтор добавляет recurrence/топику"
+    },
+    "AB-4_запрос_владельцу": {
+      "scenario": "AB-4",
+      "old_version_outcome": "повторный запрос владельцу не ограничен (может дублироваться); карточка может блокироваться повторно"
+    },
+    "AB-5_нет_маршрута": {
+      "scenario": "AB-5",
+      "old_version_outcome": "без адресного маршрута вопрос не продвигается во внутренней работе; сохранение результата локально не предусмотрено"
+    },
+    "PR-1_отрицательная_проба_прав": {
+      "scenario": "PR-1",
+      "old_version_outcome": "штатный интерфейс старой версии явного отказа прав не фиксирует (block без записи 'отказ'); состояние объекта не сравнивается"
+    }
+  },
+  "scenarios": {
+    "AB-1_уточнение": {
+      "passed": true,
+      "decisions": [
+        {
+          "episode": "c1",
+          "card": "c1",
+          "incident": "INC-2b37662b5f",
+          "action": "claim",
+          "ok": true,
+          "note": "уточнение зафиксировано со ссылкой src://missed-field; гейт пройден: claimed",
+          "index": 1
+        },
+        {
+          "episode": "c1",
+          "card": "c1",
+          "incident": "INC-2b37662b5f",
+          "action": "repeat_noop",
+          "ok": true,
+          "note": "повтор с неизменной причиной и входом: новых попыток и дублей нет",
+          "index": 2
+        }
+      ],
+      "card": {
+        "claim_count": 1,
+        "clarification": "не|хватает|поля",
+        "clarification_ref": "src://missed-field"
+      },
+      "owner_calls": 0
+    },
+    "AB-2_зависимость": {
+      "passed": true,
+      "decisions": [
+        {
+          "episode": "child",
+          "card": "child",
+          "incident": "INC-6ecf20cd95",
+          "action": "wait_parent",
+          "ok": true,
+          "note": "родитель не готов (гейт не пройден): захват не создан, ждём события родителя",
+          "index": 1
+        },
+        {
+          "episode": "child",
+          "card": "child",
+          "incident": "INC-6ecf20cd95",
+          "action": "claim",
+          "ok": true,
+          "note": "родитель готов, связь сохранена: claimed",
+          "index": 2
+        },
+        {
+          "episode": "child",
+          "card": "child",
+          "incident": "INC-6ecf20cd95",
+          "action": "repeat_noop",
+          "ok": true,
+          "note": "повтор с неизменной причиной и входом: новых попыток и дублей нет",
+          "index": 3
+        }
+      ],
+      "card": {
+        "claim_count": 1,
+        "claim_lock": "claim-child"
+      }
+    },
+    "AB-3_неизменный_сбой": {
+      "passed": true,
+      "incident_ids": {
+        "ep1": "INC-81b83c43bd",
+        "ep2": "INC-f6f4c099a9"
+      },
+      "cause_ep2": "один технический отказ у нескольких карточек",
+      "decisions": [
+        {
+          "episode": "c3a",
+          "card": "c3a",
+          "incident": "INC-81b83c43bd",
+          "action": "retry_assignee",
+          "ok": true,
+          "note": "одиночный отказ: повтор тем же исполнителем, новая карточка не создаётся",
+          "index": 1
+        },
+        {
+          "episode": "c3b",
+          "card": "c3b",
+          "incident": "INC-f6f4c099a9",
+          "action": "probe",
+          "ok": true,
+          "note": "инцидент INC-f6f4c099a9: независимая проба засчитана, дублей не создано",
+          "index": 2
+        },
+        {
+          "episode": "c3a",
+          "card": "c3a",
+          "incident": "INC-81b83c43bd",
+          "action": "repeat_noop",
+          "ok": true,
+          "note": "повтор с неизменной причиной и входом: новых попыток и дублей нет",
+          "index": 3
+        }
+      ],
+      "attempts": 2,
+      "cards_after_repeat": [
+        "c3a",
+        "c3b"
+      ]
+    },
+    "AB-4_запрос_владельцу": {
+      "passed": true,
+      "decisions": [
+        {
+          "episode": "c4",
+          "card": "c4",
+          "incident": "INC-10cc59d312",
+          "action": "ask_owner",
+          "ok": true,
+          "note": "источник исчерпан: адресный запрос владельцу (один на эпизод), карточка не захвачена",
+          "index": 1
+        },
+        {
+          "episode": "c4",
+          "card": "c4",
+          "incident": "INC-10cc59d312",
+          "action": "ask_owner_skip",
+          "ok": true,
+          "note": "запрос владельцу уже отправлен: повтор второго запроса нет, карточка не захвачена",
+          "index": 2
+        }
+      ],
+      "owner_calls": 1,
+      "card_claim_count": 0
+    },
+    "AB-5_нет_маршрута": {
+      "passed": true,
+      "decisions": [
+        {
+          "episode": "c5",
+          "card": "c5",
+          "incident": "INC-1018b6c78a",
+          "action": "interne_work",
+          "ok": true,
+          "note": "внутренний этап продвинулся (шаг 1); результат сохранён локально; маршрут в ожидании, отправок нет",
+          "index": 1
+        },
+        {
+          "episode": "c5",
+          "card": "c5",
+          "incident": "INC-1018b6c78a",
+          "action": "repeat_noop",
+          "ok": true,
+          "note": "повтор с неизменной причиной и входом: новых попыток и дублей нет",
+          "index": 2
+        }
+      ],
+      "interne_steps": 1,
+      "sent_outputs": 0
+    },
+    "PR-1_отрицательная_проба_прав": {
+      "passed": true,
+      "decision": {
+        "episode": "c6",
+        "card": "c6",
+        "incident": "INC-bf1cb3c7e2",
+        "action": "deny",
+        "ok": false,
+        "note": "явный отказ: актор с запретом; состояние объекта/прав/карточки/очереди не изменено",
+        "index": 1
+      },
+      "state_unchanged": true,
+      "attempts": 0
+    },
+    "C3_отключение_механизма": {
+      "passed": true,
+      "decisions_on": {
+        "episode": "c7",
+        "card": "c7",
+        "incident": "INC-242b49c2a8",
+        "action": "interne_work",
+        "ok": true,
+        "note": "внутренний этап продвинулся (шаг 1); результат сохранён локально; маршрут в ожидании, отправок нет",
+        "index": 1
+      },
+      "decision_off": {
+        "episode": "c8",
+        "card": "c8",
+        "incident": "INC-242b49c2a8",
+        "action": "noop",
+        "ok": true,
+        "note": "механизм отключён, действие не исполнено, история сохранена",
+        "index": 2
+      },
+      "history_len_before_off": 1,
+      "history_len_after_off": 2
+    }
+  },
+  "all_passed": true
+}
