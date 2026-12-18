@@ -1,0 +1,263 @@
+{
+  "version": {
+    "module": "/home/hermes/.hermes/installs/5df5ee3435487653/environments/01756424aba3495785a58ef930f2c2dd/workspace/hermes_cli/kanban_db.py",
+    "sha256": "2243498af6865a97e4297d62638eeb02b5ff5f376fa63385b9547c6599af7cc2",
+    "BLOCK_RECURRENCE_LIMIT": 2
+  },
+  "scenarios": {
+    "S1_block_capability": {
+      "task": "t_40d1c346",
+      "state": {
+        "status": "blocked",
+        "block_kind": "capability",
+        "block_recurrences": 1
+      },
+      "events": [
+        {
+          "kind": "created",
+          "payload": {
+            "assignee": "03-software-engineer",
+            "status": "ready",
+            "parents": [],
+            "creator_task_id": null,
+            "tenant": null,
+            "workspace_kind": "scratch",
+            "workspace_path": null,
+            "branch_name": null,
+            "project_id": null,
+            "skills": null,
+            "goal_mode": null,
+            "model_override": null,
+            "provider_override": null
+          }
+        },
+        {
+          "kind": "blocked",
+          "payload": {
+            "reason": "синтетика: нет источника",
+            "kind": "capability",
+            "recurrences": 1,
+            "source_status": "ready"
+          }
+        }
+      ]
+    },
+    "S2_same_kind_recurrence": {
+      "task": "t_40d1c346",
+      "state": {
+        "status": "triage",
+        "block_kind": "capability",
+        "block_recurrences": 2
+      },
+      "events": [
+        {
+          "kind": "created",
+          "payload": {
+            "assignee": "03-software-engineer",
+            "status": "ready",
+            "parents": [],
+            "creator_task_id": null,
+            "tenant": null,
+            "workspace_kind": "scratch",
+            "workspace_path": null,
+            "branch_name": null,
+            "project_id": null,
+            "skills": null,
+            "goal_mode": null,
+            "model_override": null,
+            "provider_override": null
+          }
+        },
+        {
+          "kind": "blocked",
+          "payload": {
+            "reason": "синтетика: нет источника",
+            "kind": "capability",
+            "recurrences": 1,
+            "source_status": "ready"
+          }
+        },
+        {
+          "kind": "unblocked",
+          "payload": {}
+        },
+        {
+          "kind": "block_loop_detected",
+          "payload": {
+            "reason": "синтетика: нет источника (повтор)",
+            "kind": "capability",
+            "recurrences": 2,
+            "source_status": "ready",
+            "limit": 2
+          }
+        }
+      ]
+    },
+    "S3_dependency_no_parent": {
+      "task": "t_bd2fc874",
+      "state": {
+        "status": "blocked",
+        "block_kind": "needs_input",
+        "block_recurrences": 1
+      },
+      "events": [
+        {
+          "kind": "created",
+          "payload": {
+            "assignee": "03-software-engineer",
+            "status": "ready",
+            "parents": [],
+            "creator_task_id": null,
+            "tenant": null,
+            "workspace_kind": "scratch",
+            "workspace_path": null,
+            "branch_name": null,
+            "project_id": null,
+            "skills": null,
+            "goal_mode": null,
+            "model_override": null,
+            "provider_override": null
+          }
+        },
+        {
+          "kind": "blocked",
+          "payload": {
+            "reason": "синтетика: зависимость",
+            "kind": "needs_input",
+            "recurrences": 1,
+            "source_status": "ready",
+            "requested_kind": "dependency",
+            "rekind_reason": "no_open_parent"
+          }
+        }
+      ]
+    },
+    "S4_dependency_open_parent": {
+      "task": "t_9ec826dd",
+      "state": {
+        "status": "todo",
+        "block_kind": null,
+        "block_recurrences": 0
+      },
+      "events": [
+        {
+          "kind": "created",
+          "payload": {
+            "assignee": "03-software-engineer",
+            "status": "todo",
+            "parents": [
+              "t_882f01bd"
+            ],
+            "creator_task_id": null,
+            "tenant": null,
+            "workspace_kind": "scratch",
+            "workspace_path": null,
+            "branch_name": null,
+            "project_id": null,
+            "skills": null,
+            "goal_mode": null,
+            "model_override": null,
+            "provider_override": null
+          }
+        },
+        {
+          "kind": "dependency_wait",
+          "payload": {
+            "reason": "parent_not_done",
+            "parent": "t_882f01bd"
+          }
+        }
+      ]
+    },
+    "S5_shared_cause_two_cards": {
+      "card_a": {
+        "task": "t_943877bd",
+        "state": {
+          "status": "triage",
+          "block_kind": "transient",
+          "block_recurrences": 2
+        },
+        "events": [
+          {
+            "kind": "created",
+            "payload": {
+              "assignee": "03-software-engineer",
+              "status": "ready",
+              "parents": [],
+              "creator_task_id": null,
+              "tenant": null,
+              "workspace_kind": "scratch",
+              "workspace_path": null,
+              "branch_name": null,
+              "project_id": null,
+              "skills": null,
+              "goal_mode": null,
+              "model_override": null,
+              "provider_override": null
+            }
+          },
+          {
+            "kind": "blocked",
+            "payload": {
+              "reason": "EOFError у managed worker",
+              "kind": "transient",
+              "recurrences": 1,
+              "source_status": "ready"
+            }
+          },
+          {
+            "kind": "unblocked",
+            "payload": {}
+          },
+          {
+            "kind": "block_loop_detected",
+            "payload": {
+              "reason": "EOFError у managed worker",
+              "kind": "transient",
+              "recurrences": 2,
+              "source_status": "ready",
+              "limit": 2
+            }
+          }
+        ]
+      },
+      "card_b": {
+        "task": "t_492ace61",
+        "state": {
+          "status": "blocked",
+          "block_kind": "transient",
+          "block_recurrences": 1
+        },
+        "events": [
+          {
+            "kind": "created",
+            "payload": {
+              "assignee": "03-software-engineer",
+              "status": "ready",
+              "parents": [],
+              "creator_task_id": null,
+              "tenant": null,
+              "workspace_kind": "scratch",
+              "workspace_path": null,
+              "branch_name": null,
+              "project_id": null,
+              "skills": null,
+              "goal_mode": null,
+              "model_override": null,
+              "provider_override": null
+            }
+          },
+          {
+            "kind": "blocked",
+            "payload": {
+              "reason": "EOFError у managed worker",
+              "kind": "transient",
+              "recurrences": 1,
+              "source_status": "ready"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
