@@ -99,10 +99,22 @@ def provider_slots_defaults() -> dict:
                             A provider the table does not name is uncapped.
     ``provider_models``     optional model per provider; falls back to ``providers.<name>.model``.
     ``provider_day_window`` ["HH:MM", "HH:MM"] for the day/night split (default 08:00-20:00 MSK).
+    ``provider_day_window_days`` weekday names (``mon``..``sun``) or numbers (``0``..``6``,
+                            Monday = 0) on which ``provider_day_window`` applies. A day not in
+                            the list is always night; the SHIPPED default is Mon-Fri (so a
+                            pre-existing config keeps weekends all-night — an absent key must
+                            not fall back to a seven-day window), and an explicit ``[]``/``null``
+                            widens the window to all seven days. An unusable non-empty list
+                            warns once and keeps the every-day window.
     """
     return {
         "provider_order": None,
         "provider_slots": None,
         "provider_models": None,
         "provider_day_window": None,
+        # The Mon–Fri list is the shipped default on purpose (kept in lockstep with
+        # ``kanban_db_provider_slots.DEFAULT_PROVIDER_DAY_WINDOW_DAYS``): a config.yaml
+        # written before the key existed must keep weekends all-night, matching
+        # ``day_window_days``' handling of the same situation.
+        "provider_day_window_days": ["mon", "tue", "wed", "thu", "fri"],
     }

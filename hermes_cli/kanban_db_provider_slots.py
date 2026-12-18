@@ -12,7 +12,8 @@ kanban:
     letovo: {day: 1, night: 6}              # daytime window below
   provider_models:                          # optional; defaults to providers.<name>.model
     deepseek-kb: deepseek-v4-flash-local
-  provider_day_window: ["08:00", "20:00"]   # Letovo day/night switch, every day
+  provider_day_window: ["08:00", "20:00"]   # Letovo day/night switch
+  provider_day_window_days: [mon, tue, wed, thu, fri]  # default; weekends are always night
 ```
 
 Three rules this module owns, and nothing else does:
@@ -27,6 +28,12 @@ Three rules this module owns, and nothing else does:
 * **Absence is today's behaviour.** No ``provider_order``/``provider_slots``
   config ⇒ :func:`assign_slot_for_card` returns ``None`` and the dispatcher
   keeps the single global key-pool gate it had before this module existed.
+
+``provider_day_window_days`` narrows the daytime window to the listed weekdays
+(``mon``…``sun``, or ``0``…``6`` with Monday as ``0``): on any other weekday the
+provider is **always** night, so a weekend keeps the wide night limit all day.
+The Mon–Fri list is the shipped default for an absent key; an explicit ``[]`` or
+``null`` widens the window to all seven days.
 
 The assignment is recorded on the task (``assigned_provider`` /
 ``assigned_model``) plus one ``provider_assigned`` event, so the fact of the
@@ -53,6 +60,84 @@ DEFAULT_DAY_WINDOW = ("08:00", "20:00")
 DEFAULT_TZ = "Europe/Moscow"
 _FALLBACK_TZ = timezone(timedelta(hours=3))
 
+# Kept in lockstep with ``config_defaults_kanban.DEFAULT_CONFIG`` (the shipped
+# default documented there): an ABSENT ``provider_day_window_days`` key must
+# resolve to Mon–Fri, so a dispatcher started from a profile config.yaml written
+# before the key existed keeps the weekday rule instead of silently applying the
+# daytime window at weekends.
+DEFAULT_PROVIDER_DAY_WINDOW_DAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri")
+
+_DAY_NAMES = {
+    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+}
+
+_log_warned: set[str] = set()
+
+
+def _warn_once(key: str, message: str, *args: Any) -> None:
+    """WARN once per distinct bad-config value; a 60s tick must not spam."""
+    if key in _log_warned:
+        return
+    _log_warned.add(key)
+    log.warning(message, *args)
+
+
+def _parse_day_of_week(raw: Any) -> Optional[int]:
+    """``"mon"``/``"Mon"``/``0`` -> ``0`` (Monday); anything else -> ``None``."""
+    if isinstance(raw, bool):  # bool is an int subclass; not a weekday
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= 6 else None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in _DAY_NAMES:
+            return _DAY_NAMES[text]
+        if text.isdigit():
+            value = int(text)
+            return value if 0 <= value <= 6 else None
+    return None
+
+
+def _parse_days(raw: Any) -> Optional[frozenset[int]]:
+    """``kanban.provider_day_window_days`` -> the weekdays the window applies to.
+
+    Three outcomes, deliberately distinguishable:
+
+    * ``frozenset({...})`` — only the listed weekdays get the daytime window; a
+      day not in the list is **always** night.
+    * ``None`` — the window applies to **all seven days**. That is what an
+      explicit empty list and an explicit ``null`` mean (an owner's choice to
+      widen the window, so no warning).
+    * ``None`` — "every day", also the fallback for an unusable non-empty list
+      (a typo must not silently flip weekend day-limits the wrong way, so it is
+      treated as all-days with a single WARN).
+
+    An ABSENT key never reaches this function: :func:`load_slot_config` resolves
+    it to the shipped Mon–Fri default via the config merge and ``.get()``.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)) and not raw:
+        return None
+    days: set[int] = set()
+    if isinstance(raw, (list, tuple)) and raw:
+        for item in raw:
+            day = _parse_day_of_week(item)
+            if day is None:
+                days = set()
+                break
+            days.add(day)
+    if not days:
+        _warn_once(
+            f"provider-days:{raw!r}",
+            "provider slots: invalid kanban.provider_day_window_days=%r (expected a "
+            "non-empty list of mon..sun or 0..6, Monday = 0); the daytime window "
+            "applies to every day of the week",
+            raw,
+        )
+        return None
+    return frozenset(days)
+
 
 @dataclass(frozen=True)
 class SlotConfig:
@@ -63,6 +148,7 @@ class SlotConfig:
     models: dict[str, str]             # provider -> model (may be empty)
     day_window: tuple[dt_time, dt_time]
     tz: Any                            # tzinfo
+    days: Optional[frozenset[int]] = None  # weekdays the daytime window applies to
     pool_provider: Optional[str] = None
 
     def limit(self, provider: str, now: Optional[float] = None) -> Optional[int]:
@@ -73,11 +159,15 @@ class SlotConfig:
         if isinstance(raw, dict):
             day_limit = _as_positive_int(raw.get("day"))
             night_limit = _as_positive_int(raw.get("night"))
-            hour = datetime.fromtimestamp(
+            local = datetime.fromtimestamp(
                 float(now) if now is not None else _now(), self.tz
-            ).timetz().replace(tzinfo=None)
+            )
+            hour = local.timetz().replace(tzinfo=None)
             start, end = self.day_window
             in_day = start <= hour < end
+            if self.days is not None and local.weekday() not in self.days:
+                # A weekday outside ``provider_day_window_days`` is always night.
+                in_day = False
             picked = day_limit if in_day else night_limit
             return picked if picked is not None else (night_limit if in_day else day_limit)
         return _as_positive_int(raw)
@@ -178,9 +268,14 @@ def load_slot_config() -> Optional[SlotConfig]:
         tz = ZoneInfo(name)
     except Exception:  # health: allow BLE001 -- no tz database: fixed UTC+3 keeps the window meaningful
         tz = _FALLBACK_TZ
+    # An ABSENT ``provider_day_window_days`` key resolves to the shipped Mon–Fri
+    # default (the config merge injects it, and this fallback covers a backend
+    # that skips the merge); an explicit ``[]``/``null`` widens the window to all
+    # seven days.
+    days = _parse_days(section.get("provider_day_window_days", DEFAULT_PROVIDER_DAY_WINDOW_DAYS))
     return SlotConfig(
         order=tuple(dict.fromkeys(order)), slots=slots, models=models,
-        day_window=day_window, tz=tz, pool_provider=_pool_provider(),
+        day_window=day_window, tz=tz, days=days, pool_provider=_pool_provider(),
     )
 
 

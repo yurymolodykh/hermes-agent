@@ -482,3 +482,96 @@ def test_a_legacy_pin_cannot_oversubscribe_its_provider(conn, monkeypatch, home)
 
     assert len(res.spawned) == 0
     assert next_id in res.skipped_no_capacity
+
+
+# ── D8: provider_day_window_days — weekends keep the night limit ──────────
+
+
+def _msk(day, hour, minute=0):
+    """Epoch seconds for ``2026-12-<day> <hour>:<minute>`` Moscow (2026-12-18 is a Friday)."""
+    return kbslots.datetime(2026, 12, day, hour, minute, tzinfo=kbslots._FALLBACK_TZ).timestamp()
+
+
+# Fri 18th = 08:00-20:00 window active; Sat 19th / Sun 20th = always night.
+FRIDAY_12 = _msk(18, 12)   # day
+SATURDAY_12 = _msk(19, 12)  # always night (outside Mon-Fri days)
+SUNDAY_09 = _msk(20, 9)    # always night, and inside the 08:00-20:00 hour window
+SATURDAY_03 = _msk(19, 3)  # night by time anyway
+
+
+def test_monfri_window_weekday_day_and_weekend_night():
+    """{day: 1, night: 4} with the default Mon-Fri days: Fri 12:00 -> day 1."""
+    cfg = kbslots.SlotConfig(
+        order=("letovo",),
+        slots={"letovo": {"day": 1, "night": 4}},
+        models={},
+        day_window=(kbslots.dt_time(8, 0), kbslots.dt_time(20, 0)),
+        tz=kbslots._FALLBACK_TZ,
+        days=frozenset({0, 1, 2, 3, 4}),
+    )
+    assert cfg.limit("letovo", FRIDAY_12) == 1      # Fri in the day window -> day limit
+    assert cfg.limit("letovo", SATURDAY_12) == 4   # Sat daytime -> night limit
+    assert cfg.limit("letovo", SUNDAY_09) == 4     # Sun 09:00 -> still night
+    assert cfg.limit("letovo", SATURDAY_03) == 4   # Sat 03:00 -> night
+
+
+def test_monfri_days_absent_key_resolves_to_weekday_night(monkeypatch):
+    """No ``provider_day_window_days`` key (shipped default Mon-Fri): Sat daytime -> night."""
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {
+            "kanban": {
+                "provider_order": ["letovo"],
+                "provider_slots": {"letovo": {"day": 1, "night": 4}},
+                "provider_day_window": ["08:00", "20:00"],
+            },
+            "providers": {},
+        },
+    )
+    cfg = kbslots.load_slot_config()
+    assert cfg is not None
+    assert cfg.limit("letovo", FRIDAY_12) == 1    # Fri -> day
+    assert cfg.limit("letovo", SATURDAY_12) == 4  # Sat -> night
+
+
+def test_empty_provider_day_window_days_widens_to_all_days(monkeypatch):
+    """Explicit ``provider_day_window_days: []`` -> the window applies every day."""
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {
+            "kanban": {
+                "provider_order": ["letovo"],
+                "provider_slots": {"letovo": {"day": 1, "night": 4}},
+                "provider_day_window": ["08:00", "20:00"],
+                "provider_day_window_days": [],
+            },
+            "providers": {},
+        },
+    )
+    cfg = kbslots.load_slot_config()
+    assert cfg is not None
+    assert cfg.days is None  # "all days"
+    assert cfg.limit("letovo", SATURDAY_12) == 1  # Sat 12:00 in-window -> day limit
+
+
+def test_invalid_provider_day_window_days_warns_and_treats_as_all_days(monkeypatch, caplog):
+    """An unusable non-empty list -> one WARN and the every-day window."""
+    import logging
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {
+            "kanban": {
+                "provider_order": ["letovo"],
+                "provider_slots": {"letovo": {"day": 1, "night": 4}},
+                "provider_day_window": ["08:00", "20:00"],
+                "provider_day_window_days": ["mon", "funday"],
+            },
+            "providers": {},
+        },
+    )
+    with caplog.at_level(logging.WARNING):
+        cfg = kbslots.load_slot_config()
+    assert cfg is not None
+    assert cfg.days is None  # fallback: every day
+    assert cfg.limit("letovo", SATURDAY_12) == 1  # Sat 12:00 -> day limit
+    assert any("provider_day_window_days" in r.message for r in caplog.records)
