@@ -1509,7 +1509,6 @@ def create_task(
     completion_contract: Optional[str] = None,
     allow_duplicate_title: bool = False,
     access_objects: Optional[Iterable[dict]] = None,
-    attestation_subject: Optional[str] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1725,12 +1724,12 @@ def create_task(
                 # flag (default off). The attestation is written only when the surface
                 # holds a verified request subject; a card declaring an object registry
                 # is refused when the preflight cannot answer allow (fail closed).
-                if attestation_subject or access_objects:
+                if access_objects:
                     from hermes_cli import kanban_access_preflight as _kap
 
                     if _kap.enabled():
-                        if attestation_subject:
-                            _kap.record_attestation(conn, task_id, attestation_subject)
+                        if _kap.request_subject():
+                            _kap.record_attestation(conn, task_id)
                         if access_objects:
                             _kap.declare_objects(conn, task_id, access_objects)
                         _pending_parent = any(
@@ -1738,7 +1737,6 @@ def create_task(
                         )
                         _gate = _kap.preflight(
                             conn, task_id, "create", pending_parent=_pending_parent,
-                            actor_subject=attestation_subject,
                         )
                         _append_event(conn, task_id, "access_preflight", _gate)
                         if _gate["verdict"] in ("unknown", "deny"):
@@ -3018,11 +3016,8 @@ def claim_task(
         from hermes_cli import kanban_access_preflight as _kap
 
         if _kap.enabled():
-            _has_parents = conn.execute(
-                "SELECT 1 FROM task_links WHERE child_id = ? LIMIT 1", (task_id,),
-            ).fetchone() is not None
             _gate = _kap.preflight(
-                conn, task_id, "post_parent" if _has_parents else "dispatch",
+                conn, task_id, "dispatch",
                 actor_subject=_kap.executor_subject(conn, task_id), now=now,
             )
             if _gate["verdict"] in ("unknown", "deny"):
