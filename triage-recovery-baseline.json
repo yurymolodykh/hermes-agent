@@ -1,0 +1,57 @@
+{
+  "artifact": "triage-recovery-baseline",
+  "task_id": "t_1677b96e",
+  "source": {
+    "journal": "/home/hermes/.hermes/kanban.db",
+    "table": "task_events",
+    "mode": "ro",
+    "count_rows_total": 215833,
+    "latest_created_at": 1797600864,
+    "latest_created_at_msk": "2026-12-18 16:34:24",
+    "transferred_snapshot": "/home/hermes/.hermes/profiles/01-orchestrator/durable/rgz/system-audit-dec17/smoke-24h-registry.md",
+    "anomaly_text_created_at_rows": 14,
+    "anomaly_note": "14 rows have text-typed created_at (ISO, Dec 5/13), schema declares INTEGER NOT NULL; outside the 24h numeric window"
+  },
+  "aggregate_24h": {
+    "window_msk": "2026-12-17 16:34:24 -> 2026-12-18 16:34:24",
+    "window_epoch": [1797514464, 1797600864],
+    "window_definition": "closed interval, upper = latest journal event",
+    "sql_locator": "select kind,count(*) events,count(distinct task_id) cards from task_events where created_at>=? and created_at<? and kind in ('blocked','unblocked','block_loop_detected','sent_to_triage','triage_repair_routed','triage_escalated_owner') group by kind",
+    "rows": {
+      "block_loop_detected": {"events": 17, "cards": 9},
+      "blocked": {"events": 34, "cards": 26},
+      "sent_to_triage": {"events": 2, "cards": 2},
+      "triage_escalated_owner": {"events": 2, "cards": 2},
+      "triage_repair_routed": {"events": 2, "cards": 2},
+      "unblocked": {"events": 63, "cards": 37}
+    },
+    "reconciliation_transferred_window": {
+      "window_epoch": [1797490380, 1797576780],
+      "block_loop_detected": {"events": 10, "cards": 5},
+      "blocked": {"events": 43, "cards": 32},
+      "sent_to_triage": {"events": 2, "cards": 2},
+      "triage_escalated_owner": {"events": 2, "cards": 2},
+      "triage_repair_routed": {"events": 2, "cards": 2},
+      "unblocked": {"events": 57, "cards": 37},
+      "note": "point-in-time snapshot at transfer 09:53 MSK; closed interval reproduced live"
+    }
+  },
+  "old_version_behavior": {
+    "module": "/home/hermes/.hermes/installs/5df5ee3435487653/environments/01756424aba3495785a58ef930f2c2dd/workspace/hermes_cli/kanban_db.py",
+    "sha256": "2243498af6865a97e4297d62638eeb02b5ff5f376fa63385b9547c6599af7cc2",
+    "BLOCK_RECURRENCE_LIMIT": 2,
+    "reproducible": true,
+    "scenarios": {
+      "S1_block_capability": "blocked/capability/recurrence=1",
+      "S2_same_kind_recurrence": "triage/capability/recurrence=2 block_loop_detected limit=2",
+      "S3_dependency_no_parent": "blocked/needs_input/recurrence=1 rekind no_open_parent",
+      "S4_dependency_open_parent": "todo/dependency_wait parent_not_done",
+      "S5_shared_cause_two_cards": "card_a triage/transient/2 ; card_b blocked/transient/1 (independent counters, incidents not linked)"
+    },
+    "full_events_detail": "old-behavior-baseline.json (263 lines, live replay output)"
+  },
+  "obstacles": {
+    "direct_mission_catalog_access": "not transferred to profile; live journal read directly via /home/hermes/.hermes/kanban.db mode=ro",
+    "journal_not_replaced_by_fixture": true
+  }
+}
