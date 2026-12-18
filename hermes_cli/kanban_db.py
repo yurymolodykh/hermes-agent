@@ -1267,6 +1267,15 @@ CREATE TABLE IF NOT EXISTS kanban_identity_attestations (
     attestor        TEXT
 );
 
+CREATE TABLE IF NOT EXISTS kanban_worker_bindings (
+    run_id INTEGER PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    nonce_hash TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kanban_task_access_objects (
     task_id           TEXT NOT NULL,
     object_ref        TEXT NOT NULL,
@@ -3016,10 +3025,7 @@ def claim_task(
         from hermes_cli import kanban_access_preflight as _kap
 
         if _kap.enabled():
-            _gate = _kap.preflight(
-                conn, task_id, "dispatch",
-                actor_subject=_kap.executor_subject(conn, task_id), now=now,
-            )
+            _gate = _kap.preflight(conn, task_id, "dispatch", now=now)
             if _gate["verdict"] in ("unknown", "deny"):
                 _parked = conn.execute(
                     "UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
