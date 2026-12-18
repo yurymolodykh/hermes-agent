@@ -482,6 +482,51 @@ class TestGitWorktreeWriteRoots:
         assert policy._git_worktree_write_roots(str(tmp_path / "plaindir")) == []
 
 
+class TestGitWorktreeExecRoots:
+    """``git commit`` RUNS ``<shared>/.git/hooks/pre-commit``; a Landlock ``rw`` root has no
+    EXECUTE right, so the hook directory needs its own narrow ``rx`` (measured 18.12.2026: a card
+    worktree died with ``cannot exec '…/.git/hooks/pre-commit': Permission denied``, and the
+    worker reported a blocked card instead of skipping the gate). Read+execute only: the copy
+    may RUN the repository's hook, never rewrite it.
+    """
+
+    @pytest.fixture
+    def worktree(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=False)
+        (repo / "f").write_text("base")
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b",
+                        "-c", "user.name=x", "add", "f"], check=False)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b",
+                        "-c", "user.name=x", "commit", "-qm", "base"], check=False)
+        wt = tmp_path / "card"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(wt), "-b",
+                        "wt/card"], check=False)
+        return repo, wt
+
+    def test_the_shared_hooks_dir_is_readable_and_executable(self, worktree):
+        repo, wt = worktree
+        hooks = str(repo / ".git" / "hooks")
+        grants = _grants(policy.build_terminal_spec(workspace=str(wt)))
+        perms = grants.get(hooks, "")
+        assert "r" in perms and "x" in perms, f"{hooks} must be rx to run the pre-commit hook: {grants}"
+        assert "w" not in perms, "a confined command may run the repository's hook, never rewrite it"
+
+    def test_exec_roots_are_only_the_hooks_dir(self, worktree):
+        repo, wt = worktree
+        assert policy._git_worktree_exec_roots(str(wt)) == [str(repo / ".git" / "hooks")]
+
+    def test_a_plain_repo_adds_no_extra_exec_roots(self, tmp_path):
+        repo = tmp_path / "plain"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=False)
+        assert policy._git_worktree_exec_roots(str(repo)) == []
+
+    def test_a_non_git_workspace_adds_no_exec_roots(self, tmp_path):
+        assert policy._git_worktree_exec_roots(str(tmp_path / "plaindir")) == []
+
+
 class TestTheResolverIsReachable:
     """A lookup needs the resolver's CONFIG readable, not just an open port.
 

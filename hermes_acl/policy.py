@@ -352,40 +352,46 @@ def _inside(path: str, parent: str) -> bool:
 #: THIS copy, so only ``objects``/``refs``/``logs`` are granted, never the working tree.
 _GIT_COMMON_WRITE_DIRS = ("objects", "refs", "logs")
 
+#: Shared-repository directories the copy must EXECUTE rather than write. ``git commit`` runs
+#: ``<common>/hooks/pre-commit`` — CODE that belongs to the shared repository, the same trust
+#: level as the branch it is committing to. A Landlock ``rw`` root carries no EXECUTE right, so
+#: without an explicit ``rx`` the commit dies on its own gate (measured 18.12.2026 in a card
+#: worktree: ``fatal: cannot exec '…/.git/hooks/pre-commit': Permission denied``) — and the
+#: worker, unable to skip a quality gate honestly, reported a blocked card instead of a commit.
+#: Read+execute only: a confined command may RUN the repository's hook, never rewrite it.
+_GIT_COMMON_EXEC_DIRS = ("hooks",)
 
-def _git_worktree_write_roots(workspace: Optional[str]) -> list[str]:
-    """The ``rw`` roots a git linked worktree needs EXTRA to the working tree: the copy's own
-    service dir and the shared repo's object/ref/log stores.
+
+def _git_worktree_common(workspace: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    """``(own_service_dir, shared_common_dir)`` of a git LINKED WORKTREE, or ``None``.
 
     A linked worktree (``git worktree add``) keeps a ``.git`` FILE — not a directory — whose
     ``gitdir:`` line names THIS copy's own service directory (the shared repo's
-    ``.git/worktrees/<name>``), where ``index``, ``HEAD`` and the per-copy lock files live. That
-    directory lies OUTSIDE the working tree and so outside its ``rw`` root, which is why a
-    confined ``git add``/``git commit`` died there (measured 08.12.2026: ``cannot lock ref
-    'HEAD': …/refs/heads/<branch>.lock: Permission denied``). Read each copy's link file, never
+    ``.git/worktrees/<name>``), where ``index``, ``HEAD`` and the per-copy lock files live; a
+    ``commondir`` file there names the shared repository. Read each copy's own link files, never
     guess the path. A plain repository keeps ``.git`` as a DIRECTORY inside the working tree, so
     its service files are already under the workspace's own ``rw`` root and nothing extra is
-    needed.
+    needed; a non-git directory yields ``None`` too.
     """
     if not workspace:
-        return []
+        return None
     try:
         real_ws = os.path.realpath(workspace)
         link = os.path.join(real_ws, ".git")
     except OSError:
-        return []
+        return None
     if os.path.isdir(link):
-        return []  # plain repository: .git is a directory under the workspace already
+        return None  # plain repository: .git is a directory under the workspace already
     if not os.path.isfile(link):
-        return []  # not a git checkout at all
+        return None  # not a git checkout at all
     try:
         text = open(link, encoding="utf-8", errors="surrogateescape").read(1024)
     except OSError:
-        return []
+        return None
     gitdir = next((line.split(":", 1)[1].strip() for line in text.splitlines()
                   if line.startswith("gitdir:")), None)
     if not gitdir:
-        return []
+        return None
     own_dir = gitdir if os.path.isabs(gitdir) else os.path.join(real_ws, gitdir)
     own_dir = os.path.realpath(own_dir)
     common = None
@@ -398,11 +404,45 @@ def _git_worktree_write_roots(workspace: Optional[str]) -> list[str]:
                 common = os.path.realpath(common)
     except OSError:
         common = None
+    return own_dir, common
+
+
+def _git_worktree_write_roots(workspace: Optional[str]) -> list[str]:
+    """The ``rw`` roots a git linked worktree needs EXTRA to the working tree: the copy's own
+    service dir and the shared repo's object/ref/log stores.
+
+    Without them a confined ``git add``/``git commit`` died on the shared repository's service
+    files (measured 08.12.2026: ``cannot lock ref 'HEAD': …/refs/heads/<branch>.lock: Permission
+    denied``). The shared WORKING tree and other worktrees stay closed: only ``objects``/
+    ``refs``/``logs`` plus this copy's own ``.git/worktrees/<name>`` are granted.
+    """
+    resolved = _git_worktree_common(workspace)
+    if resolved is None:
+        return []
+    own_dir, common = resolved
     roots = [own_dir]
     if common:
         for sub in _GIT_COMMON_WRITE_DIRS:
             roots.append(os.path.join(common, sub))
     return roots
+
+
+def _git_worktree_exec_roots(workspace: Optional[str]) -> list[str]:
+    """The ``rx`` roots a git linked worktree needs to RUN the shared repo's git hooks.
+
+    A commit executes ``<common>/hooks/<hook>``; that directory is outside the working tree and
+    outside every ``rw`` root, and ``rw`` would not carry the EXECUTE right anyway. This is the
+    narrow read+execute grant for the hook directory ONLY — no write, no other part of the
+    shared repository, and a plain repository (whose ``.git`` already sits under its workspace)
+    yields nothing here.
+    """
+    resolved = _git_worktree_common(workspace)
+    if resolved is None:
+        return []
+    _own_dir, common = resolved
+    if not common:
+        return []
+    return [os.path.join(common, sub) for sub in _GIT_COMMON_EXEC_DIRS]
 
 
 def _writable_roots(workspace: Optional[str], extra: Iterable[str] = ()) -> list[str]:
@@ -510,6 +550,18 @@ def build_terminal_spec(*, workspace: Optional[str] = None, extra_rw: Iterable[s
         if path not in known:
             fs.append((path, perms))
             known.append(path)
+    # A card's git worktree runs the SHARED repository's hooks on commit: read+execute on that
+    # one directory, ancestors traversal only. Without it ``git commit`` dies on the gate it is
+    # supposed to honour (measured 18.12.2026), and ``rw`` cannot express the EXECUTE right.
+    for path in _git_worktree_exec_roots(workspace):
+        if path in known:
+            continue
+        for ancestor in _iter_ancestors(os.path.dirname(path) or "/"):
+            if ancestor != "/" and ancestor not in known:
+                fs.append((ancestor, "x"))
+                known.append(ancestor)
+        fs.append((path, "rx"))
+        known.append(path)
 
     rw_roots = _writable_roots(workspace, [*extra_rw, *(_acl_rw_dirs() or [])])
     # The caller's OWN profile home: READ-ONLY. Its scripts (``bin/*.py``), ``phone.json`` and
