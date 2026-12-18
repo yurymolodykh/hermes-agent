@@ -32,6 +32,17 @@ LOSS_RECORD_WAIT_S = 10
 # _die_with_owner); on Windows it exits itself.
 # detached-spawn: ok — covered: the worker kills its own group when its owner dies (_die_with_owner)
 WORKER_POPEN = {'start_new_session': True, 'close_fds': True}
+_WORKER_STARTUP_FAILURE = 'managed_worker_import_failed'
+_WORKER_ENTRY = f"""
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+try:
+    from agent.managed_worker import main
+except Exception:
+    print('{{"type":"error","reason":"{_WORKER_STARTUP_FAILURE}"}}', flush=True)
+    raise SystemExit(1) from None
+raise SystemExit(main())
+"""
 
 # A managed turn is the gateway's own work, so systemd's cgroup teardown at the end of a restart
 # killed it mid-turn: the 2026-11-28 14:04 stop had ``active_work=10`` and five of them were
@@ -653,7 +664,9 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        argv = [sys.executable, '-P', '-m', 'agent.managed_worker']
+        # Seed only the checkout/install that owns this parent, not cwd or the
+        # profile's PYTHONPATH. PM source installs need not be importable under -P.
+        argv = [sys.executable, '-P', '-c', _WORKER_ENTRY, str(cwd)]
         process = await acquire_process(subprocess.Popen, _restart_safe_managed_argv(argv, ref.session_id),
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
@@ -743,6 +756,8 @@ async def execute_managed(authority, ref, row, policy):
         # The interpreter behind the handle introduces itself first; the owner verifies that
         # identity (alive, same birth, descends from the handle) before reserving for it.
         hello = await worker.next_frame(HELLO_SECONDS, ack=0)
+        if hello == {'type': 'error', 'reason': _WORKER_STARTUP_FAILURE}:
+            raise RuntimeStoreError(_WORKER_STARTUP_FAILURE)
         if worker.stop.is_set():
             # Stopped before the child could receive controls: hello raced the latch; never bootstrap.
             raise RuntimeStoreError('managed_worker_stopped')
