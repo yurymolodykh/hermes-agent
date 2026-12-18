@@ -7,6 +7,12 @@ import sqlite3
 from block_triage import recover
 
 
+def transition_enabled() -> bool:
+    """``kanban.recovery_transition`` (default off): route the entry through ``run_transition``."""
+    from hermes_cli.kanban_recovery_transition import enabled
+    return enabled()
+
+
 def recover_block(
     conn: sqlite3.Connection, task_id: str, event_id: int, evidence: str | None,
 ) -> str:

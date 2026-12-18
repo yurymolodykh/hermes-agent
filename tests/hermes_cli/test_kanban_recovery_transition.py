@@ -1,0 +1,277 @@
+"""The standard recovery entry (``hermes kanban unblock --recover-block``) runs
+``block_triage.recover.run_transition`` behind ``kanban.recovery_transition``.
+
+These tests drive the real CLI handler (``kanban_cli.kanban_command``) on an
+isolated board and prove the six control scenarios go through the board instead
+of the model-only script: АВ-1 (clarification + one claim), АВ-2 (dependency
+gate), АВ-3 (one incident ID across a repeat), АВ-4 (one owner request, no
+claim), АВ-5 (local work without a route), ПР-1 (refusal leaves state intact),
+plus the flag-off equivalence (old path) and the local delivery receiver.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban as kanban_cli
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_notify as kbn
+
+
+@pytest.fixture
+def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / ".hermes"
+    (home / "profiles" / "worker").mkdir(parents=True)
+    (home / "profiles" / "worker" / "config.yaml").write_text("model: synthetic\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    return home
+
+
+def _set_flag(monkeypatch: pytest.MonkeyPatch, value: bool) -> None:
+    from hermes_cli import kanban_recovery_transition as krt
+
+    monkeypatch.setattr(krt, "enabled", lambda: value)
+
+
+def _cli_unblock(task_id: str, event_id: int, evidence: str | None = None) -> int:
+    args = argparse.Namespace(
+        kanban_action="unblock", task_ids=[task_id], recover_block=event_id,
+        repair_evidence=evidence, reason=None, board=None,
+    )
+    return kanban_cli.kanban_command(args)
+
+
+_TITLE_SEQ = iter(range(1, 10_000))
+
+
+def _blocked_card(conn, reason: str, kind: str = "transient", assignee: str = "worker") -> tuple[str, int]:
+    # Unique title per card: create_task dedupes a live card by identical title.
+    tid = kb.create_task(
+        conn, title=f"synthetic recovery card {next(_TITLE_SEQ)}", assignee=assignee,
+    )
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+    assert kb.claim_task(conn, tid, claimer="worker") is not None
+    assert kb.block_task(conn, tid, reason=reason, kind=kind) is True
+    events = [e for e in kb.list_events(conn, tid) if e.kind == "blocked"]
+    return tid, events[-1].id
+
+
+def _decisions(conn, tid: str) -> list[dict]:
+    return [e.payload for e in kb.list_events(conn, tid) if e.kind == "recovery_decision"]
+
+
+def test_ab1_clarification_then_one_claim_and_repeat_noop(kanban_home, monkeypatch, capsys):
+    """АВ-1: an operator-supplied source gives one clarification, one claim, then repeat_noop."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        tid, ev = _blocked_card(conn, "не хватает поля: version", kind="needs_input")
+        assert _cli_unblock(tid, ev, "src://missed-field") == 0
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        runs_after_claim = len(kb.list_runs(conn, tid))
+        rows = _decisions(conn, tid)
+        assert rows[0]["modelled_action"] == "claim"
+        assert rows[0]["action"] == "resumed"
+        assert rows[0]["evidence_locator"] == "src://missed-field"
+        assert rows[0]["clarification_ref"] == "src://missed-field"
+
+        # The same event again (card is already released): no second attempt.
+        assert _cli_unblock(tid, ev, "src://missed-field") == 0
+        rows = _decisions(conn, tid)
+        assert [r["modelled_action"] for r in rows][-1] == "repeat_noop"
+        assert len(kb.list_runs(conn, tid)) == runs_after_claim
+
+
+def test_ab2_dependency_gate_blocks_claim_until_parent_is_done(kanban_home, monkeypatch):
+    """АВ-2: an open parent keeps the card parked; closing it releases the claim."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="worker")
+        tid = kb.create_task(conn, title="child", assignee="worker", parents=[parent])
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.block_task(conn, tid, reason="ждёт родителя", kind="dependency") is True
+        ev = [e for e in kb.list_events(conn, tid) if e.kind == "dependency_wait"][-1].id
+        assert kb.get_task(conn, tid).status == "todo"
+        assert kb.claim_task(conn, tid, claimer="worker") is None  # parent gate holds
+
+        assert _cli_unblock(tid, ev, "src://parent-result") == 0
+        first = _decisions(conn, tid)[-1]
+        assert first["modelled_action"] == "wait_parent"
+        assert first["action"] == "unchanged"
+        assert kb.get_task(conn, tid).status == "todo"
+
+        kb.complete_task(conn, parent, summary="parent done")
+        assert _cli_unblock(tid, ev, "src://parent-result") == 0
+        assert kb.get_task(conn, tid).status in {"ready", "todo"}
+        last = _decisions(conn, tid)[-1]
+        assert last["modelled_action"] in {"claim", "retry_assignee", "clarify"}
+        assert last["action"] == "resumed"
+
+
+def test_ab3_repeat_keeps_one_incident_id(kanban_home, monkeypatch):
+    """АВ-3: a repeat of the same event is journaled with the SAME incident ID (repeat_noop)."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        tid, ev = _blocked_card(conn, "connection reset synthetic")
+        assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
+        first = _decisions(conn, tid)[-1]
+        assert first["modelled_action"] == "retry_assignee"
+        assert first["action"] == "resumed"
+        assert first["incident"].startswith("INC-")
+
+        # Same event again, same input: one incident, no new attempt.
+        assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
+        rows = _decisions(conn, tid)
+        assert rows[-1]["modelled_action"] == "repeat_noop"
+        assert rows[-1]["incident"] == first["incident"]
+        assert {r["incident"] for r in rows} == {first["incident"]}
+        assert len(rows) == 2
+
+
+def test_ab4_one_owner_request_without_claim(kanban_home, monkeypatch):
+    """АВ-4: without an admitted source no card is claimed; the model asks once."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        tid, ev = _blocked_card(conn, "нет данных для выбора", kind="needs_input")
+        # No --repair-evidence: the source locator is not admitted.
+        assert _cli_unblock(tid, ev) == 0
+        assert kb.get_task(conn, tid).status == "blocked"
+        rows = _decisions(conn, tid)
+        assert rows[-1]["modelled_action"] == "ask_owner"
+        assert rows[-1]["action"] == "unchanged"
+        # A second evaluation of the same episode never sends a second request.
+        assert _cli_unblock(tid, ev) == 0
+        rows = _decisions(conn, tid)
+        assert rows[-1]["modelled_action"] in {"ask_owner_skip", "repeat_noop"}
+
+
+def test_ab5_no_route_keeps_work_local_without_delivery(kanban_home, monkeypatch):
+    """АВ-5: a card whose assignee has no route is never claimed; work stays local."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        tid, ev = _blocked_card(conn, "обработать без маршрута", kind="capability",
+                                assignee="delivery-worker")
+        assert _cli_unblock(tid, ev, "src://y") == 0
+        assert kb.get_task(conn, tid).status == "blocked"
+        rows = _decisions(conn, tid)
+        assert rows[-1]["cause"] == "нет маршрута доставки"
+        assert rows[-1]["modelled_action"] == "interne_work"
+        assert rows[-1]["action"] == "unchanged"
+        assert len(kb.list_runs(conn, tid)) == 1
+
+
+def test_pr1_forbidden_actor_leaves_state_unchanged(kanban_home, monkeypatch):
+    """ПР-1: the transition layer refuses a forbidden actor and changes nothing.
+
+    Through the standard entry the actor is the operator (can_act=True), so the
+    refusal is proven on the layer the entry calls: ``run_transition`` with
+    ``Access(can_act=False)`` on the same episode/board snapshot.
+    """
+    _set_flag(monkeypatch, True)
+    from hermes_cli import kanban_recovery_transition as krt
+    from block_triage import recover
+    from block_triage.diagnose import diagnose
+
+    with kbc.connect_closing() as conn:
+        tid, _ev = _blocked_card(conn, "действие над защищённым объектом", kind="capability")
+        before = (kb.get_task(conn, tid).status, len(kb.list_events(conn, tid)),
+                  len(kb.list_runs(conn, tid)))
+        episode = krt.Episode(task_id=tid, kind="capability",
+                              reason="действие над защищённым объектом", area="capability",
+                              evidence_locator="src://protected", input_version="ev1",
+                              assignee="worker")
+        board = krt.Board(sources={"src://protected"}, routes={"worker"})
+        verdict = diagnose(episode, board)
+        queue = recover.Queue(routes={"worker"})
+        log = recover.DecisionLog()
+        d = recover.run_transition(episode, verdict, board, queue,
+                                   recover.Access(actor="nobody", can_act=False), log,
+                                   real_assignee="worker")
+        assert d.action == "deny" and d.ok is False
+        assert queue.attempts == 0 and not queue.cards
+        after = (kb.get_task(conn, tid).status, len(kb.list_events(conn, tid)),
+                 len(kb.list_runs(conn, tid)))
+        assert before == after
+
+
+def test_ab_old_path_and_new_path_differ_on_the_repeat(kanban_home, monkeypatch):
+    """A/B on a fresh card each: the old path drops the repeat, the new path journals it.
+
+    Both paths are driven through the same standard entry on a fresh board card
+    blocked with the resolved cause ``connection reset synthetic``. The old path
+    (flag off, ``recovery_decision``) accepts the first event and then refuses
+    the re-evaluated repeat as ``stale_block`` with no journal row; the new path
+    (flag on, ``run_transition``) journals ``retry_assignee`` then ``repeat_noop``
+    with the SAME incident ID and leaves the attempt count unchanged.
+    """
+    outcomes = {}
+    for label, flag in (("old", False), ("new", True)):
+        _set_flag(monkeypatch, flag)
+        with kbc.connect_closing() as conn:
+            tid, ev = _blocked_card(conn, "connection reset synthetic")
+            assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
+            first = _decisions(conn, tid)[-1]
+            # repeat: re-block the same cause, evaluate the same resolved cause again
+            with kb.write_txn(conn):
+                conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+            assert kb.claim_task(conn, tid, claimer="worker") is not None
+            kb.block_task(conn, tid, reason="connection reset synthetic", kind="transient")
+            ev2 = [e for e in kb.list_events(conn, tid)
+                   if e.kind in {"blocked", "block_loop_detected"}][-1].id
+            rc2 = _cli_unblock(tid, ev2, "src://confirmed-repair")
+            outcomes[label] = {
+                "first_incident": first["incident"],
+                "first_modelled": first.get("modelled_action"),
+                "repeat_rc": rc2,
+                "repeat_actions": [r.get("modelled_action") for r in _decisions(conn, tid)],
+                "repeat_incidents": {r["incident"] for r in _decisions(conn, tid)},
+                "runs": len(kb.list_runs(conn, tid)),
+            }
+
+    assert outcomes["old"]["first_modelled"] is None          # no model action recorded
+    assert outcomes["old"]["repeat_rc"] == 1                  # repeat refused
+    assert outcomes["old"]["repeat_actions"] == [None]        # nothing journalled for it
+    assert outcomes["new"]["first_modelled"] == "retry_assignee"
+    assert outcomes["new"]["repeat_rc"] == 0                  # repeat accepted, as a no-op
+    assert outcomes["new"]["repeat_actions"] == ["retry_assignee", "repeat_noop"]
+    # One incident ID across the episode and its repeat (АВ-3).
+    assert outcomes["new"]["repeat_incidents"] == {outcomes["new"]["first_incident"]}
+    assert outcomes["new"]["first_incident"] == outcomes["old"]["first_incident"]
+
+
+def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, monkeypatch):
+    """The local receiver (platform='local') lets the whole chain finish with no network."""
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        _set_flag(monkeypatch, True)
+        tid, ev = _blocked_card(conn, "connection reset synthetic")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-receiver-1")
+        assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="synthetic local result accepted") is True
+        assert kb.get_task(conn, tid).status == "done"
+        cursor, events = kbn.unseen_events_for_sub(
+            conn, task_id=tid, platform="local", chat_id="local-receiver-1",
+            kinds=["completed"],
+        )
+        assert [e.kind for e in events] == ["completed"]
+        assert cursor >= events[-1].id
+        # The local receiver is a board row only: no external platform adapter.
+        subs = conn.execute(
+            "SELECT platform, chat_id FROM kanban_notify_subs WHERE task_id=?", (tid,),
+        ).fetchall()
+        assert [tuple(s) for s in subs] == [("local", "local-receiver-1")]
+        assert events[-1].payload["summary"] == "synthetic local result accepted"

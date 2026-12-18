@@ -1277,10 +1277,14 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     if event_id is not None:
         if len(ids) != 1 or event_id <= 0 or reason:
             return _err("kanban unblock: recovery requires one task, a positive event ID, and no reason note", 2)
-        from hermes_cli.kanban_recovery import recover_block
+        from hermes_cli import kanban_recovery as krec
 
         with kbc.connect_closing() as conn:
-            decision = recover_block(conn, ids[0], event_id, evidence)
+            if krec.transition_enabled():
+                from hermes_cli.kanban_recovery_transition import recover_block_transition
+                decision = recover_block_transition(conn, ids[0], event_id, evidence)
+            else:
+                decision = krec.recover_block(conn, ids[0], event_id, evidence)
         print(f"{ids[0]}: {decision}")
         return 0 if decision in {"resumed", "unchanged", "already_recorded"} else 1
     if evidence is not None:

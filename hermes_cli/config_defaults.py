@@ -1937,6 +1937,10 @@ DEFAULT_CONFIG = {
         "default_notify_chat": "",
         # Deliver Kanban subscriptions from this gateway; false stops the idle board probe.
         "notify_in_gateway": True,
+        # Off by default: route `kanban unblock --recover-block` through
+        # block_triage.recover.run_transition (episode/board built from the board)
+        # instead of the committed recovery_decision path.
+        "recovery_transition": False,
         "owner_delivery_policy": owner_delivery_policy_default(),
         # One unified picture of the active missions, into the owner's home channels, on a
         # night cadence plus one morning issue (see kanban.mission_summary below).
