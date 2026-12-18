@@ -1738,6 +1738,7 @@ def create_task(
                         )
                         _gate = _kap.preflight(
                             conn, task_id, "create", pending_parent=_pending_parent,
+                            actor_subject=attestation_subject,
                         )
                         _append_event(conn, task_id, "access_preflight", _gate)
                         if _gate["verdict"] in ("unknown", "deny"):

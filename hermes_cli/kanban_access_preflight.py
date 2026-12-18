@@ -25,6 +25,8 @@ import hashlib
 import json
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,28 @@ ATTESTOR_DASHBOARD = "dashboard-request"
 
 #: Phases accepted by :func:`preflight` (see ``hermes_acl.access_check.Request.phase``).
 PHASES = ("create", "dispatch", "post_parent")
+
+#: The verified request-boundary subject, bound ONLY by the HTTP surface that has already
+#: authenticated the request (:func:`request_boundary`). Anything outside that context —
+#: a worker tour, a CLI call, a bare ``create_task(attestation_subject=...)`` — cannot
+#: write an attestation (п. 14).
+_REQUEST_BOUNDARY: ContextVar[Optional[str]] = ContextVar(
+    "kanban_access_request_boundary", default=None
+)
+
+
+@contextmanager
+def request_boundary(subject: str):
+    """Bind the verified request subject for the duration of the confirmed request.
+
+    The dashboard endpoint enters this context around card creation; the attestation
+    writer refuses to run outside it (or for a different subject).
+    """
+    token = _REQUEST_BOUNDARY.set(str(subject or "").strip() or None)
+    try:
+        yield
+    finally:
+        _REQUEST_BOUNDARY.reset(token)
 
 
 def enabled() -> bool:
@@ -137,6 +161,11 @@ def record_attestation(
         raise PermissionError(
             "identity attestation is recorded only at the confirmed request boundary; "
             f"a worker/CLI turn (actor={actor!r}) cannot write one"
+        )
+    if _REQUEST_BOUNDARY.get() != subject:
+        raise PermissionError(
+            "identity attestation is recorded only at the confirmed request boundary; "
+            "no authenticated request context is bound to this subject"
         )
     issued = int(now if now is not None else time.time())
     expires = issued + int(ttl_seconds)
@@ -260,10 +289,11 @@ def preflight(
     if actor_subject is not None:
         actor = actor_subject
     else:
-        # п. 10: outside a worker turn the executor subject is the attested initiator;
-        # inside a worker tour the ambient actor (HERMES_SESSION_ACTOR_ID) is authoritative
-        # and a mismatch against the attestation is exactly what must be caught.
-        actor = _caller_subject() or att.get("subject")
+        # The actor is NEVER inferred from the attestation itself: only an explicit
+        # executor subject (the claim path, п. 10) or the ambient worker-turn actor
+        # (HERMES_SESSION_ACTOR_ID) count. A bare CLI/script call with neither sees an
+        # empty actor and gets `unknown` — `allow` is unreachable from that context.
+        actor = _caller_subject() or None
     verdicts: list[str] = []
     reasons: list[str] = []
     for obj in objects:
