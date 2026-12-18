@@ -33,19 +33,23 @@ class _RecordingAdapter:
 
     def __init__(self):
         self.documents: list[tuple[str, str]] = []
+        self.captions: list[str | None] = []
 
     def extract_local_files(self, text):
         return [], text
 
-    async def send_document(self, *, chat_id, file_path, metadata=None):
+    async def send_document(self, *, chat_id, file_path, caption=None, metadata=None):
         self.documents.append((chat_id, file_path))
+        self.captions.append(caption)
 
-    async def send_video(self, *, chat_id, video_path, metadata=None):
+    async def send_video(self, *, chat_id, video_path, caption=None, metadata=None):
         self.documents.append((chat_id, video_path))
+        self.captions.append(caption)
 
     async def send_multiple_images(self, *, chat_id, images, metadata=None):
-        for url, _caption in images:
+        for url, caption in images:
             self.documents.append((chat_id, url))
+            self.captions.append(caption)
 
 
 def _journals(home: Path) -> list[dict]:
@@ -115,6 +119,7 @@ def test_the_cards_customer_receives_the_artifact_and_the_handoff_is_journalled(
     _deliver(adapter, task, chat_id="555000111", artifact=artifact, subject="person/anna")
 
     assert adapter.documents == [("555000111", str(artifact))], "the customer's chat got the file"
+    assert adapter.captions == [f"РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО · карточка {task_id}\nв работе"]
     (row,) = _journals(board)
     assert row["task_id"] == task_id
     assert row["chat_id"] == "555000111"
@@ -162,7 +167,7 @@ def test_a_transport_failure_is_journalled_as_failed_not_delivered(board, regist
     artifact.write_bytes(b"%PDF-1.4 report")
 
     class _FailingAdapter(_RecordingAdapter):
-        async def send_document(self, *, chat_id, file_path, metadata=None):
+        async def send_document(self, *, chat_id, file_path, caption=None, metadata=None):
             raise OSError("telegram upload failed")
 
     _deliver(_FailingAdapter(), task, chat_id="555000111", artifact=artifact, subject="person/anna")
