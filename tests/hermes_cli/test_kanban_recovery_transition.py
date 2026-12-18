@@ -270,8 +270,8 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
         parent = kb.create_task(conn, title="parent", assignee="worker")
         kb.complete_task(conn, parent, summary="parent complete")
         tid = kb.create_task(conn, title="child", assignee="worker", parents=[parent])
-        with kb.write_txn(conn):
-            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "ready"
         assert kb.claim_task(conn, tid, claimer="worker") is not None
         assert kb.block_task(conn, tid, reason="connection reset synthetic", kind="transient")
         ev = [e for e in kb.list_events(conn, tid) if e.kind == "blocked"][-1].id
@@ -283,8 +283,23 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
         source_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
         assert kb.request_review(conn, tid, summary="ready for independent review", reviewer="reviewer")
         assert kb.get_task(conn, tid).status == "review"
-        assert not stream.since(epoch, cursor)["events"]
-        assert not journal.exists()
+        def snapshot():
+            return {
+                "status": kb.get_task(conn, tid).status,
+                "events": [{"id": e.id, "kind": e.kind, "payload": e.payload}
+                           for e in kb.list_events(conn, tid)],
+                "stream": stream.since(epoch, cursor)["events"],
+                "journal": [json.loads(line) for line in journal.read_text().splitlines()]
+                           if journal.exists() else [],
+                "journal_exists": journal.exists(),
+            }
+
+        before = snapshot()
+        print("LOCAL_SNAPSHOT_BEFORE=" + json.dumps(before, ensure_ascii=False, sort_keys=True))
+        assert before["status"] == "review"
+        assert any(e["kind"] == "claimed" for e in before["events"])
+        assert not any(e["kind"] == "completed" for e in before["events"])
+        assert not before["stream"] and not before["journal_exists"]
         assert kb.complete_task(conn, tid, summary="review accepted", metadata={"artifacts": [str(artifact)]})
         _, events = kbn.unseen_events_for_sub(conn, task_id=tid, platform="local", chat_id=chat,
                                              kinds=["completed"])
@@ -303,4 +318,10 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
         assert receipt["task_id"] == tid and receipt["event_kind"] == "completed"
         assert receipt["platform"] == "local" and receipt["verdict"] == "failed"
         assert receipt["reason"] == "attachment-unsupported:1"
+        after = snapshot()
+        print("LOCAL_SNAPSHOT_AFTER=" + json.dumps(after, ensure_ascii=False, sort_keys=True))
+        assert after["status"] == "done"
+        assert [e["kind"] for e in after["events"]].count("completed") == 1
+        assert after["journal_exists"] and after["journal"][-1] == receipt
+        assert after["stream"] == frames
         print(f"LOCAL_PROBE path={published} sha256={source_hash} outcome={outcome} receipt={receipt}")
