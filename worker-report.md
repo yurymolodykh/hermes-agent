@@ -27,3 +27,46 @@
 
 ## Итог / для 15-sre-qa
 Кандидат корректен и проверен живым прогоном на уровне запуска: подключение воркера под -P и анонимизированная причина `managed_worker_import_failed` вместо одиночного EOF. Недостающая часть — сквозной раунд родителя с контрольной карточкой и артефактом на локальной доске — невозможен в ACL песочницы 03 (замерен PermissionError на install-state/.install.lock; общий .git/config недоступен). Это замер, не домысел: полный результат критерия 2 требует отдельной PM-установки с локальной доской (владелец/02-hermes-platform). Активация не выполнялась.
+
+
+## Дополнение (2026-12-18, после снятия барьера t_d844f064): сквозной раунд на изолированной установке
+
+Изолированная установка `pm-isolated` (t_d844f064) дала доступные `.git` и `.install.lock` — сквозной
+раунд родителя с реальной контрольной карточкой стал выполним без активации рабочей системы.
+
+### Подтверждённый остаточный дефект (исправлен)
+- Ревизия кандидата `557fd9cecc` (полный checkout в scratch-дереве `cand-6fef1a07`) + живой прогон
+  `tests/gateway/fixtures/kanban_owner_probe.py` (реальный gateway, board `owned`, loopback-модель,
+  реальный dispatcher): `rc=1`, воркер завершался до запроса к модели с
+  `Kanban owner refused: invalid_kanban_claim`.
+- Причина (замерено трассировкой в `gateway/session_kanban.py`):
+  `hermes_cli/kanban_db_dispatch_split.py::run_tick(conn, board, ...)` принимает `board`, но вызывает
+  `locked_tick(conn, **tick_kwargs)` БЕЗ `board=board` (стр. 94 и 100). Воркер, поднятый тиком с
+  `board='owned'`, получал `HERMES_KANBAN_BOARD=default` и `HERMES_KANBAN_DB=.../state/kanban.db`
+  (файла нет) и отказ владельца `invalid_kanban_claim` (FileNotFoundError в `build_kanban_policy`).
+- Исправление (2 строки): `locked_tick(conn, board=board, **tick_kwargs)` в обоих вызовах.
+  Файлы: `hermes_cli/kanban_db_dispatch_split.py` (+ новый регресс-тест
+  `tests/hermes_cli/test_kanban_dispatch_split_board.py`).
+- Регресс-тест red на базе: до правки прогон падал на `invalid_kanban_claim`, после — зелёный
+  (6 passed: `test_kanban_dispatch_split_board.py`, `test_kanban_split_outside_dispatch_lock.py`,
+  `test_kanban_dispatch_lock.py`).
+- Сквозной прогон контрольной карточки после правки:
+  `rc=0; task_status=done; run_outcome=completed; admissions=1; tools=true; task_context=true;
+  skill_context=true; hook_effect=true; stable_prefix=true; retry_same_session=true`
+  (та же правка на базе `557fd9cecc^` тоже даёт `rc=0` — дефект диспетчера, не воркера).
+- Обезличенная диагностика отказа (критерий 2, вторая часть) — подтверждена ранее:
+  `{"type":"error","reason":"managed_worker_import_failed"}` вместо EOF (см. выше, .worker-probe/evidence.md).
+
+### Критерий 3 (обратное переключение на копии)
+- Активация не выполнялась. Переключение выполнено в scratch-деревьях:
+  `cand-6fef1a07` = 557fd9cecc + правка (сквозной прогон rc=0);
+  `base-6fef1a07` = 557fd9cecc^ + та же правка (rc=0) и без правки — отказ;
+  возврат к `pm-isolated/workspace` (main) — рабочий кандидат не затронут, рабочая установка не менялась.
+- SHA-256 рабочего кандидата `gateway/session_managed_worker.py` не изменился:
+  `2c30e7029917e3f368cd31579eb0713f2cb90a5ac7285568285c799e110c5a08`.
+
+### Ограничения
+- В рабочем дереве 03 (worktree) — частичный checkout без `tests/conftest.py`; тесты прогонялись в
+  полном scratch-дереве `cand-6fef1a07` (ревизия 557fd9cecc + правка) с venv
+  `scratch/t_f3528b8c/testvenv` и site-packages установки 5df5ee3435487653.
+- Коммит в общую ветку — за оркестратором/15-sre-qa (ACL профиля 03: `.git/config` недоступен).
