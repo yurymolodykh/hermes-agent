@@ -12,8 +12,11 @@ plus the flag-off equivalence (old path) and the local delivery receiver.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,6 +32,7 @@ def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (home / "profiles" / "worker").mkdir(parents=True)
     (home / "profiles" / "worker" / "config.yaml").write_text("model: synthetic\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
@@ -250,34 +254,53 @@ def test_ab_old_path_and_new_path_differ_on_the_repeat(kanban_home, monkeypatch)
 
 
 def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, monkeypatch):
-    """The local receiver (platform='local') lets the whole chain finish with no network."""
+    """A completed child publishes its artifact path; local does not attach a copy."""
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.session_events import SessionEvents
+    from gateway.session_local import LocalSessionAdapter
+
+    monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "0")
+    stream = SessionEvents()
+    epoch, cursor = stream.watermark()
+    chat = "local-receiver-1"
+    adapter = LocalSessionAdapter(SimpleNamespace(sessions={chat: SimpleNamespace(event_stream=stream)}))
+    journal = kanban_home / "logs" / "notify-delivery.jsonl"
     _set_flag(monkeypatch, True)
     with kbc.connect_closing() as conn:
-        _set_flag(monkeypatch, True)
-        tid, ev = _blocked_card(conn, "connection reset synthetic")
-        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-receiver-1")
+        parent = kb.create_task(conn, title="parent", assignee="worker")
+        kb.complete_task(conn, parent, summary="parent complete")
+        tid = kb.create_task(conn, title="child", assignee="worker", parents=[parent])
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.block_task(conn, tid, reason="connection reset synthetic", kind="transient")
+        ev = [e for e in kb.list_events(conn, tid) if e.kind == "blocked"][-1].id
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id=chat)
         assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
-        assert kb.get_task(conn, tid).status == "ready"
         assert kb.claim_task(conn, tid, claimer="worker") is not None
         artifact = kanban_home / "result.txt"
         artifact.write_text("synthetic accepted artifact\n")
+        source_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
         assert kb.request_review(conn, tid, summary="ready for independent review", reviewer="reviewer")
         assert kb.get_task(conn, tid).status == "review"
-        assert kb.complete_task(conn, tid, summary="review accepted", metadata={"artifacts": [str(artifact)]}) is True
-        assert kb.get_task(conn, tid).status == "done"
-        cursor, events = kbn.unseen_events_for_sub(
-            conn, task_id=tid, platform="local", chat_id="local-receiver-1",
-            kinds=["completed"],
-        )
+        assert not stream.since(epoch, cursor)["events"]
+        assert not journal.exists()
+        assert kb.complete_task(conn, tid, summary="review accepted", metadata={"artifacts": [str(artifact)]})
+        _, events = kbn.unseen_events_for_sub(conn, task_id=tid, platform="local", chat_id=chat,
+                                             kinds=["completed"])
         assert [e.kind for e in events] == ["completed"]
-        assert cursor >= events[-1].id
-        # The local receiver is a board row only: no external platform adapter.
-        subs = conn.execute(
-            "SELECT platform, chat_id FROM kanban_notify_subs WHERE task_id=?", (tid,),
-        ).fetchall()
-        assert [tuple(s) for s in subs] == [("local", "local-receiver-1")]
-        assert events[-1].payload["summary"] == "review accepted"
-        paths = events[-1].payload["artifacts"]
-        received = (kanban_home / "received.txt")
-        received.write_bytes(Path(paths[0]).read_bytes())
-        assert received.read_bytes() == artifact.read_bytes()
+        outcome = asyncio.run(GatewayKanbanWatchersMixin()._deliver_kanban_artifacts(
+            adapter=adapter, chat_id=chat, metadata={}, event_payload=events[0].payload,
+            task=kb.get_task(conn, tid), event_kind="completed"))
+        frames = stream.since(epoch, cursor)["events"]
+        assert len(frames) == 1 and frames[0]["type"] == "message.interim"
+        text = frames[0]["payload"]["text"]
+        published = text.split('::preview{file="', 1)[1].split('"}', 1)[0]
+        assert Path(published).is_file()
+        assert hashlib.sha256(Path(published).read_bytes()).hexdigest() == source_hash
+        assert outcome.startswith("unconfirmed:1/1")
+        receipt = json.loads(journal.read_text().splitlines()[-1])
+        assert receipt["task_id"] == tid and receipt["event_kind"] == "completed"
+        assert receipt["platform"] == "local" and receipt["verdict"] == "failed"
+        assert receipt["reason"] == "attachment-unsupported:1"
+        print(f"LOCAL_PROBE path={published} sha256={source_hash} outcome={outcome} receipt={receipt}")
