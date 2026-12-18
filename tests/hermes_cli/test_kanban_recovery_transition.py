@@ -173,37 +173,35 @@ def test_ab5_no_route_keeps_work_local_without_delivery(kanban_home, monkeypatch
 
 
 def test_pr1_forbidden_actor_leaves_state_unchanged(kanban_home, monkeypatch):
-    """ПР-1: the transition layer refuses a forbidden actor and changes nothing.
-
-    Through the standard entry the actor is the operator (can_act=True), so the
-    refusal is proven on the layer the entry calls: ``run_transition`` with
-    ``Access(can_act=False)`` on the same episode/board snapshot.
-    """
+    """Workers cannot invoke the orchestrator-only standard recovery entry."""
     _set_flag(monkeypatch, True)
-    from hermes_cli import kanban_recovery_transition as krt
-    from block_triage import recover
-    from block_triage.diagnose import diagnose
-
     with kbc.connect_closing() as conn:
-        tid, _ev = _blocked_card(conn, "действие над защищённым объектом", kind="capability")
-        before = (kb.get_task(conn, tid).status, len(kb.list_events(conn, tid)),
-                  len(kb.list_runs(conn, tid)))
-        episode = krt.Episode(task_id=tid, kind="capability",
-                              reason="действие над защищённым объектом", area="capability",
-                              evidence_locator="src://protected", input_version="ev1",
-                              assignee="worker")
-        board = krt.Board(sources={"src://protected"}, routes={"worker"})
-        verdict = diagnose(episode, board)
-        queue = recover.Queue(routes={"worker"})
-        log = recover.DecisionLog()
-        d = recover.run_transition(episode, verdict, board, queue,
-                                   recover.Access(actor="nobody", can_act=False), log,
-                                   real_assignee="worker")
-        assert d.action == "deny" and d.ok is False
-        assert queue.attempts == 0 and not queue.cards
-        after = (kb.get_task(conn, tid).status, len(kb.list_events(conn, tid)),
-                 len(kb.list_runs(conn, tid)))
+        tid, ev = _blocked_card(conn, "действие над защищённым объектом", kind="capability")
+        before = (kb.get_task(conn, tid), kb.list_events(conn, tid), kb.list_runs(conn, tid))
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        assert _cli_unblock(tid, ev, "src://protected") != 0
+        after = (kb.get_task(conn, tid), kb.list_events(conn, tid), kb.list_runs(conn, tid))
         assert before == after
+
+
+def test_confirmation_after_missing_evidence_releases_shared_failure_once(kanban_home, monkeypatch):
+    _set_flag(monkeypatch, True)
+    with kbc.connect_closing() as conn:
+        other, other_ev = _blocked_card(conn, "connection reset synthetic")
+        assert _cli_unblock(other, other_ev, "src://repair") == 0
+        tid, ev = _blocked_card(conn, "connection reset synthetic")
+        initial_runs = len(kb.list_runs(conn, tid))
+        assert _cli_unblock(tid, ev) == 0
+        assert kb.get_task(conn, tid).status == "blocked"
+        assert _cli_unblock(tid, ev, "src://repair") == 0
+        assert kb.get_task(conn, tid).status == "ready"
+        assert _decisions(conn, tid)[-1]["modelled_action"] == "probe"
+        assert _decisions(conn, tid)[-1]["action"] == "resumed"
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="accepted")
+        assert _cli_unblock(tid, ev, "src://repair") == 0
+        assert len(kb.list_runs(conn, tid)) == initial_runs + 1
+        assert _decisions(conn, tid)[-1]["modelled_action"] == "repeat_noop"
 
 
 def test_ab_old_path_and_new_path_differ_on_the_repeat(kanban_home, monkeypatch):
@@ -261,7 +259,11 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
         assert _cli_unblock(tid, ev, "src://confirmed-repair") == 0
         assert kb.get_task(conn, tid).status == "ready"
         assert kb.claim_task(conn, tid, claimer="worker") is not None
-        assert kb.complete_task(conn, tid, summary="synthetic local result accepted") is True
+        artifact = kanban_home / "result.txt"
+        artifact.write_text("synthetic accepted artifact\n")
+        assert kb.request_review(conn, tid, summary="ready for independent review", reviewer="reviewer")
+        assert kb.get_task(conn, tid).status == "review"
+        assert kb.complete_task(conn, tid, summary="review accepted", metadata={"artifacts": [str(artifact)]}) is True
         assert kb.get_task(conn, tid).status == "done"
         cursor, events = kbn.unseen_events_for_sub(
             conn, task_id=tid, platform="local", chat_id="local-receiver-1",
@@ -274,4 +276,8 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
             "SELECT platform, chat_id FROM kanban_notify_subs WHERE task_id=?", (tid,),
         ).fetchall()
         assert [tuple(s) for s in subs] == [("local", "local-receiver-1")]
-        assert events[-1].payload["summary"] == "synthetic local result accepted"
+        assert events[-1].payload["summary"] == "review accepted"
+        paths = events[-1].payload["artifacts"]
+        received = (kanban_home / "received.txt")
+        received.write_bytes(Path(paths[0]).read_bytes())
+        assert received.read_bytes() == artifact.read_bytes()

@@ -18,7 +18,7 @@ from block_triage import recover
 from block_triage.diagnose import Board, Episode, diagnose
 
 # Model actions that mean "the card may be released for a new attempt".
-_RELEASE_ACTIONS = frozenset({"claim", "clarify", "retry_assignee"})
+_RELEASE_ACTIONS = frozenset({"claim", "clarify", "retry_assignee", "probe"})
 # Model actions that already ran and are durable in the decision log.
 _MARKED_ACTIONS = frozenset({"claim", "clarify", "probe", "interne_work", "retry_assignee"})
 
@@ -97,7 +97,8 @@ def _restored_log(task_rows: list[dict]) -> recover.DecisionLog:
         ep = _episode_from_row(p, p.get("card") or "")
         verdict = _diagnose(ep, Board(sources={ep.evidence_locator},
                                       routes={p.get("assignee")} if p.get("assignee") else set()))
-        if p.get("modelled_action") in _MARKED_ACTIONS:
+        action = p.get("modelled_action")
+        if action in _MARKED_ACTIONS and (action not in _RELEASE_ACTIONS | {"probe"} or p.get("action") == "resumed"):
             log.mark(ep, verdict)
         if p.get("modelled_action") == "ask_owner":
             log._episode_owner_asked.add(ep.task_id)
