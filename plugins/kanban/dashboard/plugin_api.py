@@ -573,12 +573,12 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
             with boundary_cm:
                 task_id = kanban_db.create_task(
                     conn, created_by=created_by, board=board,
-                    attestation_subject=attestation_subject, **payload.model_dump(),
+                    **payload.model_dump(),
                 )
         else:
             task_id = kanban_db.create_task(
                 conn, created_by=created_by, board=board,
-                attestation_subject=attestation_subject, **payload.model_dump(),
+                **payload.model_dump(),
             )
         _subscribe_customer(conn, task_id, created_by)
         task = kanban_db.get_task(conn, task_id)

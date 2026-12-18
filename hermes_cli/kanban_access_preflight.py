@@ -55,13 +55,18 @@ def request_boundary(subject: str):
     """Bind the verified request subject for the duration of the confirmed request.
 
     The dashboard endpoint enters this context around card creation; the attestation
-    writer refuses to run outside it (or for a different subject).
+    writer takes the subject from this context and refuses to run outside it.
     """
     token = _REQUEST_BOUNDARY.set(str(subject or "").strip() or None)
     try:
         yield
     finally:
         _REQUEST_BOUNDARY.reset(token)
+
+
+def request_subject() -> Optional[str]:
+    """Return the subject currently bound to the verified request, if any."""
+    return _REQUEST_BOUNDARY.get()
 
 
 def enabled() -> bool:
@@ -143,30 +148,19 @@ def get_attestation(conn, task_id: str) -> Optional[dict[str, Any]]:
 
 
 def record_attestation(
-    conn, task_id: str, subject: str, *, source: str = SOURCE_REQUEST,
+    conn, task_id: str, *, source: str = SOURCE_REQUEST,
     ttl_seconds: int = ATTESTATION_TTL_SECONDS, attestor: str = ATTESTOR_DASHBOARD,
     now: Optional[int] = None, policy_revision_value: Optional[str] = None,
 ) -> dict[str, Any]:
     """Write the initiator attestation for *task_id* at the confirmed request boundary.
 
     п. 14: this refuses to run inside a worker tour (``caller_subject()`` non-empty) or
-    without a subject — the attestation is written only by the surface that holds a
+    without a request boundary — the attestation is written only by the surface that holds a
     verified request identity (dashboard HTTP), never from a worker / CLI context.
     """
-    subject = str(subject or "").strip()
-    if not subject:
-        raise ValueError("attestation requires a non-empty subject")
-    actor = _caller_subject()
-    if actor:
-        raise PermissionError(
-            "identity attestation is recorded only at the confirmed request boundary; "
-            f"a worker/CLI turn (actor={actor!r}) cannot write one"
-        )
-    if _REQUEST_BOUNDARY.get() != subject:
-        raise PermissionError(
-            "identity attestation is recorded only at the confirmed request boundary; "
-            "no authenticated request context is bound to this subject"
-        )
+    subject = _REQUEST_BOUNDARY.get()
+    if not subject or _caller_subject():
+        raise PermissionError("identity attestation requires a confirmed request boundary")
     issued = int(now if now is not None else time.time())
     expires = issued + int(ttl_seconds)
     revision = policy_revision_value or policy_revision()
@@ -286,7 +280,9 @@ def preflight(
             "policy_revision": revision, "objects": 0,
         }
     att = get_attestation(conn, task_id) or {}
-    if actor_subject is not None:
+    if phase == "create":
+        actor = _REQUEST_BOUNDARY.get()
+    elif actor_subject is not None and phase == "dispatch":
         actor = actor_subject
     else:
         # The actor is NEVER inferred from the attestation itself: only an explicit
@@ -333,4 +329,8 @@ def executor_subject(conn, task_id: str) -> Optional[str]:
     """
     att = get_attestation(conn, task_id) or {}
     subject = str(att.get("subject") or "").strip()
-    return subject or None
+    if (att.get("source") != SOURCE_REQUEST or not subject
+            or (att.get("expires_at") or 0) <= time.time()
+            or att.get("policy_revision") != policy_revision()):
+        return None
+    return subject
