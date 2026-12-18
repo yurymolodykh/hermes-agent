@@ -1,0 +1,514 @@
+{
+  "old": [
+    {
+      "card": "a1",
+      "cause": "один технический отказ у нескольких карточек",
+      "incident_id": "INC-fa20001d78",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "связать эпизоды в один инцидент; не дублировать ремонт на каждую карточку"
+    },
+    {
+      "card": "a2",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-5138ec397b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a3",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-5138ec397b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a4",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-5138ec397b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a5",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-5138ec397b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска|лочка",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "b1",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-a0b5fd7a8a",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "c1",
+      "cause": "не готова зависимость",
+      "incident_id": "INC-d9ec9f9328",
+      "new_work": true,
+      "checks": {
+        "граф": "незакрытые родители: ['p9']",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "не|готова|зависимость",
+      "next_step": "ждать события родителя (recompute_ready); новых работ не создавать"
+    },
+    {
+      "card": "d1",
+      "cause": "неясная постановка или гейт",
+      "incident_id": "INC-d8b6f949e1",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет",
+        "постановка": "needs_input или пустая причина"
+      },
+      "norm": "неясная|постановка|или",
+      "next_step": "предложить узкое уточнение (только предложение; разрешение действий не выдаётся)"
+    },
+    {
+      "card": "e1",
+      "cause": "нет источника",
+      "incident_id": "INC-a8c6d1336b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "локатор не допущен: fix://missing",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "пусто",
+      "next_step": "проверить допущенный локатор, версию входа и прежние попытки; при отсутствии локатора запросить локальную передачу"
+    },
+    {
+      "card": "f1",
+      "cause": "нет источника",
+      "incident_id": "INC-a8c6d1336b",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "локатор не допущен: fix://missing",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "проверить допущенный локатор, версию входа и прежние попытки; при отсутствии локатора запросить локальную передачу"
+    }
+  ],
+  "new": [
+    {
+      "card": "a1",
+      "cause": "один технический отказ у нескольких карточек",
+      "incident_id": "INC-c69a53cfd5",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "связать эпизоды в один инцидент; не дублировать ремонт на каждую карточку"
+    },
+    {
+      "card": "a2",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-955d63f556",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска|номер|один",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a3",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-955d63f556",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска|номер|один",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a4",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-9b244a398a",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "ошибка|записи|диска|номер|два",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "a5",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-d287b9932f",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска|елочка",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "b1",
+      "cause": "технический отказ (один эпизод)",
+      "incident_id": "INC-0352f40383",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "повтор тем же исполнителем без создания новых работ"
+    },
+    {
+      "card": "c1",
+      "cause": "не готова зависимость",
+      "incident_id": "INC-3ae9de3286",
+      "new_work": true,
+      "checks": {
+        "граф": "незакрытые родители: ['p9']",
+        "источник": "ok",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "не|готова|зависимость|parent|x",
+      "next_step": "ждать события родителя (recompute_ready); новых работ не создавать"
+    },
+    {
+      "card": "d1",
+      "cause": "неясная постановка или гейт",
+      "incident_id": "INC-28449e455f",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "ok",
+        "назначение": "не указано",
+        "прежние_попытки": "нет",
+        "постановка": "needs_input или пустая причина"
+      },
+      "norm": "неясная|постановка|или|гейт",
+      "next_step": "предложить узкое уточнение (только предложение; разрешение действий не выдаётся)"
+    },
+    {
+      "card": "e1",
+      "cause": "нет источника",
+      "incident_id": "INC-87c55c0955",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "локатор не допущен: fix://missing",
+        "назначение": "неизвестное назначение: nobody",
+        "прежние_попытки": "нет"
+      },
+      "norm": "пусто",
+      "next_step": "проверить допущенный локатор, версию входа и прежние попытки; при отсутствии локатора запросить локальную передачу"
+    },
+    {
+      "card": "f1",
+      "cause": "нет источника",
+      "incident_id": "INC-c69a53cfd5",
+      "new_work": true,
+      "checks": {
+        "граф": "ok",
+        "источник": "локатор не допущен: fix://missing",
+        "назначение": "ok",
+        "прежние_попытки": "нет"
+      },
+      "norm": "сбой|диска",
+      "next_step": "проверить допущенный локатор, версию входа и прежние попытки; при отсутствии локатора запросить локальную передачу"
+    }
+  ],
+  "compat_diff": [
+    {
+      "card": "a1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-fa20001d78",
+          "new": "INC-c69a53cfd5"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": null
+    },
+    {
+      "card": "a2",
+      "changed": {
+        "incident_id": {
+          "old": "INC-5138ec397b",
+          "new": "INC-955d63f556"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": {
+        "old": "ошибка|записи|диска",
+        "new": "ошибка|записи|диска|номер|один"
+      }
+    },
+    {
+      "card": "a3",
+      "changed": {
+        "incident_id": {
+          "old": "INC-5138ec397b",
+          "new": "INC-955d63f556"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": {
+        "old": "ошибка|записи|диска",
+        "new": "ошибка|записи|диска|номер|один"
+      }
+    },
+    {
+      "card": "a4",
+      "changed": {
+        "incident_id": {
+          "old": "INC-5138ec397b",
+          "new": "INC-9b244a398a"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": {
+        "old": "ошибка|записи|диска",
+        "new": "ошибка|записи|диска|номер|два"
+      }
+    },
+    {
+      "card": "a5",
+      "changed": {
+        "incident_id": {
+          "old": "INC-5138ec397b",
+          "new": "INC-d287b9932f"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": {
+        "old": "сбой|диска|лочка",
+        "new": "сбой|диска|елочка"
+      }
+    },
+    {
+      "card": "b1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-a0b5fd7a8a",
+          "new": "INC-0352f40383"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": null
+    },
+    {
+      "card": "c1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-d9ec9f9328",
+          "new": "INC-3ae9de3286"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": {
+        "old": "не|готова|зависимость",
+        "new": "не|готова|зависимость|parent|x"
+      }
+    },
+    {
+      "card": "d1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-d8b6f949e1",
+          "new": "INC-28449e455f"
+        }
+      },
+      "checks_diff": {
+        "назначение": {
+          "old": "ok",
+          "new": "не указано"
+        }
+      },
+      "norm_diff": {
+        "old": "неясная|постановка|или",
+        "new": "неясная|постановка|или|гейт"
+      }
+    },
+    {
+      "card": "e1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-a8c6d1336b",
+          "new": "INC-87c55c0955"
+        }
+      },
+      "checks_diff": {
+        "назначение": {
+          "old": "ok",
+          "new": "неизвестное назначение: nobody"
+        }
+      },
+      "norm_diff": null
+    },
+    {
+      "card": "f1",
+      "changed": {
+        "incident_id": {
+          "old": "INC-a8c6d1336b",
+          "new": "INC-c69a53cfd5"
+        }
+      },
+      "checks_diff": {},
+      "norm_diff": null
+    }
+  ],
+  "incident_id_compat": {
+    "equal_total": 0,
+    "total": 10,
+    "detail": {
+      "a1": {
+        "old_id": "INC-fa20001d78",
+        "new_id": "INC-c69a53cfd5",
+        "equal": false
+      },
+      "a2": {
+        "old_id": "INC-5138ec397b",
+        "new_id": "INC-955d63f556",
+        "equal": false
+      },
+      "a3": {
+        "old_id": "INC-5138ec397b",
+        "new_id": "INC-955d63f556",
+        "equal": false
+      },
+      "a4": {
+        "old_id": "INC-5138ec397b",
+        "new_id": "INC-9b244a398a",
+        "equal": false
+      },
+      "a5": {
+        "old_id": "INC-5138ec397b",
+        "new_id": "INC-d287b9932f",
+        "equal": false
+      },
+      "b1": {
+        "old_id": "INC-a0b5fd7a8a",
+        "new_id": "INC-0352f40383",
+        "equal": false
+      },
+      "c1": {
+        "old_id": "INC-d9ec9f9328",
+        "new_id": "INC-3ae9de3286",
+        "equal": false
+      },
+      "d1": {
+        "old_id": "INC-d8b6f949e1",
+        "new_id": "INC-28449e455f",
+        "equal": false
+      },
+      "e1": {
+        "old_id": "INC-a8c6d1336b",
+        "new_id": "INC-87c55c0955",
+        "equal": false
+      },
+      "f1": {
+        "old_id": "INC-a8c6d1336b",
+        "new_id": "INC-c69a53cfd5",
+        "equal": false
+      }
+    }
+  },
+  "rollback_determinism": {
+    "old_run1": "3d80e01860decaab9e054fa568235e5f9417e321affdde5f9b99b92ecbc25e6a",
+    "old_run2": "3d80e01860decaab9e054fa568235e5f9417e321affdde5f9b99b92ecbc25e6a",
+    "old_same": true,
+    "new_run1": "14b596057c91887d025e774739ed2675c8b4c32a0fc4c2246455be177203ba46",
+    "new_run2": "14b596057c91887d025e774739ed2675c8b4c32a0fc4c2246455be177203ba46",
+    "new_same": true
+  },
+  "suite": {
+    "old_success": false,
+    "old_tests": 4,
+    "new_success": true,
+    "new_tests": 4
+  },
+  "meta": {
+    "verified_package_sha256": {
+      "diagnose.py": "bdd90d802343f1c00f1597324f44e5cb07de287c772f1964ee343c72d6be5e74",
+      "original.py": "81b18a9cf7fc51d746fdbdd39d4ff462dcba5eed0c6f72dd3f0609e56b2a6db7",
+      "test_diagnose.py": "295210241d3a4de5440aadfe9f1817af9dcb4b2a7a99cb19d986beae6c14b27e"
+    },
+    "rollback_continuity": {
+      "distinct_a2_vs_a4_NEW": true,
+      "distinct_a2_vs_a4_OLD": false,
+      "a2_id_OLD": "INC-5138ec397b",
+      "a2_id_NEW": "INC-955d63f556",
+      "id_changes_on_rollback": true,
+      "interpretation": "old truncates normalized cause to 3 tokens -> distinct incidents re-merge; new uses full tokens+yo->e -> properly separated. every incident_id differs between versions."
+    },
+    "read_only": "diagnose()/normalize_cause()/incident_id()/_shared() are pure functions returning dataclasses; no file/network/mutation observed in source."
+  }
+}

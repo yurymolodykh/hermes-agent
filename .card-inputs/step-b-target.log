@@ -1,0 +1,36 @@
+/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.............................                                            [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_kanban_access_check.py::test_verified_request_allows_only_explicitly_authorized_object
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes0]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes1]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes2]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes3]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes4]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes5]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes6]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes7]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes8]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes9]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes10]
+PASSED tests/test_kanban_access_check.py::test_legacy_and_deferred_are_not_allow
+PASSED tests/test_kanban_access_check.py::test_expiry_revocation_and_provider_failure
+PASSED tests/test_kanban_access_preflight.py::test_flag_off_creates_and_claims_as_before
+PASSED tests/test_kanban_access_preflight.py::test_not_applicable_without_registry
+PASSED tests/test_kanban_access_preflight.py::test_create_phase_without_registry_is_unknown_not_applicable
+PASSED tests/test_kanban_access_preflight.py::test_dispatch_unknown_without_attestation_parks_card
+PASSED tests/test_kanban_access_preflight.py::test_expired_attestation_unknown
+PASSED tests/test_kanban_access_preflight.py::test_subject_mismatch_unknown
+PASSED tests/test_kanban_access_preflight.py::test_policy_revision_change_unknown
+PASSED tests/test_kanban_access_preflight.py::test_expired_object_deny_parks_card
+PASSED tests/test_kanban_access_preflight.py::test_revoked_object_deny
+PASSED tests/test_kanban_access_preflight.py::test_allow_with_valid_attestation
+PASSED tests/test_kanban_access_preflight.py::test_post_parent_phase_allows_after_parent_done
+PASSED tests/test_kanban_access_preflight.py::test_cli_cannot_record_or_supply_attestation
+PASSED tests/test_kanban_access_preflight.py::test_http_boundary_and_worker_actor
+PASSED tests/test_kanban_access_preflight.py::test_create_with_registry_without_attestation_is_refused
+PASSED tests/test_kanban_access_preflight.py::test_policy_revision_is_stable_and_moves_with_acl

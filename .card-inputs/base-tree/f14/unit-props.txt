@@ -1,0 +1,102 @@
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 
+=== ● ===
+Invalid unit name "●" escaped as "\xe2\x97\x8f" (maybe you should use systemd-escape?).
+success 0 0   n/a 

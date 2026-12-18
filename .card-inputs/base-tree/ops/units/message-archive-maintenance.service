@@ -1,0 +1,16 @@
+[Unit]
+Description=Ежемесячное обслуживание истории переписки Hermes: >60 суток -> архив (не удаление)
+Documentation=file:/home/hermes/.hermes/profiles/02-hermes-platform/durable/state-db-maintenance/REPORT.md
+# Не запускать одновременно с ночным обслуживанием state.db: оба берут VACUUM на тех же базах.
+After=hermes-state-db-maintenance.service
+
+[Service]
+Type=oneshot
+# HERMES_HOME — корень профилей; HERMES_REPO — дерево, чей hermes_state_archive исполняется.
+Environment=HERMES_HOME=/home/hermes/.hermes
+Environment=HERMES_REPO=/home/hermes/.hermes/hermes-agent
+Environment=ARCHIVE_DAYS=60
+ExecStart=/bin/bash /home/hermes/.hermes/hermes-agent/ops/units/message-archive-maintenance.sh
+# Архивация + VACUUM на 1.4 ГБ занимает минуты; не считаем это зависанием.
+TimeoutStartSec=3600
+Nice=10

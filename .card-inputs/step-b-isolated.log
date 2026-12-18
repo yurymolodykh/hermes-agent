@@ -1,0 +1,174 @@
+/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+s.................F........................F.F.......................... [ 98%]
+.                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_infrastructure_spawn_refusal_never_charges_the_card ___________
+
+kanban_home = PosixPath('/tmp/pytest-of-hermes/pytest-153/test_infrastructure_spawn_refu0/.hermes')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7eb3139f0cd0>
+all_assignees_spawnable = None
+
+    def test_infrastructure_spawn_refusal_never_charges_the_card(
+        kanban_home, monkeypatch, all_assignees_spawnable,
+    ):
+        """The host refusing to place a worker (managed gateway, user bus gone —
+        #114720) is not a card failure: through the REAL spawn boundary and the
+        real dispatcher accounting, ``consecutive_failures`` stays put, the breaker
+        never parks the card as a bare ``blocked``, the run is tagged
+        ``infrastructure`` and the guard spaces the retries. A control spawn
+        failure on the same card still counts."""
+        from tools import process_registry
+    
+        monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+        monkeypatch.setenv("INVOCATION_ID", "managed-gateway")
+        monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+        monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
+    
+        def spawn_via_real_boundary(task, workspace, board=None):
+            kbd._restart_safe_worker_argv(task, ["hermes", "chat"])  # raises: real probe verdict, real _degrade()
+            raise AssertionError("unreachable")
+    
+        with kbc.connect() as conn:
+            tid = kb.create_task(conn, title="bus is down", assignee="a")
+            for _ in range(3):
+                res = kbd.dispatch_once(conn, spawn_fn=spawn_via_real_boundary, failure_limit=2)
+                assert res.auto_blocked == []
+            row = conn.execute(
+                "SELECT status, block_kind, consecutive_failures, last_failure_error FROM tasks WHERE id = ?", (tid,),
+            ).fetchone()
+>           assert (row["status"], row["block_kind"], row["consecutive_failures"]) == ("ready", None, 0)
+E           AssertionError: assert ('blocked', 'capability', 0) == ('ready', None, 0)
+E             
+E             At index 0 diff: 'blocked' != 'ready'
+E             Use -v to get more diff
+
+tests/hermes_cli/test_kanban_db.py:582: AssertionError
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.0 %
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+WARNING  hermes_cli.kanban_db:kanban_db_workspace.py:772 kanban: scratch workspaces are ephemeral — they're deleted when the task completes. Use --workspace worktree: (git worktree) or --workspace dir:/abs/path (existing dir) to preserve worker output. (task t_6bd53a2c)
+WARNING  hermes_cli.kanban_db:kanban_db_dispatch.py:3311 kanban dispatcher: spawn of t_6bd53a2c deferred, host cannot place the worker: cannot create restart-safe systemd scope for gateway child: systemd-run --user --scope is unavailable (usually no reachable user D-Bus session at /run/user/1001/bus). On a system-level service install, run `sudo loginctl enable-linger <gateway-user>` and restart the gateway.
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.0 %
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.0 %
+_________ test_resolve_hermes_argv_prefers_module_form_over_path_shim __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7eb30b3a8980>
+
+    def test_resolve_hermes_argv_prefers_module_form_over_path_shim(monkeypatch):
+        """A `hermes` on PATH must not shadow the running install (#111569):
+        the module argv wins whenever ``hermes_cli`` is importable; only an
+        explicit ``$HERMES_BIN`` overrides it."""
+        import shutil
+        import sys
+        from hermes_cli import kanban_db_dispatch as kbd
+    
+        monkeypatch.delenv("HERMES_BIN", raising=False)
+        monkeypatch.setattr(shutil, "which", lambda name: "/tmp/planted/hermes")
+        monkeypatch.setattr(kbd, "_safe_which_no_cwd", lambda name: "/tmp/planted/hermes")
+>       assert kbd._resolve_hermes_argv() == [sys.executable, "-m", "hermes_cli.main"]
+E       AssertionError: assert ['/home/herme...mes_cli.main'] == ['/home/herme...mes_cli.main']
+E         
+E         At index 1 diff: '-P' != '-m'
+E         Left contains one more item: 'hermes_cli.main'
+E         Use -v to get more diff
+
+tests/hermes_cli/test_kanban_db.py:1589: AssertionError
+________ test_default_spawn_pins_repo_root_on_module_worker_pythonpath _________
+
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-153/test_default_spawn_pins_repo_r0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7eb30b01cd00>
+
+    def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monkeypatch):
+        """The dispatcher's worker must carry the import context of the install that spawned it.
+    
+        The worker is always ``sys.executable -m hermes_cli.kanban_worker_client`` (it only submits
+        the claim to the profile owner), and the worker env scrub strips Hermes-owned PYTHONPATH
+        entries, so a bare module child died on import and the board auto-blocked (#122299,
+        #122487, #122500). The spawned env must put the running install's root first on
+        PYTHONPATH. Main's carve-out for a resolved ``hermes`` shim path does not apply here: the
+        worker never runs the resolved CLI argv, so a ``$HERMES_BIN``/PATH shim can neither replace
+        the module child nor drop the pin.
+        """
+        import os
+        import sys
+        from pathlib import Path
+    
+        from hermes_cli import kanban_db_dispatch as kbd
+    
+        root = str(Path(kbd.__file__).resolve().parents[1])
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        monkeypatch.delenv("HERMES_BIN", raising=False)
+    
+        captured = {}
+    
+        class _FakePopen:
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["env"] = kwargs.get("env", {})
+                self.pid = 4242
+    
+        monkeypatch.setattr("subprocess.Popen", _FakePopen)
+    
+        task = kb.Task(
+            id="t_import_root", title="x", body=None, assignee="coder", status="ready",
+            priority=0, created_by=None, created_at=0, started_at=None, completed_at=None,
+            workspace_kind="worktree", workspace_path=str(tmp_path / "ws"), claim_lock=None,
+            claim_expires=None, tenant=None, branch_name=None,
+        )
+    
+        for resolved in ([sys.executable, "-m", "hermes_cli.main"], ["/opt/hermes/bin/hermes"]):
+            monkeypatch.setattr(kbd, "_resolve_hermes_argv", lambda resolved=resolved: resolved)
+            kbd._default_spawn(task, str(tmp_path / "ws"))
+>           assert captured["cmd"][-3:] == [sys.executable, "-m", "hermes_cli.kanban_worker_client"]
+E           AssertionError: assert ['-P', '-m', ...orker_client'] == ['/home/herme...orker_client']
+E             
+E             At index 0 diff: '-P' != '/home/hermes/.hermes/hermes-agent/.venv/bin/python'
+E             Use -v to get more diff
+
+tests/hermes_cli/test_kanban_db.py:1668: AssertionError
+=============================== warnings summary ===============================
+tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_dashboard_and_db_paths_produce_identical_outcomes
+  /home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/hermes_cli/test_kanban_db.py::test_infrastructure_spawn_refusal_never_charges_the_card
+FAILED tests/hermes_cli/test_kanban_db.py::test_resolve_hermes_argv_prefers_module_form_over_path_shim
+FAILED tests/hermes_cli/test_kanban_db.py::test_default_spawn_pins_repo_root_on_module_worker_pythonpath

@@ -1,0 +1,348 @@
+/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..................                                                       [100%]
+=============================== warnings summary ===============================
+tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_dashboard_and_db_paths_produce_identical_outcomes
+  /home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+______________ test_allowlist_without_default_skips_default_card _______________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.1 %
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+________ test_default_assignee_outside_allowlist_leaves_card_unassigned ________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.1 %
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+_________________ test_unset_allowlist_keeps_default_claimable _________________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.1 %
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+______ test_present_blank_or_null_allowlist_skips_all_cards[empty_string] ______
+------------------------------ Captured log call -------------------------------
+WARNING  hermes_cli.kanban_db:kanban_db_dispatch.py:2760 kanban: kanban.dispatch_profiles is present but empty — this home claims no cards; omit the key to allow any existing profile
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+________ test_present_blank_or_null_allowlist_skips_all_cards[bare_key] ________
+------------------------------ Captured log call -------------------------------
+WARNING  hermes_cli.kanban_db:kanban_db_dispatch.py:2760 kanban: kanban.dispatch_profiles is present but empty — this home claims no cards; omit the key to allow any existing profile
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+______________ test_allowlist_config_read_failure_skips_all_cards ______________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.kanban_db:kanban_db_dispatch.py:3540 kanban dispatch: spawn decision: gateway cpu n/a cores, live runs n/a, memory pressure 0.1 %
+WARNING  hermes_cli.kanban_db:kanban_db_dispatch.py:2750 kanban: could not read kanban.dispatch_profiles (OSError: config unavailable) — this home claims no cards until the config is readable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+________ test_reopen_demotes_done_descendants_with_events_and_comments _________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+____ test_running_descendant_event_precedes_termination_via_reclaim_helper _____
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+________________ test_counter_reset_on_invalidated_descendants _________________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+____________ test_dashboard_and_db_paths_produce_identical_outcomes ____________
+------------------------------ Captured log call -------------------------------
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browser-use' registered browser provider: browser-use
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-browserbase' registered browser provider: browserbase
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'browser-firecrawl' registered browser provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'default' registered delegation provider: default
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered image_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered image_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'krea' registered image_gen provider: krea
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'meta-ai-image-gen' registered image_gen provider: meta-ai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai' registered image_gen provider: openai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openai-codex' registered image_gen provider: openai-codex
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered image_gen provider: nous
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered image_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'deepinfra' registered video_gen provider: deepinfra
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'fal' registered video_gen provider: fal
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'openrouter' registered video_gen provider: openrouter
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'xai' registered video_gen provider: xai
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-brave-free' registered web provider: brave-free
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-ddgs' registered web provider: ddgs
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-exa' registered web provider: exa
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-firecrawl' registered web provider: firecrawl
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-keenable' registered web provider: keenable
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-openai-native' registered web provider: openai-native
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-parallel' registered web provider: parallel
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-perplexity' registered web provider: perplexity
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-searxng' registered web provider: searxng
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-tavily' registered web provider: tavily
+INFO     hermes_cli.plugins:plugins_context.py:180 Plugin 'web-xai' registered web provider: xai
+INFO     hermes_cli.plugins:plugins.py:542 Plugin discovery complete: 62 found, 58 enabled
+=========================== short test summary info ============================
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_allowlist_without_default_skips_default_card
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_default_assignee_outside_allowlist_leaves_card_unassigned
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_unset_allowlist_keeps_default_claimable
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_present_blank_or_null_allowlist_skips_all_cards[empty_string]
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_present_blank_or_null_allowlist_skips_all_cards[bare_key]
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_allowlist_config_read_failure_skips_all_cards
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_diagnostics_reports_resolved_allowlist[absent]
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_diagnostics_reports_resolved_allowlist[listed]
+PASSED tests/hermes_cli/test_kanban_dispatch_claim_allowlist.py::test_diagnostics_reports_resolved_allowlist[empty_list]
+PASSED tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_reopen_demotes_done_descendants_with_events_and_comments
+PASSED tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_running_descendant_event_precedes_termination_via_reclaim_helper
+PASSED tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_counter_reset_on_invalidated_descendants
+PASSED tests/hermes_cli/test_kanban_parent_reopen_invalidation.py::test_dashboard_and_db_paths_produce_identical_outcomes
+PASSED tests/hermes_cli/test_kanban_worker_session_source.py::test_worker_spawn_tags_session_source_kanban
+PASSED tests/hermes_cli/test_kanban_worker_session_source.py::test_kanban_rows_stay_out_of_the_session_list
+PASSED tests/hermes_cli/test_kanban_worker_session_source.py::test_retag_reclaims_legacy_worker_rows
+PASSED tests/hermes_cli/test_kanban_worker_session_source.py::test_retag_runs_once_per_workspaces_root
+PASSED tests/hermes_cli/test_kanban_worker_session_source.py::test_retag_gate_is_per_board

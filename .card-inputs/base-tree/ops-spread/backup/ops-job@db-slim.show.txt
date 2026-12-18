@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=Sun *-*-* 05:40:00 ; next_elapse=Sun 2026-12-13 05:40:00 MSK }
+AccuracyUSec=5min
+RandomizedDelayUSec=10min
+Persistent=yes
+Id=ops-job@db-slim.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

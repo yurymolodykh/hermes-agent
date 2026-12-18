@@ -1,0 +1,34 @@
+=== BEFORE: enable DefaultIOAccounting ===
+date: 2026-12-07T17:18:07+03:00
+--- /proc/pressure/io ---
+some avg10=11.46 avg60=8.37 avg300=4.57 total=115707443512
+full avg10=9.28 avg60=7.46 avg300=3.98 total=90814293935
+--- /proc/loadavg ---
+2.56 2.50 4.69 2/912 111234
+--- /proc/stat cpu ---
+cpu  235290882 80646236 51323513 661632981 69168138 0 1154945 0 0 0
+--- services with IOAccounting=yes ---
+●
+●
+●
+●
+●
+a17-disk24h-collect.service
+at-spi-dbus-bus.service
+camofox.service
+dbus-:1.11-org.a11y.atspi.Registry@0.service
+dbus-:1.5-org.freedesktop.secrets@0.service
+dbus-broker.service
+gvfs-daemon.service
+hermes-gateway.service
+hermes-image-gen-gateway.service
+maintenance-window-watch.service
+pipewire-pulse.service
+pipewire.service
+silero-tts.service
+speech-dispatcher.service
+vks-wake-word.service
+wireplumber.service
+xdg-desktop-portal.service
+xdg-document-portal.service
+xdg-permission-store.service

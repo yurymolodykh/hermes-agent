@@ -1,0 +1,38 @@
+# t_4faee894 — ночное окно 01:00–06:00, равномерное разнесение стартов
+# Все времена MSK. RandomizedDelaySec=45 (≤60 с по карточке) для всех изменённых.
+# Persistent не трогается (наследуется из существующих юнитов/drop-in).
+# Тяжёлые (H): backup, backup-verify, db-slim-vacuum, dbsnap, state-db-maintenance,
+#   snapshot-incr, disk, checkpoints-prune, db, db-slim, backup-prune.
+# Средние (M): git-prune, worktree-gc, logrotate, kanban-prune, disk-wear-nightly.
+# Лёгкие (L): secretsnap, acl-bindings, runaway-guard-daily, search-probe, loadprobe-daily.
+#
+# Дневная сетка (ежедневно):
+daily:
+  - {time: "01:00", job: ops-job@disk-wear-nightly, w: M, note: "см. finding: 6 накопленных OnCalendar, сбрасывать до одного"}
+  - {time: "01:12", job: ops-job@secretsnap, w: L}
+  - {time: "01:25", job: ops-job@backup, w: H}
+  - {time: "01:37", job: ops-job@acl-bindings, w: L}
+  - {time: "01:50", job: ops-job@backup-verify, w: H}
+  - {time: "02:02", job: runaway-guard-daily, w: L}
+  - {time: "02:15", job: ops-job@db-slim-vacuum, w: H}
+  - {time: "02:27", job: ops-job@search-probe, w: L}
+  - {time: "02:40", job: ops-job@dbsnap, w: H}
+  - {time: "02:52", job: ops-job@worktree-gc, w: M}
+  - {time: "03:05", job: hermes-state-db-maintenance, w: H}
+  - {time: "03:17", job: ops-job@logrotate, w: M}
+  - {time: "03:30", job: ops-job@snapshot-incr, w: H}
+  - {time: "03:55", job: ops-job@disk, w: H}
+  - {time: "04:20", job: hermes-checkpoints-prune, w: H}
+  - {time: "04:40", job: loadprobe-daily, w: L, note: "НЕ ТРОГАТЬ — transient-юнит чужого коллектора, остаётся как есть"}
+  - {time: "04:55", job: ops-job@git-prune, w: M, note: "перенесён из 06:20 внутрь окна"}
+# Воскресные (сверху дневной сетки):
+weekly_sunday:
+  - {time: "05:10", job: ops-job@backup-prune, w: H}
+  - {time: "05:25", job: ops-job@kanban-prune, w: M}
+  - {time: "05:35", job: ops-job@db, w: H}
+  - {time: "05:55", job: ops-job@db-slim, w: H}
+# Проверки:
+#  - тяжёлые между собой: минимум 20 мин (db 05:35 → db-slim 05:55 = 20)
+#  - именованные карточкой задания: минимум 15 мин между стартами
+#  - все старты внутри 01:00–06:00 (максимум 05:55 + 45 с рандома + AccuracySec)
+#  - loadprobe-daily 04:40 не тронут; git-prune 04:55 даёт к нему 15 мин

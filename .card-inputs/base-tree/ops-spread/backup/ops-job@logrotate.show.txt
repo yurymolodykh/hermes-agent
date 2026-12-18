@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 03:40:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 03:40:00 MSK }
+AccuracyUSec=30s
+RandomizedDelayUSec=20s
+Persistent=no
+Id=ops-job@logrotate.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

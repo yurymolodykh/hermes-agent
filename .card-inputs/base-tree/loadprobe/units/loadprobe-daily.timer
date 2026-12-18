@@ -1,0 +1,10 @@
+[Unit]
+Description=loadprobe: суточная сводка нагрузки (04:40)
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+Persistent=true
+Unit=loadprobe-daily.service
+
+[Install]
+WantedBy=timers.target

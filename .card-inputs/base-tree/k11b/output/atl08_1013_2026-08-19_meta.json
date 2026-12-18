@@ -1,0 +1,16 @@
+{
+ "product": "ATL08",
+ "trackId": 1013,
+ "date": "2026-08-19",
+ "point": [
+  31.8,
+  54.5
+ ],
+ "window_m": 1500,
+ "n_points": 116,
+ "source": "OpenAltimetry (NASA ICESat-2 ATL08, no account)",
+ "beams": [
+  "gt1l",
+  "gt1r"
+ ]
+}

@@ -1,0 +1,692 @@
+"""Skin + config-change watcher: on-disk signatures for skin/pet/cron/sessions/platforms/
+pairing/bot-relay state and the broadcast loop that pushes *.changed events. Bodies are
+rebound onto server.py's globals at install time (method_ctx.bind_module)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import threading
+import time
+from pathlib import Path
+
+from .method_ctx import HandlerRegistry, bind_module
+
+_registry = HandlerRegistry()
+
+
+def resolve_skin() -> dict:
+    return skin_payload(_load_cfg())
+
+
+def skin_payload(config: dict) -> dict:
+    """The ``skin.changed`` / ``gateway.ready`` skin for ``config``'s ``display.skin`` (``{}`` when the
+    skin engine fails). Pure of server state: the shared owner calls it under the profile's scope."""
+    try:
+        from hermes_cli.skin_engine import init_skin_from_config, get_active_skin
+        init_skin_from_config(config)
+        skin = get_active_skin()
+        # light/dark are paired palettes: the TUI prefers the block matching terminal polarity.
+        return {
+            "name": skin.name, "colors": skin.colors,
+            "light_colors": skin.light_colors, "dark_colors": skin.dark_colors,
+            "branding": skin.branding, "banner_logo": skin.banner_logo,
+            "banner_hero": skin.banner_hero, "tool_prefix": skin.tool_prefix,
+            "help_header": (skin.branding or {}).get("help_header", ""),
+            # Raw user CSS for the desktop GUI's <style> tag (32 KiB cap in the skin engine).
+            "customCSS": skin.custom_css}
+    except Exception:  # health: allow BLE001 -- moved unchanged from resolve_skin (main keeps the same handler): a broken skin file boots the default theme
+        return {}
+
+
+# (name, user-file mtime) of the last skin broadcast: ``skin.changed`` fires on a name
+# switch OR a live color edit of the active skin, and nothing else.
+_last_skin_sig: tuple[str, float | None] | None = None
+
+
+def _watcher_home() -> Path:
+    """Active profile home for the change watcher's signature probes."""
+    override = get_hermes_home_override()
+    return Path(override if isinstance(override, str) and override else _hermes_home)
+
+
+def _watcher_mtime_ns(path: Path):
+    """``st_mtime_ns`` of ``path``, or None when it cannot be stat'ed."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _home_mtime_ns(*parts: str):
+    return _watcher_mtime_ns(_watcher_home().joinpath(*parts))
+
+
+def _newest_mtime_ns(paths) -> int | None:
+    """Max ``st_mtime_ns`` across ``paths`` (unstat-able ignored); None when none stat'ed."""
+    return max((m for m in map(_watcher_mtime_ns, paths) if m is not None), default=None)
+
+
+def _files_sig(paths) -> tuple:
+    """Sorted ``(path, mtime_ns, size)`` per stat-able file in ``paths``.
+
+    For multi-file signatures, unlike a newest-mtime max: a file added, removed or rewritten in
+    the same timestamp tick as the current newest one (coarse-mtime filesystems) still moves it.
+    """
+    entries = []
+    for path in paths:
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            entries.append((str(path), st.st_mtime_ns, st.st_size))
+    return tuple(sorted(entries))
+
+
+def _skin_sig() -> tuple[str, float | None]:
+    """(active skin name, its user-file mtime). Built-ins have no file, so only
+    their name moves; a user skin's mtime lets an in-place color edit repaint too."""
+    name = str((_load_cfg().get("display") or {}).get("skin") or "default")
+    try:
+        return name, (_watcher_home() / "skins" / f"{name}.yaml").stat().st_mtime
+    except OSError:
+        return name, None
+
+
+# A multiplexed gateway serves other profiles' TUIs from this one watcher thread (no profile
+# override): their baselines live here, keyed by home, and their repaints go to their own peers only
+# (main ran one gateway per profile, so a work TUI never saw the launch home's skin).
+_skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
+
+
+def _skin_home_for(profile_id) -> str | None:
+    """The profile home a peer's skin follows, or None for the launch home (the ambient scope)."""
+    with contextlib.suppress(Exception):
+        home = Path(str(profile_id))
+        if home.is_absolute() and home.is_dir() and home.resolve() != Path(_hermes_home).resolve():
+            return str(home)
+    return None
+
+
+def _under_home(home: str, fn):
+    token = set_hermes_home_override(home)
+    try:
+        return fn()
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _note_skin_broadcast() -> None:
+    """Sync the baseline after the /skin RPC emits so the watcher doesn't re-broadcast it."""
+    global _last_skin_sig
+    with contextlib.suppress(Exception):
+        if home := _skin_home_for(get_hermes_home_override()):
+            _skin_sig_by_home[home] = _skin_sig()
+        else:
+            _last_skin_sig = _skin_sig()
+
+
+def _skin_peers_by_home() -> dict[str, list]:
+    with _live_transports_lock:
+        targets = list(_live_transports)
+    peers: dict[str, list] = {}
+    for transport in targets:
+        if home := getattr(transport, "skin_home", None):
+            peers.setdefault(home, []).append(transport)
+    return peers
+
+
+def _broadcast_skin_if_changed() -> None:
+    """Emit ``skin.changed`` when the active skin moved, via the SAME live path as
+    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home."""
+    global _last_skin_sig
+    by_home = _skin_peers_by_home()
+    with contextlib.suppress(Exception):
+        sig = _skin_sig()
+        if sig != _last_skin_sig:
+            _last_skin_sig = sig
+            _broadcast_global_event("skin.changed", resolve_skin(),
+                                    skip={peer for peers in by_home.values() for peer in peers})
+    for home, peers in by_home.items():
+        with contextlib.suppress(Exception):
+            sig = _under_home(home, _skin_sig)
+            seen = _skin_sig_by_home.get(home)
+            _skin_sig_by_home[home] = sig
+            if seen is None or sig == seen:
+                continue  # first sight seeds: the attach's runtime.describe already carried this skin
+            frame = _event_frame("skin.changed", "", _under_home(home, resolve_skin))
+            for peer in peers:
+                with contextlib.suppress(Exception):
+                    peer.write(frame)
+
+
+def _active_pet():
+    """(pet, scale) when an enabled pet with an existing sheet is selected, else None."""
+    enabled, pet, scale = _pet_active_selection()
+    return (pet, scale) if enabled and pet is not None and pet.exists else None
+
+
+def _pet_sig() -> tuple:
+    """(slug, spritesheet revision, scale) of the active pet — ("off",) when none."""
+    display = _load_cfg().get("display") or {}
+    pet_cfg = display.get("pet") if isinstance(display.get("pet"), dict) else {}
+    if not pet_cfg or not is_truthy_value(pet_cfg.get("enabled"), default=False):
+        return ("off",)
+    try:
+        if active := _active_pet():
+            pet, scale = active
+            return (pet.slug, _pet_sheet_revision(pet.spritesheet), scale)
+    except Exception:
+        pass
+    return ("off",)
+
+
+def _pet_changed_payload() -> dict:
+    """``pet.info.meta``-shaped payload so the renderer can decide whether to refetch sprites."""
+    try:
+        if active := _active_pet():
+            pet, scale = active
+            return {"enabled": True, "slug": pet.slug, "displayName": pet.display_name,
+                    "scale": scale, "spritesheetRevision": _pet_sheet_revision(pet.spritesheet)}
+    except Exception:
+        pass
+    return {"enabled": False}
+
+
+# last_activity_at / _description are left out on purpose: the session activity heartbeat restamps
+# them mid-turn and on idle ticks, so hashing them re-fired sessions.changed every heartbeat window
+# (#98005). Liveness comes from session.active_list, and a real turn still moves message_count.
+_SESSION_SIGNATURE_FIELDS = (
+    "id", "source", "session_key", "display_name", "model", "parent_session_id",
+    "started_at", "ended_at", "end_reason", "message_count", "tool_call_count",
+    "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name",
+    "archived", "pinned", "hidden", "last_read_at", "handoff_state",
+)
+# path -> (data_version, session-table digest) of the LAST digest computed over that path's
+# persistent reader. ``PRAGMA data_version`` moves on every commit another connection makes and
+# costs no I/O, so the digest is recomputed only when someone actually wrote — never per pass.
+_sessions_db_sig_cache: dict[str, tuple[int, tuple | None]] = {}
+
+# path -> (connection, (st_dev, st_ino)). ONE read-only connection per store, opened on first
+# sighting and reused for the life of the process. A WAL-mode ``mode=ro`` open/close emits
+# CLOSE_WRITE on state.db-wal AND on state.db-shm (measured), so re-opening on every 0.5 s pass
+# is the churn this watcher must not cause; a connection held open emits nothing between
+# queries. An idle (no open transaction) reader does NOT pin the WAL — a TRUNCATE checkpoint
+# from the writer still resets it — and the file identity is re-checked before every use so a
+# store replaced out of band (snapshot restore, mv) is never read from the old inode.
+_session_db_readers: dict[str, tuple] = {}
+
+
+def _close_session_db_reader(cache_key: str) -> None:
+    """Drop a persistent reader (a failed/closed connection must never be reused)."""
+    entry = _session_db_readers.pop(cache_key, None)
+    if entry is not None:
+        with contextlib.suppress(Exception):
+            entry[0].close()
+    _sessions_db_sig_cache.pop(cache_key, None)
+
+
+def _session_db_reader(db_path: Path, cache_key: str):
+    """The live read-only connection for ``db_path`` and its file identity, or (None, None).
+
+    Reused across passes: only the first sighting (or a store whose inode changed) opens one.
+    Not registered as a "live" connection on purpose — it is an idle read-only handle with no
+    open transaction, exactly like the dashboard's spare pooled readers, so it neither holds a
+    POSIX lock a raw probe could cancel nor blocks a VACUUM/checkpoint.
+    """
+    import sqlite3
+
+    from hermes_state_holders import read_only_db_uri
+
+    try:
+        st = db_path.stat()
+        identity = (st.st_dev, st.st_ino)
+    except OSError:
+        return None, None
+    entry = _session_db_readers.get(cache_key)
+    if entry is not None and entry[1] == identity:
+        try:
+            entry[0].execute("SELECT 1").fetchone()
+            return entry[0], identity
+        except Exception:
+            _close_session_db_reader(cache_key)  # a dead handle is never reused
+    else:
+        _close_session_db_reader(cache_key)
+    try:
+        conn = sqlite3.connect(read_only_db_uri(db_path), uri=True, timeout=0.05)
+    except Exception:
+        return None, None
+    _session_db_readers[cache_key] = (conn, identity)
+    return conn, identity
+
+
+def _session_db_unreadable_sig(db_path: Path, cache_key: str, mtime):
+    """Signature when the store cannot be read at all (corrupt, being replaced, locked).
+
+    A transient unreadable moment after a good read must keep the last digest: digest →
+    mtime → digest would broadcast twice for nothing. The handle is dropped so the next
+    pass re-opens (the file may have been replaced whole).
+    """
+    cached = _sessions_db_sig_cache.get(cache_key)
+    _close_session_db_reader(cache_key)
+    if cached is not None and cached[1] is not None and cached[1][0] != "mtime-fallback":
+        _sessions_db_sig_cache[cache_key] = cached
+        return cached[1]
+    signature = ("mtime-fallback", mtime)
+    _sessions_db_sig_cache[cache_key] = (0, signature)
+
+    return signature
+
+
+def _session_db_content_sig(db_path: Path):
+    """Digest list/transcript-relevant session rows, excluding unrelated tables.
+
+    ``gateway_heartbeats`` shares state.db and writes every minute. Using the
+    database mtime directly therefore emits sessions.changed while no session
+    changed (#98005). Gate the row digest on ``PRAGMA data_version`` of a persistent
+    read-only connection instead: it moves on every foreign commit (heartbeats
+    included, so the digest re-runs and finds the same rows → no broadcast) and costs
+    no I/O, so the watch pass never opens the database a second time. Legacy stores
+    safely use the subset of columns they have.
+    """
+    cache_key = str(db_path)
+    if not db_path.exists():
+        _close_session_db_reader(cache_key)
+        _sessions_db_sig_cache[cache_key] = (0, None)
+
+        return None
+
+    conn, _identity = _session_db_reader(db_path, cache_key)
+    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    if conn is None:
+        # No readable connection (permissions, a store being replaced): keep the old
+        # mtime contract so any move still wakes the sidebar.
+        return ("mtime-fallback", mtime)
+
+    try:
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+    except Exception:
+        return _session_db_unreadable_sig(db_path, cache_key, mtime)
+
+    cached = _sessions_db_sig_cache.get(cache_key)
+    if cached is not None and cached[0] == version:
+        return cached[1]
+
+    try:
+        import hashlib
+
+        available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        fields = tuple(field for field in _SESSION_SIGNATURE_FIELDS if field in available)
+        if not fields:
+            # A state.db without a readable sessions table (foreign schema, legacy
+            # or transient file): keep the old mtime contract so any move still
+            # wakes the sidebar instead of silently never broadcasting.
+            signature = ("mtime-fallback", mtime)
+        else:
+            order = " ORDER BY id" if "id" in available else ""
+            rows = conn.execute(f"SELECT {', '.join(fields)} FROM sessions{order}")
+            digest = hashlib.blake2b(digest_size=16)
+            for row in rows:
+                digest.update(repr(tuple(row)).encode("utf-8", "backslashreplace"))
+                digest.update(b"\0")
+            signature = (fields, digest.digest())
+    except Exception:
+        # A busy/locked read after a good one keeps the last digest and leaves the cache
+        # keyed by an older version so the next pass re-reads: digest -> mtime -> digest
+        # would broadcast twice.
+        _close_session_db_reader(cache_key)
+        if cached is not None and cached[1] is not None and cached[1][0] != "mtime-fallback":
+            return cached[1]
+        signature = ("mtime-fallback", mtime)
+        _sessions_db_sig_cache[cache_key] = (version, signature)
+
+        return signature
+
+    _sessions_db_sig_cache[cache_key] = (version, signature)
+
+    return signature
+
+
+# Filesystem timestamps come from a coarse clock (~4 ms ticks; whole seconds on some filesystems).
+# The row digest is no longer keyed by mtime (``PRAGMA data_version`` is exact and free), but a
+# store whose rows cannot be read still falls back to the WAL/db mtime so any move wakes the
+# sidebar instead of never broadcasting.
+
+
+def _sessions_sig():
+    """Session-table content across the active and served profile stores.
+
+    Messaging-gateway turns and cron runs are written by other processes that
+    never touch this gateway's transports, so their session rows are the shared
+    change signal. Hashing only those rows avoids false Desktop refreshes from
+    unrelated state.db writes such as gateway heartbeats.
+    """
+    return tuple(
+        _session_db_content_sig(root / "state.db")
+        for root in (_watcher_home(), *_served_profile_homes)
+    )
+
+
+def _projects_sig():
+    """Per-file stat signature of projects.db (+ WAL) for the watcher home and every served
+    sibling profile. The CLI and other windows write projects.db directly — nothing in
+    their process touches this gateway's transports — so the file is the only shared
+    signal, exactly like state.db (#53046, #56757)."""
+    return _files_sig(
+        root / name
+        for root in (_watcher_home(), *_served_profile_homes)
+        for name in ("projects.db", "projects.db-wal"))
+
+
+def _pairing_sig():
+    """Per-file stat signature of every profile's pairing ledgers (legacy ``pairing/`` and
+    ``platforms/pairing/``): the gateway process writes pending codes, so the files are the only
+    shared signal (a pairing request moves nothing in gateway_state.json)."""
+    entries = []
+    for root in _pairing_roots(_watcher_home()):
+        with contextlib.suppress(OSError):
+            # Only the ledgers: _rate_limits.json moves on every unauthorized DM.
+            entries += [
+                e for e in root.iterdir() if e.name.endswith(("-pending.json", "-approved.json"))]
+    return _files_sig(entries)
+
+
+# Live-profile pairing roots, cached on (home, ``profiles/`` dir mtime) with a TTL. The liveness
+# probe costs ~14 stats per profile; on the 2 s tick that was the watcher's share of the idle
+# profile-tree burn (#114041 §2/§3). The profile SET only moves when a dir is added or removed —
+# which bumps the parent's mtime — while a marker/tombstone landing inside one is caught by the TTL.
+_PAIRING_ROOTS_TTL_S = 30.0
+_pairing_roots_cache: tuple[Path, int | None, float, list] | None = None
+
+
+def _pairing_roots(home: Path) -> list:
+    global _pairing_roots_cache
+    profiles_dir = home / "profiles"
+    dir_mtime, now = _watcher_mtime_ns(profiles_dir), time.monotonic()
+    cached = _pairing_roots_cache
+    if cached is not None and cached[0] == home and cached[1] == dir_mtime and now - cached[2] < _PAIRING_ROOTS_TTL_S:
+        return cached[3]
+    from hermes_constants import named_profile_is_live
+    roots = [home / "pairing", home / "platforms" / "pairing"]
+    with contextlib.suppress(OSError):
+        for profile_dir in profiles_dir.iterdir():
+            if named_profile_is_live(profile_dir):
+                roots += [profile_dir / "pairing", profile_dir / "platforms" / "pairing"]
+    _pairing_roots_cache = (home, dir_mtime, now, roots)
+    return roots
+
+
+# Newest outbox-envelope mtime EVER seen (monotone): a drain empties the outbox,
+# and falling back to None would fire a spurious pending event after every drain.
+_bot_relay_outbox_seen = 0
+
+
+def _bot_relay_outbox_sig():
+    """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
+    process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
+
+    Envelopes are written by the AGENT process (``message_agent`` → ``tools.bot_relay.enqueue_envelope``) —
+    a different process that never touches this gateway's transports — so the files are the only shared
+    signal, exactly like the pairing store. See #92760, #93091.
+    """
+    global _bot_relay_outbox_seen
+    home = _watcher_home()
+    root = home.parent.parent if home.parent.name == "profiles" else home
+    with contextlib.suppress(OSError):
+        for entry in (root / "bot_relay" / "outbox").iterdir():
+            if entry.name.endswith(".json"):
+                _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
+    return _bot_relay_outbox_seen or None
+
+
+def _skills_sig():
+    """The skill roots' stat signature for every scope a session resolved commands in (each profile
+    home and session repo, not only the launch one: ``agent.skill_commands.published_scopes_signature``):
+    a skill installed or removed from another terminal (``hermes skills install``, a dropped SKILL.md,
+    nested under a category) moves it, and attached clients refetch ``commands.catalog`` from this
+    gateway instead of rescanning disk."""
+    from agent.skill_commands import published_scopes_signature
+    return published_scopes_signature()
+
+
+# event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
+# keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
+# moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
+# persists platform connect/disconnect/health (the Messaging page's status signal).
+_CHANGE_WATCHES: dict[str, tuple[float, Any, Any]] = {
+    "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
+    "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
+    "sessions.changed": (0.5, _sessions_sig, dict),
+    # Projects created/switched by CLI or agent tooling write projects.db without any
+    # state.db movement, so sessions.changed never fires and the desktop Projects
+    # sidebar goes stale until a manual refresh (#56757).
+    "platforms.changed": (2.0, lambda: _home_mtime_ns("gateway_state.json"), dict),
+    "projects.changed": (2.0, _projects_sig, dict),
+    "pairing.changed": (2.0, _pairing_sig, dict),
+    "skills.changed": (2.0, _skills_sig, dict),
+    # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
+    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict)}
+
+# state.db moves on every append of a streaming turn and gateway_state.json on
+# in-flight bookkeeping; the floor coalesces bursts to one broadcast per window,
+# trailing edge included (a floored change keeps its old signature, re-fires later).
+_CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0}
+
+_change_sigs: dict[str, Any] = {}
+_change_checked_at: dict[str, float] = {}
+_change_broadcast_at: dict[str, float] = {}
+
+
+def _broadcast_watched_changes(now: float | None = None) -> None:
+    """One pass: recompute due signatures, broadcast events whose signature moved.
+    First sighting seeds silently so a gateway boot never fires a refresh storm."""
+    now = time.monotonic() if now is None else now
+    for event, (interval, sig_fn, payload_fn) in _CHANGE_WATCHES.items():
+        if now - _change_checked_at.get(event, -interval) < interval:
+            continue
+        _change_checked_at[event] = now
+        try:
+            sig = sig_fn()
+        except Exception:
+            continue
+        if event not in _change_sigs:
+            _change_sigs[event] = sig
+            continue
+        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+        if sig == _change_sigs[event]:
+            continue
+        if floor and now - _change_broadcast_at.get(event, -floor) < floor:
+            continue  # floored: old signature stays so it re-fires when the window opens
+        _change_sigs[event] = sig
+        _change_broadcast_at[event] = now
+        with contextlib.suppress(Exception):
+            _broadcast_global_event(event, payload_fn())
+
+
+_skin_watcher_started = False
+
+
+# ---------------------------------------------------------------------------
+# inotify event source (#114041): wake the watcher on real OS file events instead of a
+# fixed 0.5 s sleep, so an idle observer stops burning the signature walk. The signature
+# pass stays the source of truth: an event only *wakes* (and can *force* a full recheck on
+# queue overflow); when inotify is unavailable or a critical path cannot be subscribed the
+# loop falls back to the plain timer poll (backup), never crashing.
+#
+# Events are an over-approximation on purpose: a move under any watched directory marks a
+# pass due, and the per-event interval/floor gates still decide *what* broadcasts. A written
+# file is caught by its parent-dir watch before its own; a file whose parent cannot be
+# watched keeps the interval poll as its completeness backstop.
+_INOTIFY_FALLBACK_S = 2.0  # idle floor when inotify is healthy: re-check at most this often
+_FALLBACK_POLL_S = 0.5  # backup cadence when inotify is unavailable (prior behaviour)
+
+# Watch these stable, existence-independent roots (parents of the concrete change files plus
+# the change directories), so CREATE/DELETE/MOVE/MODIFY of a file under them is seen even
+# before the file itself exists. Relative to each watched profile home.
+_INOTIFY_RELATIVE_DIRS = (
+    "",            # home: config.yaml, state.db(+wal), projects.db(+wal), gateway_state.json, skins/
+    "cron",
+    "pairing",
+    "platforms/pairing",
+    "profiles",
+    "bot_relay/outbox",
+    "skills",
+)
+_INOTIFY_MASK = (
+    0x00000002     # IN_MODIFY
+    | 0x00000004   # IN_ATTRIB
+    | 0x00000008   # IN_CLOSE_WRITE
+    | 0x00000040   # IN_MOVED_FROM
+    | 0x00000080   # IN_MOVED_TO
+    | 0x00000100   # IN_CREATE
+    | 0x00000200   # IN_DELETE
+    | 0x00000400   # IN_DELETE_SELF
+    | 0x00000800   # IN_MOVE_SELF
+)
+_IN_Q_OVERFLOW = 0x00004000
+
+
+class _InotifyHandle:
+    """A single inotify instance for the watcher, or a live sentinel that reports
+    ``available=False`` when the platform lacks inotify / the fd cannot be created.
+
+    Pure of server state: the watch set is built from a list of paths the caller passes.
+    """
+
+    def __init__(self, paths: tuple[str, ...] = ()) -> None:
+        self.fd = self._open()
+        if self.fd is None:
+            self.available = False
+            self._watched = 0
+            return
+        self.available = True
+        self._libc = _inotify_libc()
+        self._watched = 0
+        for path in paths:
+            self.add(path)
+
+    @staticmethod
+    def _open() -> int | None:
+        import ctypes
+        try:
+            libc = _inotify_libc()
+            fd = libc.inotify_init1(0x800)  # O_NONBLOCK
+            if fd < 0:
+                return None
+            return fd
+        except Exception:
+            return None
+
+    def add(self, path: str) -> None:
+        if not self.available:
+            return
+        try:
+            wd = self._libc.inotify_add_watch(self.fd, os.fsencode(path), _INOTIFY_MASK)
+            if wd >= 0:
+                self._watched += 1
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self.available:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.available = False
+
+    def wait(self, timeout: float) -> str:
+        """Block up to ``timeout`` seconds. Returns ``"event"``, ``"overflow"`` or ``"timeout"``."""
+        if not self.available:
+            time.sleep(timeout)
+            return "timeout"
+        import select
+        try:
+            if not select.select([self.fd], [], [], timeout)[0]:
+                return "timeout"
+            overflow = self._drain()
+            return "overflow" if overflow else "event"
+        except (OSError, ValueError):
+            # fd closed/EBADF under us: degrade to the backup poll, not a crash.
+            return "timeout"
+
+    def _drain(self) -> bool:
+        """Read and discard queued events; True when the queue overran (events were lost),
+        which forces the caller to recompute everything rather than trust a partial hint."""
+        import struct
+        overflow = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return overflow
+            except OSError:
+                return False
+            if not data:
+                return overflow
+            i = 0
+            while i + 16 <= len(data):
+                _wd, _mask, _cookie, _len = struct.unpack("iIII", data[i:i + 16])
+                if _mask & _IN_Q_OVERFLOW:
+                    overflow = True
+                i += 16 + _len
+
+
+def _inotify_libc():
+    import ctypes
+    import sys
+    if sys.platform != "linux":
+        return None
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.inotify_init1.restype = ctypes.c_int
+    libc.inotify_init1.argtypes = [ctypes.c_int]
+    libc.inotify_add_watch.restype = ctypes.c_int
+    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    return libc
+
+
+def _watcher_paths() -> tuple[str, ...]:
+    """The stable directory roots the watcher must observe, relative to the watcher home.
+    Built from scratch each call (cheap; only on (re)watch)."""
+    home = str(_watcher_home())
+    return tuple(os.path.join(home, rel) for rel in _INOTIFY_RELATIVE_DIRS)
+
+
+_watcher_inotify: _InotifyHandle | None = None
+_watcher_inotify_inited = False
+
+
+def _watcher_inotify_acquire() -> _InotifyHandle | None:
+    """Process-wide inotify handle for the watcher, or None when unavailable (falls back to poll)."""
+    global _watcher_inotify, _watcher_inotify_inited
+    if _watcher_inotify_inited and _watcher_inotify is None:
+        return None  # already proved unavailable this process
+    if _watcher_inotify is None:
+        handle = _InotifyHandle(_watcher_paths())
+        _watcher_inotify = handle if handle.available else None
+        _watcher_inotify_inited = True
+    return _watcher_inotify
+
+
+def _ensure_skin_watcher() -> None:
+    """Start the process's one change watcher (named for its original skin-only duty): cheap
+    on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
+    global _skin_watcher_started
+    if _skin_watcher_started:
+        return
+    _skin_watcher_started = True
+    _note_skin_broadcast()  # seed the baseline so only a real change repaints
+
+    def _loop() -> None:
+        handle = _watcher_inotify_acquire()
+        while True:
+            wake = handle.wait(_INOTIFY_FALLBACK_S if handle is not None else _FALLBACK_POLL_S)
+            if wake == "overflow":
+                # The event queue overran: event pacing was lost, so recompute every
+                # signature rather than trust a partial hint — nothing may be missed.
+                _change_checked_at.clear()
+            _broadcast_skin_if_changed()
+            if wake != "timeout" or handle is None:
+                _broadcast_watched_changes()
+    threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
+
+
+def register(server) -> None:
+    """Publish this module's helpers + handlers onto ``server``, rebound to its globals."""
+    bind_module(globals(), server, skip=("_",))

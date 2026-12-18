@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 06:20:00 ; next_elapse=Sat 2026-12-12 06:20:00 MSK }
+AccuracyUSec=1min
+RandomizedDelayUSec=20s
+Persistent=no
+Id=ops-job@git-prune.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

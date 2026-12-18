@@ -1,0 +1,125 @@
+--- /home/hermes/.hermes/profiles/02-hermes-platform/cache/scratch/kidw_original.py	2026-12-13 04:51:52.045035564 +0300
++++ /home/hermes/.hermes/profiles/01-orchestrator/scripts/kanban_idle_mission_watchdog.py	2026-12-13 04:47:41.441065180 +0300
+@@ -14,7 +14,14 @@
+ Что делает: если открытые карточки есть, но ни одна не в работе и ни одна не
+ готова к работе дольше порога — ставит карточку «Разбор простоя доски» на
+ профиль 01-orchestrator. Диспетчер её подхватит как обычную, оркестратор нарежет
+-следующий шаг или закроет миссию. Одна такая карточка на доску одновременно.
++следующий шаг или закроет миссию. Одна такая карточка на один непрерывный
++эпизод простоя.
++
++ОСОЗНАННЫЙ ПРОСТОЙ (не дефект, карточку НЕ создаём): доска может стоять «пустой»
++по замыслу — scheduled-карточки просыпаются в обозримом горизонте (scheduled_until
++в будущем ≤ +24 ч), либо все blocked-карточки ждут санкцию владельца у известного
++держателя (block_kind=needs_input + assignee). Тогда «нет готовых работ» — это
++парковка, а не потерянное дерево, и дублировать разбор простоя нельзя.
+ 
+ ВЫЗОВ:
+   python3 kanban_idle_mission_watchdog.py            # рабочий прогон
+@@ -35,6 +42,9 @@
+ TERMINAL = ("done", "archived")
+ TRIAGE_PREFIX = "Разбор простоя доски"
+ DEFAULT_THRESHOLD_MIN = 45
++# Горизонт «обозримого будущего»: scheduled-карточка, которая проснётся в рамках
++# этого окна, делает простой осознанным (диспетчер подхватит её без вмешательства).
++DESIGNED_IDLE_HORIZON = dt.timedelta(hours=24)
+ 
+ 
+ def kanban_db() -> str:
+@@ -71,6 +81,55 @@
+     return best
+ 
+ 
++def last_board_activity(rows) -> int:
++    """Максимальная метка движения доски БЕЗ карточек «Разбор простоя доски».
++
++    Карточка разбора сама по себе движение доски НЕ создаёт: она лишь отмечает
++    текущий эпизод простоя. Поэтому её собственные created/completed не должны
++    «сдвигать» начало эпизода, иначе после закрытия разбора сторож счёл бы доску
++    снова активной и завёл второй разбор — получались дубли t_7163af28/t_b3cf603d.
++    """
++    best = 0
++    for r in rows:
++        if (r.get("title") or "").startswith(TRIAGE_PREFIX):
++            continue
++        for key in ("completed_at", "updated_at", "created_at", "started_at"):
++            v = r.get(key)
++            if isinstance(v, (int, float)) and v:
++                best = max(best, int(v))
++    return best
++
++
++def is_designed_idle(open_rows) -> tuple:
++    """Распознаёт ОСОЗНАННЫЙ простой. Возвращает (True, причина) или (False, None).
++
++    Осознанный — когда «нет готовых работ» это парковка, а не потерянное дерево:
++      1) есть scheduled-карточка с будущим scheduled_until в горизонте +24 ч:
++         диспетчер подхватит её сам, вмешательство не нужно;
++      2) ИЛИ все blocked-карточки ждут санкцию владельца у известного держателя
++         (block_kind=needs_input и есть assignee).
++    В обоих случаях дубль-разбор не создаётся — доска помечается «idle (designed)».
++    """
++    now = int(dt.datetime.now().timestamp())
++    near = any(
++        r.get("status") == "scheduled"
++        and isinstance(r.get("scheduled_until"), (int, float))
++        and r["scheduled_until"] > now
++        and (r["scheduled_until"] - now) <= DESIGNED_IDLE_HORIZON.total_seconds()
++        for r in open_rows
++    )
++    if near:
++        return True, "scheduled-карточки проснутся в горизонте +24 ч"
++
++    blocked = [r for r in open_rows if r.get("status") == "blocked"]
++    if blocked and all(
++        r.get("block_kind") == "needs_input" and r.get("assignee")
++        for r in blocked
++    ):
++        return True, "все blocked-карточки ждут санкцию владельца у известного держателя"
++    return False, None
++
++
+ def fmt(ts) -> str:
+     if not ts:
+         return "—"
+@@ -163,10 +222,39 @@
+     if busy:
+         return 0
+ 
++    # --- ОСОЗНАННЫЙ простой: scheduled в горизонте или заблокировано на владельца.
++    #     Дубль-разбор не создаём — это парковка, не потерянное дерево.     ---
++    designed, reason = is_designed_idle(open_rows)
++    if designed:
++        if not a.quiet:
++            print(
++                f"[{dt.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}] "
++                f"доска idle (designed): {reason}. Карточку разбора не создаём."
++            )
++        return 0
++
++    # Эпизод-дедупликация: одна карточка разбора на один непрерывный эпизод простоя.
++    # Открытая карточка разбора уже существует — не плодим вторую.
+     if any((r.get("title") or "").startswith(TRIAGE_PREFIX) for r in open_rows):
+         return 0
++    # Закрытая карточка разбора, созданная ПОСЛЕ последнего движения самой доски,
++    # всё ещё покрывает текущий эпизод — даже на осознанном простое нельзя заводить
++    # близнеца того же разбора (предыдущий дефект: t_7163af28 -> t_b3cf603d).
++    episode_last = last_board_activity(rows)
++    triage_created = [
++        int(r["created_at"]) for r in rows
++        if (r.get("title") or "").startswith(TRIAGE_PREFIX)
++        and isinstance(r.get("created_at"), (int, float))
++    ]
++    if triage_created and max(triage_created) >= episode_last:
++        if not a.quiet:
++            print(
++                f"[{dt.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}] "
++                "разбор текущего эпизода простоя уже создан — близнеца не заводим."
++            )
++        return 0
+ 
+-    idle_min = int((dt.datetime.now().timestamp() - last_activity(rows)) // 60)
++    idle_min = int((dt.datetime.now().timestamp() - last_board_activity(rows)) // 60)
+     if idle_min < a.threshold_min:
+         return 0
+ 

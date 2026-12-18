@@ -1,0 +1,29 @@
+[Unit]
+Description=loadprobe: непрерывный замер нагрузки платформы (резидентный тик каждые 30 с)
+Documentation=file:/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe/README.md
+OnFailure=ops-alert@%n
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe/loadprobe_collect.py --daemon
+# Резидентный демон: одиночная ошибка не кладёт замер; systemd поднимет снова, RestartSec
+# ограничивает шторм; если демон падает чаще — пропуски длиннее 2 мин станут видны в verify.
+Restart=on-failure
+RestartSec=5
+# Замер не должен конкурировать с интерактивной работой и не может сам создавать нагрузку.
+Nice=19
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+CPUSchedulingPriority=19
+NoNewPrivileges=yes
+PrivateTmp=yes
+# Источник — файлы cgroup и /proc: /sys/fs/cgroup остаётся читаемым под ProtectSystem=strict.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe
+Environment=LOADPROBE_DIR=/home/hermes/.hermes/profiles/02-hermes-platform/durable/loadprobe
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

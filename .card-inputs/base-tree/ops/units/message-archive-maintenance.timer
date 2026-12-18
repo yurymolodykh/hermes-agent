@@ -1,0 +1,14 @@
+[Unit]
+Description=Ежемесячный таймер обслуживания истории переписки Hermes (архивация >60 суток)
+
+[Timer]
+# 1-е число, 04:30 МСК: после ночного обслуживания state.db (09:11 МСК его следующий пуск
+# в этой системе) — специально НЕ пересекаемся с ним в тот же час. Persistent=true: если
+# хост был выключен в этот момент, прогон догонит при следующей загрузке.
+OnCalendar=*-*-01 04:30:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=message-archive-maintenance.service
+
+[Install]
+WantedBy=timers.target

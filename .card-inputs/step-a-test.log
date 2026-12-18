@@ -1,0 +1,176 @@
+/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F....FF......F.....F...FF.F..                                            [100%]
+=================================== FAILURES ===================================
+________ test_verified_request_allows_only_explicitly_authorized_object ________
+
+check_request = Request(phase='dispatch', registry_declared=True, attestation_subject='person/alice', attestation_source='request', at..., revoked=False, pending_parent=False, now=100, authorize=<function check_request.<locals>.<lambda> at 0x750c8197fcc0>)
+
+    def test_verified_request_allows_only_explicitly_authorized_object(check_request):
+>       assert evaluate(check_request).verdict == "allow"
+E       AssertionError: assert 'deferred' == 'allow'
+E         
+E         - allow
+E         + deferred
+
+tests/test_kanban_access_check.py:22: AssertionError
+______________ test_unverified_inputs_do_not_authorize[changes4] _______________
+
+check_request = Request(phase='dispatch', registry_declared=True, attestation_subject='person/alice', attestation_source='request', at..., revoked=False, pending_parent=False, now=100, authorize=<function check_request.<locals>.<lambda> at 0x750c81864670>)
+changes = {'actor_subject': 'person/bob'}
+
+    @pytest.mark.parametrize("changes", [
+        {"attestation_subject": None}, {"attestation_source": "metadata"},
+        {"attestation_expires_at": 100}, {"attestation_policy_revision": "old"},
+        {"actor_subject": "person/bob"}, {"actor_subject": None},
+        {"multi_user": False}, {"initiator_subject": "person/bob"},
+        {"object_ref": None}, {"operation": "write"}, {"purpose": ""},
+    ])
+    def test_unverified_inputs_do_not_authorize(check_request, changes):
+>       assert evaluate(replace(check_request, **changes)).verdict == "unknown"
+E       AssertionError: assert 'deferred' == 'unknown'
+E         
+E         - unknown
+E         + deferred
+
+tests/test_kanban_access_check.py:35: AssertionError
+______________ test_unverified_inputs_do_not_authorize[changes5] _______________
+
+check_request = Request(phase='dispatch', registry_declared=True, attestation_subject='person/alice', attestation_source='request', at..., revoked=False, pending_parent=False, now=100, authorize=<function check_request.<locals>.<lambda> at 0x750c81865a60>)
+changes = {'actor_subject': None}
+
+    @pytest.mark.parametrize("changes", [
+        {"attestation_subject": None}, {"attestation_source": "metadata"},
+        {"attestation_expires_at": 100}, {"attestation_policy_revision": "old"},
+        {"actor_subject": "person/bob"}, {"actor_subject": None},
+        {"multi_user": False}, {"initiator_subject": "person/bob"},
+        {"object_ref": None}, {"operation": "write"}, {"purpose": ""},
+    ])
+    def test_unverified_inputs_do_not_authorize(check_request, changes):
+>       assert evaluate(replace(check_request, **changes)).verdict == "unknown"
+E       AssertionError: assert 'deferred' == 'unknown'
+E         
+E         - unknown
+E         + deferred
+
+tests/test_kanban_access_check.py:35: AssertionError
+_________________ test_expiry_revocation_and_provider_failure __________________
+
+check_request = Request(phase='dispatch', registry_declared=True, attestation_subject='person/alice', attestation_source='request', at..., revoked=False, pending_parent=False, now=100, authorize=<function check_request.<locals>.<lambda> at 0x750c8187d900>)
+
+    def test_expiry_revocation_and_provider_failure(check_request):
+        assert evaluate(replace(check_request, expires_at=100)).verdict == "deny"
+        assert evaluate(replace(check_request, revoked=True)).verdict == "deny"
+        def fail(*args):
+            raise OSError("unavailable")
+>       assert evaluate(replace(check_request, authorize=fail)).verdict == "unknown"
+E       AssertionError: assert 'deferred' == 'unknown'
+E         
+E         - unknown
+E         + deferred
+
+tests/test_kanban_access_check.py:53: AssertionError
+________________________ test_subject_mismatch_unknown _________________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x750c7a79af90>
+
+    def test_subject_mismatch_unknown(env):
+        conn = env
+        tid = _declared_card(conn)
+        _attest(conn, tid)
+        verdict = kap.preflight(conn, tid, "dispatch", actor_subject=BOB)
+>       assert verdict["verdict"] == "unknown"
+E       AssertionError: assert 'deferred' == 'unknown'
+E         
+E         - unknown
+E         + deferred
+
+tests/test_kanban_access_preflight.py:176: AssertionError
+______________________ test_allow_with_valid_attestation _______________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x750c7a611e80>
+
+    def test_allow_with_valid_attestation(env):
+        conn = env
+        tid = _declared_card(conn)
+        _attest(conn, tid)
+        gate = kap.preflight(conn, tid, "dispatch", actor_subject=ALICE)
+>       assert gate["verdict"] == "allow", gate
+E       AssertionError: {'phase': 'dispatch', 'verdict': 'deferred', 'reasons': ['authorization_deferred'], 'policy_revision': 'rev-1', ...}
+E       assert 'deferred' == 'allow'
+E         
+E         - allow
+E         + deferred
+
+tests/test_kanban_access_preflight.py:211: AssertionError
+_______________ test_post_parent_phase_allows_after_parent_done ________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x750c7a5a05d0>
+
+    def test_post_parent_phase_allows_after_parent_done(env):
+        conn = env
+        parent = _ready(conn, kb.create_task(conn, title="parent", assignee="w"))
+        assert kb.claim_task(conn, parent, claimer="w") is not None
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (parent,))
+        tid = _declared_card(conn, title="child")
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(kap, "_caller_subject", lambda: ALICE)
+        try:
+>           assert kap.preflight(conn, tid, "post_parent")["verdict"] == "allow"
+E           AssertionError: assert 'unknown' == 'allow'
+E             
+E             - allow
+E             + unknown
+
+tests/test_kanban_access_preflight.py:228: AssertionError
+_____________________ test_http_boundary_and_worker_actor ______________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x750c7a1af750>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x750c7a2b3770>
+
+    def test_http_boundary_and_worker_actor(env, monkeypatch):
+        tid = _declared_card(env)
+        assert kap.get_attestation(env, tid)["subject"] == ALICE
+        assert _events(env, tid, "access_preflight")[0]["verdict"] == "allow"
+        for phase in ("dispatch", "post_parent"):
+>           assert kap.preflight(env, tid, phase)["verdict"] == "unknown"
+E           AssertionError: assert 'deferred' == 'unknown'
+E             
+E             - unknown
+E             + deferred
+
+tests/test_kanban_access_preflight.py:254: AssertionError
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes0]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes1]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes2]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes3]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes6]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes7]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes8]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes9]
+PASSED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes10]
+PASSED tests/test_kanban_access_check.py::test_legacy_and_deferred_are_not_allow
+PASSED tests/test_kanban_access_preflight.py::test_flag_off_creates_and_claims_as_before
+PASSED tests/test_kanban_access_preflight.py::test_not_applicable_without_registry
+PASSED tests/test_kanban_access_preflight.py::test_create_phase_without_registry_is_unknown_not_applicable
+PASSED tests/test_kanban_access_preflight.py::test_dispatch_unknown_without_attestation_parks_card
+PASSED tests/test_kanban_access_preflight.py::test_expired_attestation_unknown
+PASSED tests/test_kanban_access_preflight.py::test_policy_revision_change_unknown
+PASSED tests/test_kanban_access_preflight.py::test_expired_object_deny_parks_card
+PASSED tests/test_kanban_access_preflight.py::test_revoked_object_deny
+PASSED tests/test_kanban_access_preflight.py::test_cli_cannot_record_or_supply_attestation
+PASSED tests/test_kanban_access_preflight.py::test_create_with_registry_without_attestation_is_refused
+PASSED tests/test_kanban_access_preflight.py::test_policy_revision_is_stable_and_moves_with_acl
+FAILED tests/test_kanban_access_check.py::test_verified_request_allows_only_explicitly_authorized_object
+FAILED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes4]
+FAILED tests/test_kanban_access_check.py::test_unverified_inputs_do_not_authorize[changes5]
+FAILED tests/test_kanban_access_check.py::test_expiry_revocation_and_provider_failure
+FAILED tests/test_kanban_access_preflight.py::test_subject_mismatch_unknown
+FAILED tests/test_kanban_access_preflight.py::test_allow_with_valid_attestation
+FAILED tests/test_kanban_access_preflight.py::test_post_parent_phase_allows_after_parent_done
+FAILED tests/test_kanban_access_preflight.py::test_http_boundary_and_worker_actor

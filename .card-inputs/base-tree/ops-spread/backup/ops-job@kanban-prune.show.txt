@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=Sun *-*-* 03:50:00 Europe/Moscow ; next_elapse=Sun 2026-12-13 03:50:00 MSK }
+AccuracyUSec=5min
+RandomizedDelayUSec=10min
+Persistent=yes
+Id=ops-job@kanban-prune.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

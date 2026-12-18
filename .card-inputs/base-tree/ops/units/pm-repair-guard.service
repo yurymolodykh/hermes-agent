@@ -1,0 +1,21 @@
+[Unit]
+Description=Авто-ремонт зафиксированной среды зависимостей Hermes (NoCommittedEnvironment)
+Documentation=file:/home/hermes/.hermes/hermes-agent/ops/README.md
+# Guard сам читает маркеры планового дренажа (.cron-maintenance-window.json,
+# .gateway-planned-stop.json) и в дренаже ремонта не делает. Здесь только порядок:
+# после шлюза — чтобы диагностика старта к моменту тика уже была в журнале.
+After=hermes-gateway.service
+
+[Service]
+Type=oneshot
+# HERMES_HOME — корень, где state/audit/lock и маркеры; python3 — любой stdlib-интерпретатор:
+# guard намеренно не импортирует hermes, он чинит ту среду, которую импортирующий hermes требовал бы.
+Environment=HERMES_HOME=/home/hermes/.hermes
+# Стабильный лаунчер (shim на checkout-`.hermes/bin/hermes`): PATH user-юнита не содержит
+# ~/.local/bin, а env-специфичный путь из ExecStart шлюза меняется вместе со средой — её-то
+# guard и чинит, брать бинарь из ломающейся среды нельзя.
+Environment=PM_GUARD_HERMES_BIN=/home/hermes/.local/bin/hermes
+ExecStart=/usr/bin/python3 /home/hermes/.hermes/hermes-agent/ops/bin/pm-repair-guard.py
+# pm repair пересобирает окружение (uv) — минуты; health-check после ремонта до +120 с.
+TimeoutStartSec=2400
+Nice=10

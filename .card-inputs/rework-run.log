@@ -1,0 +1,248 @@
+/home/hermes/.hermes/hermes-agent/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.....................FFFF.F..FFFF                                        [100%]
+=================================== FAILURES ===================================
+_____________________ test_expired_object_deny_parks_card ______________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d807bb0>
+
+    def test_expired_object_deny_parks_card(env):
+        conn = env
+        tid = _declared_card(conn, expires_at=int(time.time()) - 10)
+        _attest(conn, tid)
+        assert kb.claim_task(conn, tid, claimer="w") is None
+        refused = _events(conn, tid, "access_preflight_refused")
+>       assert refused and refused[0]["verdict"] == "deny"
+E       AssertionError: assert ([{'phase': 'dispatch', 'verdict': 'unknown', 'reasons': ['actor_mismatch'], 'policy_revision': 'rev-1', ...}] and 'unknown' == 'deny'
+E         
+E         - deny
+E         + unknown)
+
+tests/test_kanban_access_preflight.py:194: AssertionError
+___________________________ test_revoked_object_deny ___________________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d9a6150>
+
+    def test_revoked_object_deny(env):
+        conn = env
+        tid = _declared_card(conn, revoked=True)
+        _attest(conn, tid)
+>       assert kap.preflight(conn, tid, "dispatch", actor_subject=ALICE)["verdict"] == "deny"
+E       AssertionError: assert 'unknown' == 'deny'
+E         
+E         - deny
+E         + unknown
+
+tests/test_kanban_access_preflight.py:201: AssertionError
+______________________ test_allow_with_valid_attestation _______________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4dce3410>
+
+    def test_allow_with_valid_attestation(env):
+        conn = env
+        tid = _declared_card(conn)
+        _attest(conn, tid)
+        gate = kap.preflight(conn, tid, "dispatch", actor_subject=ALICE)
+>       assert gate["verdict"] == "deferred", gate
+E       AssertionError: {'phase': 'dispatch', 'verdict': 'unknown', 'reasons': ['actor_mismatch'], 'policy_revision': 'rev-1', ...}
+E       assert 'unknown' == 'deferred'
+E         
+E         - deferred
+E         + unknown
+
+tests/test_kanban_access_preflight.py:211: AssertionError
+_______________ test_post_parent_phase_allows_after_parent_done ________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d81dd30>
+
+    def test_post_parent_phase_allows_after_parent_done(env):
+        conn = env
+        parent = _ready(conn, kb.create_task(conn, title="parent", assignee="w"))
+        assert kb.claim_task(conn, parent, claimer="w") is not None
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (parent,))
+        tid = _declared_card(conn, title="child")
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(kap, "_caller_subject", lambda: ALICE)
+        try:
+            assert kap.preflight(conn, tid, "post_parent")["verdict"] == "unknown"
+>           assert kb.claim_task(conn, tid, claimer="w") is not None
+E           AssertionError: assert None is not None
+E            +  where None = <function claim_task at 0x75be51a76610>(<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d81dd30>, 't_7ebe21d4', claimer='w')
+E            +    where <function claim_task at 0x75be51a76610> = kb.claim_task
+
+tests/test_kanban_access_preflight.py:229: AssertionError
+_____________________ test_http_boundary_and_worker_actor ______________________
+
+env = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d53bed0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75be4d809d30>
+
+    def test_http_boundary_and_worker_actor(env, monkeypatch):
+        tid = _declared_card(env)
+        assert kap.get_attestation(env, tid)["subject"] == ALICE
+        assert _events(env, tid, "access_preflight")[0]["verdict"] == "allow"
+        for phase, expected in (("dispatch", "deferred"), ("post_parent", "unknown")):
+>           assert kap.preflight(env, tid, phase)["verdict"] == expected
+E           AssertionError: assert 'unknown' == 'deferred'
+E             
+E             - deferred
+E             + unknown
+
+tests/test_kanban_access_preflight.py:254: AssertionError
+_______________ test_binding_authorizes_and_nonce_stays_private ________________
+
+board = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d871a70>, PosixPath('/tmp/pytest-of-hermes/pytest-164/test_binding_authorizes_and_no0'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75be4d429ef0>
+caplog = <_pytest.logging.LogCaptureFixture object at 0x75be4d857cb0>
+
+    def test_binding_authorizes_and_nonce_stays_private(board, monkeypatch, caplog):
+        conn, tmp_path = board
+>       frame, tid, run_id = make_frame(conn, tmp_path)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:67: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d871a70>
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-164/test_binding_authorizes_and_no0')
+attest = True
+
+    def make_frame(conn, tmp_path, attest=True):
+        tid = kb.create_task(conn, title='worker', assignee='worker', max_runtime_seconds=600)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+            access.declare_objects(conn, tid, [{'object_ref': '/material', 'operation': 'read',
+                'purpose': 'work', 'initiator_subject': 'person/alice', 'expires_at': int(time.time()) + 600}])
+            if attest:
+                with access.request_boundary('person/alice'):
+                    access.record_attestation(conn, tid)
+        if not attest:
+            # Claim first with a valid attestation, then remove it before worker binding.
+            with kb.write_txn(conn), access.request_boundary('person/alice'):
+                access.record_attestation(conn, tid)
+        task = kb.claim_task(conn, tid, claimer='worker')
+>       assert task is not None
+E       assert None is not None
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:54: AssertionError
+_____________ test_child_worker_checks_post_parent_on_entry[True] ______________
+
+board = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d373820>, PosixPath('/tmp/pytest-of-hermes/pytest-164/test_child_worker_checks_post_0'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75be4d42b230>
+bound = True
+
+    @pytest.mark.parametrize('bound', [True, False])
+    def test_child_worker_checks_post_parent_on_entry(board, monkeypatch, bound):
+        conn, tmp_path = board
+>       frame, tid, _ = make_frame(conn, tmp_path)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:93: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d373820>
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-164/test_child_worker_checks_post_0')
+attest = True
+
+    def make_frame(conn, tmp_path, attest=True):
+        tid = kb.create_task(conn, title='worker', assignee='worker', max_runtime_seconds=600)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+            access.declare_objects(conn, tid, [{'object_ref': '/material', 'operation': 'read',
+                'purpose': 'work', 'initiator_subject': 'person/alice', 'expires_at': int(time.time()) + 600}])
+            if attest:
+                with access.request_boundary('person/alice'):
+                    access.record_attestation(conn, tid)
+        if not attest:
+            # Claim first with a valid attestation, then remove it before worker binding.
+            with kb.write_txn(conn), access.request_boundary('person/alice'):
+                access.record_attestation(conn, tid)
+        task = kb.claim_task(conn, tid, claimer='worker')
+>       assert task is not None
+E       assert None is not None
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:54: AssertionError
+_____________ test_child_worker_checks_post_parent_on_entry[False] _____________
+
+board = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d373bb0>, PosixPath('/tmp/pytest-of-hermes/pytest-164/test_child_worker_checks_post_1'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75be4d42a190>
+bound = False
+
+    @pytest.mark.parametrize('bound', [True, False])
+    def test_child_worker_checks_post_parent_on_entry(board, monkeypatch, bound):
+        conn, tmp_path = board
+>       frame, tid, _ = make_frame(conn, tmp_path)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:93: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d373bb0>
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-164/test_child_worker_checks_post_1')
+attest = True
+
+    def make_frame(conn, tmp_path, attest=True):
+        tid = kb.create_task(conn, title='worker', assignee='worker', max_runtime_seconds=600)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+            access.declare_objects(conn, tid, [{'object_ref': '/material', 'operation': 'read',
+                'purpose': 'work', 'initiator_subject': 'person/alice', 'expires_at': int(time.time()) + 600}])
+            if attest:
+                with access.request_boundary('person/alice'):
+                    access.record_attestation(conn, tid)
+        if not attest:
+            # Claim first with a valid attestation, then remove it before worker binding.
+            with kb.write_txn(conn), access.request_boundary('person/alice'):
+                access.record_attestation(conn, tid)
+        task = kb.claim_task(conn, tid, claimer='worker')
+>       assert task is not None
+E       assert None is not None
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:54: AssertionError
+________________ test_no_attestation_clears_inherited_identity _________________
+
+board = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d5d4050>, PosixPath('/tmp/pytest-of-hermes/pytest-164/test_no_attestation_clears_inh0'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75be4d5d0440>
+
+    def test_no_attestation_clears_inherited_identity(board, monkeypatch):
+        conn, tmp_path = board
+>       frame, tid, run_id = make_frame(conn, tmp_path, attest=False)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:112: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <hermes_cli.sqlite_safe_read.TrackedConnection object at 0x75be4d5d4050>
+tmp_path = PosixPath('/tmp/pytest-of-hermes/pytest-164/test_no_attestation_clears_inh0')
+attest = False
+
+    def make_frame(conn, tmp_path, attest=True):
+        tid = kb.create_task(conn, title='worker', assignee='worker', max_runtime_seconds=600)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+            access.declare_objects(conn, tid, [{'object_ref': '/material', 'operation': 'read',
+                'purpose': 'work', 'initiator_subject': 'person/alice', 'expires_at': int(time.time()) + 600}])
+            if attest:
+                with access.request_boundary('person/alice'):
+                    access.record_attestation(conn, tid)
+        if not attest:
+            # Claim first with a valid attestation, then remove it before worker binding.
+            with kb.write_txn(conn), access.request_boundary('person/alice'):
+                access.record_attestation(conn, tid)
+        task = kb.claim_task(conn, tid, claimer='worker')
+>       assert task is not None
+E       assert None is not None
+
+/home/hermes/.hermes/hermes-agent/.worktrees/t_c03cde04/tests/gateway/test_kanban_worker_binding.py:54: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_kanban_access_preflight.py::test_expired_object_deny_parks_card
+FAILED tests/test_kanban_access_preflight.py::test_revoked_object_deny - Asse...
+FAILED tests/test_kanban_access_preflight.py::test_allow_with_valid_attestation
+FAILED tests/test_kanban_access_preflight.py::test_post_parent_phase_allows_after_parent_done
+FAILED tests/test_kanban_access_preflight.py::test_http_boundary_and_worker_actor
+FAILED tests/gateway/test_kanban_worker_binding.py::test_binding_authorizes_and_nonce_stays_private
+FAILED tests/gateway/test_kanban_worker_binding.py::test_child_worker_checks_post_parent_on_entry[True]
+FAILED tests/gateway/test_kanban_worker_binding.py::test_child_worker_checks_post_parent_on_entry[False]
+FAILED tests/gateway/test_kanban_worker_binding.py::test_no_attestation_clears_inherited_identity

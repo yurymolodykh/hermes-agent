@@ -1,0 +1,8 @@
+TimersCalendar={ OnCalendar=*-*-* 04:30:00 Europe/Moscow ; next_elapse=Sat 2026-12-12 04:30:00 MSK }
+AccuracyUSec=2min
+RandomizedDelayUSec=5min
+Persistent=yes
+Id=ops-job@acl-bindings.timer
+ActiveState=active
+FragmentPath=/home/hermes/.config/systemd/user/ops-job@.timer
+UnitFileState=enabled

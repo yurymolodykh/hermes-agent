@@ -1,0 +1,416 @@
+{
+ "timestamp": "20261206-061840",
+ "n_manifest": 34,
+ "manifest": [
+  {
+   "db": "profiles/01-aleksei-tumanov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-aleksei-tumanov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-alexander-shashkov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-alexander-shashkov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-alexander-yakovlev/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-alexander-yakovlev__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-anastasia-abramova/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-anastasia-abramova__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-anastasia-zaichikova/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-anastasia-zaichikova__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-bogatiy/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-bogatiy__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-dmitry-borodulin/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-dmitry-borodulin__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-ekaterina-zaitseva/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-ekaterina-zaitseva__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-evgenia-venina/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-evgenia-venina__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-evgeny-gerasimov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-evgeny-gerasimov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-grigory-sergeev/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-grigory-sergeev__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-ksenia-kozlovskaya/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-ksenia-kozlovskaya__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-kurilenko/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-kurilenko__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-maksim-matrosov/upgreat-memory/memory.db",
+   "rows": 359,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-maksim-matrosov__upgreat-memory__memory.db.backup.db",
+   "sha256": "00ac881fc8bd51f99374f87ebf8a3b7965d045ad72a10f85a0d5beb9716c5992",
+   "size": 610304,
+   "jsonl_sha256": "6f9e652d561d2db1ceec71ffe53b3accb0d9303688952919a5acd87368a6643a"
+  },
+  {
+   "db": "profiles/01-maria-safronova/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-maria-safronova__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-mikhail-shashkov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-mikhail-shashkov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-novikov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-novikov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-orchestrator/upgreat-memory/memory.db",
+   "rows": 427,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-orchestrator__upgreat-memory__memory.db.backup.db",
+   "sha256": "b50ced9d13fb956dee9e605a2e231b01bddb3684f135235ab60f2c4f67471f68",
+   "size": 1249280,
+   "jsonl_sha256": "652a912e5b9404fbd5f196977553b21bb0eb367ea1c2608b4f4f2840d05b046f"
+  },
+  {
+   "db": "profiles/01-sergei-lobanov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-sergei-lobanov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-tatiana-maksimova/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-tatiana-maksimova__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-vladimir-molodykh/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-vladimir-molodykh__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/01-vladimir-smirnov/upgreat-memory/memory.db",
+   "rows": 357,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__01-vladimir-smirnov__upgreat-memory__memory.db.backup.db",
+   "sha256": "3066e8e79c5db0787ae6fef1843ed2843b912bb5e4b159f65c1d1b6902e72c6d",
+   "size": 610304,
+   "jsonl_sha256": "d72cf7b2e75c1a4d41cc486c2f0e11f98450c6f595a19f042976d87ffa17fc96"
+  },
+  {
+   "db": "profiles/02-hermes-platform/upgreat-memory/memory.db",
+   "rows": 3,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__02-hermes-platform__upgreat-memory__memory.db.backup.db",
+   "sha256": "302b4532a1488032e57961b52a942b891698ed6d1ed66db2c33891aa881d7497",
+   "size": 32768,
+   "jsonl_sha256": "13adf16a981d75780138c2f575afa713d52f551e801480cc278d10f5ba5f6fff"
+  },
+  {
+   "db": "profiles/03-software-engineer/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__03-software-engineer__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/05-rag-knowledge-engineer/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__05-rag-knowledge-engineer__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/08-visual-media-designer/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__08-visual-media-designer__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/09-independent-reviewer/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__09-independent-reviewer__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/10-skill-librarian/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__10-skill-librarian__upgreat-memory__memory.db.backup.db",
+   "sha256": "09941dadf85220d39294bea4974956d59624451fa5897a166d0c6cce2c3eeb4b",
+   "size": 32768,
+   "jsonl_sha256": "86d6ca916ea2cbf42c5a4e7a1a26fc985c0e2a9ad8e85a3dfbf3deb04648ad16"
+  },
+  {
+   "db": "profiles/11-fast-answers/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__11-fast-answers__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/12-archaeologist/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__12-archaeologist__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/13-uas-expert/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__13-uas-expert__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/14-space-systems-engineer/upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__14-space-systems-engineer__upgreat-memory__memory.db.backup.db",
+   "sha256": "c1e081b3a823710c30ef9ab999af43d56cf2df9c5aaee49433a1349e71fd268d",
+   "size": 32768,
+   "jsonl_sha256": "7c63487ac674c27e3a64e20493a07c8493cac13e0291f3f5640c5fbd4811aa34"
+  },
+  {
+   "db": "profiles/15-sre-qa/upgreat-memory/memory.db",
+   "rows": 1,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/profiles__15-sre-qa__upgreat-memory__memory.db.backup.db",
+   "sha256": "b3446e703953d2db749ca38d0efd3859e9036d5bf77369911a0859a65991ee6e",
+   "size": 32768,
+   "jsonl_sha256": "2517c3631f0027755e6181ca7a30ea198655c9d91a9184b6ce1b9c2d39557682"
+  },
+  {
+   "db": "upgreat-memory/memory.db",
+   "rows": 0,
+   "backup": "/home/hermes/.hermes/hermes-agent/.worktrees/t_1995b85c/backups-m6/20261206-061840/upgreat-memory__memory.db.backup.db",
+   "sha256": "09941dadf85220d39294bea4974956d59624451fa5897a166d0c6cce2c3eeb4b",
+   "size": 32768,
+   "jsonl_sha256": "86d6ca916ea2cbf42c5a4e7a1a26fc985c0e2a9ad8e85a3dfbf3deb04648ad16"
+  }
+ ],
+ "errors": [
+  [
+   "profiles/01-aleksei-tumanov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-alexander-shashkov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-alexander-yakovlev/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-anastasia-abramova/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-anastasia-zaichikova/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-bogatiy/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-dmitry-borodulin/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-ekaterina-zaitseva/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-evgenia-venina/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-evgeny-gerasimov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-grigory-sergeev/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-ksenia-kozlovskaya/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-kurilenko/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-maksim-matrosov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-maria-safronova/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-mikhail-shashkov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-novikov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-orchestrator/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-sergei-lobanov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-tatiana-maksimova/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-vladimir-molodykh/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/01-vladimir-smirnov/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/02-hermes-platform/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/03-software-engineer/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/05-rag-knowledge-engineer/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/08-visual-media-designer/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/09-independent-reviewer/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/10-skill-librarian/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/11-fast-answers/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/12-archaeologist/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/13-uas-expert/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/14-space-systems-engineer/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "profiles/15-sre-qa/upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ],
+  [
+   "upgreat-memory/memory.db",
+   "jsonl:'sqlite3.Connection' object has no attribute 'desc"
+  ]
+ ]
+}

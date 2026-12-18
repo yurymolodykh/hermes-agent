@@ -1,0 +1,12 @@
+[Unit]
+Description=loadprobe: таймер замера нагрузки (каждые 30 с)
+
+[Timer]
+OnBootSec=
+OnUnitActiveSec=
+OnCalendar=*-*-* *:*:00,30
+AccuracySec=2s
+Unit=loadprobe-collect.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,33 @@
+# M6 C1/C2 before/after reconciliation (текущий вывод)
+
+## BEFORE (по 33 профильным БД + корень, до миграции)
+profiles_with_db=33   + shared(корень)=34   in_rows_total=7930
+
+Распределение до:
+  21 профилей 01-<имя>            по 357 строк  (21×357 = 7497)
+  01-orchestrator                  427
+  02-hermes-platform               3
+  15-sre-qa                         1
+  остальные (03,05,08..14)         0 (×10)
+  корень upgreat-memory            0
+  ИТОГО строк = 7930
+  УНИКАЛЬНЫХ canonical_text = 433
+  texts в >1 профиле = 357
+  ДУБЛИ строк = 7854  → доля дублей ДО = 7854/7930 = 99.04%
+
+## AFTER (общий корпус /home/hermes/.hermes/upgreat-memory/memory.db)
+  rows = 433
+  distinct texts = 433
+  duplicate_rows = 0
+  доля дублей ПОСЛЕ = 0/433 = 0.00%   →  C1 PASS (≤5%)
+
+## C2: потеря записей
+  каждый уникальный текст каждого профиля присутствует в общем корпусе
+  missing_texts_after = 0   →  C2 PASS (0 потерь)
+
+owner_profile после:
+  __shared__           357
+  01-orchestrator       70
+  01-maksim-matrosov     2
+  02-hermes-platform    3
+  15-sre-qa              1

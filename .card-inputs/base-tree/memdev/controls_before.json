@@ -1,0 +1,174 @@
+{
+  "01-orchestrator": {
+    "profile": "01-orchestrator",
+    "table_counts": {
+      "memory_embeddings": 391,
+      "audit_log": 2656,
+      "sqlite_sequence": 1,
+      "memory_items": 545
+    },
+    "memory_items_count": 545,
+    "key_digest": "21bfad61df4b00cc2f71215a81f3bfe56d52b2d279eb0d6e82a68f90213196dc",
+    "searches": {
+      "решение владельца 17.12.2026": {
+        "count": 3,
+        "ids": [
+          "7e5640cb19084c389a6c4f68d8a8f6de",
+          "1e58a348f8b84b5c975a03d813d1d9ae",
+          "fb1e86126364493f9eea503eab22ff26"
+        ],
+        "texts": [
+          "Агрегаторы-справочники (КонсультантПлюс и анал.) — доверенные для RAG наравне с официальными; из агрегатора доп. верифик",
+          "Шлюз hermes-gateway защищён от ручных остановок: drop-in 65-refuse-manual-stop.conf с RefuseManualStop=yes (12.12.2026, ",
+          "Правило владельца (2026-12-11) для крупных миссий: терминальная карточка в конце миссии обязана выполнять три функции — "
+        ],
+        "scores": [
+          0.0323,
+          0.0321,
+          0.0288
+        ],
+        "reasons": [
+          "hybrid",
+          "hybrid",
+          "hybrid"
+        ]
+      },
+      "порядок приёмки карточки": {
+        "count": 2,
+        "ids": [
+          "118849564a57437ba9e24f4e246c4eb6",
+          "9172d04e833e4d5eb281566ce6909e7f"
+        ],
+        "texts": [
+          "Карточка с несколькими требованиями приёмки и независимыми поверхностями доказательств не проходит проверку размера (siz",
+          "Правило: в крупных миссиях любая карточка-вердикт (приёмка, проверка, ревизия) при отрицательном исходе сама нарезает де"
+        ],
+        "scores": [
+          0.0167,
+          0.0164
+        ],
+        "reasons": [
+          "hybrid",
+          "hybrid"
+        ]
+      },
+      "правило про канбан": {
+        "count": 2,
+        "ids": [
+          "96f60cbc15a544948846f0f1d0c37b09",
+          "b7cf27dda3594a01840d65820f01c33a"
+        ],
+        "texts": [
+          "Диспетчер канбана уже содержит сторож памяти и сторож загрузки хоста, включать их не нужно: при доступной памяти ниже 5 ",
+          "Правило владельца по канбан-доске (11.12.2026): автоматически в архив уходят только завершённые карточки (done) — порог "
+        ],
+        "scores": [
+          0.0167,
+          0.0164
+        ],
+        "reasons": [
+          "hybrid",
+          "hybrid"
+        ]
+      },
+      "как откатить изменение": {
+        "count": 1,
+        "ids": [
+          "98ab47cbfcba426d997eb72fb879777a"
+        ],
+        "texts": [
+          "Настройки сжатия контекста профиля 01-orchestrator (владелец, 2026-11-09): compression.tail_mode=lean — включён, даёт ve"
+        ],
+        "scores": [
+          0.0167
+        ],
+        "reasons": [
+          "hybrid"
+        ]
+      },
+      "память профилей": {
+        "count": 3,
+        "ids": [
+          "ee32155aa718492ab3b580cd48b7010a",
+          "9697240a28124b7d8b5e4d91310fe09d",
+          "0d53a64241234fcf9db5fe6170490923"
+        ],
+        "texts": [
+          "Память профиля 01-orchestrator использует провайдер upgreat-memory (memory_extended, governed store с auto_confirm): dur",
+          "Конфигурация памяти/фона по профилям: background_review ON у 02,03,04,05,06,08,10; память включена у 06,07 (built-in); у",
+          "Профиль 09-independent-reviewer: память (включая общий слой) не включать — ревьюеру не читать/писать общий слой памяти. "
+        ],
+        "scores": [
+          0.0167,
+          0.0164,
+          0.0161
+        ],
+        "reasons": [
+          "hybrid",
+          "hybrid",
+          "hybrid"
+        ]
+      }
+    },
+    "current_index_sig": "75b0abfa89c6523300a1312a9d480442",
+    "index_files": [
+      "lsa_index_75b0abfa89c6523300a1312a9d480442.json",
+      "lsa_index_75b0abfa89c6523300a1312a9d480442.npz",
+      "lsa_index_75b0abfa89c6523300a1312a9d480442.pkl"
+    ]
+  },
+  "01-aleksei-tumanov": {
+    "profile": "01-aleksei-tumanov",
+    "table_counts": {
+      "memory_items": 357,
+      "memory_embeddings": 0,
+      "audit_log": 725,
+      "sqlite_sequence": 1
+    },
+    "memory_items_count": 357,
+    "key_digest": "735b7f055762cdd7b17c7306c95382118bfcbb61a7e78b1ae05b147f7573d3f2",
+    "searches": {
+      "решение владельца 17.12.2026": {
+        "count": 0,
+        "ids": [],
+        "texts": [],
+        "scores": [],
+        "reasons": []
+      },
+      "порядок приёмки карточки": {
+        "count": 0,
+        "ids": [],
+        "texts": [],
+        "scores": [],
+        "reasons": []
+      },
+      "правило про канбан": {
+        "count": 0,
+        "ids": [],
+        "texts": [],
+        "scores": [],
+        "reasons": []
+      },
+      "как откатить изменение": {
+        "count": 0,
+        "ids": [],
+        "texts": [],
+        "scores": [],
+        "reasons": []
+      },
+      "память профилей": {
+        "count": 0,
+        "ids": [],
+        "texts": [],
+        "scores": [],
+        "reasons": []
+      }
+    },
+    "current_index_sig": "2d5861cfb0d22b72249ac31e887830c8",
+    "index_files": [
+      "lsa_index_2d5861cfb0d22b72249ac31e887830c8.json",
+      "lsa_index_2d5861cfb0d22b72249ac31e887830c8.npz",
+      "lsa_index_2d5861cfb0d22b72249ac31e887830c8.pkl"
+    ]
+  }
+}

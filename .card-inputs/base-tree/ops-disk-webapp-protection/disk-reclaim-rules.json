@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "generated_by": "2026-11-23 t_2e39a306: документы/таблицы в скретче — срок 7 суток вместо общего; отчёт прогона по объёму (топ-5 + «ещё N»)",
+  "scratch_min_age_hours": 6,
+  "scratch_inner_fresh_hours": 2,
+  "scratch_docs_min_age_days": 7,
+  "tmp_min_age_hours": 6,
+  "tmp_inner_fresh_hours": 6,
+  "var_tmp_min_age_hours": 6,
+  "rag_rollback_min_age_days": 7,
+  "keep_rag_rollbacks": 1,
+  "keep_curator_generations": 1,
+  "hermes_cache_min_age_days": 7,
+  "user_cache_min_age_days": 7,
+  "log_max_lines": 2000,
+  "max_bytes_per_run": 85899345920,
+  "mtime_tolerance_s": 120,
+  "note": "Возраст — не главная защита: живые прогоны ловят Z2 (cwd/exe/open fd через /proc) и Z3 (ссылка из незакрытой карточки). Окно mtime ДВУСТОРОННЕЕ: объект старше порога И mtime не в будущем — иначе будущий mtime (pytest-1630, 2027-01-15) запирал 710 МиБ при «успехе» в журнале. 6 ч для /tmp и scratch: замер показал, что порог 24/72 ч освобождает ноль. rollback-поколения RAG удаляются только если генерация нигде не развёрнута, минимум одно остаётся. ~/.cache: только pip/uv/pnpm/node-gyp/huggingface, старше 7 дней, с предпочтением `uv cache prune`/`pnpm store prune`; camoufox и ms-playwright не трогаются никогда. Стоп-лист /tmp: _apt*, systemd-*, pytest-of-hermes, pytest-current, ssh-*, snap-private-tmp, чужой uid, жёсткие ссылки на файлы. Документы и таблицы (*.pdf/doc/docx/xls/xlsx/ppt*/odt/ods/odp/rtf) в cache/scratch удаляются только после 7 суток: прогон 22:52 удалил ug_brand.pdf, tr_koz2.pdf, kz.doc, kz.docx, kz.txt по общему сроку 6 ч.",
+  "webapp_build_protection": true,
+  "webapp_gateway_dist_dirs": [
+    "/home/hermes/.hermes/installs/*/environments/*/workspace/apps/desktop/dist-webapp"
+  ]
+}

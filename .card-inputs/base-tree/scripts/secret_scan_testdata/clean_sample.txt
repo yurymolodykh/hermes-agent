@@ -1,0 +1,4 @@
+This is a clean sample file with no secrets.
+It has normal words: password, token, secret, api key.
+But none of them are real high-entropy credentials or key blocks.
+Just human prose for the acceptance test.

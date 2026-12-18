@@ -1,0 +1,8 @@
+t_2dfdf8b1 — ВЫПОЛНЕНО. Все критерии приёмки подтверждены реальными прогонами.
+
+py_compile: ops-gitpush.py + ops-gitpush-secretcheck.py — OK
+ops-gitpush-secretcheck.py --selftest -> EXIT=0
+ops-gitpush_integration_test.py -> EXIT=0
+full import ops-gitpush.py — OK
+classify(push protection)=secret
+classify(non-fast-forward)=divergent

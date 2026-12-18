@@ -1,0 +1,20 @@
+[
+ {
+  "file": "worker-call-speed.jsonl.1",
+  "gzipped_to": "/home/hermes/.hermes/logs/worker-call-speed.jsonl.1.20261210-rotate.gz",
+  "bytes_preserved": 14508318,
+  "now_size": 0
+ },
+ {
+  "file": "copy-guard.jsonl",
+  "gzipped_to": "/home/hermes/.hermes/logs/copy-guard.jsonl.20261210-rotate.gz",
+  "bytes_preserved": 18211105,
+  "now_size": 0
+ },
+ {
+  "file": "copy-guard.jsonl.1",
+  "gzipped_to": "/home/hermes/.hermes/logs/copy-guard.jsonl.1.20261210-rotate.gz",
+  "bytes_preserved": 21083055,
+  "now_size": 0
+ }
+]

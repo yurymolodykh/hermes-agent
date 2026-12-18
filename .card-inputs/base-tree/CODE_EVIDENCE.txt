@@ -1,0 +1,13 @@
+=== Changed files (git diff --stat, worktree wt/t_4251c43a) ===
+ gateway/kanban_watchers_notifier.py                | 197 +++++++++++++++++++--
+ gateway/wake.py                                    |  40 +++++
+ .../test_kanban_notifier_local_final_wake.py       |  95 +++++++++-
+ tests/gateway/test_wake_delivery.py                |  41 +++++
+ 4 files changed, 352 insertions(+), 21 deletions(-)
+
+=== Ruff (all 4 changed files) ===
+All checks passed!
+
+=== New/affected tests ===
+- test_kanban_notifier_local_final_wake.py: final passive (no turn) + 3 stale-decision cases
+- test_wake_delivery.py: persist_kanban_passive_delivery (display row, no turn; raises w/o store)

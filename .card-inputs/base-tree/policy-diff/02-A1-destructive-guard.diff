@@ -1,0 +1,13 @@
+--- config-02-live.yaml	2026-12-18 15:40:24.774274755 +0300
++++ config_02_after_A1_destructive_guard.yaml	2026-12-18 15:41:29.659824697 +0300
+@@ -1743,6 +1743,10 @@
+   - camofox
+ hooks:
+   pre_tool_call:
++    - command: /usr/bin/python3 /home/hermes/workspaces/01-orchestrator/ops/bin/destructive-guard.py
++      matcher: terminal|execute_code|browser_exec
++      timeout: 10
++      fail_closed: true
+     - command: /usr/bin/python3 /home/hermes/workspaces/01-orchestrator/ops/bin/card-tree-guard.py
+       matcher: write_file|patch|multi_edit|apply_patch|terminal|execute_code|browser_exec
+       timeout: 10

@@ -1,0 +1,8 @@
+=== kanban notifier: full file (18 tests, incl 3 stale-decision) ===
+=== Summary: 1 files, 18 tests passed, 0 failed (100% complete) in 3.8s (8 workers) ===
+
+=== wake_delivery: passive-delivery tests (2) ===
+=== Summary: 1 files, 2 tests passed, 0 failed (100% complete) in 1.8s (8 workers) ===
+
+=== combined both files (excluding 2 pre-existing socket-bind env tests) ===
+=== Summary: 2 files, 23 tests passed, 0 failed (100% complete) in 4.8s (8 workers) ===

@@ -1,0 +1,2310 @@
+{
+ "nto.activity_tag|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.activity_tag|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"activity_tag\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.activity_tag|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"activity_tag\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "nto.partner|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.partner|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"partner\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 1",
+     "1"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.partner|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"partner\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1",
+     "1"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "nto.profile_cluster|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.profile_cluster|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"profile_cluster\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 4",
+     "4"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.profile_cluster|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"profile_cluster\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 4",
+     "4"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "nto.profile_tag|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.profile_tag|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"profile_tag\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.profile_tag|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"profile_tag\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 85",
+     "85"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "nto.season|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.season|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"season\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 6",
+     "6"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.season|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"season\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6",
+     "6"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "nto.yacontest_problem|name": {
+  "sample": {
+   "sql": "-- R2 sample nto.yacontest_problem|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from nto.\"yacontest_problem\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 47",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total nto.yacontest_problem|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from nto.\"yacontest_problem\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 3427",
+     "3371"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.account|email": {
+  "sample": {
+   "sql": "-- R2 sample onti.account|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"account\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.account|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from onti.\"account\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 91940",
+     "91940"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.achievement|name": {
+  "sample": {
+   "sql": "-- R2 sample onti.achievement|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"achievement\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 15",
+     "15"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.achievement|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from onti.\"achievement\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 15",
+     "15"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.role|name": {
+  "sample": {
+   "sql": "-- R2 sample onti.role|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"role\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 1",
+     "1"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.role|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from onti.\"role\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1",
+     "1"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|nick": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|nick\nselect count(*) filter (where btrim(coalesce(\"nick\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|nick\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"nick\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "205258"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|name": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 31",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "133136"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|surname": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|surname\nselect count(*) filter (where btrim(coalesce(\"surname\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 35",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|surname\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"surname\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "133059"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|midname": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|midname\nselect count(*) filter (where btrim(coalesce(\"midname\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 17",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|midname\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"midname\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "53567"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|phone": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|phone\nselect count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "205258"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|contact": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|contact\nselect count(*) filter (where btrim(coalesce(\"contact\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 0",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|contact\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "1694"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.user|email": {
+  "sample": {
+   "sql": "-- R2 sample onti.user|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.user|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from onti.\"user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 205258",
+     "205258"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "onti.vktemplate|name": {
+  "sample": {
+   "sql": "-- R2 sample onti.vktemplate|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from onti.\"vktemplate\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total onti.vktemplate|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from onti.\"vktemplate\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.auth_group|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.auth_group|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"auth_group\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 6",
+     "6"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.auth_group|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"auth_group\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6",
+     "6"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.auth_permission|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.auth_permission|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"auth_permission\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.auth_permission|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"auth_permission\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 494",
+     "494"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.event_deferred_notifications_templates|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.event_deferred_notifications_templates|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"event_deferred_notifications_templates\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.event_deferred_notifications_templates|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"event_deferred_notifications_templates\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 2",
+     "2"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.file_meta|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.file_meta|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"file_meta\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 8",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.file_meta|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"file_meta\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 75211",
+     "9745"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.lock_namespace|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.lock_namespace|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"lock_namespace\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 0",
+     "0"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.lock_namespace|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"lock_namespace\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 0",
+     "0"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_achievementrole|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_achievementrole|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_achievementrole\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 24",
+     "24"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_achievementrole|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_achievementrole\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 24",
+     "24"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_education|full_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_education|full_name\nselect count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_education\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 32",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_education|full_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as total_nn from talent.\"package_education\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 580097",
+     "388567"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_email|email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_email|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_email\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_email|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from talent.\"package_email\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1533",
+     "1533"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_eventfield|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_eventfield|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_eventfield\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_eventfield|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_eventfield\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 19134",
+     "19134"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_eventfinancing|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_eventfinancing|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_eventfinancing\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 3",
+     "3"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_eventfinancing|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_eventfinancing\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 3",
+     "3"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_fileupload|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_fileupload|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_fileupload\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_fileupload|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_fileupload\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 102158",
+     "102158"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_githubrepo|full_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_githubrepo|full_name\nselect count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_githubrepo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_githubrepo|full_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as total_nn from talent.\"package_githubrepo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 54465",
+     "54465"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_githubrepo|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_githubrepo|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_githubrepo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_githubrepo|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_githubrepo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 54465",
+     "54465"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_gitlabproject|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_gitlabproject|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_gitlabproject\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_gitlabproject|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_gitlabproject\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1984",
+     "1984"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_kaggleprofile|display_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_kaggleprofile|display_name\nselect count(*) filter (where btrim(coalesce(\"display_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_kaggleprofile\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_kaggleprofile|display_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"display_name\"::text,''))<>'')::text as total_nn from talent.\"package_kaggleprofile\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 583",
+     "583"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "6955"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|director": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|director\nselect count(*) filter (where btrim(coalesce(\"director\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 30",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|director\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"director\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "3885"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|signer_email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|signer_email\nselect count(*) filter (where btrim(coalesce(\"signer_email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 16",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|signer_email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"signer_email\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "2235"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|signer_phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|signer_phone\nselect count(*) filter (where btrim(coalesce(\"signer_phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 20",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|signer_phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"signer_phone\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "2235"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|signer_first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|signer_first_name\nselect count(*) filter (where btrim(coalesce(\"signer_first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 16",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|signer_first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"signer_first_name\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "2235"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|signer_last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|signer_last_name\nselect count(*) filter (where btrim(coalesce(\"signer_last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 13",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|signer_last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"signer_last_name\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "2235"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_legalentity|signer_middle_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_legalentity|signer_middle_name\nselect count(*) filter (where btrim(coalesce(\"signer_middle_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_legalentity\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 16",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_legalentity|signer_middle_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"signer_middle_name\"::text,''))<>'')::text as total_nn from talent.\"package_legalentity\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 6955",
+     "2204"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|full_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|full_name\nselect count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 45",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|full_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"full_name\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "27728"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|contact_email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|contact_email\nselect count(*) filter (where btrim(coalesce(\"contact_email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 12",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|contact_email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact_email\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "11051"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|contact_phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|contact_phone\nselect count(*) filter (where btrim(coalesce(\"contact_phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 21",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|contact_phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact_phone\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "10437"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|contact_first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|contact_first_name\nselect count(*) filter (where btrim(coalesce(\"contact_first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 12",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|contact_first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact_first_name\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "8080"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|contact_last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|contact_last_name\nselect count(*) filter (where btrim(coalesce(\"contact_last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 6",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|contact_last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact_last_name\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "8080"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_organization|contact_middle_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_organization|contact_middle_name\nselect count(*) filter (where btrim(coalesce(\"contact_middle_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_organization\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 11",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_organization|contact_middle_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"contact_middle_name\"::text,''))<>'')::text as total_nn from talent.\"package_organization\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 29027",
+     "7953"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_persdatahash|email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_persdatahash|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_persdatahash\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 49",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_persdatahash|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from talent.\"package_persdatahash\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1389592",
+     "1333741"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_persdatahash|first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_persdatahash|first_name\nselect count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_persdatahash\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 48",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_persdatahash|first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as total_nn from talent.\"package_persdatahash\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1389592",
+     "1237297"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_persdatahash|last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_persdatahash|last_name\nselect count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_persdatahash\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 48",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_persdatahash|last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as total_nn from talent.\"package_persdatahash\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1389592",
+     "1237462"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_persdatahash|phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_persdatahash|phone\nselect count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_persdatahash\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 9",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_persdatahash|phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as total_nn from talent.\"package_persdatahash\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1389592",
+     "174027"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_personinfo|first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_personinfo|first_name\nselect count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_personinfo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 44",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_personinfo|first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as total_nn from talent.\"package_personinfo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 435320",
+     "358905"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_personinfo|last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_personinfo|last_name\nselect count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_personinfo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 45",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_personinfo|last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as total_nn from talent.\"package_personinfo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 435320",
+     "358989"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_personinfo|middle_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_personinfo|middle_name\nselect count(*) filter (where btrim(coalesce(\"middle_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_personinfo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 19",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_personinfo|middle_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"middle_name\"::text,''))<>'')::text as total_nn from talent.\"package_personinfo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 435320",
+     "170490"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_personinfo|email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_personinfo|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_personinfo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_personinfo|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from talent.\"package_personinfo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 435320",
+     "435320"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_personinfo|phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_personinfo|phone\nselect count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_personinfo\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_personinfo|phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as total_nn from talent.\"package_personinfo\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 435320",
+     "435320"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_programminglanguage|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_programminglanguage|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_programminglanguage\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_programminglanguage|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_programminglanguage\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 451",
+     "451"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_stackoverflowbadge|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_stackoverflowbadge|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_stackoverflowbadge\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_stackoverflowbadge|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_stackoverflowbadge\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 1659",
+     "1659"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_stackoverflowtag|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_stackoverflowtag|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_stackoverflowtag\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 18",
+     "18"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_stackoverflowtag|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_stackoverflowtag\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 18",
+     "18"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_talentsqlquery|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_talentsqlquery|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_talentsqlquery\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 18",
+     "18"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_talentsqlquery|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_talentsqlquery\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 18",
+     "18"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_teamassignmentfield|name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_teamassignmentfield|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_teamassignmentfield\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_teamassignmentfield|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from talent.\"package_teamassignmentfield\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 119302",
+     "119302"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_teamperson|writer": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_teamperson|writer\nselect count(*) filter (where btrim(coalesce(\"writer\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_teamperson\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_teamperson|writer\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"writer\"::text,''))<>'')::text as total_nn from talent.\"package_teamperson\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 141863",
+     "141863"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_telegramauth|first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_telegramauth|first_name\nselect count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_telegramauth\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_telegramauth|first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as total_nn from talent.\"package_telegramauth\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 8692",
+     "8692"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_telegramauth|last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_telegramauth|last_name\nselect count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_telegramauth\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 25",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_telegramauth|last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as total_nn from talent.\"package_telegramauth\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 8692",
+     "3817"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|first_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|first_name\nselect count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 41",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|first_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"first_name\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "868396"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|last_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|last_name\nselect count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 44",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|last_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"last_name\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "868321"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|email\nselect count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"email\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "946577"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|phone\nselect count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"phone\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "947946"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|middle_name": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|middle_name\nselect count(*) filter (where btrim(coalesce(\"middle_name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 38",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|middle_name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"middle_name\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "713181"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_user|snils": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_user|snils\nselect count(*) filter (where btrim(coalesce(\"snils\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_user\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_user|snils\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"snils\"::text,''))<>'')::text as total_nn from talent.\"package_user\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 947946",
+     "947946"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_usergir|parent_phone": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_usergir|parent_phone\nselect count(*) filter (where btrim(coalesce(\"parent_phone\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_usergir\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_usergir|parent_phone\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"parent_phone\"::text,''))<>'')::text as total_nn from talent.\"package_usergir\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 81840",
+     "81840"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "talent.package_usergir|parent_email": {
+  "sample": {
+   "sql": "-- R2 sample talent.package_usergir|parent_email\nselect count(*) filter (where btrim(coalesce(\"parent_email\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from talent.\"package_usergir\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 50",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total talent.package_usergir|parent_email\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"parent_email\"::text,''))<>'')::text as total_nn from talent.\"package_usergir\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 81840",
+     "81840"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "venue.tag|name": {
+  "sample": {
+   "sql": "-- R2 sample venue.tag|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from venue.\"tag\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 8",
+     "8"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total venue.tag|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from venue.\"tag\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 8",
+     "8"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "venue.venue|name": {
+  "sample": {
+   "sql": "-- R2 sample venue.venue|name\nselect count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as nn, count(*)::text as n from (select * from venue.\"venue\" order by random() limit 50) s",
+   "cols": [
+    "nn",
+    "n"
+   ],
+   "rows": [
+    [
+     " 35",
+     "50"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  },
+  "total": {
+   "sql": "-- R2 total venue.venue|name\nselect count(*)::text as total, count(*) filter (where btrim(coalesce(\"name\"::text,''))<>'')::text as total_nn from venue.\"venue\"",
+   "cols": [
+    "total",
+    "total_nn"
+   ],
+   "rows": [
+    [
+     " 4605",
+     "3010"
+    ]
+   ],
+   "err": null,
+   "rc": 0
+  }
+ },
+ "_meta": {
+  "total_rc": 0,
+  "stderr_tail": ""
+ }
+}

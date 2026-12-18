@@ -1,0 +1,39 @@
+# NOTICE
+
+## Third-party attribution
+
+Portions of the v2 retrieval layer (`retrieval.py::search_v2`, `provider.py::_search`
+`retrieval_v2` dispatch) are adapted from the **multi-signal retrieval** design of
+**mem0** («Memory Layer for AI Agents», repository `mem0ai/mem0`).
+
+- Upstream: https://github.com/mem0ai/mem0
+- License: Apache License 2.0 (https://github.com/mem0ai/mem0/blob/main/LICENSE)
+- Upstream reference points: `mem0/memory/main.py` (semantic + BM25 keyword +
+  entity-matching scored in parallel and fused), `mem0/utils/scoring.py`
+  (`score_and_rank`, BM25 normalization, `ENTITY_BOOST_WEIGHT`), and mem0's published
+  multi-signal retrieval description.
+
+### What is borrowed and how it was adapted
+
+Borrowed (structure):
+- The three retrieval signals evaluated for every candidate: lexical/keyword (BM25),
+  dense semantic (cosine over the local LSA vectors), and entity/identifier matching
+  (file names, profile tokens, numbers, latin/cyrillic handles).
+- The principle that signals are fused and a candidate must clear a confidence gate
+  before it is issued (mem0 gates semantic score before combining; this card mandates
+  **reciprocal-rank fusion (RRF)** and a per-query z-score abstention instead of the
+  additive raw-score sum, per card t_7c563933).
+
+Adapted for the local provider (differences from upstream):
+- Pure-Python BM25 over the plugin's content-addressed index (`_Bm25Index`), built once
+  per item set keyed by a content signature — no network, no vendored BM25 dependency.
+- Fusion is reciprocal-rank (RRF, `k=60`), not mem0's additive `semantic + BM25 +
+  entity_boost` sum, as required by the card.
+- Abstention: per-query z-score over the candidate window plus a multi-signal-agreement
+  rule; „no certainty → return nothing".
+- No mem0 code is vendored; the implementation is written against the local store and
+  the local `LocalLsaSemantic` interface.
+
+MEM0 COPYRIGHT HOLDERS AND OTHER CONTRIBUTORS ARE PROVIDED "AS IS" WITHOUT WARRANTY OF
+ANY KIND. Use of the borrowed structure is under the terms of the Apache License 2.0; a
+copy is available at https://www.apache.org/licenses/LICENSE-2.0.

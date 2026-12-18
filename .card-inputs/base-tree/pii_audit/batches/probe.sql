@@ -1,0 +1,13 @@
+SET statement_timeout='90s';;;
+/*S=onti.user|phone*/ SELECT left(translate("phone"::text, E'\n\r\t|', '    '),14)||'…' FROM onti."user" WHERE nullif(trim("phone"::text),'') IS NOT NULL AND "phone" LIKE '%*%' LIMIT 3;;;
+/*S=onti.user|nick*/ SELECT left(translate("nick"::text, E'\n\r\t|', '    '),14)||'…' FROM onti."user" WHERE nullif(trim("nick"::text),'') IS NOT NULL AND "nick" LIKE '%*%' LIMIT 3;;;
+/*S=onti.user|email*/ SELECT left(translate("email"::text, E'\n\r\t|', '    '),14)||'…' FROM onti."user" WHERE nullif(trim("email"::text),'') IS NOT NULL AND "email" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_user|phone*/ SELECT left(translate("phone"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_user" WHERE nullif(trim("phone"::text),'') IS NOT NULL AND "phone" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_user|snils*/ SELECT left(translate("snils"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_user" WHERE nullif(trim("snils"::text),'') IS NOT NULL AND "snils" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_user|email*/ SELECT left(translate("email"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_user" WHERE nullif(trim("email"::text),'') IS NOT NULL AND "email" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_personinfo|phone*/ SELECT left(translate("phone"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_personinfo" WHERE nullif(trim("phone"::text),'') IS NOT NULL AND "phone" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_personinfo|email*/ SELECT left(translate("email"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_personinfo" WHERE nullif(trim("email"::text),'') IS NOT NULL AND "email" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_usergir|parent_phone*/ SELECT left(translate("parent_phone"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_usergir" WHERE nullif(trim("parent_phone"::text),'') IS NOT NULL AND "parent_phone" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_usergir|parent_email*/ SELECT left(translate("parent_email"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_usergir" WHERE nullif(trim("parent_email"::text),'') IS NOT NULL AND "parent_email" LIKE '%*%' LIMIT 3;;;
+/*S=onti.account|email*/ SELECT left(translate("email"::text, E'\n\r\t|', '    '),14)||'…' FROM onti."account" WHERE nullif(trim("email"::text),'') IS NOT NULL AND "email" LIKE '%*%' LIMIT 3;;;
+/*S=talent.package_email|email*/ SELECT left(translate("email"::text, E'\n\r\t|', '    '),14)||'…' FROM talent."package_email" WHERE nullif(trim("email"::text),'') IS NOT NULL AND "email" LIKE '%*%' LIMIT 3

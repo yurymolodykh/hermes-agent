@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# CI-parity test run for this card.
+#
+# scripts/run_tests.sh insists on re-provisioning a per-checkout test environment and
+# fails here with "worktree inputs differ" / "no bootstrap Python found" because this
+# worktree has no .venv of its own and its build inputs (pyproject.toml/uv.lock/pm/lock.json)
+# may diverge from the parent checkout (an old-base tree created before a packaging change).
+# The parent checkout already carries the exact dependency set pinned by its uv.lock, so we
+# invoke pytest from it with PYTHONPATH pointing at THIS worktree: imports resolve to the
+# branch under test, dependencies resolve to the parent's pinned environment.
+#
+# Old / base-diverged worktrees: for a LINKED worktree (.worktrees/<id>) the parent checkout
+# is resolved via hermes_worktree_parent (scripts/_activation.sh) rather than a fixed `../..`
+# depth, and its .venv is inherited even when the worktree's build inputs differ — running a
+# card against the parent's pinned environment is exactly the point, so a divergent base must
+# not refuse it.
+#
+# HERMES_HOME isolation is left to conftest: it creates per-test session sandboxes on the
+# FHS disk root (outside ~/.hermes) and strips any Hermes-exported TMPDIR that points inside
+# the real home. A pre-set HERMES_HOME would be read as a "custom production root" and the
+# test-only home-I/O guard would refuse writes to it ("TEST BUG: file I/O against the REAL
+# hermes home") — the exact failure a bare `mktemp -d` here produced via the Hermes-exported
+# TMPDIR. So we UNSET it rather than pre-set it, and let conftest own the sandbox.
+#
+# Usage (any card worktree, old base or not):
+#   scripts/run_card_tests.sh tests/<path>/test_<name>.py -q
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Resolve the checkout that owns this tree. A linked worktree's parent is its administrative
+# checkout (hermes_worktree_parent); a plain checkout is its own owner. Inherit that parent's
+# .venv even when the worktree's dependency inputs diverge from it.
+PARENT=""
+if [ -f "$HERE/scripts/_activation.sh" ]; then
+    # shellcheck source=./_activation.sh
+    . "$HERE/scripts/_activation.sh"
+    PARENT="$(hermes_worktree_parent "$HERE" 2>/dev/null || true)"
+fi
+[ -n "$PARENT" ] || PARENT="$HERE"
+if [ ! -x "$PARENT/.venv/bin/python" ] && [ "$PARENT" != "$HERE" ]; then
+    # The local tree carries its own .venv after all — use that one.
+    PARENT="$HERE"
+fi
+PY="$PARENT/.venv/bin/python"
+[ -x "$PY" ] || { echo "no venv python at $PY — run ./setup-hermes.sh in $PARENT" >&2; exit 1; }
+
+export PYTHONPATH="$HERE"
+export TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0
+
+# Let conftest own the sandboxed HERMES_HOME (see the header comment).
+unset HERMES_HOME || true
+
+# A dispatcher-injected kanban/board/delegation context must not leak into the run.
+unset HERMES_KANBAN_DB HERMES_KANBAN_HOME HERMES_DELEGATED_CHILD_CONTEXT || true
+cd "$HERE"
+exec "$PY" -m pytest -q -p no:cacheprovider "$@"
