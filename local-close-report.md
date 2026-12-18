@@ -87,3 +87,53 @@ to be a git repository`).
 - Подтверждённый факт (инструмент): `git ls-remote origin` падает → origin реально недоступен.
 - Вывод: регрессия — неисправность зависимости `local-only` завершения от `origin`; кандидат её
   снимает, не ослабляя обязательную публикацию.
+
+---
+# Дополнение: проверка штатного (стандартного) механизма на изолированной установке (после t_d844f064)
+
+Карточка `t_d844f064` подготовила изолированную PM-установку
+`/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/pm-isolated` (standalone `.git`
+рабочей копии + собственный `installs/*/.install.lock` + локальная доска), не трогая рабочую
+установку. На ней проведена проверка **штатного завершения** (того же шлюза, что и живой
+`hooks.pre_tool_call.matcher=kanban_complete`), а не только автономной копии.
+
+## 8a. Среда (изолированная установка; рабочая НЕ тронута)
+- workspace (standalone git, ревизии/статус читаются): `…/pm-isolated/workspace`
+- install-state lock (пишется): `…/pm-isolated/installs/4395229972d46abf/.install.lock`
+- локальная доска: `…/pm-isolated/board/kanban.db`
+- рабочее дерево карточки `wt/t_53e4df2a` и общий `.git` намеренно не использовались для записи;
+  живой `hermes-gateway active`, живой `.install.lock` (mtime 16.12 10:20) не изменён.
+- Фикстура в workspace: ветка `wt/local-report` (отчёт `local-close-report-v.txt`), влита в `main`
+  (`merge-base --is-ancestor` = YES), `branch_tip = target_tip = dbae2e9b3edd…`, дерево чистое (`dirty=0`),
+  `remote origin → /home/hermes/.hermes/hermes-agent` — `git ls-remote origin` падает
+  (`does not appear to be a git repository`) → origin реально недоступен.
+
+## 8b. Прогон (штатный механизм) и вердикты — вывод `…/pm-isolated/ws_run_all.output.txt`
+Команда (та же форма, что зовёт живой hook): `python3 gate/card_publish_gate.py --task-id <id>
+--repo …/pm-isolated/workspace --branch wt/local-report --target main --remote origin
+--contract <c> --workspace-kind <k> [--fix]`.
+
+| № | Сценарий | Вердикт | Комментарий |
+|---|----------|--------|-------------|
+| AC1 | исходная логика (без `--fix`), `local-only`, чистое дерево, origin недоступен | **block(origin)** | «не дождался origin/main — origin недоступен» — регрессия воспроизведена на штатном механизме |
+| AC2a | кандидат (`--fix`), `local-only`, origin недоступен | **allow** | закрывается без origin |
+| AC2b | кандидат, обязат. публикация `acme/app`, нет CI на точной ревизии | **block(ci)** | обязательная публикация не закрывается |
+| AC2c | кандидат, обязат. публикация, CI-маркер на точной ревизии есть | **allow** | гейт пропускает при подтверждённом CI |
+| AC2d | кандидат, `local-only`, нечистое дерево | **block(dirty)** | страховка сохранена |
+| — | `kind=dir` | **skip·allow** | совпадает с живым журналом |
+
+Вердикты совпадают с автономной копией (раздел 3) и с живым журналом `card-publish-gate.log*`.
+
+## 8c. Подтверждение снятых барьеров (штатные примитивы на изолированной установке)
+- `git -C workspace rev-parse HEAD` = `dbae2e9b3edd…` → чтение ревизии/статуса проходит (барьер 1 снят).
+- запись `installs/4395229972d46abf/.install.lock` → OK (барьер 2 снят).
+- `git ls-remote origin` падает → origin недоступен (условие AC1/AC2a соблюдено).
+- живой `systemctl --user is-active hermes-gateway` = `active`; живой `.install.lock` mtime не изменён.
+
+## 8d. Ревизия и обратный переход
+- Изолированная фикстура в `…/pm-isolated/workspace`: исходная ревизия ветки `ee336c59aeb37b34ced0a046b9ae815fe4747f67`
+  (база карточки), локальный отчёт `wt/local-report` = `dbae2e9b3edd1ddd7a8cc59864ae7ea5af21b8ba`.
+- Реверт на прежний код: запуск шлюза **без `--fix`** возвращает исходную (регрессионную) ветвь логики;
+  в копии `…/scratch/t53e4`: `git -C …/scratch/t53e4 checkout f1c1ef1^ -- gate/card_publish_gate.py`.
+- Удаление изолированной установки (полный откат среды): `rm -rf …/scratch/pm-isolated`
+  (весь под scratch профиля 03, рабочая установка не затрагивалась).
