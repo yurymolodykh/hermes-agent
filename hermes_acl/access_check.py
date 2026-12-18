@@ -60,7 +60,9 @@ def evaluate(request: Request) -> Decision:
             or request.attestation_expires_at <= request.now
             or request.attestation_policy_revision != request.policy_revision):
         return result("unknown", "attestation_invalid")
-    if request.phase != "dispatch" and (not request.actor_subject or request.actor_subject != request.attestation_subject):
+    if request.actor_subject and request.actor_subject != request.attestation_subject:
+        return result("unknown", "actor_mismatch")
+    if request.phase != "dispatch" and not request.actor_subject:
         return result("unknown", "actor_mismatch")
     if (not request.object_ref or not request.purpose
             or request.operation not in ("read", "copy")

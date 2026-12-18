@@ -46,6 +46,19 @@ def test_legacy_and_deferred_are_not_allow(check_request):
     assert evaluate(replace(pending, phase="post_parent", pending_parent=False)).verdict == "allow"
 
 
+def test_dispatch_actor_binding_is_deferred_or_mismatched(check_request):
+    dispatch = replace(check_request, phase="dispatch")
+    assert evaluate(replace(dispatch, actor_subject=None)).verdict == "deferred"
+    assert evaluate(dispatch).verdict == "deferred"
+    mismatch = evaluate(replace(dispatch, actor_subject="person/bob"))
+    assert (mismatch.verdict, mismatch.reason_code) == ("unknown", "actor_mismatch")
+    assert evaluate(replace(dispatch, attestation_expires_at=100)).verdict == "unknown"
+    assert evaluate(replace(dispatch, attestation_policy_revision="old")).verdict == "unknown"
+    assert evaluate(replace(dispatch, revoked=True)).verdict == "deny"
+    assert evaluate(replace(dispatch, expires_at=100)).verdict == "deny"
+    assert evaluate(replace(check_request, actor_subject=None)).verdict == "unknown"
+
+
 def test_expiry_revocation_and_provider_failure(check_request):
     assert evaluate(replace(check_request, expires_at=100)).verdict == "deny"
     assert evaluate(replace(check_request, revoked=True)).verdict == "deny"
