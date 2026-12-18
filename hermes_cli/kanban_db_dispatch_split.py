@@ -91,13 +91,13 @@ def run_tick(
         db_path = None
     split = run_split_before_tick(conn, db_path, dry_run=dry_run)
     if db_path is None:
-        result = locked_tick(conn, **tick_kwargs)
+        result = locked_tick(conn, board=board, **tick_kwargs)
     else:
         with _kbc._dispatch_tick_lock(db_path) as held:
             if not held:
                 result = skipped_result(skipped_locked=True)
             else:
-                result = locked_tick(conn, **tick_kwargs)
+                result = locked_tick(conn, board=board, **tick_kwargs)
                 _kbc._maybe_checkpoint_wal(conn, db_path)  # still under the lock
     if split is not None:
         result.auto_split, result.auto_split_failed = split
