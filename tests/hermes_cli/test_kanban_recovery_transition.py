@@ -268,10 +268,17 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
     _set_flag(monkeypatch, True)
     with kbc.connect_closing() as conn:
         parent = kb.create_task(conn, title="parent", assignee="worker")
-        kb.complete_task(conn, parent, summary="parent complete")
         tid = kb.create_task(conn, title="child", assignee="worker", parents=[parent])
+        readiness_before = {"parent": kb.get_task(conn, parent).status,
+                            "child": kb.get_task(conn, tid).status}
+        print("LOCAL_READY_BEFORE=" + json.dumps(readiness_before, sort_keys=True))
+        assert readiness_before["parent"] != "done" and readiness_before["child"] == "todo"
+        assert kb.complete_task(conn, parent, summary="parent complete")
         kb.recompute_ready(conn)
-        assert kb.get_task(conn, tid).status == "ready"
+        readiness_after = {"parent": kb.get_task(conn, parent).status,
+                           "child": kb.get_task(conn, tid).status}
+        print("LOCAL_READY_AFTER=" + json.dumps(readiness_after, sort_keys=True))
+        assert readiness_after == {"parent": "done", "child": "ready"}
         assert kb.claim_task(conn, tid, claimer="worker") is not None
         assert kb.block_task(conn, tid, reason="connection reset synthetic", kind="transient")
         ev = [e for e in kb.list_events(conn, tid) if e.kind == "blocked"][-1].id
@@ -300,17 +307,27 @@ def test_local_receiver_completes_end_to_end_chain_without_network(kanban_home, 
         assert any(e["kind"] == "claimed" for e in before["events"])
         assert not any(e["kind"] == "completed" for e in before["events"])
         assert not before["stream"] and not before["journal_exists"]
-        assert kb.complete_task(conn, tid, summary="review accepted", metadata={"artifacts": [str(artifact)]})
+        implementation_run = kb.get_task(conn, tid).current_run_id
+        review_claim = kb.claim_review_task(conn, tid, claimer="reviewer")
+        assert review_claim is not None and review_claim.claim_lock == "reviewer"
+        assert review_claim.current_run_id != implementation_run
+        assert kb.complete_task(conn, tid, summary="review accepted",
+                                metadata={"verdict": "accepted", "artifacts": [str(artifact)]})
         _, events = kbn.unseen_events_for_sub(conn, task_id=tid, platform="local", chat_id=chat,
                                              kinds=["completed"])
         assert [e.kind for e in events] == ["completed"]
+        files_before_delivery = {p for p in kanban_home.rglob("*") if p.is_file() and p.name == artifact.name}
         outcome = asyncio.run(GatewayKanbanWatchersMixin()._deliver_kanban_artifacts(
             adapter=adapter, chat_id=chat, metadata={}, event_payload=events[0].payload,
             task=kb.get_task(conn, tid), event_kind="completed"))
         frames = stream.since(epoch, cursor)["events"]
         assert len(frames) == 1 and frames[0]["type"] == "message.interim"
         text = frames[0]["payload"]["text"]
+        assert "ИТОГ · ПРОВЕРЕНО" in text
+        assert "БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ" not in text
         published = text.split('::preview{file="', 1)[1].split('"}', 1)[0]
+        assert Path(published) == artifact
+        assert {p for p in kanban_home.rglob("*") if p.is_file() and p.name == artifact.name} == files_before_delivery
         assert Path(published).is_file()
         assert hashlib.sha256(Path(published).read_bytes()).hexdigest() == source_hash
         assert outcome.startswith("unconfirmed:1/1")
