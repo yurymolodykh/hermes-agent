@@ -243,8 +243,12 @@ def bind_worker_context(frame):
     expires = json.loads(claimed[0]).get('expires') if claimed else None
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
-    _watch_submitter(Path(context['db']), context['run_id'])
     os.environ.update(env)
+    with connect_closing(Path(context['db'])) as conn:
+        gate = kb.post_parent_access_gate(conn, context['task_id'])
+    if gate is not None and gate['verdict'] != 'allow':
+        raise RuntimeStoreError('post_parent_access_refused')
+    _watch_submitter(Path(context['db']), context['run_id'])
     os.chdir(context['workspace'])
 
 

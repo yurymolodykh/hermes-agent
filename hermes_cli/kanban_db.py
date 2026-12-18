@@ -2994,6 +2994,25 @@ def _claim_and_open_run(
     return run_id
 
 
+def post_parent_access_gate(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    """Authorize declared child materials inside the bound worker, before its turn."""
+    from hermes_cli import kanban_access_preflight as access
+
+    if not access.enabled() or not access.list_objects(conn, task_id):
+        return None
+    parents = conn.execute(
+        "SELECT t.status FROM task_links l LEFT JOIN tasks t ON t.id=l.parent_id WHERE l.child_id=?",
+        (task_id,),
+    ).fetchall()
+    if not parents:
+        return None
+    pending = any(row[0] not in ("done", "archived") for row in parents)
+    gate = access.preflight(conn, task_id, "post_parent", pending_parent=pending)
+    with write_txn(conn):
+        _append_event(conn, task_id, "access_preflight", gate)
+    return gate
+
+
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,

@@ -87,6 +87,26 @@ def test_binding_authorizes_and_nonce_stays_private(board, monkeypatch, caplog):
     assert conn.execute('SELECT count(*) FROM kanban_worker_bindings WHERE run_id=?', (run_id,)).fetchone()[0] == 1
 
 
+@pytest.mark.parametrize('bound', [True, False])
+def test_child_worker_checks_post_parent_on_entry(board, monkeypatch, bound):
+    conn, tmp_path = board
+    frame, tid, _ = make_frame(conn, tmp_path)
+    parent = kb.create_task(conn, title='parent', assignee='worker')
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (parent,))
+        conn.execute('INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)', (parent, tid))
+    if bound:
+        session_kanban.bind_worker_context(frame)
+    else:
+        monkeypatch.setattr(access, 'executor_subject', lambda *args: None)
+        with pytest.raises(session_kanban.RuntimeStoreError, match='post_parent_access_refused'):
+            session_kanban.bind_worker_context(frame)
+    events = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND kind='access_preflight' ORDER BY id DESC", (tid,)).fetchall()
+    gate = json.loads(events[0][0])
+    assert gate['phase'] == 'post_parent'
+    assert gate['verdict'] == ('allow' if bound else 'unknown')
+
+
 def test_no_attestation_clears_inherited_identity(board, monkeypatch):
     conn, tmp_path = board
     frame, tid, run_id = make_frame(conn, tmp_path, attest=False)
