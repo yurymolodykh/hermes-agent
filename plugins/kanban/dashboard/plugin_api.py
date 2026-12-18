@@ -557,17 +557,29 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # place an initiator attestation comes from; absent a verified subject it stays
         # None and a card that declares materials is refused (fail closed).
         attestation_subject = None
+        boundary_cm = None
         try:
             from hermes_cli import kanban_access_preflight as _kap
             if _kap.enabled():
                 from hermes_acl_scope import request_identity_subject
                 attestation_subject = (request_identity_subject(request) or "").strip() or None
+                if attestation_subject:
+                    # п. 8/14: bind the verified request subject — the attestation writer
+                    # accepts only a subject bound by this confirmed-request context.
+                    boundary_cm = _kap.request_boundary(attestation_subject)
         except Exception:
             log.warning("kanban dashboard: access preflight identity probe failed", exc_info=True)
-        task_id = kanban_db.create_task(
-            conn, created_by=created_by, board=board,
-            attestation_subject=attestation_subject, **payload.model_dump(),
-        )
+        if boundary_cm is not None:
+            with boundary_cm:
+                task_id = kanban_db.create_task(
+                    conn, created_by=created_by, board=board,
+                    attestation_subject=attestation_subject, **payload.model_dump(),
+                )
+        else:
+            task_id = kanban_db.create_task(
+                conn, created_by=created_by, board=board,
+                attestation_subject=attestation_subject, **payload.model_dump(),
+            )
         _subscribe_customer(conn, task_id, created_by)
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
