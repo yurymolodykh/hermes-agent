@@ -11,6 +11,24 @@ import sqlite3
 from hermes_state_runtime import RuntimeStoreError
 
 
+
+def _card_run_budget_seconds(max_runtime_seconds) -> float | None:
+    """Card-only soft run budget: 25/24 of the card's hard fuse.
+
+    7200 s fuse -> 7500 s budget -> ``_maybe_inject_run_budget_wrapup`` fires at
+    0.8 * 7500 = 6000 s (100th minute = 5/6 of the 7200 s fuse), one-shot. The fuse is not changed, and the
+    profile's ``agent.run_budget_seconds`` (ordinary chats) is not touched: only this
+    kanban session's frozen policy carries the lifted value.
+    """
+    try:
+        runtime = float(max_runtime_seconds)
+    except (TypeError, ValueError):
+        return None
+    if runtime <= 0:
+        return None
+    return runtime * 25.0 / 24.0
+
+
 def build_kanban_policy(connection, params, config):
     from hermes_cli import kanban_db as kb
     from hermes_cli.profiles import resolve_profile_env
@@ -73,6 +91,14 @@ def build_kanban_policy(connection, params, config):
             params_policy['run_budget'] = _lifted
     except Exception:  # health: allow BLE001 -- a budget lift must never block a claim
         pass
+    # Card wall-clock reminder: the one-shot wrap-up notice fires at 80 % of the session's
+    # frozen ``agent.run_budget_seconds``. A card whose hard fuse is ``max_runtime_seconds``
+    # (default 7200 s) gets a card-only soft budget of 25/24 of that wall, so the notice lands
+    # at 100 minutes while the fuse and the profile budgets of ordinary chats stay untouched.
+    _card_budget = _card_run_budget_seconds(getattr(task, 'max_runtime_seconds', None))
+    if _card_budget:
+        _current = params_policy.get('run_budget')
+        params_policy['run_budget'] = max(float(_current), _card_budget) if _current else _card_budget
     private = {}
     policy = build_policy(params_policy, config, private_secrets=private)
     if policy.model is None:
