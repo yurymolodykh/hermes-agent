@@ -88,18 +88,28 @@ def enabled() -> bool:
         return False
 
 
-def policy_revision() -> str:
-    """sha256 of the canonical sample of the active ACL keys (п. 9).
+class PolicyUnavailable(RuntimeError):
+    """The ACL policy cannot be read, so no revision (and no attestation) exists."""
+
+
+def policy_revision() -> Optional[str]:
+    """sha256 of the canonical sample of the active ACL keys (п. 9), ``None`` if unreadable.
 
     Built from the ``acl`` section of the merged config, so ANY change of the active
     ACL policy moves the revision and invalidates attestations issued under the old one.
+
+    A failed read is NOT an empty policy: hashing a substituted ``{}`` would let an
+    attestation stamped during one failed read equal the revision of the next failed
+    read and turn a policy error into ``allow``. ``None`` makes ``evaluate`` answer
+    ``unknown`` (``policy_unavailable``) — fail-closed, same as a missing attestation.
     """
     try:
         from hermes_cli.config import cfg_get, load_config
 
         acl = cfg_get(load_config(), "acl", default={}) or {}
-    except Exception:  # health: allow BLE001 -- canonicalise what we can see
-        acl = {}
+    except Exception:  # health: allow BLE001 -- unreadable policy means "no revision", not "empty policy"
+        logger.warning("access preflight: ACL policy unreadable; policy revision unavailable", exc_info=True)
+        return None
     canonical = json.dumps({"acl": acl}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -187,6 +197,8 @@ def record_attestation(
     issued = int(now if now is not None else time.time())
     expires = issued + int(ttl_seconds)
     revision = policy_revision_value or policy_revision()
+    if not revision:
+        raise PolicyUnavailable("ACL policy unavailable; refusing to record an attestation")
     conn.execute(
         "INSERT OR REPLACE INTO kanban_identity_attestations "
         "(task_id, subject, issued_at, expires_at, source, policy_revision, attestor) "
@@ -348,8 +360,9 @@ def executor_subject(conn, task_id: str) -> Optional[str]:
     """
     att = get_attestation(conn, task_id) or {}
     subject = str(att.get("subject") or "").strip()
-    if (att.get("source") != SOURCE_REQUEST or not subject
+    revision = policy_revision()
+    if (not revision or att.get("source") != SOURCE_REQUEST or not subject
             or (att.get("expires_at") or 0) <= time.time()
-            or att.get("policy_revision") != policy_revision()):
+            or att.get("policy_revision") != revision):
         return None
     return subject
