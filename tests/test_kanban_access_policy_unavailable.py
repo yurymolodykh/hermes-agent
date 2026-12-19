@@ -50,6 +50,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(kap, "enabled", lambda: True)
     monkeypatch.setattr(kap, "_caller_subject", lambda: "")
     monkeypatch.setattr(kap, "_multi_user", lambda: True)
+    monkeypatch.setattr(har, "_multi_user", lambda: True)
     monkeypatch.setattr(har, "path_allowed_for_subject", lambda subject, target: True)
     monkeypatch.setattr(cfgmod, "load_config", lambda: {"acl": {"multi_user": True}})
     conn = kbc.connect()

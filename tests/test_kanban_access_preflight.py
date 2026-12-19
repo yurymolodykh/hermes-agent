@@ -43,6 +43,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(kap, "_multi_user", lambda: True)
     monkeypatch.setattr(kap, "policy_revision", lambda: "rev-1")
     import hermes_acl_results as har
+    monkeypatch.setattr(har, "_multi_user", lambda: True)
     monkeypatch.setattr(har, "path_allowed_for_subject", lambda subject, target: True)
     conn = kbc.connect()
     yield conn

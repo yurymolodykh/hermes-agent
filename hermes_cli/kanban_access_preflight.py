@@ -147,14 +147,19 @@ def _confirmed_worker_subject(conn, task_id: str, now: float) -> str:
     return subject
 
 
-def _multi_user() -> bool:
-    """``acl.multi_user`` through the shared reader (same switch the ACL boundary uses)."""
-    try:
-        from hermes_acl_identity import multi_user_enabled
+def _multi_user() -> Optional[bool]:
+    """``acl.multi_user`` through the shared tri-state reader (``None`` = unreadable).
 
-        return bool(multi_user_enabled())
-    except Exception:  # health: allow BLE001 -- unreadable flag means "off"
-        return False
+    ``None`` is a policy that cannot be read — NOT single-user mode. ``evaluate`` turns a falsy
+    ``multi_user`` into ``unknown``/``policy_unavailable``, so a read error fails closed instead
+    of authorising an unrestricted subject (t_9fbf5f71).
+    """
+    try:
+        from hermes_acl_identity import multi_user_state
+
+        return multi_user_state()
+    except Exception:  # health: allow BLE001 -- unreadable flag is None (policy unavailable)
+        return None
 
 
 # --- Registry and attestation storage --------------------------------------
@@ -264,13 +269,22 @@ def list_objects(conn, task_id: str) -> list[dict[str, Any]]:
 
 
 def _authorize(subject: str, object_ref: str, operation: str) -> Optional[bool]:
-    """Policy callback for ``evaluate``: the existing ACL path rule, ``None`` if unavailable."""
+    """Policy callback for ``evaluate``: the existing ACL path rule, ``None`` if unavailable.
+
+    ``evaluate`` only asks this while ``multi_user`` is ON, so the ACL boundary must actually be
+    SCOPED here. If the results side reads the flag as off or unreadable, it would answer "any
+    path" for an unrestricted subject: that is the policy not being in force, not a permission —
+    the disagreement is reported as unavailable (``None`` -> ``unknown``), never as ``allow``
+    (t_9fbf5f71).
+    """
     if operation not in ("read", "copy"):
         return None
     try:
-        from hermes_acl_results import path_allowed_for_subject
+        import hermes_acl_results as results
 
-        return bool(path_allowed_for_subject(subject, object_ref))
+        if results._multi_user() is not True:
+            return None
+        return bool(results.path_allowed_for_subject(subject, object_ref))
     except Exception:  # health: allow BLE001 -- provider failure is a fail-closed unknown
         return None
 
@@ -333,7 +347,7 @@ def preflight(
             attestation_policy_revision=att.get("policy_revision"),
             actor_subject=actor,
             policy_revision=revision,
-            multi_user=multi,
+            multi_user=multi is True,
             object_ref=obj.get("object_ref"),
             operation=obj.get("operation"),
             purpose=obj.get("purpose"),

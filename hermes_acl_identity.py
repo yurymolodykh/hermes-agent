@@ -61,23 +61,18 @@ _SLUG_ALLOWED = re.compile(r"[^a-z0-9._-]")
 LOGIN_PROVIDERS = frozenset({"basic"})
 
 
-def multi_user_enabled() -> bool:
-    """Whether multi-user identity is ON (``acl.multi_user``). Absent/false = legacy behaviour.
+def multi_user_state() -> Optional[bool]:
+    """``acl.multi_user`` as a tri-state: ``True`` / ``False``, ``None`` when UNREADABLE.
 
-    The flag is a deployment decision, so a profile home that does not set it inherits the ROOT
-    one — like the binding registry it gates (``hermes_acl_bindings.bindings_path``). Reading only
-    the process home reported "off" inside every per-profile process (a profile-scoped socket, an
-    ``owner_scope``d worker), silently disabling the whole multi-user layer exactly where it has to
-    hold: the served profile's own ``config.yaml`` has no ``acl`` section.
-
-    The SAME reader as ``acl.enabled`` (``hermes_acl_scope._user_layer_flag``) decides, and that
-    matters inside a frozen-policy worker: the bound snapshot is built from the merged config and
-    therefore carries the shipped ``multi_user: false`` whether the profile ever mentioned it.
-    Reading it directly made a snapshot-backed worker answer "off" while the root said "on"
-    (measured: ``acl_enabled=true, multi_user=false``). Through the shared reader, a default
-    echoing back is not a profile decision and the real file decides — the rule already applied
-    to ``acl.enabled`` (defect D2).
+    ``None`` is not "off": "off" means single-user mode, where no subject boundary applies at
+    all, so answering ``False`` on a read error turns a policy that cannot be read into a
+    permissive one (fail-open). A caller that must fail closed treats ``None`` as "policy
+    unavailable". A test that patches :func:`multi_user_enabled` is honoured as a definite
+    answer, exactly like the ``get_default_hermes_root`` patch convention in
+    ``hermes_constants``.
     """
+    if multi_user_enabled is not _ORIGINAL_MULTI_USER_ENABLED:
+        return bool(multi_user_enabled())
     try:
         from hermes_cli.config import get_config_path
 
@@ -97,10 +92,36 @@ def multi_user_enabled() -> bool:
         from hermes_cli.config import cfg_get, load_config
 
         return bool(cfg_get(load_config(), FLAG_SECTION, FLAG_KEY, default=False))
-    except Exception:  # a broken config must not switch identity on, and must not crash a read
+    except Exception:  # health: allow BLE001 -- an unreadable flag is None, never "single-user"
         logger.debug("acl identity: config unavailable for %s.%s", FLAG_SECTION, FLAG_KEY,
                      exc_info=True)
-        return False
+        return None
+
+
+def multi_user_enabled() -> bool:
+    """Whether multi-user identity is ON (``acl.multi_user``). Absent/false = legacy behaviour.
+
+    The flag is a deployment decision, so a profile home that does not set it inherits the ROOT
+    one — like the binding registry it gates (``hermes_acl_bindings.bindings_path``). Reading only
+    the process home reported "off" inside every per-profile process (a profile-scoped socket, an
+    ``owner_scope``d worker), silently disabling the whole multi-user layer exactly where it has to
+    hold: the served profile's own ``config.yaml`` has no ``acl`` section.
+
+    The SAME reader as ``acl.enabled`` (``hermes_acl_scope._user_layer_flag``) decides, and that
+    matters inside a frozen-policy worker: the bound snapshot is built from the merged config and
+    therefore carries the shipped ``multi_user: false`` whether the profile ever mentioned it.
+    Reading it directly made a snapshot-backed worker answer "off" while the root said "on"
+    (measured: ``acl_enabled=true, multi_user=false``). Through the shared reader, a default
+    echoing back is not a profile decision and the real file decides — the rule already applied
+    to ``acl.enabled`` (defect D2).
+
+    The bool answer collapses "unreadable" to ``False`` (never turns identity ON on a broken
+    config). A boundary that must distinguish "off" from "unknown" asks :func:`multi_user_state`.
+    """
+    return multi_user_state() is True
+
+
+_ORIGINAL_MULTI_USER_ENABLED = multi_user_enabled
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -441,6 +462,7 @@ __all__ = [
     "describe",
     "is_owner_record",
     "multi_user_enabled",
+    "multi_user_state",
     "person_slug",
     "person_subject",
     "record_for",

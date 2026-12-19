@@ -69,14 +69,18 @@ TASK_NOT_YOURS = "Task belongs to another person"
 PERSONAL_TENANT_PREFIX = "personal:"
 
 
-def _multi_user() -> bool:
-    """``acl.multi_user`` — the person-level switch (steps 3 and 5 use the same one).
+def _multi_user() -> Optional[bool]:
+    """``acl.multi_user`` — the person-level switch, tri-state (``None`` = unreadable).
 
     The flag sits in ``config.yaml``, and throughout this tree the way to read it is
-    :func:`hermes_acl_identity.multi_user_enabled` — but that goes through ``load_config()``,
+    :func:`hermes_acl_identity.multi_user_state` — but that goes through ``load_config()``,
     which ENSURES the home skeleton. This module is asked on every file listing, so a read would
     materialise ``~/.hermes`` as a side effect of browsing a directory; a tree with no home has
     no ``config.yaml`` and therefore no flag, so the answer is settled before the loader runs.
+
+    An UNREADABLE flag is ``None``, never ``False``: ``False`` means single-user mode, where no
+    subject boundary applies at all, so returning it on a read error would turn a policy that
+    cannot be read into a permissive one (fail-open, t_9fbf5f71).
     """
     try:
         from hermes_constants import get_hermes_home
@@ -85,14 +89,14 @@ def _multi_user() -> bool:
             return False
     except Exception:
         logger.debug("acl results: hermes home unresolvable", exc_info=True)
-        return False
+        return None
     try:
-        from hermes_acl_identity import multi_user_enabled
+        from hermes_acl_identity import multi_user_state
 
-        return bool(multi_user_enabled())
-    except Exception:  # an import failure must never ENABLE the boundary's absence
+        return multi_user_state()
+    except Exception:  # health: allow BLE001 -- an unreadable flag is None, never "off"
         logger.debug("acl results: multi_user flag unreadable", exc_info=True)
-        return False
+        return None
 
 
 def request_subject(request: Any) -> str:
@@ -135,8 +139,12 @@ def scoped_subject(subject: Any) -> bool:
     A gateway delivery seam (MEDIA attachment, background reply) has no FastAPI request: the
     sender is the turn's actor (``HERMES_SESSION_ACTOR_ID``). It needs the identical answer, so
     the switch and the owner bypass live here once instead of being re-derived per call site.
+
+    An UNREADABLE switch (``_multi_user() is None``) answers "scoped": only an explicit ``False``
+    (single-user mode) lifts the subject boundary, so a read error can never turn into "any path"
+    (t_9fbf5f71).
     """
-    if not _multi_user():
+    if _multi_user() is False:
         return False
     return not _is_owner(str(subject or "").strip())
 
@@ -1064,7 +1072,7 @@ def card_verdict(subject: Any, task: Any) -> str:
     delivery path holds a subscription (platform + chat), not a request object, and must reach
     the same answer without inventing a second policy.
     """
-    if not _multi_user():
+    if _multi_user() is False:
         return "unscoped"
     text = str(subject or "").strip()
     if _is_owner(text):
