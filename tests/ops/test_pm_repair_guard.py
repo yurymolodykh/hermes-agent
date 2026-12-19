@@ -277,6 +277,36 @@ def test_journal_cursor_advances_and_dedupes(guard_mod, tmp_path):
     assert last_journal[last_journal.index("--after-cursor") + 1] == "s1"
 
 
+def test_journal_null_and_non_string_messages_do_not_crash(guard_mod, tmp_path):
+    """journalctl -o json emits "MESSAGE": null (and list entries with null); a guard that
+    crashes on them never repairs anything. Regression for 543 failed ticks from 18.12."""
+    entries = [
+        {"__CURSOR": "s1", "MESSAGE": None},
+        {"__CURSOR": "s2", "MESSAGE": [None, ERROR_LINE]},
+        {"__CURSOR": "s3", "MESSAGE": ["other", None, "line"]},
+        {"__CURSOR": "s4"},  # MESSAGE key absent altogether
+        {"__CURSOR": "s5", "MESSAGE": ERROR_LINE},
+    ]
+    rec = Recorder(journal_lines=entries)
+    g, *_ = make(guard_mod, tmp_path, lines=[], journal=True, rec=rec, socket_ok=True)
+    count, samples, cursor = guard_mod.scan_journal("hermes-gateway.service", None, 600.0, rec)
+    assert count == 2 and samples[0].startswith("hermes: no dependency environment")
+    assert cursor == "s5"
+    _code, report = g.tick()
+    assert report["detected"] == 2 and report["action"] == "repaired"
+    state = json.loads(g.cfg.state_path.read_text(encoding="utf-8"))
+    assert state["journal_cursor"] == "s5"
+
+
+def test_journal_only_null_messages_are_no_detection(guard_mod, tmp_path):
+    entries = [{"__CURSOR": "s1", "MESSAGE": None}, {"__CURSOR": "s2", "MESSAGE": [None, "x"]}]
+    rec = Recorder(journal_lines=entries)
+    g, *_ = make(guard_mod, tmp_path, lines=[], journal=True, rec=rec)
+    code, report = g.tick()
+    assert code == 0 and report["detected"] == 0 and report["action"] == "none"
+    assert rec.repairs == []
+
+
 def test_unreadable_journal_degrades_to_other_sources(guard_mod, tmp_path):
     rec = Recorder()
 

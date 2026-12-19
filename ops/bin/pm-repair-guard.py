@@ -137,9 +137,13 @@ def scan_journal(unit: str, after_cursor: Optional[str], lookback_s: float,
             continue
         if entry.get("__CURSOR"):
             cursor = entry["__CURSOR"]
-        message = entry.get("MESSAGE", "")
-        if isinstance(message, list):  # journalctl splits multi-line entries
-            message = "\n".join(message)
+        message = entry.get("MESSAGE")
+        if message is None:  # journalctl emits "MESSAGE": null for entries it cannot decode
+            message = ""
+        elif isinstance(message, list):  # journalctl splits multi-line entries
+            message = "\n".join(str(part) for part in message if part is not None)
+        elif not isinstance(message, str):
+            message = str(message)
         if PM_ERROR in message:
             matches.append(message.splitlines()[0][:300])
     return len(matches), matches[:3], cursor
