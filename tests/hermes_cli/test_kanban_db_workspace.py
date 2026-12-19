@@ -384,3 +384,56 @@ def test_disk_floor_defers_with_disk_message(kanban_home, tmp_path, sparse_off):
         assert not (wt_root / tid).exists()
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. Live-copy count: a copy created via an explicit workspace_path must read
+#    the board connection too, or every .worktrees/t_<hex> directory counts as
+#    live and the ceiling defers every card (t_215ed0de).
+# ---------------------------------------------------------------------------
+
+def test_explicit_path_worktree_creation_counts_copies_by_card_status(
+        kanban_home, tmp_path, sparse_off):
+    """Ten copies of cards that are NOT running must not block a running card.
+
+    The explicit-``workspace_path`` branch of ``_resolve_worktree_workspace``
+    used to call ``_ensure_git_worktree`` without ``conn``, so every
+    ``.worktrees/t_<hex>`` directory was counted live (status ``None`` ->
+    live) and the ceiling refused every card.
+    """
+    repo = _make_repo(tmp_path)
+    conn = kbc.connect()
+    try:
+        idle_dirs = []
+        for i in range(10):
+            tid = _make_worktree_card(conn, f"finished-{i}", repo)
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+            wt = repo / ".worktrees" / tid
+            wt.mkdir(parents=True)
+            idle_dirs.append(wt)
+        conn.commit()
+        assert len(idle_dirs) == 10
+        assert _live_count(conn, repo) == 0  # none of the ten is running
+
+        # A running card with a concrete worktree path provisions fine.
+        target = repo / ".worktrees" / "t_feed0001"
+        fresh = kb.create_task(
+            conn, title="running-with-explicit-path", assignee="worker-a",
+            workspace_kind="worktree", workspace_path=str(target),
+        )
+        kb.claim_task(conn, fresh)
+        task = _must_task(conn, fresh)
+        assert task.status == "running"
+        ws, _b = kbw._resolve_worktree_workspace(task, conn=conn)
+        assert ws.resolve(strict=False) == target.resolve(strict=False)
+        kbw.set_workspace_path(conn, fresh, str(ws))
+        assert _live_count(conn, repo) == 1  # only the running card counts
+
+        # An unresolvable status (a copy directory with no board row) still
+        # counts as live: the ceiling stays a safety bound.
+        orphan = repo / ".worktrees" / "t_abcdef01"
+        orphan.mkdir(parents=True)
+        assert kbw._card_has_live_worktree(kb._task_status(conn, "t_abcdef01")) is True
+        assert _live_count(conn, repo) == 2
+    finally:
+        conn.close()

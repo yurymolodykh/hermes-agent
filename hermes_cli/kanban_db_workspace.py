@@ -1222,7 +1222,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None, conn
             f"task {task.id} worktree path {task.workspace_path!r} is not inside a git repo "
             "and does not point at a git repo root"
         )
-    _ensure_git_worktree(repo_root, requested, branch_name)
+    _ensure_git_worktree(repo_root, requested, branch_name, conn)
     return requested, branch_name
 
 
