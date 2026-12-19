@@ -276,15 +276,18 @@ def _authorize(subject: str, object_ref: str, operation: str) -> Optional[bool]:
     path" for an unrestricted subject: that is the policy not being in force, not a permission —
     the disagreement is reported as unavailable (``None`` -> ``unknown``), never as ``allow``
     (t_9fbf5f71).
+
+    The whole decision comes from ONE read of ``acl.multi_user``
+    (:func:`hermes_acl_results.authorize_path_for_subject`): reading the flag here and then
+    again inside ``path_allowed_for_subject`` let a True -> False sequence lift the subject
+    boundary between the two reads and turn a foreign path into ``allow`` (t_ba9a12d0).
     """
     if operation not in ("read", "copy"):
         return None
     try:
         import hermes_acl_results as results
 
-        if results._multi_user() is not True:
-            return None
-        return bool(results.path_allowed_for_subject(subject, object_ref))
+        return results.authorize_path_for_subject(subject, object_ref)
     except Exception:  # health: allow BLE001 -- provider failure is a fail-closed unknown
         return None
 

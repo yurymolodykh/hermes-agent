@@ -50,7 +50,8 @@ from __future__ import annotations
 
 import logging
 import os
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
@@ -128,6 +129,37 @@ def _is_owner(subject: Any) -> bool:
         return False
 
 
+#: Marker for "no policy snapshot is bound for the current decision" (see :func:`multi_user_snapshot`).
+_UNSET: Any = object()
+#: ``acl.multi_user`` as read ONCE at the start of a multi-step decision (t_ba9a12d0).
+_POLICY_MULTI_USER: ContextVar[Any] = ContextVar("acl_results_multi_user_snapshot", default=_UNSET)
+
+
+@contextmanager
+def multi_user_snapshot(value: Optional[bool]):
+    """Bind *value* as the ``acl.multi_user`` snapshot for the duration of ONE decision.
+
+    Every reader inside the block (:func:`scoped_subject`, :func:`path_allowed_for_subject`, and
+    the helpers under them) answers from the bound snapshot instead of re-reading the config, so
+    the boundary and the path check of a single decision come from one read of the flag. A
+    True -> False change between two reads of the SAME decision would otherwise lift the subject
+    boundary mid-decision (t_ba9a12d0).
+    """
+    token = _POLICY_MULTI_USER.set(value)
+    try:
+        yield
+    finally:
+        _POLICY_MULTI_USER.reset(token)
+
+
+def _multi_user_snapshot() -> Optional[bool]:
+    """The flag for the CURRENT decision: the bound snapshot, else a fresh read of the switch."""
+    bound = _POLICY_MULTI_USER.get()
+    if bound is not _UNSET:
+        return bound
+    return _multi_user()
+
+
 def scoped(request: Any) -> bool:
     """Whether THIS request is subject-scoped (multi-user on and the caller is not the owner)."""
     return scoped_subject(request_subject(request))
@@ -144,7 +176,7 @@ def scoped_subject(subject: Any) -> bool:
     (single-user mode) lifts the subject boundary, so a read error can never turn into "any path"
     (t_9fbf5f71).
     """
-    if _multi_user() is False:
+    if _multi_user_snapshot() is False:
         return False
     return not _is_owner(str(subject or "").strip())
 
@@ -648,6 +680,25 @@ def path_allowed_for_subject(subject: Any, target: Any) -> bool:
     return _within(subject_roots(subject), target)
 
 
+def authorize_path_for_subject(subject: Any, target: Any) -> Optional[bool]:
+    """One decision on one path for one subject, from a SINGLE read of ``acl.multi_user``.
+
+    The fail-closed callback shape :mod:`hermes_acl.access_check` expects: ``True`` = the ACL
+    policy permits, ``False`` = it refuses, ``None`` = the policy is not available (the switch is
+    off or unreadable) so no permission can be derived from it.
+
+    The switch is read once and the boundary + path check are answered from that snapshot
+    (:func:`multi_user_snapshot`). Reading the flag here and then again inside
+    ``path_allowed_for_subject`` let a True -> False sequence lift the subject boundary between
+    the two reads and turn a foreign path into ``allow`` (t_ba9a12d0).
+    """
+    flag = _multi_user()
+    if flag is not True:
+        return None
+    with multi_user_snapshot(flag):
+        return bool(path_allowed_for_subject(subject, target))
+
+
 def _within(roots, target: Any) -> bool:
     """Containment of the resolved *target* in *roots* (the root itself included)."""
     resolved = _real(target)
@@ -1072,7 +1123,7 @@ def card_verdict(subject: Any, task: Any) -> str:
     delivery path holds a subscription (platform + chat), not a request object, and must reach
     the same answer without inventing a second policy.
     """
-    if _multi_user() is False:
+    if _multi_user_snapshot() is False:
         return "unscoped"
     text = str(subject or "").strip()
     if _is_owner(text):
