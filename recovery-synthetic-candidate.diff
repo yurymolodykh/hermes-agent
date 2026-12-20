@@ -1,0 +1,52 @@
+diff --git a/hermes_cli/kanban_recovery_transition.py b/hermes_cli/kanban_recovery_transition.py
+index 9e388a0b4e..0bf3616274 100644
+--- a/hermes_cli/kanban_recovery_transition.py
++++ b/hermes_cli/kanban_recovery_transition.py
+@@ -131,7 +131,36 @@ def recover_block_transition(
+         reason = payload.get("reason") or ""
+         kind = payload.get("kind")
+         area = payload.get("area") or kind or "unclassified"
+-        parents_ok = kb._parents_satisfied(conn, task_id)
++        # ОС-08 synthetic candidate: the probe supplies a per-edge contract table.
++        # This is not a production schema or a general promotion guard.
++        contracts = conn.execute(
++            "SELECT producer, path, validator, verdict, reviewer FROM synthetic_input_contract WHERE child_id=?", (task_id,)
++        ).fetchall()
++        parents = {row[0] for row in conn.execute(
++            "SELECT parent_id FROM task_links WHERE child_id=?", (task_id,)
++        )}
++        producers = [row[0] for row in contracts]
++        missing_contract = (not parents or set(producers) != parents
++                            or len(producers) != len(parents)
++                            or any(not p or (not validator and not reviewer)
++                                   for p, path, validator, verdict, reviewer in contracts))
++        from pathlib import Path
++        inputs_ok = all(
++            (path and validator == "text-valid" and Path(path).is_file()
++             and Path(path).read_text() == "valid")
++            or (reviewer == "independent-verified" and verdict and verdict.strip())
++            for p, path, validator, verdict, reviewer in contracts
++        )
++        parents_done = kb._parents_satisfied(conn, task_id)
++        parents_ok = parents_done and bool(contracts) and inputs_ok
++        if not contracts or missing_contract or (parents_done and not inputs_ok):
++            conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (task_id,))
++            reason_code = ("input_not_confirmed" if parents_done else "parent_not_done")
++            kb._append_event(conn, task_id, "recovery_decision", {
++                "block_event": event_id, "action": "needs_input",
++                "reason": reason_code,
++                "detail": "вход не подтверждён" if parents_done else "незавершённый родитель"})
++            return "needs_input"
+         episode = Episode(
+             task_id=task_id, kind=kind or "transient", reason=reason, area=area,
+             evidence_locator=evidence or "",
+@@ -150,7 +179,8 @@ def recover_block_transition(
+             episode, verdict, board, queue, recover.Access(actor="operator", can_act=True),
+             log, real_assignee=task.assignee, caught_input=episode.input_version,
+         )
+-        effect = _apply_effect(conn, kb, task, task_id, decision.action)
++        effect = (_apply_effect(conn, kb, task, task_id, decision.action)
++                  if parents_ok else "gate_refused")
+         kb._append_event(conn, task_id, "recovery_decision", {
+             "episode": decision.episode, "card": task_id, "index": decision.index,
+             "incident": decision.incident, "ok": decision.ok, "note": decision.note,
