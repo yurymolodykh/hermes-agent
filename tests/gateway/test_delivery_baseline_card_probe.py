@@ -11,8 +11,8 @@ def test_origin_and_foreign_and_unknown(run_tick):
     _completed_task(summary='fixture-result', platform='telegram')
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
-    assert len(adapter.sent) == 1 and adapter.sent[0]['chat_id'] == 'chat-1'
-    print('ORIGIN: accepted chat-1; identity=unknown')
+    assert not adapter.sent
+    print('ORIGIN: no explicit binding; recipient unknown; delivery blocked')
     assert foreign_recipient(origin_platform='telegram', origin_chat_id='chat-1', target_platform='telegram', target_chat_id='chat-2')
     print('FOREIGN: same-platform chat-2 rejected by foreign_recipient')
     assert not foreign_recipient(origin_platform='local', origin_chat_id='desk-1', target_platform='telegram', target_chat_id='chat-2')
