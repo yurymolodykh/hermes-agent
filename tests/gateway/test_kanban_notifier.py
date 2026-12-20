@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 
 from gateway.config import Platform
@@ -1073,7 +1074,21 @@ def test_mission_terminal_wake_goes_through_the_subscription_adapter(tmp_path, m
         "the runner and fall back"
     )
     texts = [getattr(ev, "text", "") for ev in adapter.handled]
-    assert any(child in t for t in texts), (
+    # Under the human digest (55339d5234) the inline text names the digest path instead of
+    # every card id: the whole mission (child id included) must be in the inline text OR in
+    # the durable full digest that the wake message points at.
+    def _carries_mission(text: str) -> bool:
+        if child in text:
+            return True
+        marker = "Полный дайджест:"
+        for line in text.splitlines():
+            if line.startswith(marker):
+                digest = Path(line[len(marker):].strip())
+                if digest.is_file() and child in digest.read_text(encoding="utf-8"):
+                    return True
+        return False
+
+    assert any(_carries_mission(t) for t in texts), (
         f"the wake must carry the whole mission (child id {child} missing): {texts}"
     )
 
@@ -1246,3 +1261,116 @@ def test_author_duplicate_routine_completion_without_artifacts_stays_silent(monk
     # The skip is journalled, not silent.
     rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
     assert any(r["task_id"] == tid and "no_artifact" in r["reason"] for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# t_e3e1f11e — kanban.owner_delivery_policy.suppress_author_duplicate
+# Owner rule 20.12.2026: stop the "дубль автору" Telegram repeat; the
+# suppression must be journaled, and the policy's exceptions
+# (suppress_terminal_assignees) must apply to the duplicate as well.
+# ---------------------------------------------------------------------------
+
+
+def _author_policy(monkeypatch, **overrides):
+    from gateway import kanban_watchers_notifier as notifier
+    from gateway.owner_delivery_policy import OwnerDeliveryConfig
+
+    policy = OwnerDeliveryConfig(enabled=False, **overrides)
+    monkeypatch.setattr(notifier, "_owner_delivery_config", lambda: policy)
+    return policy
+
+
+def test_author_duplicate_suppressed_by_owner_delivery_policy(monkeypatch, tmp_path):
+    """suppress_author_duplicate: true → no Telegram duplicate, and the journal carries the reason."""
+    db = tmp_path / "author-dup-suppressed.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    _author_policy(monkeypatch, suppress_author_duplicate=True)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="suppressed dup", assignee="worker", session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
+        artifact = tmp_path / "отчёт.html"
+        artifact.write_text("<html>x</html>", encoding="utf-8")
+        kb.complete_task(conn, tid, summary="done",
+                         metadata={"artifacts": [str(artifact)]})
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    assert [d for d in telegram.sent if d["chat_id"] == "125805788"] == [], (
+        "suppress_author_duplicate: true must silence the author duplicate")
+    rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
+    assert any(r["task_id"] == tid
+               and r["reason"] == "author-duplicate:skipped:suppressed:suppress_author_duplicate"
+               and r["delivered"] is False
+               for r in rows), f"suppression must be journaled, got {rows}"
+
+
+def test_author_duplicate_policy_default_keeps_delivery(monkeypatch, tmp_path):
+    """Default policy (suppress_author_duplicate: false) keeps the duplicate — behaviour unchanged."""
+    db = tmp_path / "author-dup-default.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    _author_policy(monkeypatch, suppress_author_duplicate=False)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="default dup", assignee="worker", session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
+        artifact = tmp_path / "отчёт.html"
+        artifact.write_text("<html>x</html>", encoding="utf-8")
+        kb.complete_task(conn, tid, summary="done",
+                         metadata={"artifacts": [str(artifact)]})
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    tg = [d for d in telegram.sent if d["chat_id"] == "125805788"]
+    assert tg, "with the default policy the author duplicate must still be delivered"
+    rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
+    assert any(r["task_id"] == tid and r["reason"].startswith("author-duplicate:delivered")
+               for r in rows)
+
+
+def test_author_duplicate_suppressed_by_terminal_assignee_policy(monkeypatch, tmp_path):
+    """suppress_terminal_assignees reaches the duplicate classifier: a named lane gets no duplicate."""
+    db = tmp_path / "author-dup-assignee.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _author_patch_owner(monkeypatch)
+    _author_policy(monkeypatch, suppress_terminal_assignees=("09-independent-reviewer",))
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="lane dup", assignee="09-independent-reviewer",
+                             session_id="desktop:s1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
+        _bind_origin(conn, tid)
+        artifact = tmp_path / "review.html"
+        artifact.write_text("<html>x</html>", encoding="utf-8")
+        kb.complete_task(conn, tid, summary="done",
+                         metadata={"artifacts": [str(artifact)]})
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), RecordingAdapter()
+    _author_tick(_author_runner(local=local, telegram=telegram))
+
+    assert [d for d in telegram.sent if d["chat_id"] == "125805788"] == [], (
+        "a suppress_terminal_assignees lane must not get an author duplicate")
+    rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
+    assert any(r["task_id"] == tid and "analysis_card" in r["reason"] for r in rows), (
+        f"the assignee suppression must be journaled, got {rows}")

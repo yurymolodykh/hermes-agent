@@ -1901,6 +1901,7 @@ class _KanbanNotification:
                 runner=self.runner, task=self.task, events=self.d["events"], subs=subs,
                 board=self.board_slug, profile=self.sub_profile or None,
                 has_open_ancestor=has_open_ancestor,
+                policy=self.owner_policy,
             )
         except Exception as exc:  # health: allow BLE001 -- a duplicate must never break the tick
             logger.warning("kanban notifier: author duplicate for %s failed: %s", self.task_id, exc)
