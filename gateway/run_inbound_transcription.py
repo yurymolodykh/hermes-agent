@@ -5,12 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from typing import Optional
 
 from gateway.run_common import _UNSET
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+class _TracedTranscript(str):
+    """A transcript carrying its local trace identity through pending-event caches."""
+
+    input_id: str
+
+    def __new__(cls, text, input_id):
+        obj = super().__new__(cls, text)
+        obj.input_id = input_id
+        return obj
 
 
 class GatewayInboundTranscriptionMixin:
@@ -28,10 +40,19 @@ class GatewayInboundTranscriptionMixin:
         if not getattr(self.config, "stt_enabled", True):
             notes = []
             for path in audio_paths:
+                if clip_memo is not None and path in clip_memo:
+                    notes.append(clip_memo[path][1])
+                    continue
+                input_id = uuid.uuid4().hex
+                logger.info("voice_trace input_id=%s event=refusal outcome=refused reason=disabled winner=unknown", input_id)
+                logger.info("voice_trace input_id=%s event=final outcome=refused reason=disabled winner=unknown delivery=unknown", input_id)
                 abs_path = os.path.abspath(path)
                 duration_str = await _probe_audio_duration(abs_path)
                 suffix = f" (duration: {duration_str})" if duration_str else ""
-                notes.append(f"[The user sent a voice message: {abs_path}{suffix}]")
+                note = f"[The user sent a voice message: {abs_path}{suffix}]"
+                notes.append(note)
+                if clip_memo is not None:
+                    clip_memo[path] = (None, note)
             return (self._prepend_media_prefix("\n\n".join(notes), user_text) if notes else user_text), []
 
         try:
@@ -117,6 +138,9 @@ class GatewayInboundTranscriptionMixin:
             return
         already_echoed = int(getattr(event, "_gateway_pending_stt_echoed", 0) or 0)
         event._gateway_pending_stt_echoed = max(already_echoed, len(transcripts))
+        for transcript in transcripts[already_echoed:]:
+            logger.info("voice_trace input_id=%s event=local_echo outcome=handoff delivery=unknown",
+                        getattr(transcript, "input_id", "unknown"))
         await self._echo_stt_transcripts(
             adapter, source, transcripts[already_echoed:], metadata=metadata, log_context=log_context,
         )
@@ -162,12 +186,41 @@ class GatewayInboundTranscriptionMixin:
 
     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
         """``(transcript_or_None, note)`` for one clip via configured STT with local fallback."""
+        from tools.transcription_tools import voice_trace
+        trace = {"input_id": uuid.uuid4().hex, "events": []}
+        token = voice_trace.set(trace)
+        try:
+            transcript, note = await self._transcribe_one_clip_traced(path, transcribe_audio, transcribe_audio_local_fallback, trace)
+            return (_TracedTranscript(transcript, trace["input_id"]) if transcript is not None else None), note
+        finally:
+            winner = trace.get("winner", "unknown")
+            for event in trace["events"]:
+                logger.info("voice_trace input_id=%s event=%s winner=%s", trace["input_id"], event, winner)
+            logger.info("voice_trace input_id=%s event=final outcome=%s reason=%s winner=%s delivery=unknown",
+                        trace["input_id"], trace.get("outcome", "error"), trace.get("reason", "unknown"), winner)
+            voice_trace.reset(token)
+
+    async def _transcribe_one_clip_traced(self, path, transcribe_audio, transcribe_audio_local_fallback, trace):
         result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
+        selected_events = list(trace["events"])
         if not result.get("success"):
             fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
             if fallback.get("success"):
                 logger.info("Configured STT failed for %s; recovered with local STT", path)
                 result = fallback
+                selected_events = trace["events"][len(selected_events):]
+        events = selected_events
+        winner = "unknown"
+        if result.get("success") and (result.get("transcript") or "").strip():
+            winner = result.get("provider") or "unknown"
+            trace.update(outcome="success", reason="returned_success", winner=winner)
+        elif result.get("success"):
+            trace.update(outcome="error", reason="empty_transcript", winner="unknown")
+        else:
+            # Events from several segments cannot establish the cause of the
+            # selected aggregate result; report only an unambiguous single cause.
+            causes = {event.get("reason") for event in events if event.get("reason")}
+            trace.update(outcome="error", reason=next(iter(causes)) if len(causes) == 1 else "unknown", winner=winner)
         if not result["success"]:
             logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
             return None, self._untranscribed_audio_note(path)

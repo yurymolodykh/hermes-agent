@@ -142,7 +142,16 @@ def transcribe_oversized(
         transcripts: list[str] = []
         provider = ""
         for index, part in enumerate(parts, start=1):
-            result = dispatch(part)
+            from tools.transcription_tools import _voice_event, voice_trace
+            trace = voice_trace.get()
+            if trace is not None:
+                trace["segment"] = index
+            _voice_event("segment", index=index, total=len(parts))
+            try:
+                result = dispatch(part)
+            finally:
+                if trace is not None:
+                    trace.pop("segment", None)
             provider = result.get("provider") or provider
             if result.get("no_speech"):
                 continue

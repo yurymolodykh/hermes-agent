@@ -47,6 +47,46 @@ from tools.transcription_command import (
 
 logger = logging.getLogger(__name__)
 
+# Set only by an ingress that can identify a clip. Context follows asyncio.to_thread.
+voice_trace = contextvars.ContextVar("voice_trace", default=None)
+
+
+def _voice_event(kind, **fields):
+    trace = voice_trace.get()
+    if trace is not None:
+        trace["events"].append({"kind": kind, "segment": trace.get("segment", "unknown"), **fields})
+
+
+def _voice_mark(attempted, reason):
+    trace = voice_trace.get()
+    if trace is not None and trace.get("call") is not None:
+        trace["call"].update(attempted=attempted, reason=reason)
+
+
+def _voice_call(provider, role, call):
+    trace = voice_trace.get()
+    state = {"attempted": "unknown", "reason": "unknown"}
+    if trace is not None:
+        trace["call"] = state
+    try:
+        result = call()
+    except Exception:
+        _voice_event("attempt" if state["attempted"] is True else "unknown", provider=provider,
+                     role=role, outcome="error" if state["attempted"] is True else "unknown",
+                     reason="provider_exception" if state["attempted"] is True else state["reason"])
+        raise
+    finally:
+        if trace is not None:
+            trace.pop("call", None)
+    attempted = state["attempted"]
+    kind = "attempt" if attempted is True else "refusal" if attempted is False else "unknown"
+    outcome = ("success" if result.get("success") else "error") if attempted is True else ("refused" if attempted is False else "unknown")
+    reason = ("returned_success" if result.get("success") else state["reason"] if state["reason"] == "provider_error" else "unknown") if attempted is True else state["reason"]
+    _voice_event(kind, provider=provider, role=role, outcome=outcome, reason=reason)
+    return result
+
+
+
 
 def _resolve_provider_key(env_var: str, provider_id: str) -> str:
     """STT API key via the shared voice-key resolver (config > env/.env > credential pool); resolved per call."""
@@ -439,9 +479,11 @@ def _transcribe_prepared_audio(
     # or lazy installation; the remote-upload size cap applies to non-local only.
     error = _read_block_error(file_path) or _validate_audio_file(file_path, enforce_size_limit=False)
     if error:
+        _voice_event("refusal", outcome="refused", reason="validation")
         return error
     stt_config = _load_stt_config()
     if not is_stt_enabled(stt_config):
+        _voice_event("refusal", outcome="refused", reason="disabled")
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
     provider = _get_provider(stt_config)
     remote = not _is_local_stt_provider(provider, stt_config)
@@ -528,19 +570,21 @@ def _route_stt_provider(
         model_name = _builtin_model_name(provider, stt_config, model)
         if provider in ("local", "local_command"):
             model_name = _normalize_local_model(model_name)
-        return handler(file_path, model_name, language=language, prompt=prompt)
+        return _voice_call(provider, "configured", lambda: handler(file_path, model_name, language=language, prompt=prompt))
     # Command providers: after built-ins (``stt.providers.openai.command`` can't override the
     # real handler) and BEFORE plugins, since config is more local than a plugin install.
     # User-declared command-type provider (``stt.providers.<name>: type: command``). See #17843.
     command_provider_config = _resolve_command_stt_provider_config(provider, stt_config)
     if command_provider_config is not None:
-        return _transcribe_command_stt(file_path, provider, command_provider_config, stt_config,
-                                       model_override=model, language_override=language, prompt=prompt)
+        return _voice_call(provider, "configured", lambda: _transcribe_command_stt(
+            file_path, provider, command_provider_config, stt_config,
+            model_override=model, language_override=language, prompt=prompt))
     # Plugin backend: reads ``stt.<provider>`` like built-ins; the ``model`` argument overrides it.
-    plugin_result = _dispatch_to_plugin_provider(
+    plugin_result = _voice_call(provider, "configured", lambda: _dispatch_to_plugin_provider(
         file_path, provider, stt_config, model=model or _get_stt_section(stt_config, provider).get("model"),
-        language=language or _resolve_stt_language(provider, stt_config), prompt=prompt)
-    return plugin_result if plugin_result is not None else _no_provider_error(provider, stt_config)
+        language=language or _resolve_stt_language(provider, stt_config), prompt=prompt) or
+        _no_provider_error(provider, stt_config))
+    return plugin_result
 
 
 def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, Any]:
@@ -570,19 +614,25 @@ def transcribe_audio(
     # Secret-store refusal runs before ANY validation so the error names the real reason.
     blocked = _read_block_error(file_path)
     if blocked:
+        _voice_event("refusal", outcome="refused", reason="validation")
         return blocked
     # Cap .silk sources before the decoder runs; for other inputs the upload cap is
     # provider-scoped in _transcribe_prepared_audio so local whisper can take big files.
     is_silk = Path(file_path).suffix.lower() == ".silk"
     source_error = _validate_audio_source_file(file_path, enforce_size_limit=is_silk)
     if source_error:
+        _voice_event("refusal", outcome="refused", reason="validation")
         return source_error
     prepared_path, cleanup_dir, prep_error = _prepare_audio_for_transcription(file_path)
     if prep_error or prepared_path is None:
+        _voice_event("refusal", outcome="refused", reason="preprocessing")
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
-        return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source))
+        error = _validate_audio_file(prepared_path, enforce_size_limit=False)
+        if error:
+            _voice_event("refusal", outcome="refused", reason="validation")
+            return error
+        return _transcribe_prepared_audio(prepared_path, model, source)
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)
@@ -596,7 +646,8 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
         return error
     local_model = model or (_load_stt_config().get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
     if _HAS_FASTER_WHISPER:
-        return _transcribe_local(file_path, _normalize_local_model(local_model))
+        return _voice_call("local", "fallback", lambda: _transcribe_local(file_path, _normalize_local_model(local_model)))
     if _has_local_command():
-        return _transcribe_local_command(file_path, _normalize_local_model(local_model))
+        return _voice_call("local_command", "fallback", lambda: _transcribe_local_command(file_path, _normalize_local_model(local_model)))
+    _voice_event("refusal", outcome="refused", reason="fallback_unavailable")
     return _error_result("No installed local STT backend is available.", provider="local")

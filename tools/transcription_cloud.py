@@ -99,11 +99,13 @@ def _transcribe_groq(
     file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
 ) -> dict[str, Any]:
     """Transcribe via the Groq Whisper API; language: hook > ``stt.groq.language`` > ``stt.language`` > env > auto."""
-    from tools.transcription_tools import _HAS_OPENAI, _resolve_provider_key, _resolve_stt_language
+    from tools.transcription_tools import _HAS_OPENAI, _resolve_provider_key, _resolve_stt_language, _voice_mark
     api_key = _resolve_provider_key("GROQ_API_KEY", "groq")
     if not api_key:
+        _voice_mark(False, "missing_key")
         return _error_result("GROQ_API_KEY not set")
     if not _HAS_OPENAI:
+        _voice_mark(False, "missing_package")
         return _error_result("openai package not installed")
     if model_name in OPENAI_MODELS | RETIRED_GROQ_MODELS:  # OpenAI-only or shut-down model
         logger.info("Model %s not available on Groq, using %s", model_name, DEFAULT_GROQ_STT_MODEL)
@@ -112,9 +114,14 @@ def _transcribe_groq(
 
     def _run(client):
         with open(file_path, "rb") as audio_file:
-            transcription = client.audio.transcriptions.create(file=audio_file, model=model_name,
-                                                               response_format="text",
-                                                               **_sdk_prompt_kwargs(language, prompt))
+            _voice_mark(True, "provider_call")
+            try:
+                transcription = client.audio.transcriptions.create(file=audio_file, model=model_name,
+                                                                   response_format="text",
+                                                                   **_sdk_prompt_kwargs(language, prompt))
+            except Exception:
+                _voice_mark(True, "provider_error")
+                raise
         # Shared normalizer, not ``str(transcription)``: a Groq-compatible endpoint answering with a
         # structured error object must not have its repr logged and returned as the transcript (#78098).
         transcript_text = _extract_transcript_text(transcription)

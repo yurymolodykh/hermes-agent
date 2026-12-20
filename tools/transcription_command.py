@@ -192,6 +192,8 @@ def _dispatch_to_plugin_provider(
         )
         available = False
     if not available:
+        from tools.transcription_tools import _voice_mark
+        _voice_mark(False, "provider_unavailable")
         logger.info("STT plugin provider '%s' reports not available; returning unavailability envelope.", key)
         return _error_result(
             f"STT plugin '{key}' is not available — check that its required credentials / dependencies are configured.",
@@ -200,13 +202,18 @@ def _dispatch_to_plugin_provider(
     # The prompt travels via the ABC's ``**extra`` kwargs and is only sent when
     # set, so pre-prompt providers see byte-identical calls on the no-prompt path.
     extra_kwargs: dict[str, Any] = {} if prompt is None else {"prompt": prompt}
+    from tools.transcription_tools import _voice_mark
     try:
+        _voice_mark(True, "provider_call")
         result = plugin_provider.transcribe(file_path, model=model, language=language, **extra_kwargs)
     except Exception as exc:
+        _voice_mark(True, "provider_error")
         logger.warning("STT plugin provider '%s' raised: %s", key, exc, exc_info=True)
         return _error_result(f"STT plugin '{key}' raised: {exc}", provider=key)
     if not isinstance(result, dict):
         return _error_result(f"STT plugin '{key}' returned a non-dict result", provider=key)
+    if not result.get("success"):
+        _voice_mark(True, "provider_error")
     result.setdefault("provider", key)
     return result
 
