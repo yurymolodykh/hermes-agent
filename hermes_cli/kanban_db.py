@@ -1615,6 +1615,26 @@ def create_task(
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
 
+    # Жёсткий гейт источника (01-orchestrator, 20.12.2026). Рабочая карточка,
+    # ссылающаяся на источник, запрещающий старт (manifest: needs_source /
+    # start_allowed=false / release_allowed=false), гарантированно уходит в
+    # блок-петлю. Блокируем в единой точке create_task — для всех поверхностей
+    # (CLI, tool kanban_create, dashboard) и необязаемо ни --force-form, ни
+    # allow_duplicate_title. Закрывающая сверка (## Закрывающая сверка) допустима.
+    if body and body.strip() and not triage:
+        from hermes_cli.card_source_gate import check_card_source
+
+        _src = check_card_source(body)
+        if _src.blocked:
+            raise ValueError(
+                "kanban: рабочая карточка не создана — источник запрещает старт "
+                f"({_src.reason}). Рабочий запуск по негодному входу уйдёт в "
+                "блок-петлю: сузь до выполнимой поставки, дождись снятия "
+                "needs_source либо оформи закрывающей сверкой (тело начинается с "
+                "«## Закрывающая сверка»)."
+            )
+
+
     # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
     # race may insert twice, the next lookup stabilises on the newest.
     if idempotency_key:
