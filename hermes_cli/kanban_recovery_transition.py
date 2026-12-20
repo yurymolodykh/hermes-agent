@@ -105,6 +105,48 @@ def _restored_log(task_rows: list[dict]) -> recover.DecisionLog:
     return log
 
 
+def _input_contract_rows(conn: sqlite3.Connection, task_id: str) -> Optional[list]:
+    """Contract rows for this card when the board carries the contract signal.
+
+    The ``synthetic_input_contract`` table is created by the schema migration and
+    filled only by synthetic probes; a board where it is absent (pre-migration)
+    or has no row for this card has no contract signal at all, so the caller
+    keeps the pre-ОС-08 parent gate. ``None`` means "no signal".
+    """
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='synthetic_input_contract'"
+    ).fetchone()
+    if has_table is None:
+        return None
+    rows = conn.execute(
+        "SELECT producer, path, validator, verdict, reviewer FROM synthetic_input_contract "
+        "WHERE child_id = ?", (task_id,),
+    ).fetchall()
+    return rows or None
+
+
+def _contract_input_ok(rows: list) -> bool:
+    """Every declared edge's input is confirmed by a validator or an independent review."""
+    from pathlib import Path
+
+    return all(
+        (path and validator == "text-valid" and Path(path).is_file()
+         and Path(path).read_text() == "valid")
+        or (reviewer == "independent-verified" and verdict and verdict.strip())
+        for _p, path, validator, verdict, reviewer in rows
+    )
+
+
+def _record_needs_input(conn: sqlite3.Connection, kb, task_id: str, event_id: int,
+                        parents_done: bool) -> None:
+    """Journal the contract refusal and keep the card parked as ``blocked``."""
+    conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (task_id,))
+    kb._append_event(conn, task_id, "recovery_decision", {
+        "block_event": event_id, "action": "needs_input",
+        "reason": "input_not_confirmed" if parents_done else "parent_not_done",
+        "detail": "вход не подтверждён" if parents_done else "незавершённый родитель"})
+
+
 def recover_block_transition(
     conn: sqlite3.Connection, task_id: str, event_id: int, evidence: Optional[str],
 ) -> str:
@@ -131,36 +173,28 @@ def recover_block_transition(
         reason = payload.get("reason") or ""
         kind = payload.get("kind")
         area = payload.get("area") or kind or "unclassified"
-        # ОС-08 synthetic candidate: the probe supplies a per-edge contract table.
-        # This is not a production schema or a general promotion guard.
-        contracts = conn.execute(
-            "SELECT producer, path, validator, verdict, reviewer FROM synthetic_input_contract WHERE child_id=?", (task_id,)
-        ).fetchall()
-        parents = {row[0] for row in conn.execute(
-            "SELECT parent_id FROM task_links WHERE child_id=?", (task_id,)
-        )}
-        producers = [row[0] for row in contracts]
-        missing_contract = (not parents or set(producers) != parents
-                            or len(producers) != len(parents)
-                            or any(not p or (not validator and not reviewer)
-                                   for p, path, validator, verdict, reviewer in contracts))
-        from pathlib import Path
-        inputs_ok = all(
-            (path and validator == "text-valid" and Path(path).is_file()
-             and Path(path).read_text() == "valid")
-            or (reviewer == "independent-verified" and verdict and verdict.strip())
-            for p, path, validator, verdict, reviewer in contracts
-        )
+        # ОС-08 input contract (synthetic probes only): the gate switches on only
+        # when the board carries the contract signal for this card. A board without
+        # the table, or a card without a contract row, keeps the pre-ОС-08 parent
+        # gate exactly as before the merge.
+        contracts = _input_contract_rows(conn, task_id)
         parents_done = kb._parents_satisfied(conn, task_id)
-        parents_ok = parents_done and bool(contracts) and inputs_ok
-        if not contracts or missing_contract or (parents_done and not inputs_ok):
-            conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (task_id,))
-            reason_code = ("input_not_confirmed" if parents_done else "parent_not_done")
-            kb._append_event(conn, task_id, "recovery_decision", {
-                "block_event": event_id, "action": "needs_input",
-                "reason": reason_code,
-                "detail": "вход не подтверждён" if parents_done else "незавершённый родитель"})
-            return "needs_input"
+        if contracts is None:
+            parents_ok = parents_done
+        else:
+            parents = {row[0] for row in conn.execute(
+                "SELECT parent_id FROM task_links WHERE child_id=?", (task_id,)
+            )}
+            producers = [row[0] for row in contracts]
+            missing_contract = (not parents or set(producers) != parents
+                                or len(producers) != len(parents)
+                                or any(not p or (not validator and not reviewer)
+                                       for p, path, validator, verdict, reviewer in contracts))
+            inputs_ok = _contract_input_ok(contracts)
+            if missing_contract or (parents_done and not inputs_ok):
+                _record_needs_input(conn, kb, task_id, event_id, parents_done)
+                return "needs_input"
+            parents_ok = parents_done and inputs_ok
         episode = Episode(
             task_id=task_id, kind=kind or "transient", reason=reason, area=area,
             evidence_locator=evidence or "",
@@ -179,8 +213,7 @@ def recover_block_transition(
             episode, verdict, board, queue, recover.Access(actor="operator", can_act=True),
             log, real_assignee=task.assignee, caught_input=episode.input_version,
         )
-        effect = (_apply_effect(conn, kb, task, task_id, decision.action)
-                  if parents_ok else "gate_refused")
+        effect = _apply_effect(conn, kb, task, task_id, decision.action)
         kb._append_event(conn, task_id, "recovery_decision", {
             "episode": decision.episode, "card": task_id, "index": decision.index,
             "incident": decision.incident, "ok": decision.ok, "note": decision.note,

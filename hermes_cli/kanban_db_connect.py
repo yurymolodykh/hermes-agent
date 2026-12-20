@@ -1033,6 +1033,18 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
                 _add_column_if_missing(conn, "task_runs", name, ddl)
         _backfill_legacy_inflight_runs(conn)
 
+    # ОС-08 input contract: boards created before the table existed gain it on
+    # the next connect (DDL identical to SCHEMA_SQL). Re-running is a no-op.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS synthetic_input_contract ("
+        " child_id TEXT NOT NULL, producer TEXT, path TEXT, validator TEXT,"
+        " verdict TEXT, reviewer TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_input_contract_child "
+        "ON synthetic_input_contract(child_id)"
+    )
+
     # One-shot event-kind rename: old names still worked but were awkward on
     # the wire. Fires once per DB — after the UPDATE no rows match.
     for old, new in (

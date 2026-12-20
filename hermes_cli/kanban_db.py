@@ -1288,6 +1288,22 @@ CREATE TABLE IF NOT EXISTS kanban_task_access_objects (
 );
 
 CREATE INDEX IF NOT EXISTS idx_access_objects_task  ON kanban_task_access_objects(task_id);
+
+-- ОС-08 input contract: one row per parent→child edge declaring what input the
+-- child needs from that parent (producer), where it lives (path), and how it is
+-- confirmed (validator verdict / independent reviewer verdict). Written only by
+-- synthetic probes; the live board keeps it empty. ``recover_block_transition``
+-- applies the contract gate only when a card has rows here.
+CREATE TABLE IF NOT EXISTS synthetic_input_contract (
+    child_id   TEXT NOT NULL,
+    producer   TEXT,
+    path       TEXT,
+    validator  TEXT,
+    verdict    TEXT,
+    reviewer   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_input_contract_child ON synthetic_input_contract(child_id);
 """
 
 
