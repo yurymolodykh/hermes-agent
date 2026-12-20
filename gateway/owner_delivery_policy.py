@@ -75,6 +75,10 @@ class OwnerDeliveryConfig:
     artifact_extensions: tuple[str, ...] = DEFAULT_ARTIFACT_EXTENSIONS
     suppress_summary_only_completion: bool = False
     suppress_terminal_assignees: tuple[str, ...] = ()
+    #: Owner rule 20.12.2026: stop the author-duplicate Telegram message (the
+    #: "Карточка t_… завершена — артефакты (дубль автору)" repeats). Off by default so an
+    #: existing profile keeps the previous behaviour; the journal row is mandatory either way.
+    suppress_author_duplicate: bool = False
 
     @classmethod
     def from_config(cls, kanban_cfg: Optional[Mapping[str, Any]]) -> OwnerDeliveryConfig:
@@ -88,6 +92,7 @@ class OwnerDeliveryConfig:
         extensions = _string_tuple(raw.get("artifact_extensions"), cls.artifact_extensions, normalize_ext=True)
         suppress_summary = raw.get("suppress_summary_only_completion", False)
         suppress_assignees = _string_tuple(raw.get("suppress_terminal_assignees"), ())
+        suppress_duplicate = raw.get("suppress_author_duplicate", False)
         return cls(
             enabled=enabled,
             platforms=platforms,
@@ -95,6 +100,8 @@ class OwnerDeliveryConfig:
             suppress_summary_only_completion=(
                 suppress_summary if isinstance(suppress_summary, bool) else False),
             suppress_terminal_assignees=suppress_assignees,
+            suppress_author_duplicate=(
+                suppress_duplicate if isinstance(suppress_duplicate, bool) else False),
         )
 
     def covers(self, platform: str) -> bool:

@@ -174,13 +174,26 @@ def _existing_artifact_paths(event_payload: Any) -> list[str]:
 
 
 def classify_duplicate_event(kind: str, payload: Any, task: Any,
-                            has_open_ancestor: bool) -> tuple[Optional[str], str]:
-    """``(class, reason)`` for the duplicate gate: only ``final``/``decision`` ride it."""
+                            has_open_ancestor: bool, *,
+                            suppress_summary_only: bool = False,
+                            platform: str = "",
+                            suppress_terminal_assignees: Sequence[str] = (),
+                            extensions: Optional[Sequence[str]] = None) -> tuple[Optional[str], str]:
+    """``(class, reason)`` for the duplicate gate: only ``final``/``decision`` ride it.
+
+    The owner-policy settings of the profile are forwarded so its exceptions
+    (``suppress_terminal_assignees``, ``suppress_summary_only_completion``) apply to the
+    duplicate exactly as they do to the subscription delivery.
+    """
     try:
         from gateway.owner_delivery_policy import classify_kanban_event
 
         return classify_kanban_event(
             kind=kind, payload=payload, task=task, has_open_ancestor=has_open_ancestor,
+            extensions=extensions,
+            suppress_summary_only=suppress_summary_only,
+            platform=platform,
+            suppress_terminal_assignees=suppress_terminal_assignees,
         )
     except Exception:  # health: allow BLE001 -- an unclassifiable event skips, not fails
         logger.debug("kanban author duplicate: cannot classify %s", kind, exc_info=True)
@@ -253,6 +266,7 @@ async def deliver_author_duplicate(
     profile: Optional[str] = None,
     has_open_ancestor: bool = False,
     journal: Optional[Path] = None,
+    policy: Any = None,
 ) -> str:
     """Send the two author-facing classes to the author's Telegram; returns the journalled reason.
 
@@ -262,17 +276,47 @@ async def deliver_author_duplicate(
     a journaled skip and an author with no Telegram is ``no-telegram-for-author``. ``board`` is
     accepted for signature parity with the artifact mirror; the address comes from the card, not
     the board path.
+
+    ``policy`` is the tick's ``kanban.owner_delivery_policy`` (``OwnerDeliveryConfig``); when
+    ``suppress_author_duplicate`` is true the duplicate is not sent and the suppression is
+    journalled. The same policy's ``suppress_terminal_assignees`` and
+    ``suppress_summary_only_completion`` reach the classifier so the profile's exceptions hold
+    for duplicates too.
     """
     task_id = str(getattr(task, "id", "") or "")
     if not task_id or not events:
         return ""
     kinds = ",".join(str(getattr(ev, "kind", "") or "") for ev in events)
 
+    if policy is None:
+        try:
+            from gateway.owner_delivery_policy import owner_delivery_config
+
+            policy = owner_delivery_config()
+        except Exception:  # health: allow BLE001 -- an unreadable policy keeps the old behaviour
+            logger.debug("kanban author duplicate: policy unavailable", exc_info=True)
+            policy = None
+
+    if policy is not None and getattr(policy, "suppress_author_duplicate", False):
+        reason = f"{DUPLICATE_SKIPPED}:suppressed:suppress_author_duplicate"
+        _journal(task_id=task_id, event_kind=kinds, delivery=False, reason=reason,
+                 chat_id="", path=journal)
+        logger.info("kanban author duplicate: suppressed by owner_delivery_policy for %s", task_id)
+        return reason
+
+    suppress_summary_only = bool(getattr(policy, "suppress_summary_only_completion", False))
+    assignee_suppression = tuple(getattr(policy, "suppress_terminal_assignees", ()) or ())
+    extensions = getattr(policy, "artifact_extensions", None)
+
     deliverables: list[str] = []
     for ev in events:
         cls, reason = classify_duplicate_event(
             str(getattr(ev, "kind", "") or ""), getattr(ev, "payload", None), task,
             has_open_ancestor=has_open_ancestor,
+            suppress_summary_only=suppress_summary_only,
+            platform="telegram",
+            suppress_terminal_assignees=assignee_suppression,
+            extensions=extensions,
         )
         if cls not in (_FINAL_CLASS, _DECISION_CLASS):
             # A routine terminal event (start, a service give-up, an empty completion) is not a
