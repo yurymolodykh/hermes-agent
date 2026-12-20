@@ -1,0 +1,104 @@
+commit 4087326417e84a8755a5f8fa691aab67a9f849b2
+Author: 02-hermes-platform <hermes@localhost>
+Date:   Fri Dec 18 21:22:40 2026 +0300
+
+    t_fc227530: worker_route пробрасывает request_overrides именованного провайдера
+    
+    Канбан-воркер на providers.<name> терял extra_body провайдера: route_runtime
+    получает request_overrides из _apply_custom_provider_extras, но worker_route
+    возвращал только api_key/base_url/api_mode. Интерактивный путь резолвит тот же
+    entry как custom и пробрасывает overrides через _runtime_agent_kwargs — отсюда
+    reasoning_tokens=0 у воркеров deepseek-kb против 64 у oneshot.
+    
+    Быстрый fast-tier с kwargs мёржится НАД provider-override (то же направление,
+    что _resolve_turn_agent_config). Тесты: 3 новых в test_named_route_applies_card_key.py,
+    9/9 pass.
+
+diff --git a/gateway/session_worker_construct.py b/gateway/session_worker_construct.py
+index 9f9969a367..91e53654c2 100644
+--- a/gateway/session_worker_construct.py
++++ b/gateway/session_worker_construct.py
+@@ -303,8 +303,21 @@ def worker_route(policy, construct):
+     # before — it authenticates the frozen route it was bound with.
+     pooled = runtime.get('key_pool') is not None
+     wire_key = runtime.get('api_key') if pooled else (construct['api_key'] or runtime.get('api_key'))
+-    return {'api_key': wire_key, 'base_url': runtime.get('base_url'),
+-            'api_mode': api_mode}
++    result = {'api_key': wire_key, 'base_url': runtime.get('base_url'), 'api_mode': api_mode}
++    provider_overrides = runtime.get('request_overrides')
++    if provider_overrides:
++        # The named provider's ``extra_body`` (``providers.<name>.extra_body`` — the only way
++        # some endpoints enable thinking) rides ``request_overrides``. The in-process turn
++        # forwards them via ``_runtime_agent_kwargs``; dropping them here left kanban workers on
++        # ``providers.deepseek-kb`` shipping zero reasoning tokens while the interactive path
++        # (same entry resolved as ``custom``) shipped them (t_fc227530). A static fast tier
++        # already on the kwargs merges OVER the provider's — the same direction as
++        # ``gateway/run_turn_prepare._resolve_turn_agent_config`` (fast-tier keys are top-level
++        # service_tier/speed and never collide with extra_body).
++        from hermes_cli.config import _deep_merge
++        result['request_overrides'] = _deep_merge(dict(provider_overrides),
++                                                  dict(construct.get('request_overrides') or {}))
++    return result
+ 
+ 
+ def checkpoint_agent_kwargs(config):
+diff --git a/tests/gateway/test_named_route_applies_card_key.py b/tests/gateway/test_named_route_applies_card_key.py
+index 61f3190b3b..68d3fc0700 100644
+--- a/tests/gateway/test_named_route_applies_card_key.py
++++ b/tests/gateway/test_named_route_applies_card_key.py
+@@ -151,3 +151,55 @@ def test_named_endpoint_plumbing_failure_keeps_the_unpooled_runtime(monkeypatch,
+     assert runtime['api_key'] == 'launch-background-key'
+     assert any('per-card key to a named endpoint' in r.message % r.args if r.args else
+                'per-card key to a named endpoint' in r.message for r in caplog.records)
++
++
++# --- provider extra_body must reach the worker (t_fc227530) -------------------------
++# Live defect: providers.deepseek-kb.extra_body.chat_template_kwargs is the ONLY way the
++# KB endpoint enables thinking (top-level reasoning_effort is ignored there). The named
++# runtime carries it in request_overrides; worker_route dropped the key, so every kanban
++# worker on deepseek-kb shipped reasoning_tokens=0 while the interactive path (same entry
++# resolved as provider=custom, request_overrides forwarded) shipped 64+.
++
++KB_EXTRA_BODY = {'chat_template_kwargs': {'thinking': True, 'enable_thinking': True,
++                                          'reasoning_effort': 'medium'}}
++
++
++def _patch_named_with_extra_body(monkeypatch):
++    named = {**NAMED_RUNTIME, 'request_overrides': {'extra_body': dict(KB_EXTRA_BODY)}}
++    monkeypatch.setattr('hermes_cli.runtime_provider_custom._resolve_named_custom_runtime',
++                        lambda **kwargs: dict(named))
++    from agent import kanban_key_pool
++    monkeypatch.setattr(kanban_key_pool, 'apply_card_key', lambda runtime: runtime)
++
++
++def test_worker_route_forwards_the_named_provider_extra_body(monkeypatch):
++    from gateway.session_worker_construct import worker_route
++
++    _patch_named_with_extra_body(monkeypatch)
++    overrides = worker_route(_worker_policy(), {'api_key': 'launch-background-key'})
++    assert overrides['request_overrides'] == {'extra_body': KB_EXTRA_BODY}
++
++
++def test_worker_route_merges_fast_tier_over_the_provider_extra_body(monkeypatch):
++    """A static fast tier already on the kwargs survives the provider's overrides, merged in
++    the same direction as the in-process turn (_resolve_turn_agent_config): fast wins."""
++    from gateway.session_worker_construct import worker_route
++
++    _patch_named_with_extra_body(monkeypatch)
++    overrides = worker_route(_worker_policy(), {'api_key': 'k',
++                                                'request_overrides': {'service_tier': 'priority'}})
++    assert overrides['request_overrides'] == {'extra_body': KB_EXTRA_BODY,
++                                              'service_tier': 'priority'}
++
++
++def test_worker_route_without_provider_overrides_keeps_the_fast_tier(monkeypatch):
++    """No provider extra_body: the key is not returned, so the kwargs' fast-tier value
++    (routing_agent_kwargs) passes through the spread untouched."""
++    from agent import kanban_key_pool
++    from gateway.session_worker_construct import worker_route
++
++    _patch_named(monkeypatch)  # NAMED_RUNTIME carries no request_overrides
++    monkeypatch.setattr(kanban_key_pool, 'apply_card_key', lambda runtime: runtime)
++    overrides = worker_route(_worker_policy(), {'api_key': 'k',
++                                                'request_overrides': {'service_tier': 'priority'}})
++    assert 'request_overrides' not in overrides
