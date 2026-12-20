@@ -13,7 +13,7 @@ def board(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     kb.init_db()
     with kbc.connect_closing() as conn:
-        conn.execute('CREATE TABLE synthetic_input_contract(child_id TEXT, producer TEXT, path TEXT, validator TEXT, verdict TEXT, reviewer TEXT)')
+        conn.execute('CREATE TABLE IF NOT EXISTS synthetic_input_contract(child_id TEXT, producer TEXT, path TEXT, validator TEXT, verdict TEXT, reviewer TEXT)')
         yield conn
 
 def block(conn, child):
@@ -98,6 +98,10 @@ def test_recovery_event_distinguishes_unconfirmed_input_from_open_parent(board, 
 
     parent2 = kb.create_task(board, title="open-parent", assignee="worker")
     child2 = kb.create_task(board, title="child-open", assignee="worker", parents=[parent2])
+    with kb.write_txn(board):
+        # A declared contract that names the wrong producer: missing contract for the edge.
+        board.execute("INSERT INTO synthetic_input_contract(child_id,producer,path,validator) VALUES (?,?,?,?)",
+                      (child2, "other", str(tmp_path / "never.txt"), "text-valid"))
     event2 = block(board, child2)
     assert candidate.recover_block_transition(board, child2, event2, "synthetic-attestation") == "needs_input"
     payload2 = kb.list_events(board, child2)[-1].payload
