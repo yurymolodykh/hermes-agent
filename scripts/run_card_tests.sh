@@ -50,6 +50,20 @@ export TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0
 # Let conftest own the sandboxed HERMES_HOME (see the header comment).
 unset HERMES_HOME || true
 
+# The gateway exports HERMES_BUNDLED_LOCALES pointing at the MAIN checkout's
+# locales; run from a linked card worktree that path sits outside the tree and
+# trips the real-home tripwire ("TEST BUG: file I/O against the REAL hermes
+# home: <main>/locales"), failing every notifier test. Let i18n resolve the
+# worktree's own locales.
+unset HERMES_BUNDLED_LOCALES || true
+
+# Kanban worktrees are sparse checkouts with tests/ excluded (provisioning
+# blocklist). This script is the sanctioned test entry point for a card, so
+# materialize tests/ on first use instead of failing with "file not found".
+if [ ! -d "$HERE/tests" ] && git -C "$HERE" sparse-checkout list >/dev/null 2>&1; then
+    git -C "$HERE" sparse-checkout add tests >/dev/null 2>&1 || true
+fi
+
 # A dispatcher-injected kanban/board/delegation context must not leak into the run.
 unset HERMES_KANBAN_DB HERMES_KANBAN_HOME HERMES_DELEGATED_CHILD_CONTEXT || true
 cd "$HERE"
