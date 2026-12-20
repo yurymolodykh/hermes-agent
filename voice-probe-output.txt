@@ -1,0 +1,39 @@
+PRECALL:
+voice_trace input_id=559add095822461f9ceef6649b4588be event={'kind': 'refusal', 'segment': 'unknown', 'provider': 'groq', 'role': 'configured', 'outcome': 'refused', 'reason': 'missing_key'} winner=unknown
+voice_trace input_id=559add095822461f9ceef6649b4588be event=final outcome=error reason=missing_key winner=unknown delivery=unknown
+PROVIDER:
+voice_trace input_id=edbe771732bb45ca887d52fddb8dde89 event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'groq', 'role': 'configured', 'outcome': 'error', 'reason': 'provider_error'} winner=unknown
+voice_trace input_id=edbe771732bb45ca887d52fddb8dde89 event=final outcome=error reason=provider_error winner=unknown delivery=unknown
+SEGMENTS:
+voice_trace input_id=93657483e6724eceb31904b6ebf48ff5 event={'kind': 'segment', 'segment': 1, 'index': 1, 'total': 2} winner=groq
+voice_trace input_id=93657483e6724eceb31904b6ebf48ff5 event={'kind': 'attempt', 'segment': 1, 'provider': 'groq', 'role': 'configured', 'outcome': 'success', 'reason': 'returned_success'} winner=groq
+voice_trace input_id=93657483e6724eceb31904b6ebf48ff5 event={'kind': 'segment', 'segment': 2, 'index': 2, 'total': 2} winner=groq
+voice_trace input_id=93657483e6724eceb31904b6ebf48ff5 event={'kind': 'attempt', 'segment': 2, 'provider': 'groq', 'role': 'configured', 'outcome': 'success', 'reason': 'returned_success'} winner=groq
+voice_trace input_id=93657483e6724eceb31904b6ebf48ff5 event=final outcome=success reason=returned_success winner=groq delivery=unknown
+SELECTED:
+voice_trace input_id=ef06c0a5576b4a5faad21bc8360d2b89 event=final outcome=success reason=returned_success winner=selected delivery=unknown
+DISABLED/FALLBACK:
+voice_trace input_id=46d0791ae4f340e6914e95f47309c3af event={'kind': 'refusal', 'segment': 'unknown', 'outcome': 'refused', 'reason': 'disabled'} winner=unknown
+voice_trace input_id=46d0791ae4f340e6914e95f47309c3af event={'kind': 'refusal', 'segment': 'unknown', 'outcome': 'refused', 'reason': 'fallback_unavailable'} winner=unknown
+voice_trace input_id=46d0791ae4f340e6914e95f47309c3af event=final outcome=error reason=disabled winner=unknown delivery=unknown
+EXCEPTION:
+voice_trace input_id=4a98bcce3462469f8d9cfa569722e97e event=final outcome=error reason=unknown winner=unknown delivery=unknown
+DISABLED MEMO:
+voice_trace input_id=48e7e6e85f224c8da448b4dbf0aae6d5 event=refusal outcome=refused reason=disabled winner=unknown
+voice_trace input_id=48e7e6e85f224c8da448b4dbf0aae6d5 event=final outcome=refused reason=disabled winner=unknown delivery=unknown
+FALLBACK WINNER:
+voice_trace input_id=2f43b77a1c39479a90daa2f752afd7da event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'first', 'role': 'configured', 'outcome': 'error', 'reason': 'provider_error'} winner=local
+voice_trace input_id=2f43b77a1c39479a90daa2f752afd7da event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'local', 'role': 'fallback', 'outcome': 'success', 'reason': 'returned_success'} winner=local
+voice_trace input_id=2f43b77a1c39479a90daa2f752afd7da event=final outcome=success reason=returned_success winner=local delivery=unknown
+RETURNED ERROR:
+voice_trace input_id=14ea65a06b0445f9b9785bf7aa4f39f9 event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'synthetic', 'role': 'configured', 'outcome': 'error', 'reason': 'provider_error'} winner=unknown
+voice_trace input_id=14ea65a06b0445f9b9785bf7aa4f39f9 event=final outcome=error reason=provider_error winner=unknown delivery=unknown
+ECHO: first=[one], second=[], no duplicated transcript
+EMPTY:
+voice_trace input_id=a04f09c5b62c42c1aed4b6e4bc11e54b event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'groq', 'role': 'configured', 'outcome': 'success', 'reason': 'returned_success'} winner=unknown
+voice_trace input_id=a04f09c5b62c42c1aed4b6e4bc11e54b event=final outcome=error reason=empty_transcript winner=unknown delivery=unknown
+CORRELATED PATH:
+voice_trace input_id=43faa80fc0ae41a2a5a9de82630fff04 event={'kind': 'attempt', 'segment': 'unknown', 'provider': 'groq', 'role': 'configured', 'outcome': 'success', 'reason': 'returned_success'} winner=groq
+voice_trace input_id=43faa80fc0ae41a2a5a9de82630fff04 event=final outcome=success reason=returned_success winner=groq delivery=unknown
+voice_trace input_id=43faa80fc0ae41a2a5a9de82630fff04 event=local_echo outcome=handoff delivery=unknown
+ALL PASS

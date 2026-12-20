@@ -1,0 +1,324 @@
+diff --git a/gateway/run_inbound_transcription.py b/gateway/run_inbound_transcription.py
+index 795590678a..320aeaa1d3 100644
+--- a/gateway/run_inbound_transcription.py
++++ b/gateway/run_inbound_transcription.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import asyncio
+ import logging
+ import os
++import uuid
+ from typing import Optional
+ 
+ from gateway.run_common import _UNSET
+@@ -13,6 +14,17 @@ from gateway.run_common import _UNSET
+ logger = logging.getLogger("gateway.run")
+ 
+ 
++class _TracedTranscript(str):
++    """A transcript carrying its local trace identity through pending-event caches."""
++
++    input_id: str
++
++    def __new__(cls, text, input_id):
++        obj = super().__new__(cls, text)
++        obj.input_id = input_id
++        return obj
++
++
+ class GatewayInboundTranscriptionMixin:
+     """STT enrichment and the once-only echo of pending voice transcripts."""
+ 
+@@ -28,10 +40,19 @@ class GatewayInboundTranscriptionMixin:
+         if not getattr(self.config, "stt_enabled", True):
+             notes = []
+             for path in audio_paths:
++                if clip_memo is not None and path in clip_memo:
++                    notes.append(clip_memo[path][1])
++                    continue
++                input_id = uuid.uuid4().hex
++                logger.info("voice_trace input_id=%s event=refusal outcome=refused reason=disabled winner=unknown", input_id)
++                logger.info("voice_trace input_id=%s event=final outcome=refused reason=disabled winner=unknown delivery=unknown", input_id)
+                 abs_path = os.path.abspath(path)
+                 duration_str = await _probe_audio_duration(abs_path)
+                 suffix = f" (duration: {duration_str})" if duration_str else ""
+-                notes.append(f"[The user sent a voice message: {abs_path}{suffix}]")
++                note = f"[The user sent a voice message: {abs_path}{suffix}]"
++                notes.append(note)
++                if clip_memo is not None:
++                    clip_memo[path] = (None, note)
+             return (self._prepend_media_prefix("\n\n".join(notes), user_text) if notes else user_text), []
+ 
+         try:
+@@ -117,6 +138,9 @@ class GatewayInboundTranscriptionMixin:
+             return
+         already_echoed = int(getattr(event, "_gateway_pending_stt_echoed", 0) or 0)
+         event._gateway_pending_stt_echoed = max(already_echoed, len(transcripts))
++        for transcript in transcripts[already_echoed:]:
++            logger.info("voice_trace input_id=%s event=local_echo outcome=handoff delivery=unknown",
++                        getattr(transcript, "input_id", "unknown"))
+         await self._echo_stt_transcripts(
+             adapter, source, transcripts[already_echoed:], metadata=metadata, log_context=log_context,
+         )
+@@ -162,12 +186,41 @@ class GatewayInboundTranscriptionMixin:
+ 
+     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
+         """``(transcript_or_None, note)`` for one clip via configured STT with local fallback."""
++        from tools.transcription_tools import voice_trace
++        trace = {"input_id": uuid.uuid4().hex, "events": []}
++        token = voice_trace.set(trace)
++        try:
++            transcript, note = await self._transcribe_one_clip_traced(path, transcribe_audio, transcribe_audio_local_fallback, trace)
++            return (_TracedTranscript(transcript, trace["input_id"]) if transcript is not None else None), note
++        finally:
++            winner = trace.get("winner", "unknown")
++            for event in trace["events"]:
++                logger.info("voice_trace input_id=%s event=%s winner=%s", trace["input_id"], event, winner)
++            logger.info("voice_trace input_id=%s event=final outcome=%s reason=%s winner=%s delivery=unknown",
++                        trace["input_id"], trace.get("outcome", "error"), trace.get("reason", "unknown"), winner)
++            voice_trace.reset(token)
++
++    async def _transcribe_one_clip_traced(self, path, transcribe_audio, transcribe_audio_local_fallback, trace):
+         result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
++        selected_events = list(trace["events"])
+         if not result.get("success"):
+             fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
+             if fallback.get("success"):
+                 logger.info("Configured STT failed for %s; recovered with local STT", path)
+                 result = fallback
++                selected_events = trace["events"][len(selected_events):]
++        events = selected_events
++        winner = "unknown"
++        if result.get("success") and (result.get("transcript") or "").strip():
++            winner = result.get("provider") or "unknown"
++            trace.update(outcome="success", reason="returned_success", winner=winner)
++        elif result.get("success"):
++            trace.update(outcome="error", reason="empty_transcript", winner="unknown")
++        else:
++            # Events from several segments cannot establish the cause of the
++            # selected aggregate result; report only an unambiguous single cause.
++            causes = {event.get("reason") for event in events if event.get("reason")}
++            trace.update(outcome="error", reason=next(iter(causes)) if len(causes) == 1 else "unknown", winner=winner)
+         if not result["success"]:
+             logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
+             return None, self._untranscribed_audio_note(path)
+diff --git a/tools/transcription_chunking.py b/tools/transcription_chunking.py
+index 29ef06b5ec..3d7eeb0e59 100644
+--- a/tools/transcription_chunking.py
++++ b/tools/transcription_chunking.py
+@@ -142,7 +142,16 @@ def transcribe_oversized(
+         transcripts: list[str] = []
+         provider = ""
+         for index, part in enumerate(parts, start=1):
+-            result = dispatch(part)
++            from tools.transcription_tools import _voice_event, voice_trace
++            trace = voice_trace.get()
++            if trace is not None:
++                trace["segment"] = index
++            _voice_event("segment", index=index, total=len(parts))
++            try:
++                result = dispatch(part)
++            finally:
++                if trace is not None:
++                    trace.pop("segment", None)
+             provider = result.get("provider") or provider
+             if result.get("no_speech"):
+                 continue
+diff --git a/tools/transcription_cloud.py b/tools/transcription_cloud.py
+index b54514ae29..8f1c221d65 100644
+--- a/tools/transcription_cloud.py
++++ b/tools/transcription_cloud.py
+@@ -99,11 +99,13 @@ def _transcribe_groq(
+     file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
+ ) -> dict[str, Any]:
+     """Transcribe via the Groq Whisper API; language: hook > ``stt.groq.language`` > ``stt.language`` > env > auto."""
+-    from tools.transcription_tools import _HAS_OPENAI, _resolve_provider_key, _resolve_stt_language
++    from tools.transcription_tools import _HAS_OPENAI, _resolve_provider_key, _resolve_stt_language, _voice_mark
+     api_key = _resolve_provider_key("GROQ_API_KEY", "groq")
+     if not api_key:
++        _voice_mark(False, "missing_key")
+         return _error_result("GROQ_API_KEY not set")
+     if not _HAS_OPENAI:
++        _voice_mark(False, "missing_package")
+         return _error_result("openai package not installed")
+     if model_name in OPENAI_MODELS | RETIRED_GROQ_MODELS:  # OpenAI-only or shut-down model
+         logger.info("Model %s not available on Groq, using %s", model_name, DEFAULT_GROQ_STT_MODEL)
+@@ -112,9 +114,14 @@ def _transcribe_groq(
+ 
+     def _run(client):
+         with open(file_path, "rb") as audio_file:
+-            transcription = client.audio.transcriptions.create(file=audio_file, model=model_name,
+-                                                               response_format="text",
+-                                                               **_sdk_prompt_kwargs(language, prompt))
++            _voice_mark(True, "provider_call")
++            try:
++                transcription = client.audio.transcriptions.create(file=audio_file, model=model_name,
++                                                                   response_format="text",
++                                                                   **_sdk_prompt_kwargs(language, prompt))
++            except Exception:
++                _voice_mark(True, "provider_error")
++                raise
+         # Shared normalizer, not ``str(transcription)``: a Groq-compatible endpoint answering with a
+         # structured error object must not have its repr logged and returned as the transcript (#78098).
+         transcript_text = _extract_transcript_text(transcription)
+diff --git a/tools/transcription_command.py b/tools/transcription_command.py
+index 868d8ac833..99d38cc81f 100644
+--- a/tools/transcription_command.py
++++ b/tools/transcription_command.py
+@@ -192,6 +192,8 @@ def _dispatch_to_plugin_provider(
+         )
+         available = False
+     if not available:
++        from tools.transcription_tools import _voice_mark
++        _voice_mark(False, "provider_unavailable")
+         logger.info("STT plugin provider '%s' reports not available; returning unavailability envelope.", key)
+         return _error_result(
+             f"STT plugin '{key}' is not available — check that its required credentials / dependencies are configured.",
+@@ -200,13 +202,18 @@ def _dispatch_to_plugin_provider(
+     # The prompt travels via the ABC's ``**extra`` kwargs and is only sent when
+     # set, so pre-prompt providers see byte-identical calls on the no-prompt path.
+     extra_kwargs: dict[str, Any] = {} if prompt is None else {"prompt": prompt}
++    from tools.transcription_tools import _voice_mark
+     try:
++        _voice_mark(True, "provider_call")
+         result = plugin_provider.transcribe(file_path, model=model, language=language, **extra_kwargs)
+     except Exception as exc:
++        _voice_mark(True, "provider_error")
+         logger.warning("STT plugin provider '%s' raised: %s", key, exc, exc_info=True)
+         return _error_result(f"STT plugin '{key}' raised: {exc}", provider=key)
+     if not isinstance(result, dict):
+         return _error_result(f"STT plugin '{key}' returned a non-dict result", provider=key)
++    if not result.get("success"):
++        _voice_mark(True, "provider_error")
+     result.setdefault("provider", key)
+     return result
+ 
+diff --git a/tools/transcription_tools.py b/tools/transcription_tools.py
+index 072eed5f03..04c50b2a45 100644
+--- a/tools/transcription_tools.py
++++ b/tools/transcription_tools.py
+@@ -47,6 +47,46 @@ from tools.transcription_command import (
+ 
+ logger = logging.getLogger(__name__)
+ 
++# Set only by an ingress that can identify a clip. Context follows asyncio.to_thread.
++voice_trace = contextvars.ContextVar("voice_trace", default=None)
++
++
++def _voice_event(kind, **fields):
++    trace = voice_trace.get()
++    if trace is not None:
++        trace["events"].append({"kind": kind, "segment": trace.get("segment", "unknown"), **fields})
++
++
++def _voice_mark(attempted, reason):
++    trace = voice_trace.get()
++    if trace is not None and trace.get("call") is not None:
++        trace["call"].update(attempted=attempted, reason=reason)
++
++
++def _voice_call(provider, role, call):
++    trace = voice_trace.get()
++    state = {"attempted": "unknown", "reason": "unknown"}
++    if trace is not None:
++        trace["call"] = state
++    try:
++        result = call()
++    except Exception:
++        _voice_event("attempt" if state["attempted"] is True else "unknown", provider=provider,
++                     role=role, outcome="error" if state["attempted"] is True else "unknown",
++                     reason="provider_exception" if state["attempted"] is True else state["reason"])
++        raise
++    finally:
++        if trace is not None:
++            trace.pop("call", None)
++    attempted = state["attempted"]
++    kind = "attempt" if attempted is True else "refusal" if attempted is False else "unknown"
++    outcome = ("success" if result.get("success") else "error") if attempted is True else ("refused" if attempted is False else "unknown")
++    reason = ("returned_success" if result.get("success") else state["reason"] if state["reason"] == "provider_error" else "unknown") if attempted is True else state["reason"]
++    _voice_event(kind, provider=provider, role=role, outcome=outcome, reason=reason)
++    return result
++
++
++
+ 
+ def _resolve_provider_key(env_var: str, provider_id: str) -> str:
+     """STT API key via the shared voice-key resolver (config > env/.env > credential pool); resolved per call."""
+@@ -439,9 +479,11 @@ def _transcribe_prepared_audio(
+     # or lazy installation; the remote-upload size cap applies to non-local only.
+     error = _read_block_error(file_path) or _validate_audio_file(file_path, enforce_size_limit=False)
+     if error:
++        _voice_event("refusal", outcome="refused", reason="validation")
+         return error
+     stt_config = _load_stt_config()
+     if not is_stt_enabled(stt_config):
++        _voice_event("refusal", outcome="refused", reason="disabled")
+         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
+     provider = _get_provider(stt_config)
+     remote = not _is_local_stt_provider(provider, stt_config)
+@@ -528,19 +570,21 @@ def _route_stt_provider(
+         model_name = _builtin_model_name(provider, stt_config, model)
+         if provider in ("local", "local_command"):
+             model_name = _normalize_local_model(model_name)
+-        return handler(file_path, model_name, language=language, prompt=prompt)
++        return _voice_call(provider, "configured", lambda: handler(file_path, model_name, language=language, prompt=prompt))
+     # Command providers: after built-ins (``stt.providers.openai.command`` can't override the
+     # real handler) and BEFORE plugins, since config is more local than a plugin install.
+     # User-declared command-type provider (``stt.providers.<name>: type: command``). See #17843.
+     command_provider_config = _resolve_command_stt_provider_config(provider, stt_config)
+     if command_provider_config is not None:
+-        return _transcribe_command_stt(file_path, provider, command_provider_config, stt_config,
+-                                       model_override=model, language_override=language, prompt=prompt)
++        return _voice_call(provider, "configured", lambda: _transcribe_command_stt(
++            file_path, provider, command_provider_config, stt_config,
++            model_override=model, language_override=language, prompt=prompt))
+     # Plugin backend: reads ``stt.<provider>`` like built-ins; the ``model`` argument overrides it.
+-    plugin_result = _dispatch_to_plugin_provider(
++    plugin_result = _voice_call(provider, "configured", lambda: _dispatch_to_plugin_provider(
+         file_path, provider, stt_config, model=model or _get_stt_section(stt_config, provider).get("model"),
+-        language=language or _resolve_stt_language(provider, stt_config), prompt=prompt)
+-    return plugin_result if plugin_result is not None else _no_provider_error(provider, stt_config)
++        language=language or _resolve_stt_language(provider, stt_config), prompt=prompt) or
++        _no_provider_error(provider, stt_config))
++    return plugin_result
+ 
+ 
+ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, Any]:
+@@ -570,19 +614,25 @@ def transcribe_audio(
+     # Secret-store refusal runs before ANY validation so the error names the real reason.
+     blocked = _read_block_error(file_path)
+     if blocked:
++        _voice_event("refusal", outcome="refused", reason="validation")
+         return blocked
+     # Cap .silk sources before the decoder runs; for other inputs the upload cap is
+     # provider-scoped in _transcribe_prepared_audio so local whisper can take big files.
+     is_silk = Path(file_path).suffix.lower() == ".silk"
+     source_error = _validate_audio_source_file(file_path, enforce_size_limit=is_silk)
+     if source_error:
++        _voice_event("refusal", outcome="refused", reason="validation")
+         return source_error
+     prepared_path, cleanup_dir, prep_error = _prepare_audio_for_transcription(file_path)
+     if prep_error or prepared_path is None:
++        _voice_event("refusal", outcome="refused", reason="preprocessing")
+         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
+     try:
+-        return (_validate_audio_file(prepared_path, enforce_size_limit=False)
+-                or _transcribe_prepared_audio(prepared_path, model, source))
++        error = _validate_audio_file(prepared_path, enforce_size_limit=False)
++        if error:
++            _voice_event("refusal", outcome="refused", reason="validation")
++            return error
++        return _transcribe_prepared_audio(prepared_path, model, source)
+     finally:
+         if cleanup_dir:
+             shutil.rmtree(cleanup_dir, ignore_errors=True)
+@@ -596,7 +646,8 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
+         return error
+     local_model = model or (_load_stt_config().get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
+     if _HAS_FASTER_WHISPER:
+-        return _transcribe_local(file_path, _normalize_local_model(local_model))
++        return _voice_call("local", "fallback", lambda: _transcribe_local(file_path, _normalize_local_model(local_model)))
+     if _has_local_command():
+-        return _transcribe_local_command(file_path, _normalize_local_model(local_model))
++        return _voice_call("local_command", "fallback", lambda: _transcribe_local_command(file_path, _normalize_local_model(local_model)))
++    _voice_event("refusal", outcome="refused", reason="fallback_unavailable")
+     return _error_result("No installed local STT backend is available.", provider="local")
