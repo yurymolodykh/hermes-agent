@@ -43,10 +43,8 @@ def _model_base(tag: str) -> str:
     ``paraphrase-multilingual-minilm-l12-v2``.
     """
     name = str(tag or "").split("|")[0].rsplit("/", 1)[-1].lower()
-    if name.endswith("-onnx"):
-        name = name[: -len("-onnx")]
-    if name.startswith("onnx:"):
-        name = name[len("onnx:") :]
+    name = name.removesuffix("-onnx")
+    name = name.removeprefix("onnx:")
     return name
 
 
@@ -195,7 +193,10 @@ class MemoryStore:
                 "revision": "INTEGER NOT NULL DEFAULT 1",
                 "reviewed_by": "TEXT",
                 "reviewed_at": "TEXT",
-                "schema_version": "INTEGER NOT NULL DEFAULT 4",
+                # The default must track _SCHEMA_VERSION: a stale literal left the
+                # rows written after migration below the version import_jsonl
+                # requires, breaking export→restore. add() stamps explicitly too.
+                "schema_version": f"INTEGER NOT NULL DEFAULT {_SCHEMA_VERSION}",
             }
             for name, declaration in additions.items():
                 if name not in columns:
@@ -235,7 +236,7 @@ class MemoryStore:
                 ).fetchone()["sql"]
                 if "invalidated" not in sql:
                     self._conn.executescript(
-                        """
+                        f"""
                         ALTER TABLE memory_items RENAME TO memory_items__v5;
                         CREATE TABLE memory_items (
                             id TEXT PRIMARY KEY,
@@ -259,13 +260,13 @@ class MemoryStore:
                             retrieval_count INTEGER NOT NULL DEFAULT 0,
                             helpful_count INTEGER NOT NULL DEFAULT 0,
                             unhelpful_count INTEGER NOT NULL DEFAULT 0,
-                            payload_json TEXT NOT NULL DEFAULT '{}',
+                            payload_json TEXT NOT NULL DEFAULT '{{}}',
                             created_at TEXT NOT NULL,
                             updated_at TEXT NOT NULL,
                             revision INTEGER NOT NULL DEFAULT 1,
                             reviewed_by TEXT,
                             reviewed_at TEXT,
-                            schema_version INTEGER NOT NULL DEFAULT 4,
+                            schema_version INTEGER NOT NULL DEFAULT {_SCHEMA_VERSION},
                             invalid_at TEXT,
                             invalidated_by TEXT
                         );
@@ -274,6 +275,16 @@ class MemoryStore:
                         """
                     )
                 self._conn.execute("UPDATE memory_items SET schema_version=?", (_SCHEMA_VERSION,))
+
+            # Repair rows left by the pre-fix writer: add() used to omit
+            # schema_version, so rows created after the v5 migration inherited
+            # the stale column DEFAULT (4) and import_jsonl rejected the whole
+            # export. Rows that survived the migrations above are on the current
+            # schema, so stamping them up is safe and makes old DBs restorable.
+            self._conn.execute(
+                "UPDATE memory_items SET schema_version=? WHERE schema_version<?",
+                (_SCHEMA_VERSION, _SCHEMA_VERSION),
+            )
 
             self._conn.executescript(
                 """
@@ -362,6 +373,7 @@ class MemoryStore:
             provenance.get("source_role"), provenance.get("write_origin"), provenance.get("platform"),
             provenance.get("user_id_hash"), content_hash, start, end,
             json.dumps(payload, ensure_ascii=False, sort_keys=True), now, now,
+            _SCHEMA_VERSION,
         )
         with self._lock, self._conn:
             duplicate = self._conn.execute(
@@ -374,8 +386,8 @@ class MemoryStore:
                 """INSERT INTO memory_items(
                 id,canonical_text,kind,scope,status,confidence,importance,
                 source_session_id,source_message_id,source_role,write_origin,platform,user_id_hash,
-                source_content_hash,valid_from,valid_to,payload_json,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                source_content_hash,valid_from,valid_to,payload_json,created_at,updated_at,schema_version)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 values,
             )
             self._audit(memory_id, "created", provenance.get("write_origin") or "system", details={"status": status})
@@ -670,13 +682,6 @@ class MemoryStore:
             row = dict(raw)
             if row["id"] in searchable_ids:
                 continue
-            payload = {}
-            try:
-                payload = json.loads(row.get("payload_json") or "{}")
-            except (TypeError, ValueError):
-                payload = {}
-            source_file = str(payload.get("source_file") or "")
-            expected = str(payload.get("source_file_sha256") or "")
             valid_to = row.get("valid_to")
             if valid_to and valid_to <= now:
                 reason = f"expired (valid_to {valid_to})"
