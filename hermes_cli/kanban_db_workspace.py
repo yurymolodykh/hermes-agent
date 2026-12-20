@@ -1002,10 +1002,39 @@ def _tracked_top_level_dirs(repo_root: Path) -> list[str]:
     ]
 
 
+# Paths inside the excluded ``tests`` tree that a card MUST see: without
+# ``tests/conftest.py`` and the modules it imports, ``scripts/run_card_tests.sh``
+# fails at collection (pytest loads no conftest, the editable-finder then
+# resolves the parent checkout's modules, and the run dies on an import the
+# head passes). The list is the transitive ``tests.*`` closure of
+# ``tests/conftest.py`` — keep it equal when conftest gains a fixture import.
+_WORKTREE_SPARSE_TEST_SUPPORT = (
+    "tests/__init__.py",
+    "tests/conftest.py",
+    "tests/_fixtures",
+    "tests/home_io_guard.py",
+    "tests/git_safety.py",
+    "tests/waiting.py",
+    "tests/gateway/__init__.py",
+    "tests/gateway/fixtures/shared_authority_peer.py",
+)
+
+
 def _sparse_cone_include(repo_root: Path) -> list[str]:
-    """Cone-mode include list: tracked top-level dirs minus the heavy blocklist."""
+    """Cone-mode include list: tracked top-level dirs minus the heavy blocklist,
+    plus the conftest support paths that test collection requires."""
     dirs = _tracked_top_level_dirs(repo_root)
-    return [d for d in dirs if d not in _WORKTREE_SPARSE_EXCLUDE]
+    include = [d for d in dirs if d not in _WORKTREE_SPARSE_EXCLUDE]
+    if "tests" in dirs:
+        tracked = _git(
+            repo_root, "ls-tree", "-r", "--name-only", "HEAD", "--", "tests",
+            timeout=30,
+        )
+        names = set(tracked.stdout.splitlines()) if tracked.returncode == 0 else set()
+        for path in _WORKTREE_SPARSE_TEST_SUPPORT:
+            if path in names or any(n.startswith(path + "/") for n in names):
+                include.append(path)
+    return include
 
 
 def _apply_worktree_sparse(repo_root: Path, target: Path) -> None:
