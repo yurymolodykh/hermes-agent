@@ -6,7 +6,9 @@ the bulk of every ~7.5k-file / 283k-files/day copy. Two behaviours under test:
 - ``_ensure_git_worktree`` materializes a card worktree **sparse** by default:
   tracked top-level trees in ``_WORKTREE_SPARSE_EXCLUDE`` (``tests``, ``apps``,
   ``website``, ...) are not checked out, so a copy carries only what a card
-  *writes*. A card that actually needs them requests the full checkout with
+  *writes* — except the ``tests`` support paths test collection needs
+  (``tests/conftest.py`` and its transitive ``tests.*`` imports). A card that
+  actually needs them requests the full checkout with
   ``HERMES_KANBAN_WORKTREE_FULL=1``.
 - ``_MAX_LIVE_WORKTREES`` ceilings concurrent live card worktrees; provisioning
   past it ref pushes an explicit ``RuntimeError`` (e.g. recorded by the
@@ -57,6 +59,7 @@ def _make_repo(tmp_path: Path) -> Path:
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
     (repo / "tests").mkdir()
+    (repo / "tests" / "conftest.py").write_text("# conftest\n", encoding="utf-8")
     for i in range(300):
         (repo / "tests" / f"test_{i}.py").write_text("def t():\n    pass\n", encoding="utf-8")
     (repo / "apps").mkdir()
@@ -78,10 +81,12 @@ def test_sparse_worktree_excludes_tests_and_heavy_trees(tmp_path, sparse_off):
     kbw._ensure_git_worktree(repo, target, f"wt/{tid}", conn=None)
 
     assert (target / "src" / "app.py").exists()     # code is there
-    assert not (target / "tests").exists()          # tests left out by default
+    # tests/ is trimmed to what collection needs: conftest.py is present...
+    assert (target / "tests" / "conftest.py").exists()
+    # ...and the test modules themselves stay out by default.
+    assert not (target / "tests" / "test_0.py").exists()
     assert not (target / "apps").exists()           # heavy artifact left out
     assert _count(target) <= 1500
-    assert not (target / "tests" / "test_0.py").exists()
 
 
 def test_explicit_full_request_includes_tests(tmp_path, sparse_off):
