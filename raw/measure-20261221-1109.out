@@ -1,0 +1,301 @@
+### R1 app :9120 loopback  (11:09:27)
+code=200 dns=0.000019 tcp=0.000113 tls=0.000000 ttfb=0.001919 total=0.002058
+code=200 dns=0.000020 tcp=0.000109 tls=0.000000 ttfb=0.001848 total=0.002000
+code=200 dns=0.000019 tcp=0.000115 tls=0.000000 ttfb=0.002075 total=0.002227
+code=200 dns=0.000024 tcp=0.000108 tls=0.000000 ttfb=0.002017 total=0.002172
+code=200 dns=0.000021 tcp=0.000103 tls=0.000000 ttfb=0.002210 total=0.002385
+code=200 dns=0.000021 tcp=0.000121 tls=0.000000 ttfb=0.002011 total=0.002187
+code=200 dns=0.000021 tcp=0.000118 tls=0.000000 ttfb=0.002021 total=0.002181
+code=200 dns=0.000021 tcp=0.000116 tls=0.000000 ttfb=0.002045 total=0.002217
+code=200 dns=0.000023 tcp=0.000122 tls=0.000000 ttfb=0.002051 total=0.002226
+code=200 dns=0.000022 tcp=0.000117 tls=0.000000 ttfb=0.002816 total=0.002946
+code=200 dns=0.000022 tcp=0.000125 tls=0.000000 ttfb=0.002155 total=0.002317
+code=200 dns=0.000021 tcp=0.000121 tls=0.000000 ttfb=0.002131 total=0.002296
+code=200 dns=0.000023 tcp=0.000122 tls=0.000000 ttfb=0.002144 total=0.002264
+code=200 dns=0.000022 tcp=0.000126 tls=0.000000 ttfb=0.002867 total=0.003400
+code=200 dns=0.000022 tcp=0.000115 tls=0.000000 ttfb=0.002111 total=0.002235
+warm code=200 dns=0.000021 tcp=0.000126 tls=0.000000 ttfb=0.002149 total=0.002291
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000000 ttfb=0.001781 total=0.001968
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000000 ttfb=0.001677 total=0.001837
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000000 ttfb=0.001669 total=0.001779
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000000 ttfb=0.001924 total=0.002091
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000000 ttfb=0.001674 total=0.001787
+warm code=200 dns=0.000015 tcp=0.000016 tls=0.000000 ttfb=0.001731 total=0.001848
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000000 ttfb=0.001707 total=0.001845
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000000 ttfb=0.001695 total=0.001821
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000000 ttfb=0.001624 total=0.001766
+warm code=200 dns=0.000014 tcp=0.000014 tls=0.000000 ttfb=0.001507 total=0.001641
+warm code=200 dns=0.000014 tcp=0.000014 tls=0.000000 ttfb=0.001510 total=0.001687
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000000 ttfb=0.001473 total=0.001593
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000000 ttfb=0.001582 total=0.001695
+warm code=200 dns=0.000016 tcp=0.000017 tls=0.000000 ttfb=0.001796 total=0.001905
+
+### R2 nginx :8080 loopback  (11:09:27)
+code=200 dns=0.000020 tcp=0.000101 tls=0.000000 ttfb=0.002116 total=0.002191
+code=200 dns=0.000019 tcp=0.000100 tls=0.000000 ttfb=0.002092 total=0.002264
+code=200 dns=0.000019 tcp=0.000102 tls=0.000000 ttfb=0.002124 total=0.002269
+code=200 dns=0.000020 tcp=0.000114 tls=0.000000 ttfb=0.002092 total=0.002181
+code=200 dns=0.000020 tcp=0.000111 tls=0.000000 ttfb=0.002146 total=0.002205
+code=200 dns=0.000020 tcp=0.000109 tls=0.000000 ttfb=0.002203 total=0.002321
+code=200 dns=0.000020 tcp=0.000105 tls=0.000000 ttfb=0.002177 total=0.002394
+code=200 dns=0.000021 tcp=0.000095 tls=0.000000 ttfb=0.002134 total=0.002270
+code=200 dns=0.000020 tcp=0.000109 tls=0.000000 ttfb=0.002157 total=0.002288
+code=200 dns=0.000021 tcp=0.000111 tls=0.000000 ttfb=0.002163 total=0.002315
+code=200 dns=0.000020 tcp=0.000111 tls=0.000000 ttfb=0.002151 total=0.002315
+code=200 dns=0.000020 tcp=0.000113 tls=0.000000 ttfb=0.002758 total=0.003000
+code=200 dns=0.000020 tcp=0.000112 tls=0.000000 ttfb=0.005228 total=0.005467
+code=200 dns=0.000021 tcp=0.000119 tls=0.000000 ttfb=0.002576 total=0.002770
+code=200 dns=0.000020 tcp=0.000115 tls=0.000000 ttfb=0.002775 total=0.002980
+warm code=200 dns=0.000021 tcp=0.000118 tls=0.000000 ttfb=0.002611 total=0.002958
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000000 ttfb=0.003587 total=0.003811
+warm code=200 dns=0.000029 tcp=0.000029 tls=0.000000 ttfb=0.003408 total=0.003889
+warm code=200 dns=0.000025 tcp=0.000025 tls=0.000000 ttfb=0.004775 total=0.005186
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000000 ttfb=0.003388 total=0.003571
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000000 ttfb=0.004168 total=0.004303
+warm code=200 dns=0.000029 tcp=0.000029 tls=0.000000 ttfb=0.006192 total=0.006393
+warm code=200 dns=0.000021 tcp=0.000021 tls=0.000000 ttfb=0.002808 total=0.002963
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000000 ttfb=0.002606 total=0.003065
+warm code=200 dns=0.000028 tcp=0.000029 tls=0.000000 ttfb=0.002872 total=0.003671
+warm code=200 dns=0.000024 tcp=0.000024 tls=0.000000 ttfb=0.002650 total=0.002805
+warm code=200 dns=0.000022 tcp=0.000022 tls=0.000000 ttfb=0.003021 total=0.003346
+warm code=200 dns=0.000026 tcp=0.000026 tls=0.000000 ttfb=0.002844 total=0.003049
+warm code=200 dns=0.000028 tcp=0.000028 tls=0.000000 ttfb=0.002967 total=0.003501
+warm code=200 dns=0.000022 tcp=0.000022 tls=0.000000 ttfb=0.003312 total=0.003696
+
+### R3 tailscale serve :8443 direct  (11:09:28)
+code=200 dns=0.001012 tcp=0.001119 tls=0.069531 ttfb=0.073189 total=0.073264
+code=200 dns=0.001014 tcp=0.001090 tls=0.056637 ttfb=0.065613 total=0.065694
+code=200 dns=0.001057 tcp=0.001143 tls=0.064911 ttfb=0.067874 total=0.067939
+code=200 dns=0.001078 tcp=0.001155 tls=0.053592 ttfb=0.056911 total=0.056983
+code=200 dns=0.001129 tcp=0.001212 tls=0.053591 ttfb=0.061872 total=0.061957
+code=200 dns=0.001101 tcp=0.001181 tls=0.063508 ttfb=0.066191 total=0.066273
+code=200 dns=0.000999 tcp=0.001070 tls=0.051279 ttfb=0.057512 total=0.057599
+code=200 dns=0.001014 tcp=0.001085 tls=0.048624 ttfb=0.054960 total=0.055044
+code=200 dns=0.001043 tcp=0.001129 tls=0.053438 ttfb=0.055948 total=0.056035
+code=200 dns=0.001126 tcp=0.001208 tls=0.049213 ttfb=0.052223 total=0.052308
+code=200 dns=0.001089 tcp=0.001169 tls=0.049459 ttfb=0.062295 total=0.062382
+code=200 dns=0.001079 tcp=0.001158 tls=0.057975 ttfb=0.078603 total=0.078667
+code=200 dns=0.001120 tcp=0.001198 tls=0.060000 ttfb=0.070924 total=0.071014
+code=200 dns=0.001005 tcp=0.001084 tls=0.067136 ttfb=0.070960 total=0.071032
+code=200 dns=0.001118 tcp=0.001188 tls=0.061151 ttfb=0.069293 total=0.069377
+warm code=200 dns=0.001120 tcp=0.001212 tls=0.064165 ttfb=0.067228 total=0.067309
+warm code=200 dns=0.000019 tcp=0.000019 tls=0.000019 ttfb=0.003048 total=0.003115
+warm code=200 dns=0.000018 tcp=0.000019 tls=0.000019 ttfb=0.003005 total=0.003080
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000023 ttfb=0.002552 total=0.002616
+warm code=200 dns=0.000018 tcp=0.000018 tls=0.000018 ttfb=0.003088 total=0.003165
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000023 ttfb=0.002829 total=0.002907
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000023 ttfb=0.002713 total=0.002787
+warm code=200 dns=0.000026 tcp=0.000027 tls=0.000027 ttfb=0.003021 total=0.003093
+warm code=200 dns=0.000019 tcp=0.000019 tls=0.000019 ttfb=0.003400 total=0.003459
+warm code=200 dns=0.000024 tcp=0.000024 tls=0.000024 ttfb=0.002445 total=0.002507
+warm code=200 dns=0.000027 tcp=0.000028 tls=0.000028 ttfb=0.003304 total=0.003364
+warm code=200 dns=0.000019 tcp=0.000019 tls=0.000019 ttfb=0.002876 total=0.002950
+warm code=200 dns=0.000031 tcp=0.000031 tls=0.000031 ttfb=0.002521 total=0.002587
+warm code=200 dns=0.000019 tcp=0.000019 tls=0.000019 ttfb=0.002985 total=0.003049
+warm code=200 dns=0.000023 tcp=0.000023 tls=0.000023 ttfb=0.002652 total=0.002719
+
+### R5 funnel :443 via tailnet  (11:09:29)
+code=200 dns=0.001091 tcp=0.001167 tls=0.053093 ttfb=0.055623 total=0.055710
+code=200 dns=0.001021 tcp=0.001098 tls=0.048313 ttfb=0.050772 total=0.050842
+code=200 dns=0.001037 tcp=0.001114 tls=0.048324 ttfb=0.050758 total=0.050812
+code=200 dns=0.001005 tcp=0.001087 tls=0.057211 ttfb=0.059713 total=0.059799
+code=200 dns=0.001032 tcp=0.001105 tls=0.049403 ttfb=0.051914 total=0.051981
+code=200 dns=0.001096 tcp=0.001171 tls=0.056036 ttfb=0.058347 total=0.058413
+code=200 dns=0.001002 tcp=0.001074 tls=0.048919 ttfb=0.051484 total=0.051559
+code=200 dns=0.001076 tcp=0.001153 tls=0.050439 ttfb=0.052915 total=0.052990
+code=200 dns=0.000992 tcp=0.001067 tls=0.048252 ttfb=0.050579 total=0.050649
+code=200 dns=0.000990 tcp=0.001060 tls=0.058564 ttfb=0.064234 total=0.064302
+code=200 dns=0.001063 tcp=0.001161 tls=0.057753 ttfb=0.060714 total=0.060782
+code=200 dns=0.001071 tcp=0.001145 tls=0.050268 ttfb=0.052713 total=0.052788
+code=200 dns=0.001143 tcp=0.001229 tls=0.049293 ttfb=0.058064 total=0.058146
+code=200 dns=0.001066 tcp=0.001139 tls=0.047855 ttfb=0.050364 total=0.050437
+code=200 dns=0.001014 tcp=0.001106 tls=0.048328 ttfb=0.050788 total=0.050867
+warm code=200 dns=0.001035 tcp=0.001113 tls=0.047953 ttfb=0.050514 total=0.050586
+warm code=200 dns=0.000018 tcp=0.000018 tls=0.000018 ttfb=0.002298 total=0.002362
+warm code=200 dns=0.000020 tcp=0.000020 tls=0.000020 ttfb=0.002270 total=0.002340
+warm code=200 dns=0.000015 tcp=0.000016 tls=0.000016 ttfb=0.002205 total=0.002271
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002065 total=0.002121
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002347 total=0.002414
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002403 total=0.002466
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002322 total=0.002391
+warm code=200 dns=0.000020 tcp=0.000021 tls=0.000021 ttfb=0.002221 total=0.002276
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002243 total=0.002298
+warm code=200 dns=0.000017 tcp=0.000017 tls=0.000017 ttfb=0.002184 total=0.002253
+warm code=200 dns=0.000028 tcp=0.000029 tls=0.000029 ttfb=0.002414 total=0.002476
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.002261 total=0.002319
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.002164 total=0.002231
+warm code=200 dns=0.000026 tcp=0.000026 tls=0.000026 ttfb=0.002392 total=0.002460
+
+### R6 local receiver :443 (--resolve)  (11:09:30)
+code=200 dns=0.000013 tcp=0.000106 tls=0.042421 ttfb=0.044633 total=0.044693
+code=200 dns=0.000012 tcp=0.000108 tls=0.039846 ttfb=0.042495 total=0.042576
+code=200 dns=0.000012 tcp=0.000094 tls=0.039905 ttfb=0.042137 total=0.042208
+code=200 dns=0.000014 tcp=0.000090 tls=0.039851 ttfb=0.042079 total=0.042157
+code=200 dns=0.000012 tcp=0.000106 tls=0.043185 ttfb=0.045800 total=0.045860
+code=200 dns=0.000014 tcp=0.000108 tls=0.041534 ttfb=0.050190 total=0.050253
+code=200 dns=0.000014 tcp=0.000109 tls=0.042449 ttfb=0.044760 total=0.044830
+code=200 dns=0.000014 tcp=0.000108 tls=0.040557 ttfb=0.042854 total=0.042915
+code=200 dns=0.000012 tcp=0.000109 tls=0.040273 ttfb=0.042598 total=0.042667
+code=200 dns=0.000013 tcp=0.000107 tls=0.040691 ttfb=0.042953 total=0.043010
+code=200 dns=0.000013 tcp=0.000104 tls=0.041577 ttfb=0.044775 total=0.044842
+code=200 dns=0.000013 tcp=0.000108 tls=0.044560 ttfb=0.047740 total=0.047817
+code=200 dns=0.000014 tcp=0.000108 tls=0.045949 ttfb=0.049125 total=0.049204
+code=200 dns=0.000013 tcp=0.000092 tls=0.041203 ttfb=0.043543 total=0.043604
+code=200 dns=0.000012 tcp=0.000088 tls=0.040057 ttfb=0.049774 total=0.049849
+warm code=200 dns=0.000012 tcp=0.000111 tls=0.042341 ttfb=0.044620 total=0.044690
+warm code=200 dns=0.000018 tcp=0.000018 tls=0.000018 ttfb=0.002048 total=0.002122
+warm code=200 dns=0.000021 tcp=0.000021 tls=0.000021 ttfb=0.004497 total=0.004571
+warm code=200 dns=0.000020 tcp=0.000020 tls=0.000020 ttfb=0.004675 total=0.004747
+warm code=200 dns=0.000017 tcp=0.000018 tls=0.000018 ttfb=0.002395 total=0.002461
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.001962 total=0.002028
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.002001 total=0.002060
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000015 ttfb=0.002044 total=0.002110
+warm code=200 dns=0.000019 tcp=0.000019 tls=0.000019 ttfb=0.002169 total=0.002223
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.002009 total=0.002073
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.001926 total=0.001989
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000015 ttfb=0.001860 total=0.001913
+warm code=200 dns=0.000015 tcp=0.000015 tls=0.000015 ttfb=0.001991 total=0.002047
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.001910 total=0.001963
+warm code=200 dns=0.000016 tcp=0.000016 tls=0.000016 ttfb=0.001901 total=0.001955
+
+### R7 public molodykh.su (pipe 45.132.179.65)  (11:09:31)
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.078104 tcp=0.082492 tls=0.000000 ttfb=0.000000 total=0.164238
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.011214 tcp=0.014677 tls=0.000000 ttfb=0.000000 total=0.066282
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.012538 tcp=0.016426 tls=0.000000 ttfb=0.000000 total=0.065688
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.006915 tcp=0.010027 tls=0.000000 ttfb=0.000000 total=0.060151
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.008598 tcp=0.012123 tls=0.000000 ttfb=0.000000 total=0.060482
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.018250 tcp=0.021564 tls=0.000000 ttfb=0.000000 total=0.070528
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.009448 tcp=0.012958 tls=0.000000 ttfb=0.000000 total=0.062185
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.007797 tcp=0.011858 tls=0.000000 ttfb=0.000000 total=0.058546
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.006843 tcp=0.010875 tls=0.000000 ttfb=0.000000 total=0.061448
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.005982 tcp=0.011436 tls=0.000000 ttfb=0.000000 total=0.060194
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.012863 tcp=0.016739 tls=0.000000 ttfb=0.000000 total=0.066815
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.016540 tcp=0.020112 tls=0.000000 ttfb=0.000000 total=0.068928
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.005061 tcp=0.008506 tls=0.000000 ttfb=0.000000 total=0.055254
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.007424 tcp=0.011358 tls=0.000000 ttfb=0.000000 total=0.062812
+curl: (60) SSL: no alternative certificate subject name matches target host name 'molodykh.su'
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+code=000 dns=0.009956 tcp=0.013108 tls=0.000000 ttfb=0.000000 total=0.061723
+warm code=000 dns=0.012334 tcp=0.015468 tls=0.000000 ttfb=0.000000 total=0.065449
+warm code=000 dns=0.000011 tcp=0.003200 tls=0.000000 ttfb=0.000000 total=0.051501
+warm code=000 dns=0.000012 tcp=0.002942 tls=0.000000 ttfb=0.000000 total=0.050193
+warm code=000 dns=0.000012 tcp=0.003380 tls=0.000000 ttfb=0.000000 total=0.050941
+warm code=000 dns=0.000011 tcp=0.003824 tls=0.000000 ttfb=0.000000 total=0.051766
+warm code=000 dns=0.000012 tcp=0.002958 tls=0.000000 ttfb=0.000000 total=0.051393
+warm code=000 dns=0.000012 tcp=0.002916 tls=0.000000 ttfb=0.000000 total=0.049695
+warm code=000 dns=0.000042 tcp=0.003095 tls=0.000000 ttfb=0.000000 total=0.051106
+warm code=000 dns=0.000012 tcp=0.003125 tls=0.000000 ttfb=0.000000 total=0.050909
+warm code=000 dns=0.000012 tcp=0.003552 tls=0.000000 ttfb=0.000000 total=0.048817
+warm code=000 dns=0.000011 tcp=0.003326 tls=0.000000 ttfb=0.000000 total=0.048317
+warm code=000 dns=0.000019 tcp=0.003146 tls=0.000000 ttfb=0.000000 total=0.048402
+warm code=000 dns=0.000010 tcp=0.003444 tls=0.000000 ttfb=0.000000 total=0.052301
+warm code=000 dns=0.000011 tcp=0.003453 tls=0.000000 ttfb=0.000000 total=0.052036
+warm code=000 dns=0.000010 tcp=0.002928 tls=0.000000 ttfb=0.000000 total=0.048694
+
+### R4 :8443 через HTTPS_PROXY (репродукция входной трассы, default env)  (11:09:33)
+code=200 dns=0.000027 tcp=0.038289 tls=0.287224 ttfb=0.478480 total=0.478620
+code=200 dns=0.000045 tcp=0.036999 tls=0.286652 ttfb=0.480056 total=0.480251
+code=200 dns=0.000091 tcp=0.038263 tls=0.324900 ttfb=0.516523 total=0.516734
+code=200 dns=0.000047 tcp=0.037043 tls=0.293475 ttfb=0.485984 total=0.486192
+code=200 dns=0.000092 tcp=0.037768 tls=0.334295 ttfb=0.523200 total=0.523279
+code=200 dns=0.000027 tcp=0.036684 tls=0.318727 ttfb=0.512498 total=0.512703
+code=200 dns=0.000092 tcp=0.037764 tls=0.331508 ttfb=0.445755 total=0.446045
+code=200 dns=0.000097 tcp=0.037269 tls=0.334731 ttfb=0.447586 total=0.447828
+code=200 dns=0.000040 tcp=0.038707 tls=0.279412 ttfb=0.470868 total=0.471077
+code=200 dns=0.000168 tcp=0.038003 tls=0.287927 ttfb=0.479945 total=0.480209
+code=200 dns=0.000092 tcp=0.037641 tls=0.303104 ttfb=0.493735 total=0.493920
+code=200 dns=0.000091 tcp=0.037982 tls=0.280695 ttfb=0.467974 total=0.468067
+code=200 dns=0.000025 tcp=0.036446 tls=0.288881 ttfb=0.477504 total=0.477597
+code=200 dns=0.000075 tcp=0.037426 tls=0.312665 ttfb=0.502032 total=0.502211
+code=200 dns=0.000142 tcp=0.037566 tls=0.307049 ttfb=0.500026 total=0.500242
+
+### нагрузка после замеров
+ 11:09:40 up 29 days, 13:07,  0 users,  load average: 1,30, 1,50, 1,77
