@@ -178,6 +178,80 @@ def test_legacy_valid_to_inversion_repaired_on_open(tmp_path):
         reopened.close()
 
 
+def test_dangling_supersession_restores_and_is_reported(tmp_path):
+    """A superseded row whose replacement was purged (dangling supersedes_id)
+    restores and is counted via supersessions_dangling."""
+    path = tmp_path / "src.db"
+    store = MemoryStore(path)
+    try:
+        old = store.add("Old fact.", kind="fact", scope=_SCOPE, status="confirmed", provenance=_PROV)
+        new = store.add("New fact.", kind="fact", scope=_SCOPE, status="confirmed", provenance=_PROV)
+        store.supersede(old["id"], new["id"], reason="replaced", actor="tester")
+        store._conn.execute("DELETE FROM memory_items WHERE id=?", (new["id"],))
+        store._conn.commit()
+        exp = store.export_jsonl(tmp_path / "export.jsonl")
+    finally:
+        store.close()
+    target = MemoryStore(tmp_path / "restored.db")
+    try:
+        imp = target.import_jsonl(tmp_path / "export.jsonl", expected_sha256=exp["sha256"])
+        assert imp["imported"] == 1
+        assert imp["supersessions_dangling"] == 1
+    finally:
+        target.close()
+
+
+def test_nonutc_timestamps_normalized_on_open(tmp_path):
+    """Rows written with a non-UTC offset (host-local variant artifact) are
+    normalized to UTC on open so the export restores."""
+    path = tmp_path / "src.db"
+    store = _seed(MemoryStore(path))
+    store._conn.execute(
+        "UPDATE memory_items SET updated_at='2026-12-05T17:38:45.301889+03:00'"
+    )
+    store._conn.commit()
+    store.close()
+
+    reopened = MemoryStore(path)
+    try:
+        values = {row[0] for row in reopened._conn.execute(
+            "SELECT updated_at FROM memory_items")}
+        assert values == {"2026-12-05T14:38:45.301889+00:00"}
+        exp = reopened.export_jsonl(tmp_path / "export.jsonl")
+        target = MemoryStore(tmp_path / "restored.db")
+        try:
+            imp = target.import_jsonl(tmp_path / "export.jsonl", expected_sha256=exp["sha256"])
+            assert imp["imported"] == 2
+        finally:
+            target.close()
+    finally:
+        reopened.close()
+
+
+def test_supersession_chain_and_invalidation_restore(tmp_path):
+    """A superseded row whose target was later invalidated or re-superseded
+    (legitimate status evolution) restores; the target status is historical."""
+    path = tmp_path / "src.db"
+    store = MemoryStore(path)
+    try:
+        a = store.add("Fact A.", kind="fact", scope=_SCOPE, status="confirmed", provenance=_PROV)
+        b = store.add("Fact B.", kind="fact", scope=_SCOPE, status="confirmed", provenance=_PROV)
+        d = store.add("Fact D.", kind="fact", scope=_SCOPE, status="confirmed", provenance=_PROV)
+        store.supersede(a["id"], b["id"], reason="replaced", actor="tester")
+        store.supersede(b["id"], d["id"], reason="replaced again", actor="tester")
+        store.invalidate(d["id"], reviewer="tester", reason="wrong", locator="turn:9:sha256:bbbb")
+        exp = store.export_jsonl(tmp_path / "export.jsonl")
+    finally:
+        store.close()
+    target = MemoryStore(tmp_path / "restored.db")
+    try:
+        imp = target.import_jsonl(tmp_path / "export.jsonl", expected_sha256=exp["sha256"])
+        assert imp["imported"] == 3
+        assert imp["supersessions_dangling"] == 0
+    finally:
+        target.close()
+
+
 def test_legacy_extra_column_export_is_canonical(tmp_path):
     """A DB carrying a legacy extra column exports only canonical fields."""
     store = _seed(MemoryStore(tmp_path / "src.db"))

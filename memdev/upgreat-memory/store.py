@@ -320,6 +320,33 @@ class MemoryStore:
                     self._audit(row["id"], "repaired", "migration",
                                 "valid_to <= valid_from legacy artifact clamped to valid_from+1us")
 
+            # Writers that bypassed add()/confirm() normalization (host-local
+            # variants) left non-UTC timestamps (e.g. +03:00); import requires
+            # UTC-normalized item timestamps, so normalize every row on open.
+            ts_fields = ("valid_from", "valid_to", "created_at", "updated_at", "reviewed_at")
+            for row in self._conn.execute(
+                f"SELECT id,{','.join(ts_fields)} FROM memory_items"
+            ).fetchall():
+                normalized = []
+                changed = False
+                for field in ts_fields:
+                    value = row[field]
+                    if value is None:
+                        normalized.append(None)
+                        continue
+                    try:
+                        fixed = _normalize_legacy_timestamp(value)
+                    except ValueError:
+                        normalized.append(value)
+                        continue
+                    changed = changed or fixed != value
+                    normalized.append(fixed)
+                if changed:
+                    self._conn.execute(
+                        f"UPDATE memory_items SET {','.join(field + '=?' for field in ts_fields)} WHERE id=?",
+                        (*normalized, row["id"]),
+                    )
+
             self._conn.executescript(
                 """
                 CREATE TRIGGER IF NOT EXISTS confirmed_requires_provenance_insert
@@ -1004,12 +1031,22 @@ class MemoryStore:
             _validate_string_tree(payload, field="payload")
             _validate_string_tree({key: row.get(key) for key in ("source_session_id", "source_message_id", "source_role", "write_origin", "platform")}, field="provenance")
             rows_by_id[row["id"]] = row
+        dangling_supersessions = 0
         for row in rows_by_id.values():
             target_id = row.get("supersedes_id")
             if row["status"] == "superseded":
-                target = rows_by_id.get(str(target_id or ""))
-                if target is None or target["scope"] != row["scope"] or target["status"] != "confirmed" or target["id"] == row["id"]:
+                if not target_id:
                     raise ValueError("invalid supersession relationship")
+                target = rows_by_id.get(str(target_id))
+                if target is None:
+                    # Purge relic: older writer variants deleted the replacement
+                    # item but left the superseded row and its reference. Keep the
+                    # historical reference and report it, like orphan audit events.
+                    dangling_supersessions += 1
+                elif target["scope"] != row["scope"] or target["id"] == row["id"]:
+                    raise ValueError("invalid supersession relationship")
+                # The target's status is historical: after supersede() it may
+                # legitimately become superseded (chain), invalidated or expired.
             elif target_id is not None:
                 raise ValueError("invalid supersession relationship")
         audit_fields = {"memory_id", "event", "actor", "reason", "details_json", "at"}
@@ -1032,7 +1069,7 @@ class MemoryStore:
                 raise ValueError("duplicate audit event")
             seen_audits.add(signature)
         if dry_run:
-            return {"validated": len(records), "imported": 0, "audits_orphaned": audits_orphaned, "sha256": actual}
+            return {"validated": len(records), "imported": 0, "audits_orphaned": audits_orphaned, "supersessions_dangling": dangling_supersessions, "sha256": actual}
         imported = 0
         audits_imported = 0
         with self._lock, self._conn:
@@ -1060,4 +1097,4 @@ class MemoryStore:
                     (row.get("memory_id"), row.get("event"), row.get("actor"), row.get("reason"), row.get("details_json") or "{}", row.get("at") or _utcnow()),
                 )
                 audits_imported += 1
-        return {"validated": len(records), "imported": imported, "audits_imported": audits_imported, "audits_orphaned": audits_orphaned, "sha256": actual}
+        return {"validated": len(records), "imported": imported, "audits_imported": audits_imported, "audits_orphaned": audits_orphaned, "supersessions_dangling": dangling_supersessions, "sha256": actual}
