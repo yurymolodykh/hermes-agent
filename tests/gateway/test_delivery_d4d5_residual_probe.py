@@ -1,4 +1,5 @@
 """D4/D5 synthetic routing probes for owner-only operational signals and mirror fallback."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
