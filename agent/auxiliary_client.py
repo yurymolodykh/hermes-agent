@@ -5352,9 +5352,45 @@ def resolve_provider_client(
 
 # ── Public API ──────────────────────────────────────────────────────────────
 
+# Rule (owner decision 21.12.2026): compression on a ``deepseek-kb`` main session must run on
+# ``letovo`` / ``deepseek-v4-flash`` (with reasoning) instead of staying on deepseek-kb, because the
+# deepseek-kb compression endpoint emits no reasoning tokens. Applies only to the ``compression``
+# task when ``auxiliary.compression.provider`` is not set explicitly (resolved to "auto"); all other
+# providers and tasks keep their normal auto-routing (halogen compresses itself).
+_DEEPSEEK_KB_MAIN_ROUTES = ("deepseek-kb", "custom:deepseek-kb")
+_DEEPSEEK_KB_COMPRESSION_ROUTE = ("letovo", "deepseek-v4-flash")
+
+
+def _main_runtime_provider_is_deepseek_kb(main_runtime: Optional[dict[str, Any]]) -> bool:
+    """True when the live session runtime is a deepseek-kb route (``deepseek-kb`` / ``custom:deepseek-kb``)."""
+    runtime = main_runtime if isinstance(main_runtime, dict) else _normalize_main_runtime(None)
+    for field in ("provider", "requested_provider"):
+        if str(runtime.get(field) or "").strip().lower() in _DEEPSEEK_KB_MAIN_ROUTES:
+            return True
+    return False
+
+
+def resolve_compression_deepseek_route(
+    provider: str, model: Optional[str], *, main_runtime: Optional[dict[str, Any]] = None,
+) -> tuple[str, Optional[str]]:
+    """Apply the deepseek-kb → letovo compression rule.
+
+    Returns the compressed (provider, model) route only when every condition holds: the task
+    resolved to auto (no explicit ``auxiliary.compression.provider``/``model``) and the live main
+    runtime is a deepseek-kb route. Otherwise returns (provider, model) unchanged. ``reasoning_effort``
+    is configured separately and is never touched by this rule.
+    """
+    if not provider or provider.lower() == "auto":
+        if _main_runtime_provider_is_deepseek_kb(main_runtime):
+            return _DEEPSEEK_KB_COMPRESSION_ROUTE
+    return provider, model
+
+
 def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str, Any]] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects auxiliary.<task> overrides."""
     provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None)
+    if (task or None) == "compression":
+        provider, model = resolve_compression_deepseek_route(provider, model, main_runtime=main_runtime)
     return resolve_provider_client(
         provider, model=model, explicit_base_url=base_url, explicit_api_key=api_key,
         api_mode=api_mode, main_runtime=main_runtime,

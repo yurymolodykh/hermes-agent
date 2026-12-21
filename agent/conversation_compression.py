@@ -2034,15 +2034,20 @@ def check_compression_model_feasibility(agent: Any) -> None:
     try:
         from agent.auxiliary_client import (
             _resolve_task_provider_model, _try_configured_fallback_for_unavailable_client,
-            get_text_auxiliary_client,
+            get_text_auxiliary_client, resolve_compression_deepseek_route,
         )
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
         # Provider may be "auto"; fall back to the client's base_url hostname so the
         # user can tell where the compression model is actually called.
         try:
-            _aux_cfg_provider, _, _, _, _ = _resolve_task_provider_model("compression")
+            _aux_cfg_provider, _aux_cfg_model, _, _, _ = _resolve_task_provider_model("compression")
+            # Mirror the deepseek-kb → letovo compression rule so the feasibility label and the
+            # context-length resolution see the same route the actual client uses.
+            _aux_cfg_provider, _aux_cfg_model = resolve_compression_deepseek_route(
+                _aux_cfg_provider, _aux_cfg_model, main_runtime=agent._current_main_runtime()
+            )
         except Exception:
-            _aux_cfg_provider = ""
+            _aux_cfg_provider, _aux_cfg_model = "", ""
         client, aux_model = get_text_auxiliary_client("compression", main_runtime=agent._current_main_runtime())
         if client is None or not aux_model:
             fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
