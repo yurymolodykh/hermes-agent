@@ -1,0 +1,17 @@
+=== /home/hermes/.config/systemd/user/hermes-gateway.service ===
+9a55e33e1c093589593f9ca0af38be6453fd8e57b24d358984c33125bb3d87d5  /home/hermes/.config/systemd/user/hermes-gateway.service
+=== /home/hermes/.config/systemd/user/ops-job@.service ===
+38a7200d6c172858873e869fb2fc64a3238bdd98eed1a4d0a699f8cce69fbe6d  /home/hermes/.config/systemd/user/ops-job@.service
+=== /home/hermes/.config/systemd/user/loadprobe-collect.service ===
+2d6e9b7bf5d3cf7a3b80ef6a396bafae83f7736a835d2e7ea3dc0dfce4e0135e  /home/hermes/.config/systemd/user/loadprobe-collect.service
+=== /home/hermes/.config/systemd/user/diskwrite-window.timer ===
+cbf001820b0aa65adf3c3a1d7ee83b35fb105c58ec1dd594518ab2dc80c081a8  /home/hermes/.config/systemd/user/diskwrite-window.timer
+=== systemctl show gateway (limits) ===
+CPUWeight=[not set]
+CPUQuotaPerSecUSec=infinity
+IOWeight=[not set]
+MemoryHigh=9663676416
+MemoryMax=12216156160
+MemorySwapMax=0
+TasksMax=16556
+Nice=0
