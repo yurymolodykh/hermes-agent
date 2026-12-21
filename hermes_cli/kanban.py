@@ -469,6 +469,24 @@ def _cli_notify_target(conn, args: argparse.Namespace) -> Optional[dict]:
     )
 
 
+def _explicit_notify_origin(args: argparse.Namespace) -> Optional[dict]:
+    """Setting-chat binding from explicit ``--notify-*`` flags.
+
+    Explicit flags are the address for this creation (owner rule 14.12.2026): they
+    must satisfy the creation-time delivery gate (``ensure_delivery_route``) even
+    when the process carries no chat context (cron, script). A half address is
+    not an address — return None and keep the existing resolution order.
+    """
+    if getattr(args, "no_notify", False):
+        return None
+    platform = (getattr(args, "notify_platform", None) or "").strip()
+    chat_id = (getattr(args, "notify_chat_id", None) or "").strip()
+    if not (platform and chat_id):
+        return None
+    thread_id = (getattr(args, "notify_thread_id", None) or "").strip() or None
+    return {"platform": platform, "chat_id": chat_id, "thread_id": thread_id}
+
+
 def _cmd_create(args: argparse.Namespace) -> int:
     from agent.delegation_context import is_dispatcher_owned_worker_context
 
@@ -535,8 +553,12 @@ def _cmd_create(args: argparse.Namespace) -> int:
             # IS the request context for a plain shell; a dispatcher worker's
             # env is not trustworthy — its creator card's binding is inherited
             # inside create_task instead.
-            origin=(None if is_dispatcher_owned_worker_context()
-                    else kb.resolve_origin_from_session_env()),
+            # Explicit --notify-* flags win over session context, then the
+            # worker's creator-card inheritance, then the session binding;
+            # stamped before ensure_delivery_route so the gate sees the address.
+            origin=(_explicit_notify_origin(args)
+                    or (None if is_dispatcher_owned_worker_context()
+                        else kb.resolve_origin_from_session_env())),
         )
         if form_gate.get("blocked") and force_form:
             with kb.write_txn(conn):
