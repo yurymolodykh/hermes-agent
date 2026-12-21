@@ -109,6 +109,59 @@ def test_rate_limited_and_worktree_wait_not_durably_gated(kanban_home):
         assert kbd.same_cause_guard(conn, tid) is None
 
 
+def test_infrastructure_spawn_refusal_is_not_a_same_cause_halt(kanban_home):
+    """A host-side spawn refusal is not a card defect: the guard must let the card spawn as soon
+    as the host condition clears (a dependency environment appears, a bridge is re-pointed).
+
+    Regression: the dispatcher recorded the hold as ``spawn_failed`` with ``infrastructure: true``
+    and the next tick's same-cause guard saw a spawn_failed run with unchanged inputs — it refused
+    the dispatch and re-blocked the card as ``capability``, so a card held by a missing dependency
+    environment never ran again.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="env-held", assignee="worker", body="b")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        claimed = kb.claim_task(conn, tid, claimer="worker")
+        assert claimed is not None
+        conn.execute(
+            "UPDATE task_runs SET outcome='spawn_failed', ended_at=?, error=?, metadata=? WHERE id=?",
+            (int(__import__("time").time()),
+             "workspace: dependency environment for the card tree /x is not ready: "
+             "no dependency directory [dependency_environment_unready]",
+             '{"failures": 0, "retry_status": "ready", "infrastructure": true}',
+             claimed.current_run_id),
+        )
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status='ready' WHERE id=? AND current_run_id IS NOT NULL", (tid,),
+            )
+        assert kbd.same_cause_guard(conn, tid) is None
+
+
+def test_card_fault_spawn_failed_is_still_refused(kanban_home):
+    """Without the infrastructure flag a repeated spawn_failed defect is still a same-cause halt."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="bad-workspace", assignee="worker", body="b")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        claimed = kb.claim_task(conn, tid, claimer="worker")
+        assert claimed is not None
+        conn.execute(
+            "UPDATE task_runs SET outcome='spawn_failed', ended_at=?, error=?, metadata=? WHERE id=?",
+            (int(__import__("time").time()),
+             "workspace: worktree path /x is not inside a git repo",
+             '{"failures": 1, "retry_status": "ready"}',
+             claimed.current_run_id),
+        )
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status='ready' WHERE id=? AND current_run_id IS NOT NULL", (tid,),
+            )
+        verdict = kbd.same_cause_guard(conn, tid)
+        assert verdict is not None and "same_cause_unchanged" in verdict
+
+
 def test_apply_refusal_persists_verdict_and_reblocks(kanban_home):
     """The refusal writes ``dispatch_refused_same_cause`` with a clear verdict
     and returns the card to ``blocked`` so it stops occupying the ready lane."""

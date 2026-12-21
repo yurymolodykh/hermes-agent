@@ -9,6 +9,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
@@ -2499,6 +2500,24 @@ def _normalize_cause_token(outcome: Optional[str], error: Optional[str]) -> Opti
     return f"{outcome}:{text}"
 
 
+def _run_is_infrastructure(metadata) -> bool:
+    """True when the run ended in a host-side refusal, not the card's own failure.
+
+    Infrastructure spawn refusals (workspace dependency state not ready, no restart-safe scope)
+    are recorded with ``infrastructure: true`` in the run metadata: nothing about the card ran, so
+    it is not a card defect and must never be a "same cause" halt. The host condition clears on
+    its own — a dependency environment appears, an install is repaired, a generation switch is
+    absorbed — and the card then has to spawn on the next tick.
+    """
+    if not metadata:
+        return False
+    try:
+        data = json.loads(metadata) if isinstance(metadata, (str, bytes)) else metadata
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("infrastructure"))
+
+
 def same_cause_guard(
     conn: sqlite3.Connection,
     task_id: str,
@@ -2525,11 +2544,15 @@ def same_cause_guard(
     if lane != "ready":
         return None
     latest = conn.execute(
-        "SELECT outcome, error, ended_at FROM task_runs WHERE task_id = ? "
+        "SELECT outcome, error, ended_at, metadata FROM task_runs WHERE task_id = ? "
         "AND outcome IS NOT NULL AND ended_at IS NOT NULL "
         "ORDER BY ended_at DESC, id DESC LIMIT 1", (task_id,),
     ).fetchone()
     if latest is None or latest["outcome"] not in _SAME_CAUSE_BLOCKING_OUTCOMES:
+        return None
+    if _run_is_infrastructure(latest["metadata"]):
+        # A host-side spawn refusal says nothing about the card: the card must spawn as soon as
+        # the host condition clears (environment appears / link is re-pointed), not be re-blocked.
         return None
     bkind = None
     if row is not None and "block_kind" in row.keys():
