@@ -7,11 +7,20 @@ from tests.gateway.test_owner_delivery_policy import run_tick, _completed_task, 
 from tests.gateway.test_kanban_owner_mirror import NoAttachAdapter, _Runner, _Task
 
 
-def test_origin_and_foreign_and_unknown(run_tick):
-    _completed_task(summary='fixture-result', platform='telegram')
+def test_origin_and_foreign_and_unknown(run_tick, caplog):
+    from hermes_cli import kanban_db_connect as kbc
+    tid = _completed_task(summary='fixture-result', platform='telegram')
+    conn = kbc.connect()
+    try:
+        conn.execute("UPDATE tasks SET origin_platform = NULL, origin_chat_id = NULL WHERE id = ?", (tid,))
+        conn.commit()
+    finally:
+        conn.close()
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
+    assert not [record for record in caplog.records if record.exc_info]
     assert not adapter.sent
+    assert any(row['reason'] == 'no-origin-chat' for row in run_tick.rows())
     print('ORIGIN: no explicit binding; recipient unknown; delivery blocked')
     assert foreign_recipient(origin_platform='telegram', origin_chat_id='chat-1', target_platform='telegram', target_chat_id='chat-2')
     print('FOREIGN: same-platform chat-2 rejected by foreign_recipient')
