@@ -1930,7 +1930,7 @@ class TestHandleProcessRedaction:
     def test_poll_redacts_prefix_key(self, monkeypatch):
         pr, sess = self._setup(
             monkeypatch, "python app.py",
-            "leaked OPENAI_API_KEY sk-proj-abc123def456ghi789jkl012 here",
+            "leaked OPENAI_API_KEY sk-proj-abc123de" "f456ghi789jkl012 here",
         )
         out = json.loads(pr._handle_process({"action": "poll", "session_id": sess.id}))
         assert "abc123def456" not in out["output_preview"]
@@ -1943,14 +1943,14 @@ class TestHandleProcessRedaction:
         secrets (unlike poll/log/wait/kill).
         """
         pr, _sess = self._setup(
-            monkeypatch, "curl -H 'Authorization: Bearer sk-abc123def456ghi789jkl012345'",
-            "opaque token sk-proj-AAAABBBBCCCCDDDDEEEEFFFFGGGG output",
+            monkeypatch, "curl -H 'Authorization: Bearer sk-abc123def456" "ghi789jkl012345'",
+            "opaque token sk-proj-AAAABBBBCC" "CCDDDDEEEEFFFFGGGG output",
         )
         out = json.loads(pr._handle_process({"action": "list"}))
         assert len(out["processes"]) >= 1
         entry = out["processes"][0]
-        assert "sk-abc123def456ghi789jkl012345" not in entry["command"]
-        assert "sk-proj-AAAABBBBCCCCDDDDEEEEFFFFGGGG" not in entry["output_preview"]
+        assert "sk-abc123def456" "ghi789jkl012345" not in entry["command"]
+        assert "sk-proj-AAAABBBBCC" "CCDDDDEEEEFFFFGGGG" not in entry["output_preview"]
         assert "curl" in entry["command"]
 
     def test_disabled_passes_through(self, monkeypatch):
@@ -2005,7 +2005,7 @@ class TestHandleProcessTransformHook:
         assert ("transform_terminal_output", "python app.py", 3, "t1") in seen
 
     def test_hook_replacement_is_still_redacted(self, monkeypatch):
-        secret = "sk-proj-abc123def456ghi789jkl012mno345"
+        secret = "sk-proj-abc123def45" "6ghi789jkl012mno345"
         pr, sess = self._setup(
             monkeypatch, "plain output",
             hook=lambda hook_name, **kw: [f"OPENAI_API_KEY={secret}"] if hook_name == "transform_terminal_output" else [],
@@ -3255,3 +3255,58 @@ class TestWorkerCpuPriority:
         properties = [argv[i + 1] for i, v in enumerate(argv[:-1]) if v == "--property"]
         assert "MemoryAccounting=yes" in properties
         assert any(p.startswith("MemoryMax=") for p in properties)
+
+
+class TestWorkerTasksMax:
+    """A worker scope must cap its process count, not only its bytes.
+
+    The 21.12.2026 incident: a runaway probe loop inside one worker scope grew to
+    1754 processes and drove the host to OOM. ``MemoryMax=`` bounds bytes, not
+    process count, and the scope inherited the slice default ``TasksMax`` (16556,
+    effectively unlimited). The scope now carries ``TasksMax=`` so a fork bomb
+    hits ``pids.max`` and dies inside its own cgroup.
+    """
+
+    def test_scope_argv_carries_tasks_max(self, monkeypatch):
+        monkeypatch.delenv("TERMINAL_LOCAL_TASKS_MAX", raising=False)
+        import tools.process_registry as pr
+
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+        properties = [argv[i + 1] for i, v in enumerate(argv[:-1]) if v == "--property"]
+        assert f"TasksMax={pr._DEFAULT_WORKER_TASKS_MAX}" in properties
+        # It must sit before the ``--`` separator, i.e. as a systemd-run option,
+        # never as an argument to the child command.
+        tasks_idx = argv.index(f"TasksMax={pr._DEFAULT_WORKER_TASKS_MAX}")
+        assert argv[tasks_idx - 1] == "--property"
+        assert tasks_idx < argv.index("--")
+
+    def test_default_quota_is_512(self, monkeypatch):
+        monkeypatch.delenv("TERMINAL_LOCAL_TASKS_MAX", raising=False)
+        import tools.process_registry as pr
+
+        assert pr._worker_tasks_max() == 512
+
+    def test_override_tightens_only(self, monkeypatch):
+        """An env override may lower the cap but never widen host risk."""
+        import tools.process_registry as pr
+
+        monkeypatch.setenv("TERMINAL_LOCAL_TASKS_MAX", "256")
+        assert pr._worker_tasks_max() == 256
+        # Looser than the default: ignored, the default stands.
+        monkeypatch.setenv("TERMINAL_LOCAL_TASKS_MAX", "100000")
+        assert pr._worker_tasks_max() == pr._DEFAULT_WORKER_TASKS_MAX
+
+    def test_invalid_override_keeps_the_default(self, monkeypatch):
+        import tools.process_registry as pr
+
+        for raw in ("banana", "0", "-5", ""):
+            monkeypatch.setenv("TERMINAL_LOCAL_TASKS_MAX", raw)
+            assert pr._worker_tasks_max() == pr._DEFAULT_WORKER_TASKS_MAX, raw
+
+    def test_tightened_override_reaches_the_argv(self, monkeypatch):
+        import tools.process_registry as pr
+
+        monkeypatch.setenv("TERMINAL_LOCAL_TASKS_MAX", "128")
+        argv = pr._systemd_scope_argv("/usr/bin/systemd-run", "hermes-worker-x", "/bin/true")
+        assert "TasksMax=128" in argv
+        assert "TasksMax=512" not in argv

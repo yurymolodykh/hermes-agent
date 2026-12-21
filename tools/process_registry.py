@@ -121,6 +121,7 @@ _SYSTEMD_RUN_NO_EXPAND = True
 _MIN_WORKER_MEMORY_MAX_BYTES = 64 * 1024 * 1024
 _DEFAULT_WORKER_MEMORY_MAX_BYTES = 1024 * 1024 * 1024
 _WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
+_DEFAULT_WORKER_TASKS_MAX = 512
 
 
 def _worker_memory_max_bytes() -> int:
@@ -177,6 +178,39 @@ def _worker_memory_max_bytes() -> int:
     return min(override_bound, safe_bound) if override_bound else safe_bound
 
 
+def _worker_tasks_max() -> int:
+    """Per-worker process quota for the transient scope (``TasksMax=``).
+
+    The 21.12.2026 incident: a runaway probe loop inside one worker scope grew to
+    1754 processes and drove the host to OOM — ``MemoryMax=`` bounds bytes, not
+    process count, and the scope inherited the slice default ``TasksMax`` (16556,
+    effectively unlimited). 512 is far above any legitimate worker tree (a build
+    spawns tens) and far below what takes a small host down.
+
+    ``TERMINAL_LOCAL_TASKS_MAX`` is honored only when it *tightens* the default
+    (min), so an override can never widen host risk — the same tightening-only
+    contract as ``TERMINAL_LOCAL_MEMORY_MAX_MB``. A malformed or non-positive
+    value keeps the default.
+    """
+    default = _DEFAULT_WORKER_TASKS_MAX
+    raw = os.getenv("TERMINAL_LOCAL_TASKS_MAX", "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid TERMINAL_LOCAL_TASKS_MAX=%r; expected a positive integer", raw,
+        )
+        return default
+    if value < 1:
+        logger.warning(
+            "Ignoring invalid TERMINAL_LOCAL_TASKS_MAX=%r; expected a positive integer", raw,
+        )
+        return default
+    return min(value, default)
+
+
 def _worker_cpu_nice() -> int:
     """``nice`` level applied to a gateway-spawned child's cgroup, or 0 to leave it alone.
 
@@ -222,6 +256,13 @@ def _systemd_scope_argv(
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
     ``--nice=`` gives the scope a lower scheduling priority than the gateway, so a host
     saturated by a worker's heavy children still answers the gateway's own workers.
+    ``TasksMax=`` caps the process count inside the scope so a runaway process-fork
+    loop hits ``pids.max`` and dies in its own cgroup instead of driving the host to
+    OOM (21.12.2026 incident: 1754 probe processes in one worker scope). The property
+    is standard since systemd 227 — older than ``MemoryMax=`` (231) which the probe
+    already sends unconditionally — so any host that passes the probe accepts it; where
+    the ``pids`` controller is not delegated it is accepted inertly (same behavior as
+    ``CPUWeight=`` above) and the spawn degrades without the quota, never breaks.
     ``--slice=`` a background-class launch into its dedicated budget slice (see
     ``hermes-bg.slice``): the scope is placed inside that cgroup instead of the
     gateway's own. Interactive-class launches (agent turn, PTY tool calls, the gateway
@@ -235,6 +276,7 @@ def _systemd_scope_argv(
         "--collect",
         "--property", "MemoryAccounting=yes",
         "--property", f"MemoryMax={_worker_memory_max_bytes()}",
+        "--property", f"TasksMax={_worker_tasks_max()}",
         *priority,
         "--", *argv,
     ]
