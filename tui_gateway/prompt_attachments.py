@@ -288,6 +288,8 @@ def _stage_session_file_attachment(
     ``_ATTACHMENT_MAX_BYTES``."""
     workspace = Path(_session_cwd(session)).resolve()
     resolved = None
+    resolved_cap = None
+    payload = None
     if raw_path:
         try:
             from cli import _detect_file_drop, _resolve_attachment_path, _split_path_input
@@ -304,8 +306,10 @@ def _stage_session_file_attachment(
     if resolved is not None:
         if _referenced_in_place(session, resolved, workspace, staged=staged):
             return resolved, False
-        # Without a cap the copy below streams the file, so its size never reaches memory.
-        payload = None if max_bytes is None else _read_attachment_bytes(resolved, max_bytes)
+        # A browser upload (capped) and a bare host file (uncapped) both stream chunk-wise to
+        # the destination below; only the cap differs (see the write block). A 300 MB staged
+        # upload is copied, never held whole in memory.
+        resolved_cap = max_bytes if max_bytes is not None else None
         filename = resolved.name
     else:
         if not data_url:
@@ -344,9 +348,13 @@ def _stage_session_file_attachment(
     try:
         with upload:
             if payload is None:
-                import shutil as _shutil
+                written = 0
                 with resolved.open("rb") as source:
-                    _shutil.copyfileobj(source, upload, 1024 * 1024)
+                    while chunk := source.read(1024 * 1024):
+                        if resolved_cap is not None and written + len(chunk) > resolved_cap:
+                            raise ValueError(_too_large("attachment", written + len(chunk), resolved_cap))
+                        upload.write(chunk)
+                        written += len(chunk)
             else:
                 upload.write(payload)
     except Exception:

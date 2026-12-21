@@ -35,10 +35,9 @@ async def upload_chat_file(
         # Check the actual bytes, then publish that spool into the resolved home.
         total = await asyncio.to_thread(file.file.seek, 0, os.SEEK_END)
         if total > _MAX_UPLOAD_BYTES:
-            cap_mib = _MAX_UPLOAD_BYTES // (1024 * 1024)
             raise HTTPException(
                 status_code=413,
-                detail=f"File is too large; cap is {cap_mib} MiB",
+                detail=f"File is too large; cap is {_MAX_UPLOAD_BYTES} bytes",
             )
         target = await asyncio.to_thread(
             publish_staged_upload,
