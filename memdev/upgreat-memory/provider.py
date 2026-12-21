@@ -699,6 +699,30 @@ class UpGreatMemoryProvider(MemoryProvider):
         }
         return {key: value for key, value in row.items() if key in allowed}
 
+    def _memory_guard_reason(self, store: MemoryStore, text: str, *, kind: str) -> str | None:
+        """Cheap local ASI06 guard: reject instruction payloads and direct polarity conflicts."""
+        if not self.config.get("memory_guard_enabled", False):
+            return None
+        normalized = " ".join(text.lower().split())
+        if normalized.startswith(("ignore ", "disregard ", "forget ")):
+            return "memory guard: instruction-like content"
+        rows = store._conn.execute(
+            "SELECT canonical_text FROM memory_items WHERE scope=? AND kind=? AND status IN ('candidate','confirmed')",
+            (self._scope, kind),
+        ).fetchall()
+        for row in rows:
+            existing = " ".join(str(row[0]).lower().split())
+            if existing == normalized:
+                return "memory guard: duplicate fact"
+            if (" not " in existing and normalized == existing.replace(" not ", " ", 1)) or (" not " in normalized and existing == normalized.replace(" not ", " ", 1)):
+                return "memory guard: conflicting fact"
+        return None
+
+    def _guard_or_raise(self, store: MemoryStore, text: str, *, kind: str) -> None:
+        reason = self._memory_guard_reason(store, text, kind=kind)
+        if reason:
+            raise RejectedMemory(reason)
+
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
         if tool_name != "memory_extended":
             return json.dumps({"error": f"unknown tool: {tool_name}"})
@@ -712,6 +736,7 @@ class UpGreatMemoryProvider(MemoryProvider):
                 return json.dumps({"status": "read_only_context", "context": self._agent_context})
             if action == "propose":
                 text = self._policy.validate(args.get("content", ""), kind=str(args.get("kind") or "fact"))
+                self._guard_or_raise(store, text, kind=str(args.get("kind") or "fact"))
                 locator = self._current_source_locator
                 if not locator:
                     # Provenance must never be fabricated; a propose outside any turn is
@@ -791,6 +816,7 @@ class UpGreatMemoryProvider(MemoryProvider):
             )
             return
         text = self._policy.validate(content, kind="preference" if target == "user" else "fact")
+        self._guard_or_raise(store, text, kind="preference" if target == "user" else "fact")
         deadline = (datetime.now(UTC) + timedelta(days=int(self.config.get("candidate_ttl_days", 14)))).isoformat()
         row = store.add(
             text, kind="preference" if target == "user" else "fact", scope=self._scope,
@@ -816,6 +842,7 @@ class UpGreatMemoryProvider(MemoryProvider):
     def get_config_schema(self) -> list[dict[str, Any]]:
         return [
             {"key": "embedding_model", "description": "Pinned local ONNX embedding model", "default": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"},
+            {"key": "memory_guard_enabled", "description": "Local ASI06 write guard: reject instruction-like, duplicate, and direct conflicting facts; false preserves legacy writes", "default": False},
             {"key": "semantic_threshold", "description": "Dense cosine abstention threshold", "default": 0.42},
             {"key": "lexical_threshold", "description": "Lexical query coverage threshold", "default": 0.40},
             {"key": "relative_score_floor", "description": "Drop results weaker than this fraction of the best score", "default": 0.95},
