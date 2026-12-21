@@ -72,9 +72,40 @@ def _retention_seconds(data_root: Path) -> float | None:
     return days * 86400 if isinstance(days, (int, float)) and days > 0 else None
 
 
+def _linked_by_other_state(state: Path) -> bool:
+    """True while another entry under ``installs/`` is a symlink pointing at *state*.
+
+    A card worktree has no state of its own: its key is bridged by a symlink to the state of the
+    install that owns the dependencies (``hermes_cli.kanban_db_worker_env``), and the dispatcher
+    follows that link for every spawn. So a reaped state that still has bridge links leaves every
+    such worktree without a committed environment. The bridge is re-pointed at the running install
+    on the next spawn, but between the reap and that spawn the queue stalls, which is why a state
+    still linked is treated as in use.
+    """
+    if not state.is_dir():
+        return False
+    parent = state.parent
+    try:
+        for sibling in parent.iterdir():
+            if sibling.name == state.name or not sibling.is_symlink():
+                continue
+            try:
+                if sibling.resolve() == state.resolve():
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return False
+    return False
+
+
 def _is_orphan(state: Path, data_root: Path, retention: float | None) -> bool:
     record = state / "inputs" / ".project-root"
-    if not state.is_dir() or not record.is_file():
+    # A bridge entry (a symlink to another install's state) is not a state at all: its record
+    # belongs to the target, and removing the link would un-bridge a live worktree.
+    if state.is_symlink() or not state.is_dir() or not record.is_file():
+        return False
+    if _linked_by_other_state(state):
         return False
     try:
         root = record.read_text(encoding="utf-8-sig").strip()

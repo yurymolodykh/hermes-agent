@@ -235,6 +235,30 @@ def test_dangling_link_is_replaced(kanban_home):
     assert Path(link).resolve() == main_venv.parents[2].resolve()
 
 
+def test_stale_link_to_another_install_is_relinked_to_the_runner(kanban_home):
+    """A generation switch moves the runner's dependency state; worktree bridges follow it.
+
+    Every card worktree keeps a symlink made while an older gateway generation ran. That target
+    exists but is not the runner's state (its key hashes the generation workspace path), so the
+    old "linked to a different dependency directory" refusal stalled the whole card queue after a
+    rebuild. The bridge is ours: it is re-pointed at the runner instead of refusing the spawn.
+    """
+    repo = _main_repo(kanban_home.parent)
+    _commit_install(kanban_home, repo)
+    tree = _worktree(repo, "t_stale")
+    stale = kanban_home / "installs" / "0ldgeneration000"
+    (stale / "environments" / "gen" / "venv").mkdir(parents=True)
+    link = kanban_home / "installs" / pm_env.install_key(tree)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(stale, target_is_directory=True)
+
+    assert kbenv.ensure_tree_install_state(tree, source_root=repo) == (True, "")
+    expected = (kanban_home / "installs" / pm_env.install_key(repo)).resolve()
+    assert link.is_symlink() and link.resolve() == expected
+    # no leftover temp link from the atomic replace
+    assert not list(link.parent.glob("*.relink"))
+
+
 def test_tree_without_a_hermes_checkout_needs_no_bridge(kanban_home, tmp_path):
     """A scratch directory has nothing that shadows our bootstrap, so nothing is linked."""
     plain = tmp_path / "plain"

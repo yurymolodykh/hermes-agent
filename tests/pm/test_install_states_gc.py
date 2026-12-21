@@ -48,6 +48,28 @@ def test_startup_prune_reclaims_only_provably_deleted_checkouts(tmp_path, monkey
     assert all(p.is_dir() for p in (live, unknown, host_install, container_install))
 
 
+def test_state_still_linked_by_a_worktree_bridge_is_kept(tmp_path):
+    """An orphan that a worktree bridge still points at is in use: reaping it stalls that queue.
+
+    Card worktrees carry no state of their own — a symlink under installs/ links them to the
+    install that owns the dependencies. Reaping that install's state empties every such worktree's
+    dependency record, and the dispatcher then holds every card in them back.
+    """
+    installs = tmp_path / "home" / "installs"
+    old = _state(installs, "aaaa", tmp_path / "home" / "environments" / "old" / "workspace")
+    bridge = installs / "bbbb"
+    bridge.symlink_to(old, target_is_directory=True)
+
+    assert orphan_install_states(installs) == []
+    assert collect_orphan_install_states(installs) == []
+    assert (old / "environments").is_dir()
+
+    # Once the bridge is gone the state is an orphan again and is reclaimed on the next pass.
+    bridge.unlink()
+    assert [p.name for p in orphan_install_states(installs)] == ["aaaa"]
+    assert [p.name for p in collect_orphan_install_states(installs)] == ["aaaa"]
+
+
 def test_held_orphan_is_kept(tmp_path):
     installs = tmp_path / "installs"
     locked = _state(installs, "dddd", tmp_path / "gone-a")

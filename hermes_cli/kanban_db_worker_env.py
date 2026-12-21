@@ -21,6 +21,7 @@ re-deriving anything, so "ready" means exactly what ``activate_dependencies`` wi
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from typing import Optional
@@ -138,8 +139,10 @@ def ensure_tree_install_state(
     created/looked correct. Returns ``(False, reason)`` when it may not: the caller must then keep the
     worker unspawned and report *reason* until the condition is fixed by an operator.
 
-    Idempotent and non-destructive: an existing real directory or a link to another install is
-    reported, never replaced — a card tree that points somewhere else is a decision, not a race.
+    Idempotent: an existing real directory without a committed environment is reported, never
+    replaced. A bridge symlink that points at another install is re-pointed at the runner's
+    dependency state: that is what a gateway generation switch leaves behind (the runner's state
+    key hashes its workspace path, which changes with every rebuild).
     """
     tree = Path(workspace).resolve()
     try:
@@ -179,13 +182,20 @@ def ensure_tree_install_state(
             current = Path(os.readlink(link)).resolve(strict=False)
             if current == source:
                 pass  # already bridged
-            elif not link.exists():
-                link.unlink()  # dangling: points at an install that no longer exists
-                link.symlink_to(source, target_is_directory=True)
             else:
-                return False, _unready(
-                    tree, f"it is linked to a different dependency directory: {current}",
-                )
+                # The link under installs/ is OUR bridge for this tree, so a target that is not the
+                # running install's dependency directory is stale, not a decision to respect. The
+                # usual way it goes stale: the tree was bridged while an older gateway generation
+                # ran, then the generation was rebuilt/replaced and the runner's own state moved
+                # (its key hashes the workspace path). Refusing there froze every card in every
+                # older worktree out of the queue until an operator intervened, so the bridge now
+                # follows the runner. Replaced through a temp link + os.replace: no tick can see
+                # a moment without the bridge.
+                tmp = link.with_name(link.name + ".relink")
+                with contextlib.suppress(FileNotFoundError):
+                    tmp.unlink()
+                tmp.symlink_to(source, target_is_directory=True)
+                os.replace(tmp, link)
         elif link.exists():
             return False, _unready(
                 tree, f"a real directory occupies {link} but holds no committed environment",
