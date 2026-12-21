@@ -12,8 +12,8 @@ Design constraints, each a way this can go wrong:
 * the AUTHOR is the person who ordered the card — not the assigning profile label. ``created_by``
   persists a verified person subject under multi-user identity; a Telegram-born card further
   names its own chat in the origin binding (``origin_platform == \"telegram\"`` → ``origin_chat_id``
-  IS the author's chat). Resolution order: Telegram origin chat → customer subject's ACL bindings
-  (``tg:`` stamps) → the host owner's Telegram, the identity fallback for a desktop-born card.
+  IS the author's chat). Resolution uses the Telegram origin or customer subject's ACL bindings;
+  an unknown author never falls back to the host owner's address.
 * only TWO classes ride the duplicate: ``final`` (a completion that produced deliverable artifacts)
   and ``decision`` (a block/question that needs attention), both from
   ``owner_delivery_policy.classify_kanban_event``. A routine completion with no artifacts is a
@@ -120,28 +120,24 @@ def author_telegram_addresses(task: Any, subs: list[dict]) -> list[str]:
     both the notifier and this module). Empty when the author is unknown or has no Telegram binding
     — the caller journals ``no-telegram-for-author`` rather than guess.
     """
-    out: list[str] = []
-    origin_chat = _telegram_origin_chat(task)
-    if origin_chat and origin_chat not in out:
-        out.append(origin_chat)
-    subject = _author_subject_from_subs(subs)
+    subject = str(getattr(task, "created_by", "") or "").strip()
+    if not subject:
+        return []
     try:
-        from hermes_cli import kanban_customer as _kc
+        import hermes_acl_bindings as bindings
 
-        for _, chat_id in _kc.delivery_addresses(subject or ""):
-            if chat_id and chat_id not in out:
-                out.append(chat_id)
+        registry = bindings.load_cached()
+        person = registry.person_of(subject) if registry is not None else None
+        record = registry.record(person) if person else None
+        if not record or record.shared:
+            return []
+        # A bare tg: subject or a subscription is not evidence of a binding.
+        # Only stamps explicitly stored on the creator's personal registry record qualify.
+        return list(dict.fromkeys(stamp[3:] for stamp in record.subjects
+                                  if stamp.startswith("tg:") and stamp[3:]))
     except Exception:  # health: allow BLE001 -- an unreadable registry contributes nothing
         logger.debug("kanban author duplicate: bindings registry unavailable", exc_info=True)
-    if not out:
-        try:
-            from gateway.kanban_owner_mirror import owner_telegram_chat_ids
-            for chat_id in owner_telegram_chat_ids():
-                if chat_id and chat_id not in out:
-                    out.append(chat_id)
-        except Exception:  # health: allow BLE001 -- an absent owner identity is "no author Telegram"
-            logger.debug("kanban author duplicate: owner identity unavailable", exc_info=True)
-    return out
+        return []
 
 
 def author_own_telegram_subscription_chats(subs: list[dict]) -> set[str]:

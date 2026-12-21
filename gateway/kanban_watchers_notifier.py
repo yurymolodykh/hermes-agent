@@ -934,6 +934,34 @@ class _Collector:
                     reason="no-origin-chat",
                 )
             return [], {}
+        # Chat isolation applies even when content filtering is disabled for a platform.
+        if foreign_recipient(
+            origin_platform=origin_platform,
+            origin_chat_id=origin_chat,
+            target_platform=platform,
+            target_chat_id=str(sub.get("chat_id") or ""),
+        ):
+            for ev in events:
+                record_suppressed(
+                    task_id=task_id,
+                    event_kind=ev.kind,
+                    platform=platform,
+                    chat_id=sub.get("chat_id") or "",
+                    reason=f"{REASON_FOREIGN_USER}:{origin_platform}:{origin_chat}",
+                )
+            return [], {}
+        # Cross-platform subscriptions do not establish identity on their own. Only an
+        # explicitly registered Telegram address of the card creator may receive a copy.
+        if str(platform).strip().lower() != str(origin_platform).strip().lower():
+            from gateway.kanban_author_duplicate import author_telegram_addresses
+            target = str(sub.get("chat_id") or "").strip()
+            allowed = (str(platform).strip().lower() == "telegram"
+                       and target in author_telegram_addresses(task, []))
+            if not allowed:
+                for ev in events:
+                    record_suppressed(task_id=task_id, event_kind=ev.kind, platform=platform,
+                                      chat_id=target, reason="адресат не определён")
+                return [], {}
         if not self.owner_policy.covers(platform):
             return events, {}
         open_ancestor = has_open_ancestor(conn, task_id)
@@ -942,20 +970,6 @@ class _Collector:
         categories: dict = {}
         kept: list = []
         for ev in events:
-            if foreign_recipient(
-                origin_platform=origin_platform,
-                origin_chat_id=origin_chat,
-                target_platform=platform,
-                target_chat_id=str(sub.get("chat_id") or ""),
-            ):
-                record_suppressed(
-                    task_id=task_id,
-                    event_kind=ev.kind,
-                    platform=platform,
-                    chat_id=sub.get("chat_id") or "",
-                    reason=f"{REASON_FOREIGN_USER}:{origin_platform}:{origin_chat}",
-                )
-                continue
             ev_payload = getattr(ev, "payload", None)
             category, reason = classify_kanban_event(
                 kind=ev.kind,
