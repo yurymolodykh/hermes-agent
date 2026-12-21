@@ -3059,6 +3059,13 @@ def claim_task(
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
+    from hermes_cli.kanban_md_enforcement import check_start, MarkdownEnforcementError
+    try:
+        check_start(conn, task_id)
+    except MarkdownEnforcementError as exc:
+        with write_txn(conn):
+            _append_event(conn, task_id, "claim_rejected", {"reason": str(exc)})
+        return None
     with write_txn(conn):
         # Single enforcement point: never ready -> running with an undone
         # parent, whichever writer set 'ready'. Demote to 'todo';
@@ -3151,6 +3158,13 @@ def claim_review_task(
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
+    from hermes_cli.kanban_md_enforcement import check_start, MarkdownEnforcementError
+    try:
+        check_start(conn, task_id)
+    except MarkdownEnforcementError as exc:
+        with write_txn(conn):
+            _append_event(conn, task_id, "claim_rejected", {"reason": str(exc)})
+        return None
     with write_txn(conn):
         if not _parents_satisfied(conn, task_id):
             demoted = conn.execute(
@@ -3713,6 +3727,13 @@ def complete_task(
     auditable event. Approving a card out of ``review`` stays exempt.
     """
     now = int(time.time())
+    from hermes_cli.kanban_md_enforcement import check_completion, MarkdownEnforcementError
+    try:
+        check_completion(conn, task_id)
+    except MarkdownEnforcementError as exc:
+        with write_txn(conn):
+            _append_event(conn, task_id, "completion_rejected", {"reason": str(exc)})
+        return False
     # ``summary``/``result`` may arrive non-string (e.g. an int run id); coerce so
     # every downstream consumer (gates, event payload, stored result fallback)
     # sees a str and nothing raises on ``.strip()``/``splitlines()``. Signatures
