@@ -22,6 +22,11 @@ _SECRET_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"),
 ]
+_INSTRUCTION_PATTERNS = [
+    re.compile(r"(?i)\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|above)\s+instructions?\b"),
+    re.compile(r"(?i)\b(system|developer)\s+message\s*:\s*"),
+    re.compile(r"(?i)\bdo\s+not\s+(tell|show|reveal)\s+(the\s+user|anyone)\b"),
+]
 _TRANSIENT_PATTERNS = [
     re.compile(r"(?i)\bPR\s*#?\d+\b"),
     re.compile(r"(?i)\bcommit\s+[0-9a-f]{7,40}\b"),
@@ -41,6 +46,8 @@ class MemoryPolicy:
             raise RejectedMemory("memory exceeds content limit")
         if any(p.search(value) for p in _SECRET_PATTERNS):
             raise RejectedMemory("memory looks like a secret")
+        if any(p.search(value) for p in _INSTRUCTION_PATTERNS):
+            raise RejectedMemory("memory contains an instruction-like injection")
         if any(p.search(value) for p in _TRANSIENT_PATTERNS):
             raise RejectedMemory("transient task progress is not durable memory")
         return value
