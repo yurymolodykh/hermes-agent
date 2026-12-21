@@ -35,8 +35,11 @@ _TRANSIENT_PATTERNS = [
 
 
 class MemoryPolicy:
-    def __init__(self, max_content_chars: int = 1000):
+    def __init__(self, max_content_chars: int = 1000, *, memory_guard_enabled: bool = False):
         self.max_content_chars = int(max_content_chars)
+        # Instruction-injection screening is the new ASI06 rule: it belongs to the
+        # feature flag, so ``false``/missing-key keeps base-revision behaviour.
+        self.memory_guard_enabled = memory_guard_enabled is True
 
     def validate(self, text: str, *, kind: str) -> str:
         value = " ".join(str(text).split())
@@ -46,7 +49,7 @@ class MemoryPolicy:
             raise RejectedMemory("memory exceeds content limit")
         if any(p.search(value) for p in _SECRET_PATTERNS):
             raise RejectedMemory("memory looks like a secret")
-        if any(p.search(value) for p in _INSTRUCTION_PATTERNS):
+        if self.memory_guard_enabled and any(p.search(value) for p in _INSTRUCTION_PATTERNS):
             raise RejectedMemory("memory contains an instruction-like injection")
         if any(p.search(value) for p in _TRANSIENT_PATTERNS):
             raise RejectedMemory("transient task progress is not durable memory")

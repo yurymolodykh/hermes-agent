@@ -240,7 +240,10 @@ class UpGreatMemoryProvider(MemoryProvider):
     def __init__(self, config: dict[str, Any] | None = None):
         self.config = dict(config or {})
         self._store: MemoryStore | None = None
-        self._policy = MemoryPolicy(max_content_chars=int(self.config.get("max_content_chars", 1000)))
+        self._policy = MemoryPolicy(
+            max_content_chars=int(self.config.get("max_content_chars", 1000)),
+            memory_guard_enabled=self.config.get("memory_guard_enabled", False) is True,
+        )
         self._embedder: Any = self.config.get("embedder")
         self._retriever: HybridRetriever | None = None
         self._session_id = ""
