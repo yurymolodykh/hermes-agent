@@ -12,7 +12,7 @@ from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 
 # The file cap remains exact in the handler; allow ordinary multipart headers
 # and boundaries without letting arbitrary extra parts consume unbounded disk.
-CHAT_FILE_BODY_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES + 64 * 1024
+CHAT_FILE_BODY_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES + 1_000_000
 
 # Largest decoded image /api/chat/image-upload stores. The image arrives base64-encoded in a JSON
 # body, which FastAPI reads whole before the handler checks the image: bound the body to that
