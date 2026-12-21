@@ -20,6 +20,14 @@ def kanban_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    # The board root does NOT follow ``HERMES_HOME`` (shared across profiles by
+    # design), so pin it to a temp dir ourselves and drop any inherited DB/board
+    # pins. Without this the test resolves to the operator's live board whenever
+    # the outer ``tests/conftest.py`` sandbox is absent (sparse checkout, ad-hoc
+    # probe) and writes rows there (t_e0c9e1ce / 20.12 "CLI notify probe").
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kanban"))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
     monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
     kb.init_db()
     return home
