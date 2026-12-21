@@ -1,0 +1,116 @@
+"""Machine gate for the post-2026-12-20 work/plan/evidence contract."""
+from __future__ import annotations
+import json
+from pathlib import Path
+from typing import Any
+
+# Existing rows are deliberately grandfathered.  This is the deployment boundary.
+ENFORCEMENT_EPOCH = 1797795857
+
+class MarkdownEnforcementError(ValueError):
+    pass
+
+def _root_ids(conn, task_id: str) -> tuple[str, ...]:
+    """Return every parentless ancestor, not an arbitrary parent branch."""
+    roots: set[str] = set()
+    stack = [task_id]
+    seen: set[str] = set()
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        parents = conn.execute(
+            "SELECT parent_id FROM task_links WHERE child_id=? ORDER BY parent_id",
+            (current,),
+        ).fetchall()
+        if not parents:
+            roots.add(current)
+        else:
+            stack.extend(row[0] for row in parents)
+    return tuple(sorted(roots))
+
+def _attachment(conn, task_id: str, names: tuple[str, ...]):
+    placeholders = ",".join("?" for _ in names)
+    return conn.execute(f"SELECT * FROM task_attachments WHERE task_id=? AND filename IN ({placeholders}) ORDER BY created_at DESC LIMIT 1", (task_id, *names)).fetchone()
+
+def _read_attachment(row) -> str | None:
+    if not row:
+        return None
+    try:
+        return Path(row["stored_path"]).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+def _manifest_for_root(conn, root_id: str) -> dict[str, Any] | None:
+    row = _attachment(conn, root_id, ("mission-manifest.json", "manifest.json"))
+    if row is None:
+        return None
+    text = _read_attachment(row)
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+def _mission_context(conn, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """Find every readable mission manifest attached to an ancestor."""
+    found: list[tuple[str, dict[str, Any]]] = []
+    stack = [row[0] for row in conn.execute(
+        "SELECT parent_id FROM task_links WHERE child_id=? ORDER BY parent_id", (task_id,)
+    ).fetchall()]
+    seen: set[str] = set()
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        manifest = _manifest_for_root(conn, current)
+        if manifest is not None:
+            found.append((current, manifest))
+        stack.extend(row[0] for row in conn.execute(
+            "SELECT parent_id FROM task_links WHERE child_id=? ORDER BY parent_id", (current,)
+        ).fetchall())
+    return found
+
+def _required(conn, task_id: str) -> bool:
+    row = conn.execute("SELECT created_at FROM tasks WHERE id=?", (task_id,)).fetchone()
+    return bool(row and isinstance(row[0], int) and row[0] >= ENFORCEMENT_EPOCH)
+
+def _key(row) -> str | None:
+    value = row["idempotency_key"]
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+def check_start(conn, task_id: str) -> None:
+    if not _required(conn, task_id):
+        return
+    manifests = _mission_context(conn, task_id)
+    if not manifests:
+        return
+    task = conn.execute("SELECT idempotency_key FROM tasks WHERE id=?", (task_id,)).fetchone()
+    key = _key(task)
+    valid = []
+    for _, manifest in manifests:
+        entries = manifest.get("requirements", manifest.get("items", []))
+        if not isinstance(entries, list) or not entries:
+            continue
+        valid.append(entries)
+    if not valid:
+        raise MarkdownEnforcementError("md_enforcement_missing_plan")
+    if not key:
+        raise MarkdownEnforcementError("md_enforcement_missing_key")
+    if not any(any(isinstance(item, dict) and item.get("key") == key for item in entries) for entries in valid):
+        raise MarkdownEnforcementError("md_enforcement_uncovered_key")
+
+def check_completion(conn, task_id: str) -> None:
+    if not _required(conn, task_id):
+        return
+    manifests = _mission_context(conn, task_id)
+    if not manifests:
+        return
+    check_start(conn, task_id)
+    row = _attachment(conn, task_id, ("phase-fact.md",))
+    if not _read_attachment(row):
+        raise MarkdownEnforcementError("md_enforcement_missing_phase_fact")
