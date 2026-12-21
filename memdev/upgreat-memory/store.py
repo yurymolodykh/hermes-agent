@@ -20,6 +20,18 @@ _ITEM_STATUSES = {"candidate", "confirmed", "superseded", "rejected", "expired",
 # audit_log.memory_id is NOT NULL but has no FK; abstention carries no item, so it
 # uses a fixed sentinel. It never collides with a real uuid4 hex id.
 _ABSTAINED_ID = "__abstained__"
+# Canonical memory_items columns — the export contract. A live DB may carry legacy
+# columns written by an abandoned host-local provider variant (owner_profile);
+# export emits only these columns and import requires them and ignores extras, so
+# legacy-shaped DBs and legacy exports still round-trip without leaking the relic.
+_MEMORY_ITEM_COLUMNS = (
+    "id", "canonical_text", "kind", "scope", "status", "confidence", "importance",
+    "source_session_id", "source_message_id", "source_role", "write_origin",
+    "platform", "user_id_hash", "source_content_hash", "valid_from", "valid_to",
+    "supersedes_id", "contradiction_group", "retrieval_count", "helpful_count",
+    "unhelpful_count", "payload_json", "created_at", "updated_at", "revision",
+    "reviewed_by", "reviewed_at", "schema_version", "invalid_at", "invalidated_by",
+)
 
 # "Core" prompt blocks (owner rules / environment) ride in the always-on system
 # prompt as editable, hard-limited blocks instead of a frozen per-turn snapshot.
@@ -285,6 +297,28 @@ class MemoryStore:
                 "UPDATE memory_items SET schema_version=? WHERE schema_version<?",
                 (_SCHEMA_VERSION, _SCHEMA_VERSION),
             )
+
+            # Legacy writers could stamp valid_to at second precision inside the
+            # creation second, leaving valid_to <= valid_from (a negative-lifetime
+            # row). add()/confirm() require valid_to > valid_from, so import_jsonl
+            # would reject the whole export. Clamp such rows to valid_from + 1µs:
+            # the fact stays expired, the invariant holds, the repair is journaled.
+            for row in self._conn.execute(
+                "SELECT id, valid_from, valid_to FROM memory_items "
+                "WHERE valid_to IS NOT NULL AND valid_from IS NOT NULL"
+            ).fetchall():
+                try:
+                    start = _parse_timestamp(row["valid_from"], field="valid_from")
+                    end = _parse_timestamp(row["valid_to"], field="valid_to")
+                except ValueError:
+                    continue
+                if end <= start:
+                    self._conn.execute(
+                        "UPDATE memory_items SET valid_to=? WHERE id=?",
+                        ((start + timedelta(microseconds=1)).isoformat(), row["id"]),
+                    )
+                    self._audit(row["id"], "repaired", "migration",
+                                "valid_to <= valid_from legacy artifact clamped to valid_from+1us")
 
             self._conn.executescript(
                 """
@@ -889,7 +923,8 @@ class MemoryStore:
         with self._lock:
             self._conn.execute("BEGIN")
             try:
-                rows = [dict(r) for r in self._conn.execute("SELECT * FROM memory_items ORDER BY created_at,id")]
+                rows = [dict(r) for r in self._conn.execute(
+                    f"SELECT {','.join(_MEMORY_ITEM_COLUMNS)} FROM memory_items ORDER BY created_at,id")]
                 audits = [dict(r) for r in self._conn.execute("SELECT memory_id,event,actor,reason,details_json,at FROM audit_log ORDER BY seq")]
             finally:
                 self._conn.rollback()
@@ -921,14 +956,26 @@ class MemoryStore:
         item_id_set = set(item_ids)
         if any(not memory_id for memory_id in item_ids) or len(item_ids) != len(item_id_set):
             raise ValueError("invalid or duplicate memory item id")
-        if any(str(record.get("data", {}).get("memory_id") or "") not in item_id_set for record in audit_records):
-            raise ValueError("audit event references an unknown memory item")
+        # audit_log is an append-only journal with no FK: items can legitimately
+        # disappear behind purge/rescope paths of older writer variants, and the
+        # __abstained__ sentinel (record_recall_abstained) never has an item row.
+        # Orphan references are preserved and counted, not rejected — a restore
+        # must reproduce the source DB, and the export is already hash-pinned.
+        audits_orphaned = 0
+        for record in audit_records:
+            memory_id = str(record.get("data", {}).get("memory_id") or "")
+            if not memory_id:
+                raise ValueError("audit event requires memory_id")
+            if memory_id != _ABSTAINED_ID and memory_id not in item_id_set:
+                audits_orphaned += 1
         columns = [r[1] for r in self._conn.execute("PRAGMA table_info(memory_items)")]
-        column_set = set(columns)
+        required_fields = set(_MEMORY_ITEM_COLUMNS)
         rows_by_id: dict[str, dict[str, Any]] = {}
         for record in item_records:
             row = record.get("data")
-            if not isinstance(row, dict) or set(row) != column_set:
+            # Canonical fields must all be present; extra fields (legacy columns
+            # like owner_profile from an abandoned host-local variant) are ignored.
+            if not isinstance(row, dict) or not required_fields <= set(row):
                 raise ValueError("memory item has unexpected or missing fields")
             if row.get("status") not in _ITEM_STATUSES or int(row.get("schema_version", 0)) != _SCHEMA_VERSION:
                 raise ValueError("memory item has invalid status or schema version")
@@ -985,7 +1032,7 @@ class MemoryStore:
                 raise ValueError("duplicate audit event")
             seen_audits.add(signature)
         if dry_run:
-            return {"validated": len(records), "imported": 0, "sha256": actual}
+            return {"validated": len(records), "imported": 0, "audits_orphaned": audits_orphaned, "sha256": actual}
         imported = 0
         audits_imported = 0
         with self._lock, self._conn:
@@ -996,7 +1043,9 @@ class MemoryStore:
                 if record.get("type") != "memory_item":
                     continue
                 row = record["data"]
-                vals = [row[c] for c in columns]
+                # Target columns may include legacy extras (owner_profile); fields
+                # absent from the export become NULL instead of failing the restore.
+                vals = [row.get(c) for c in columns]
                 self._conn.execute(
                     f"INSERT INTO memory_items({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
                     vals,
@@ -1011,4 +1060,4 @@ class MemoryStore:
                     (row.get("memory_id"), row.get("event"), row.get("actor"), row.get("reason"), row.get("details_json") or "{}", row.get("at") or _utcnow()),
                 )
                 audits_imported += 1
-        return {"validated": len(records), "imported": imported, "audits_imported": audits_imported, "sha256": actual}
+        return {"validated": len(records), "imported": imported, "audits_imported": audits_imported, "audits_orphaned": audits_orphaned, "sha256": actual}
