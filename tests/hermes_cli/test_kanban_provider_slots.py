@@ -380,20 +380,30 @@ def test_dry_run_reserves_slots_exactly_like_a_real_tick(conn, monkeypatch, home
     assert len(dry.skipped_no_capacity) == len(real.skipped_no_capacity) == 1
 
 
-# ── D3: the per-provider table replaces the host-wide day cap ──────────────
+# ── D3: the host-wide cap acts WITH the slot table, not instead of it ───────
+#
+# Семантика изменена 11.12.2026 (89982ca03b, t_08c183f9): max_in_progress и
+# per-provider slots действуют независимо и оба применяются каждый тик — слоты
+# выбирают провайдера ВНУТРИ потолка, а не заменяют потолок
+# (см. docstring `_tick_spawn_budget`). Прежняя версия теста ждала, что слоты
+# отменят max_in_progress=1, и падала при 1 спауне вместо 5.
 
 
-def test_configured_slots_replace_the_host_day_cap(conn, monkeypatch, home):
-    """The old ``day_max_in_progress=1`` must not narrow the slots back to one."""
+def test_host_cap_bounds_the_slots_and_slots_bound_the_providers(conn, monkeypatch, home):
+    """max_in_progress=1 → 1 spawn; без потолка слоты дают 3 KTS + 2 Letovo."""
     cfg = slot_cfg(slots={"deepseek-kb": 3, "letovo": {"day": 2, "night": 2}})
     _install(monkeypatch, cfg, pool_free=10)
     for i in range(5):
         _ready(conn, f"cap-{i}")
 
-    res = kbd.dispatch_once(
+    capped = kbd.dispatch_once(
         conn, spawn_fn=lambda *a, **k: 4343, max_in_progress=1, dry_run=True)
+    assert len(capped.spawned) == 1, (capped.budget_hold, len(capped.spawned))
 
-    # 3 KTS + 2 Letovo: the slot table is the ceiling, not the host-wide cap.
+    res = kbd.dispatch_once(
+        conn, spawn_fn=lambda *a, **k: 4343, dry_run=True)
+
+    # 3 KTS + 2 Letovo: the slot table is the ceiling inside the host cap.
     assert len(res.spawned) == 5, (res.budget_hold, len(res.skipped_no_capacity),
                                    len(res.skipped_per_profile_capped), len(res.skipped_nonspawnable))
 
