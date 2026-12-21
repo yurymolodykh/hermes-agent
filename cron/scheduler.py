@@ -1876,9 +1876,20 @@ def _open_cron_session_db(job: dict):
                 return acquire()
             db = acquire(Path(owner[0].db.db_path))
             if db is not owner[0].db:
-                from hermes_state_registry import release_or_close
-                release_or_close(db)
-                raise RuntimeError('cron requires the canonical owner store')
+                # 18.12.2026: idle-sweep шлюза (15 мин простоя профиля) закрывает и
+                # переоткрывает поколение реестра для ТОГО ЖЕ state.db профиля — владелец
+                # держит прежний объект, а acquire() возвращает новое поколение того же
+                # канонического пути. Это тот же канонический стор владельца (по пути) —
+                # используем его вместо падения «cron requires the canonical owner store».
+                try:
+                    same_path = (Path(db.db_path).resolve()
+                                 == Path(owner[0].db.db_path).resolve())
+                except OSError:
+                    same_path = False
+                if not same_path:
+                    from hermes_state_registry import release_or_close
+                    release_or_close(db)
+                    raise RuntimeError('cron requires the canonical owner store')
             return db
 
         if _session_db_timeout <= 0:

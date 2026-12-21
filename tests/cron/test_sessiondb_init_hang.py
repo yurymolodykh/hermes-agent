@@ -108,6 +108,21 @@ def test_owner_store_failure_never_runs_unpersisted_agent(owner_run, failure):
     assert wrong_db.close.call_count == (1 if failure == "wrong-store" else 0)
 
 
+def test_reacquired_generation_of_same_state_path_is_reused(owner_run, tmp_path):
+    """The gateway idle-sweep reopens the registry for the same profile state.db.
+
+    A new object for the SAME resolved path is still the owner's canonical store.
+    """
+    owner, job, execution_id, agent_cls = owner_run
+    owner.db.db_path = tmp_path / "state.db"
+    reopened = MagicMock()
+    reopened.db_path = (tmp_path / "." / "state.db")  # same file, non-normalized
+    with patch("hermes_state_registry.acquire", return_value=reopened):
+        success, _, response, error = scheduler.run_job(job, execution_id=execution_id)
+    assert (success, response, error) == (True, "ok", None)
+    assert agent_cls.call_args.kwargs["session_db"] is reopened
+
+
 def test_guard_is_released_and_job_refires_after_sessiondb_hang(owner_run, monkeypatch):
     owner, _job, _, agent_cls = owner_run
     monkeypatch.setenv("HERMES_CRON_SESSION_DB_TIMEOUT", "0.02")
