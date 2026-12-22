@@ -2047,9 +2047,15 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
     config injected — a caller override of the same key won at init and differs, so it survives;
     keys the new provider redefines are re-added by the merge."""
     try:
-        from agent.agent_init import _custom_provider_extra_body_for_agent, _merge_custom_provider_extra_body
+        from agent.agent_init import (
+            _custom_provider_extra_body_for_agent,
+            _merge_custom_provider_extra_body,
+            _named_provider_extra_body_for_agent,
+        )
         custom_providers = getattr(agent, "_custom_providers", None) or []
-        old_provider_eb = _custom_provider_extra_body_for_agent(provider=old_provider, model=old_model, base_url=old_base_url, custom_providers=custom_providers) or {}
+        old_provider_eb = _custom_provider_extra_body_for_agent(provider=old_provider, model=old_model, base_url=old_base_url, custom_providers=custom_providers) \
+            or _named_provider_extra_body_for_agent(provider=old_provider, model=old_model, base_url=old_base_url, custom_providers=custom_providers) \
+            or {}
         overrides = dict(getattr(agent, "request_overrides", {}) or {})
         existing_eb = overrides.get("extra_body")
         if isinstance(existing_eb, dict) and old_provider_eb:
