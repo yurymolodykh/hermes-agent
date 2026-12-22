@@ -1092,6 +1092,57 @@ def _clip(ev: Any, key: str, msg_key: str, limit: int) -> str:
 _NL = "\n{}"
 
 
+#: How many final-artifact directives a desktop ``local`` passive-final row may carry inline;
+#: past this the full list is handed by path (the chat still gets every file, never a wall).
+_PASSIVE_FINAL_INLINE_LIMIT = 30
+
+
+def _final_artifact_paths(events: Any, *, owner_policy: Any) -> list[str]:
+    """Final (deliverable) artifact ABSOLUTE paths across *events*, in input order, deduped.
+
+    The same selection ``_policy_artifact_payload`` uses: whitelisted extensions ∪ artifacts the
+    card marks final (``artifact_extensions`` + final marks via ``deliverable_artifacts``), so a
+    re-runnable ``.py``/``.log`` work file never rides out as a "file of the result" directive.
+    """
+    extensions = getattr(owner_policy, "artifact_extensions", None)
+    final: list[str] = []
+    for ev in events or ():
+        payload = getattr(ev, "payload", None) or {}
+        delivered, _ = deliverable_artifacts(
+            payload.get("artifacts") or (), extensions, payload=payload or None,
+        )
+        for p in artifact_paths(delivered):
+            if p not in final:
+                final.append(p)
+    return final
+
+
+def _desktop_artifact_directive(path: str) -> str:
+    """The text line that makes *path* a renderable file-card in the desktop ``local`` chat."""
+    from gateway.session_local import _LOCAL_PREVIEW_EXTS
+    if Path(path).suffix.lower() in _LOCAL_PREVIEW_EXTS:
+        return f'::preview{{file="{path}"}}'
+    return f"MEDIA:{path}"
+
+
+def _passive_full_artifact_list(paths: list[str]) -> str:
+    """Write every *paths* entry to a file and return its absolute path. Never raises.
+
+    Mirrors ``kanban_mission_terminal._write_full_artifact_list``: the inline directive cap
+    must never silently drop a final file for a chat that can only read the text.
+    """
+    from gateway.kanban_mission_terminal import artifacts_dir_path
+    try:
+        target = artifacts_dir_path() / "passive-final-artifacts-full.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("w", encoding="utf-8") as fh:
+            fh.write("\n".join(paths) + "\n")
+        return str(target)
+    except OSError as exc:  # health: allow BLE001 -- a hidden list must never break the row
+        logger.warning("kanban notifier: cannot write passive full artifact list: %s", exc)
+        return f"(не удалось записать полный перечень: {exc})"
+
+
 def _first_line(text: str, limit: int) -> str:
     lines = text.strip().splitlines()
     return lines[0][:limit] if lines else text[:limit]
@@ -1382,6 +1433,14 @@ class _KanbanNotification:
         ``_owner_facing_text`` for policy channels) — a bare "status changed" row without the
         result was the 16.12 defect: the delivery journal recorded the row as delivered while
         the chat showed no итог (cause card t_154b3c1b, §1).
+
+        For the desktop ``local`` channel the chat renders a file from a directive IN the text
+        (its adapter has ``attaches_files=False``), so the final artifacts are emitted as
+        absolute-path directives — ``::preview{file="…"}`` where the desktop previews the
+        extension, else ``MEDIA:<abs>`` — not just basenames. Only final artifacts (whitelisted
+        extensions ∪ artifacts the card marks final) ride out, mirroring ``_policy_artifact_payload``;
+        the inline list is capped and the full list handed by path, never flooded into the row.
+        Other routes (Telegram) keep the historical basename-only line.
         """
         task, sub = self.task, self.sub
         title = self.title
@@ -1395,6 +1454,8 @@ class _KanbanNotification:
         # the setting chat sees the mission/card result, not just a status line.
         summary = ""
         artifacts = []
+        final = _final_artifact_paths(getattr(self, "d", {}).get("events", ()),
+                                     owner_policy=getattr(self, "owner_policy", None))
         for ev in getattr(self, "d", {}).get("events", ()):
             payload = getattr(ev, "payload", None) or {}
             if not summary:
@@ -1411,6 +1472,17 @@ class _KanbanNotification:
                 "gateway.kanban.wake.artifacts",
                 artifacts=", ".join(dict.fromkeys(artifacts)),
             )
+        # Desktop ``local``: the chat cannot attach files, so make each final artifact reachable
+        # by an absolute-path directive the adapter renders (see session_local._LOCAL_PREVIEW_EXTS).
+        if self.platform_str == "local" and final:
+            inline = final[:_PASSIVE_FINAL_INLINE_LIMIT]
+            msg += "\n\n" + "\n".join(_desktop_artifact_directive(p) for p in inline)
+            if len(final) > _PASSIVE_FINAL_INLINE_LIMIT:
+                full = _passive_full_artifact_list(final)
+                msg += (
+                    f"\n… и ещё {len(final) - _PASSIVE_FINAL_INLINE_LIMIT} артефактов — "
+                    f"полный перечень: {full}"
+                )
         return msg + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def event_category(self, ev: Any) -> Optional[str]:

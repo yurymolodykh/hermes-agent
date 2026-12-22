@@ -22,7 +22,11 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import kanban_watchers_notifier as n
-from gateway.owner_delivery_policy import CLASS_FINAL_ARTIFACT, CLASS_NEEDS_ATTENTION
+from gateway.owner_delivery_policy import (
+    CLASS_FINAL_ARTIFACT,
+    CLASS_NEEDS_ATTENTION,
+    OwnerDeliveryConfig,
+)
 from gateway.session_local import LocalSessionAdapter
 
 
@@ -89,6 +93,7 @@ def _notification(*, push: bool, passive: bool, kinds, delivery_mode=None, servi
     note.suppressed_foreign_kinds = set()
     note.passive_final_kinds = set()
     note.policy_active = True
+    note.owner_policy = OwnerDeliveryConfig(enabled=False)
     note.is_push_adapter = push
     note.delivers_passively = passive
     return note
@@ -243,6 +248,60 @@ def test_passive_final_text_lists_artifact_names():
     text = note._passive_final_text()
     assert "готово" in text
     assert "report-2026.pdf" in text
+
+
+def test_passive_final_text_local_adds_absolute_path_directive():
+    """A desktop ``local`` chat has no file transport (``attaches_files=False``): the passive
+    final row must carry the closed card's final artifacts as absolute-path directives the desktop
+    renders — ``::preview{file=\"…\"}`` for preview-compatible extensions, ``MEDIA:<abs>`` for the
+    rest — not just basenames, so the result's file reaches the chat too (delivery-desktop-files)."""
+    from pathlib import Path
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {
+        "summary": "готово",
+        "artifacts": [str(Path("/tmp/report-2026.pdf")), str(Path("/tmp/data.zip"))],
+    }
+    note.platform_str = "local"
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert '::preview{file="/tmp/report-2026.pdf"}' in text
+    assert "MEDIA:/tmp/data.zip" in text
+    assert "/tmp/report-2026.pdf" in text
+
+
+def test_passive_final_text_telegram_route_keeps_basenames_only():
+    """The Telegram route must be untouched: a non-local channel still gets the historical
+    basename line and NO desktop-only absolute-path directive."""
+    from pathlib import Path
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {
+        "summary": "готово",
+        "artifacts": [str(Path("/tmp/report-2026.pdf"))],
+    }
+    note.platform_str = "telegram"
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert "report-2026.pdf" in text
+    assert "MEDIA:" not in text
+    assert "::preview" not in text
+
+
+def test_passive_final_text_local_drops_non_final_work_files():
+    """Only FINAL artifacts ride out as DIRECTIVES (whitelisted extensions ∪ final-marked), the
+    same selection ``_policy_artifact_payload`` applies — a re-runnable work file never becomes a
+    'file of the result' card (the basename line keeps its historical all-artifacts content)."""
+    from pathlib import Path
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {
+        "summary": "готово",
+        "artifacts": [str(Path("/tmp/report-2026.pdf")), str(Path("/tmp/scratch/probe.py"))],
+    }
+    note.platform_str = "local"
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert '::preview{file="/tmp/report-2026.pdf"}' in text
+    assert "::preview{file=\"/tmp/scratch/probe.py\"}" not in text
+    assert "MEDIA:/tmp/scratch/probe.py" not in text
 
 
 def test_live_local_adapter_declares_no_passive_delivery():
