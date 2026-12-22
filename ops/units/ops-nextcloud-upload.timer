@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Nextcloud upload of durable/RAG/misc (гермес-выгрузки)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+AccuracySec=1min
+Persistent=true
+RandomizedDelaySec=5min
+Unit=ops-nextcloud-upload.service
+
+[Install]
+WantedBy=timers.target
