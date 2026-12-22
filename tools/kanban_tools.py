@@ -1418,6 +1418,12 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
     thread_id = env("HERMES_SESSION_THREAD_ID", "") or None
     message_id = env("HERMES_SESSION_MESSAGE_ID", "") or ""
     notifier_profile = env("HERMES_SESSION_PROFILE", "")
+    if not notifier_profile and platform.lower() == "local":
+        # A local (desktop) subscription must carry the USER's own profile: that
+        # gateway serves the chat and claims the row. Falling back to the launch
+        # profile pinned every non-owner's card to the owner's gateway (t_4749e4ab).
+        from hermes_cli.kanban_db import resolve_local_notifier_profile
+        notifier_profile = resolve_local_notifier_profile(env("HERMES_SESSION_USER_ID", ""))
     if not notifier_profile:
         from hermes_cli.profiles import current_profile_name
         notifier_profile = current_profile_name("default")
@@ -1474,6 +1480,13 @@ def _binding_notify_target(conn: Any, task_id: str) -> Optional[dict[str, Any]]:
         notifier_profile = env("HERMES_SESSION_PROFILE", "")
     except Exception:
         notifier_profile = ""
+    if not notifier_profile and platform.lower() == "local":
+        # The binding's user is the durable requester; their personal profile's
+        # gateway serves the desktop chat and claims the row. The launch-profile
+        # fallback below pins every non-owner's card to the owner's gateway
+        # (t_4749e4ab) — derive from the binding first, never guess.
+        from hermes_cli.kanban_db import resolve_local_notifier_profile
+        notifier_profile = resolve_local_notifier_profile(row["origin_user_id"])
     if not notifier_profile:
         from hermes_cli.profiles import current_profile_name
         notifier_profile = current_profile_name("default")
