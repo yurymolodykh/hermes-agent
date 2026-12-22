@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ La aprobación ha caducado (el agente ya no está esperando). Pida al agente que lo intente de nuevo."
   draining: "⏳ Esperando a que terminen {count} agente(s) activo(s) antes de reiniciar..."
   goal_cleared: "✓ Objetivo eliminado."
+  confirm_start:
+    replica: "🔄 Pensando en la respuesta, por favor espere..."
   no_active_goal: "No hay objetivo activo."
   config_read_failed: "⚠️ No se pudo leer config.yaml: {error}"
   config_save_failed: "⚠️ No se pudo guardar la configuración: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Pregunta: {question}"
+      artifacts: "Artefactos: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} superó {span} y se detuvo; se reintentará automáticamente."
       blocked: "⏸ {head} bloqueada{reason}"
       crashed: "✖ {head} — su worker se detuvo inesperadamente; se reintentará automáticamente."
+      commented: "💬 {head} comentario{author}:{preview}"
+      comment_author: " por @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "el turno se detuvo porque el diario de escritura de este worker seguía ocupado (una entrada anterior aún no se había confirmado, o otro proceso posee el archivo del diario). La base de datos está bien. Espera unos segundos y vuelve a enviar tu mensaje; si persiste, ejecuta `hermes {profile_arg}doctor`."
     permission_denied: "Hermes se detuvo porque no pudo escribir en el almacén de sesiones: los permisos de archivo deniegan el acceso. Liberar espacio en disco no ayudará. Asegúrate de que tu usuario sea dueño de {home}/state.db y pueda escribir en su directorio, y vuelve a enviar tu mensaje."
     default: "Hermes no pudo guardar esta conversación, así que se detuvo en lugar de perder tus mensajes. Causas posibles: la unidad se quedó sin espacio, u otro proceso de Hermes está reteniendo la base de datos. Cierra las demás ventanas de Hermes, ejecuta `hermes {profile_arg}doctor` para revisar el almacenamiento y vuelve a enviar tu mensaje."
+  storage:
+    header: "Comprobado hace un momento:"
+    free_space: "espacio libre en {path}: {free} de {total}"
+    free_space_unknown: "espacio libre en {path}: no se pudo medir"
+    writable: "{path}: escribible por este usuario"
+    not_writable: "{path}: NO escribible por este usuario (los permisos deniegan la escritura)"
+    lock_free: "{path}: adquirió un bloqueo de escritura (ningún otro proceso lo mantiene)"
+    lock_held: "{path}: NO se pudo adquirir el bloqueo de escritura — otro proceso mantiene la base de datos"
+    missing: "{path}: no existe"
   file_mutation:
     header: "⚠️ Verificador de modificación de archivos: {count} edición(es) de archivo FALLARON en este turno, aunque el texto de arriba sugiera lo contrario. Ejecuta `git status` o `read_file` para confirmar qué se aplicó realmente."
     entry: "  • `{path}` — [{tool}] {preview}"

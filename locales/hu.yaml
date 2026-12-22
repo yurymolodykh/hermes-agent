@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ A jóváhagyás lejárt (az ügynök már nem vár). Kérd meg az ügynököt, hogy próbálja újra."
   draining: "⏳ {count} aktív ügynök befejezésére várunk az újraindítás előtt..."
   goal_cleared: "✓ A cél törölve."
+  confirm_start:
+    replica: "🔄 Gondolkodom a válaszon, kis türelmet..."
   no_active_goal: "Nincs aktív cél."
   config_read_failed: "⚠️ Nem sikerült olvasni a config.yaml fájlt: {error}"
   config_save_failed: "⚠️ Nem sikerült menteni a konfigurációt: {error}"
@@ -241,6 +243,7 @@ gateway:
       message: "[kanban] A(z) {task_id} feladat {status}.\nCím: {title}\nFelelős: @{assignee}\nTábla: {board}\n\nNézd meg az eredményt, vagy dönts a következő lépésről."
       handoff: "Eredmény: {summary}"
       question: "Kérdés: {question}"
+      artifacts: "Artefaktumok: {artifacts}"
       review_detail: "Átnézési visszajelzés: {reason}\nNézd meg a meglévő kártyát és az aktuális átnézési futást; a munkát ugyanahhoz a megvalósítási feladathoz add vissza. Ezt a BLOCK-ot ne tekintsd jóváhagyásnak, és ne hozz létre duplikált feladatot."
       guidance: "Ez egy automatikus feladatállapot-értesítés, nem kérés a feladat újbóli felbontására. Nézd meg az aktuális táblát, mielőtt követő feladatokat hoznál létre; ne hozz létre újra már létező feladatokat vagy gráfokat."
     ping:
@@ -264,6 +267,9 @@ gateway:
       timed_out: "⏱ {head} túllépte {span}, ezért leállítottuk; automatikusan újrapróbáljuk."
       blocked: "⏸ {head} blokkolva{reason}"
       crashed: "✖ {head} — a feldolgozója váratlanul leállt; automatikusan újrapróbáljuk."
+      commented: "💬 {head} komment{author}:{preview}"
+      comment_author: " @{value}-tól"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3585,6 +3591,15 @@ explainer:
     outbox_busy: "a kör leállt, mert ennek a workernek az írási naplója még foglalt volt (egy korábbi bejegyzés még nem kapott visszaigazolást, vagy a naplófájlt más folyamat tartja). Maga az adatbázis rendben van. Várj néhány másodpercet, majd küldd el újra az üzenetet; ha folytatódik, futtasd a `hermes {profile_arg}doctor` parancsot."
     permission_denied: "a Hermes leállt, mert nem tudott írni a munkamenet-tárolóba: a fájljogosultságok megtagadják a hozzáférést. A lemezterület felszabadítása nem segít. Győződj meg róla, hogy a felhasználód birtokolja a {home}/state.db fájlt és írhat annak könyvtárába, majd küldd el újra az üzenetet."
     default: "A Hermes nem tudta menteni ezt a beszélgetést, ezért inkább leállt, mint hogy elvesszenek az üzeneteid. Lehetséges okok: megtelt a meghajtó, vagy egy másik Hermes-folyamat tartja fogva az adatbázist. Zárd be a többi Hermes-ablakot, futtasd a `hermes {profile_arg}doctor` parancsot a tároló ellenőrzéséhez, majd küldd el újra az üzenetedet."
+  storage:
+    header: "Most ellenőrizve:"
+    free_space: "szabad hely a {path} útvonalon: {free} / {total}"
+    free_space_unknown: "szabad hely a {path} útvonalon: nem sikerült megmérni"
+    writable: "{path}: írható ezzel a felhasználóval"
+    not_writable: "{path}: NEM írható ezzel a felhasználóval (a jogosultságok megtagadják az írást)"
+    lock_free: "{path}: írási zárolás megszerezve (más folyamat nem tartja)"
+    lock_held: "{path}: nem sikerült írási zárolást szerezni — egy másik folyamat tartja az adatbázist"
+    missing: "{path}: nem létezik"
   file_mutation:
     header: "⚠️ Fájlmódosítás-ellenőrző: {count} fájlszerkesztés SIKERTELEN volt ebben a körben, bármit is sugall a fenti szöveg. Futtasd a `git status` vagy a `read_file` parancsot, hogy lásd, mi került be valójában."
     entry: "  • `{path}` — [{tool}] {preview}"

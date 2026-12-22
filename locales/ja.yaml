@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ 承認の有効期限が切れました（エージェントはもう待機していません）。エージェントに再試行を依頼してください。"
   draining: "⏳ 再起動前に {count} 個のアクティブエージェントの終了を待っています..."
   goal_cleared: "✓ 目標をクリアしました。"
+  confirm_start:
+    replica: "🔄 回答を考えています。少々お待ちください..."
   no_active_goal: "アクティブな目標はありません。"
   config_read_failed: "⚠️ config.yaml を読み込めませんでした: {error}"
   config_save_failed: "⚠️ 設定を保存できませんでした: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "質問: {question}"
+      artifacts: "成果物: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} は{span}を超過したため停止しました。自動的に再試行されます。"
       blocked: "⏸ {head} がブロックされました{reason}"
       crashed: "✖ {head} — ワーカーが予期せず停止しました。自動的に再試行されます。"
+      commented: "💬 {head} コメント{author}：{preview}"
+      comment_author: "（@{value}）"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "このターンは、このワーカーの書き込みジャーナルがまだ使用中だったため停止しました（以前のエントリーが未確認のままか、別のプロセスがジャーナルファイルを保持しています）。データベース自体は正常です。数秒待ってからメッセージをもう一度送信してください。続く場合は `hermes {profile_arg}doctor` を実行してください。"
     permission_denied: "セッションストレージへ書き込めなかったため Hermes は停止しました。ファイル権限がアクセスを拒否しています。ディスク容量を空けても解決しません。あなたのユーザーが {home}/state.db を所有し、そのディレクトリに書き込めることを確認してから、メッセージをもう一度送信してください。"
     default: "Hermes はこの会話を保存できなかったため、メッセージを失わないよう停止しました。考えられる原因: ドライブの空き容量不足、または別の Hermes プロセスがデータベースを保持している。他の Hermes ウィンドウを閉じ、`hermes {profile_arg}doctor` でストレージを確認してから、メッセージをもう一度送信してください。"
+  storage:
+    header: "たった今確認しました:"
+    free_space: "{path} の空き容量: {total} 中 {free}"
+    free_space_unknown: "{path} の空き容量: 測定できませんでした"
+    writable: "{path}: このユーザーにより書き込み可能"
+    not_writable: "{path}: このユーザーにより書き込み不可 (権限により書き込みが拒否)"
+    lock_free: "{path}: 書き込みロックを取得済み (他のプロセスは保持していません)"
+    lock_held: "{path}: 書き込みロックを取得できませんでした — 別のプロセスがデータベースを保持しています"
+    missing: "{path}: 存在しません"
   file_mutation:
     header: "⚠️ ファイル変更検証: 上の文面がどう示していようと、このターンで {count} 件のファイル編集が失敗しました。`git status` または `read_file` を実行して、実際に反映された内容を確認してください。"
     entry: "  • `{path}` — [{tool}] {preview}"

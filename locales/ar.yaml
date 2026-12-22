@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ انتهت صلاحية الموافقة (لم يعد الوكيل ينتظر). اطلب من الوكيل المحاولة مرة أخرى."
   draining: "⏳ جارٍ إنهاء {count} وكيل نشط قبل إعادة التشغيل..."
   goal_cleared: "✓ تم مسح الهدف."
+  confirm_start:
+    replica: "🔄 أفكر في الإجابة، الرجاء الانتظار..."
   no_active_goal: "لا يوجد هدف نشط."
   config_read_failed: "⚠️ تعذّر قراءة config.yaml: {error}"
   config_save_failed: "⚠️ تعذّر حفظ الإعدادات: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] المهمة {task_id} {status}.\nالعنوان: {title}\nالمُكلَّف: @{assignee}\nاللوحة: {board}\n\nراجع النتيجة أو قرّر الخطوة التالية."
       handoff: "Result: {summary}"
       question: "سؤال: {question}"
+      artifacts: "المخرجات: {artifacts}"
       review_detail: "ملاحظات المراجعة: {reason}\nافحص البطاقة الحالية وتشغيل المراجعة الجاري؛ أعد العمل إلى مهمة التنفيذ نفسها. لا تعتبر هذا الحجب موافقة ولا تنشئ مهمة مكررة."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} تجاوزت {span} فأُوقفت؛ ستُعاد المحاولة تلقائيًا."
       blocked: "⏸ {head} محظورة{reason}"
       crashed: "✖ {head} — توقّف عاملها بشكل غير متوقّع؛ ستُعاد المحاولة تلقائيًا."
+      commented: "💬 {head} تعليق{author}:{preview}"
+      comment_author: " بواسطة @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "أُوقف الدور لأن سجل الكتابة لهذا العامل كان مشغولًا (لم يُؤكَّد إدخال سابق بعد، أو عملية أخرى تحتجز ملف السجل). قاعدة البيانات نفسها سليمة. انتظر بضع ثوانٍ ثم أرسل رسالتك مجددًا؛ وإذا استمر ذلك فشغّل `hermes {profile_arg}doctor`."
     permission_denied: "توقّف Hermes لأنه لم يستطع الكتابة في مخزن الجلسات: أذونات الملفات تمنع الوصول. لن يفيد تحرير مساحة على القرص. تأكّد من أن مستخدمك يملك {home}/state.db ويستطيع الكتابة في مجلده، ثم أرسل رسالتك مجددًا."
     default: "تعذّر على Hermes حفظ هذه المحادثة، فتوقّف بدلًا من أن يفقد رسائلك. الأسباب المحتملة: لم يتبقّ مكان على القرص، أو عملية Hermes أخرى تحتجز قاعدة البيانات. أغلق نوافذ Hermes الأخرى، وشغّل `hermes {profile_arg}doctor` للتحقق من التخزين، ثم أرسل رسالتك مجددًا."
+  storage:
+    header: "تم التحقق الآن:"
+    free_space: "المساحة الحرة على {path}: {free} من {total}"
+    free_space_unknown: "المساحة الحرة على {path}: تعذر قياسها"
+    writable: "{path}: قابل للكتابة بواسطة هذا المستخدم"
+    not_writable: "{path}: غير قابل للكتابة بواسطة هذا المستخدم (الأذونات ترفض الكتابة)"
+    lock_free: "{path}: حصل على قفل كتابة (لا عملية أخرى تحتفظ به)"
+    lock_held: "{path}: تعذر الحصول على قفل كتابة — عملية أخرى تحتفظ بقاعدة البيانات"
+    missing: "{path}: غير موجود"
   file_mutation:
     header: "⚠️ مدقّق تعديل الملفات: فشل {count} من تعديلات الملفات في هذا الدور رغم أي صياغة أعلاه قد توحي بخلاف ذلك. شغّل `git status` أو `read_file` للتأكد ممّا طُبّق فعلًا."
     entry: "  • `{path}` — [{tool}] {preview}"

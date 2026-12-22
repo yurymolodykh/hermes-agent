@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ Час схвалення минув (агент більше не очікує). Попросіть агента спробувати ще раз."
   draining: "⏳ Очікування завершення {count} активних агент(ів) перед перезапуском..."
   goal_cleared: "✓ Ціль очищено."
+  confirm_start:
+    replica: "🔄 Думаю над відповіддю, зачекайте..."
   no_active_goal: "Немає активної цілі."
   config_read_failed: "⚠️ Не вдалося прочитати config.yaml: {error}"
   config_save_failed: "⚠️ Не вдалося зберегти конфігурацію: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Питання: {question}"
+      artifacts: "Артефакти: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head}: перевищено {span}, роботу зупинено; спробу буде повторено автоматично."
       blocked: "⏸ {head} заблоковано{reason}"
       crashed: "✖ {head} — воркер несподівано зупинився; спробу буде повторено автоматично."
+      commented: "💬 {head} коментар{author}:{preview}"
+      comment_author: " від @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "хід зупинено, бо журнал запису цього воркера був зайнятий (попередній запис ще не підтверджено або файл журналу тримає інший процес). Сама база в порядку. Зачекайте кілька секунд і надішліть повідомлення ще раз; якщо повторюється, виконайте `hermes {profile_arg}doctor`."
     permission_denied: "Hermes зупинився, бо не зміг записати у сховище сеансів: доступ заборонено правами на файли. Звільнення місця на диску не допоможе. Переконайтеся, що ваш користувач володіє {home}/state.db і може писати в його каталог, потім надішліть повідомлення ще раз."
     default: "Hermes не зміг зберегти цю розмову, тому зупинився, щоб не втратити ваші повідомлення. Можливі причини: на диску закінчилося місце або інший процес Hermes утримує базу даних. Закрийте інші вікна Hermes, виконайте `hermes {profile_arg}doctor`, щоб перевірити сховище, потім надішліть повідомлення ще раз."
+  storage:
+    header: "Щойно перевірено:"
+    free_space: "вільно на {path}: {free} з {total}"
+    free_space_unknown: "вільне місце на {path}: не вдалося виміряти"
+    writable: "{path}: доступний для запису цьому користувачу"
+    not_writable: "{path}: НЕ доступний для запису цьому користувачу (права забороняють запис)"
+    lock_free: "{path}: блокування запису взято (інший процес базу не тримає)"
+    lock_held: "{path}: блокування запису взяти НЕ вдалося — базу тримає інший процес"
+    missing: "{path}: не існує"
   file_mutation:
     header: "⚠️ Перевірка змін файлів: {count} правок файлів НЕ ВДАЛОСЯ застосувати в цьому ході, попри будь-які формулювання вище, які можуть свідчити про інше. Виконайте `git status` або `read_file`, щоб перевірити, що насправді збереглося."
     entry: "  • `{path}` — [{tool}] {preview}"

@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ Onay süresi doldu (ajan artık beklemiyor). Ajanın tekrar denemesini isteyin."
   draining: "⏳ Yeniden başlatmadan önce {count} aktif ajan bekleniyor..."
   goal_cleared: "✓ Hedef temizlendi."
+  confirm_start:
+    replica: "🔄 Yanıt üzerinde düşünüyorum, lütfen bekleyin..."
   no_active_goal: "Aktif hedef yok."
   config_read_failed: "⚠️ config.yaml okunamadı: {error}"
   config_save_failed: "⚠️ Yapılandırma kaydedilemedi: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Soru: {question}"
+      artifacts: "Yapıtlar: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} {span} aştı ve durduruldu; otomatik olarak yeniden denenecek."
       blocked: "⏸ {head} engellendi{reason}"
       crashed: "✖ {head} — worker süreci beklenmedik şekilde durdu; otomatik olarak yeniden denenecek."
+      commented: "💬 {head} yorum{author}:{preview}"
+      comment_author: " @{value} tarafından"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "tur durduruldu çünkü bu worker'ın yazma günlüğü hâlâ meşguldü (önceki bir kayıt henüz onaylanmamış ya da günlük dosyasını başka bir süreç tutuyor). Veritabanının kendisi sağlam. Birkaç saniye bekleyip mesajınızı yeniden gönderin; sürerse `hermes {profile_arg}doctor` çalıştırın."
     permission_denied: "Hermes oturum deposuna yazamadığı için durdu: dosya izinleri erişimi reddediyor. Depolama alanı açmak işe yaramaz. Kullanıcınızın {home}/state.db dosyasına sahip olduğundan ve bulunduğu dizine yazabildiğinden emin olun, sonra mesajınızı yeniden gönderin."
     default: "Hermes bu konuşmayı kaydedemedi; mesajlarınızı kaybetmektense durdu. Olası nedenler: sürücüde yer kalmamış ya da başka bir Hermes süreci veritabanını tutuyor. Diğer Hermes pencerelerini kapatın, depolamayı kontrol etmek için `hermes {profile_arg}doctor` çalıştırın, sonra mesajınızı yeniden gönderin."
+  storage:
+    header: "Az önce kontrol edildi:"
+    free_space: "{path} üzerinde boş alan: {total} içinde {free}"
+    free_space_unknown: "{path} üzerinde boş alan: ölçülemedi"
+    writable: "{path}: bu kullanıcı tarafından yazılabilir"
+    not_writable: "{path}: bu kullanıcı tarafından yazılamaz (izinler yazmaya engel)"
+    lock_free: "{path}: yazma kilidi alındı (başka bir işlem kilidi tutmuyor)"
+    lock_held: "{path}: yazma kilidi alınamadı — veritabanını başka bir işlem tutuyor"
+    missing: "{path}: mevcut değil"
   file_mutation:
     header: "⚠️ Dosya değişikliği doğrulayıcısı: yukarıdaki ifadeler aksini düşündürse bile bu turda {count} dosya düzenlemesi BAŞARISIZ oldu. Gerçekte neyin uygulandığını doğrulamak için `git status` veya `read_file` çalıştırın."
     entry: "  • `{path}` — [{tool}] {preview}"

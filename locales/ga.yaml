@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ Tá an cead imithe in éag (níl an gníomhaire ag fanacht níos mó). Iarr ar an ngníomhaire iarracht eile a dhéanamh."
   draining: "⏳ Ag fanacht le {count} gníomhaire(í) gníomhach roimh atosú..."
   goal_cleared: "✓ Sprioc glanta."
+  confirm_start:
+    replica: "🔄 Ag smaoineamh ar an bhfreagra, fan nóiméad..."
   no_active_goal: "Níl aon sprioc ghníomhach ann."
   config_read_failed: "⚠️ Níorbh fhéidir config.yaml a léamh: {error}"
   config_save_failed: "⚠️ Níorbh fhéidir an chumraíocht a shábháil: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Ceist: {question}"
+      artifacts: "Artafachtaí: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ Rith {head} thar {span} agus stopadh é; bainfear triail eile as go huathoibríoch."
       blocked: "⏸ {head} blocáilte{reason}"
       crashed: "✖ {head} — stop a oibrí go tobann; bainfear triail eile as go huathoibríoch."
+      commented: "💬 {head} trácht{author}:{preview}"
+      comment_author: " le @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "stopadh an seal mar go raibh dialann scríofa an oibrí seo fós gnóthach (níor deimhníodh iontráil níos luaithe go fóill, nó tá an comhad dialainne ag próiseas eile). Tá an bunachar sonraí féin ceart. Fan cúpla soicind agus seol do theachtaireacht arís; má leanann sé, rith `hermes {profile_arg}doctor`."
     permission_denied: "Stop Hermes mar níorbh fhéidir leis scríobh chuig stóras an tseisiúin: diúltaíonn ceadanna na gcomhad rochtain. Ní chabhróidh sé spás diosca a shaoradh. Déan cinnte go bhfuil {home}/state.db ag d'úsáideoir agus gur féidir leis scríobh ina chomhadlann, ansin seol do theachtaireacht arís."
     default: "Níorbh fhéidir le Hermes an comhrá seo a shábháil, mar sin stop sé seachas do theachtaireachtaí a chailleadh. Cúiseanna féideartha: níl spás fágtha ar an tiomántán, nó tá próiseas Hermes eile ag coinneáil an bhunachair sonraí. Dún fuinneoga Hermes eile, rith `hermes {profile_arg}doctor` chun an stóras a sheiceáil, ansin seol do theachtaireacht arís."
+  storage:
+    header: "Seiceáilte anois:"
+    free_space: "spás saor ar {path}: {free} as {total}"
+    free_space_unknown: "spás saor ar {path}: níorbh fhéidir é a thomhas"
+    writable: "{path}: in-scríofa ag an úsáideoir seo"
+    not_writable: "{path}: NÍ in-scríofa ag an úsáideoir seo (diúltaíonn na ceadanna an scríobh)"
+    lock_free: "{path}: ghlas scríofa faighte (níl aon phróiseas eile á choinneáil)"
+    lock_held: "{path}: NÍOR fhéidir glas scríofa a fháil — tá próiseas eile ag coinneáil na bunachar sonraí"
+    missing: "{path}: níl sé ann"
   file_mutation:
     header: "⚠️ Fíoraitheoir athruithe comhaid: THEIP ar {count} eagarthóireacht chomhaid sa seal seo, d'ainneoin aon fhoclaíochta thuas a d'fhéadfadh a mhalairt a thabhairt le tuiscint. Rith `git status` nó `read_file` chun a dhearbhú cad a cuireadh i bhfeidhm i ndáiríre."
     entry: "  • `{path}` — [{tool}] {preview}"

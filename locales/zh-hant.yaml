@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ 批准已逾期（代理不再等待）。請讓代理重試。"
   draining: "⏳ 正在等待 {count} 個活躍代理結束後重新啟動..."
   goal_cleared: "✓ 目標已清除。"
+  confirm_start:
+    replica: "🔄 正在思考回答，請稍候..."
   no_active_goal: "目前沒有作用中的目標。"
   config_read_failed: "⚠️ 無法讀取 config.yaml：{error}"
   config_save_failed: "⚠️ 無法儲存設定：{error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "結果：{summary}"
       question: "問題：{question}"
+      artifacts: "產物：{artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "這是自動任務狀態通知，不是再次分解任務的請求。建立後續任務前請先檢查目前看板；不要重複建立已存在的任務或任務圖。"
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} 超過{span}而被停止；將自動重試。"
       blocked: "⏸ {head} 已被阻擋{reason}"
       crashed: "✖ {head} — 其工作者意外停止；將自動重試。"
+      commented: "💬 {head} 留言{author}：{preview}"
+      comment_author: "（@{value}）"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "這一輪已停止，因為這個 worker 的寫入日誌仍被佔用（先前的項目尚未確認，或另一個程序持有該日誌檔）。資料庫本身沒有問題。請等待幾秒後重新傳送訊息；若持續出現，請執行 `hermes {profile_arg}doctor`。"
     permission_denied: "Hermes 已停止，因為無法寫入工作階段儲存：檔案權限拒絕了存取。釋放磁碟空間沒有幫助。請確認你的使用者擁有 {home}/state.db 並可在其目錄中寫入，然後重新傳送訊息。"
     default: "Hermes 無法儲存此對話，為避免遺失你的訊息而停止。可能原因：磁碟空間不足，或另一個 Hermes 程序正佔用資料庫。請關閉其他 Hermes 視窗，執行 `hermes {profile_arg}doctor` 檢查儲存狀態，然後再傳送一次訊息。"
+  storage:
+    header: "剛剛檢查："
+    free_space: "{path} 上的可用空間：{total} 中 {free}"
+    free_space_unknown: "{path} 上的可用空間：無法測量"
+    writable: "{path}：此使用者可寫入"
+    not_writable: "{path}：此使用者不可寫入（權限拒絕寫入）"
+    lock_free: "{path}：已取得寫入鎖（沒有其他程序持有）"
+    lock_held: "{path}：無法取得寫入鎖 — 另一個程序正持有資料庫"
+    missing: "{path}：不存在"
   file_mutation:
     header: "⚠️ 檔案變更驗證器：本輪有 {count} 個檔案編輯失敗，無論上方文字如何描述皆以此為準。請執行 `git status` 或 `read_file` 確認實際寫入的內容。"
     entry: "  • `{path}` — [{tool}] {preview}"

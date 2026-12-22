@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ Genehmigung abgelaufen (Agent wartet nicht mehr). Bitten Sie den Agenten, es erneut zu versuchen."
   draining: "⏳ Warte auf {count} aktive(n) Agent(en) vor dem Neustart..."
   goal_cleared: "✓ Ziel gelöscht."
+  confirm_start:
+    replica: "🔄 Ich denke über die Antwort nach, bitte warten..."
   no_active_goal: "Kein aktives Ziel."
   config_read_failed: "⚠️ config.yaml konnte nicht gelesen werden: {error}"
   config_save_failed: "⚠️ Konfiguration konnte nicht gespeichert werden: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Frage: {question}"
+      artifacts: "Artefakte: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} hat {span} überschritten und wurde gestoppt; es wird automatisch erneut versucht."
       blocked: "⏸ {head} blockiert{reason}"
       crashed: "✖ {head} — der Worker wurde unerwartet beendet; es wird automatisch erneut versucht."
+      commented: "💬 {head} Kommentar{author}:{preview}"
+      comment_author: " von @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "der Zug wurde beendet, weil das Schreibjournal dieses Workers noch belegt war (ein früherer Eintrag war noch nicht bestätigt, oder ein anderer Prozess hält die Journaldatei). Die Datenbank selbst ist in Ordnung. Warten Sie einige Sekunden und senden Sie Ihre Nachricht erneut; bei Wiederholung führen Sie `hermes {profile_arg}doctor` aus."
     permission_denied: "Hermes hat angehalten, weil es nicht in den Sitzungsspeicher schreiben konnte: Die Dateiberechtigungen verweigern den Zugriff. Speicherplatz freigeben hilft nicht. Stellen Sie sicher, dass Ihr Benutzer {home}/state.db besitzt und in dessen Verzeichnis schreiben darf, und senden Sie Ihre Nachricht dann erneut."
     default: "Hermes konnte diese Konversation nicht speichern und hat daher angehalten, statt Ihre Nachrichten zu verlieren. Mögliche Ursachen: Das Laufwerk ist voll oder ein anderer Hermes-Prozess hält die Datenbank. Schließen Sie andere Hermes-Fenster, führen Sie `hermes {profile_arg}doctor` aus, um den Speicher zu prüfen, und senden Sie Ihre Nachricht dann erneut."
+  storage:
+    header: "Gerade eben geprüft:"
+    free_space: "freier Speicher auf {path}: {free} von {total}"
+    free_space_unknown: "freier Speicher auf {path}: konnte nicht gemessen werden"
+    writable: "{path}: für diesen Benutzer beschreibbar"
+    not_writable: "{path}: NICHT beschreibbar für diesen Benutzer (Dateirechte verhindern das Schreiben)"
+    lock_free: "{path}: Schreiblock erhalten (kein anderer Prozess hält ihn)"
+    lock_held: "{path}: Schreiblock konnte NICHT erhalten werden — ein anderer Prozess hält die Datenbank"
+    missing: "{path}: existiert nicht"
   file_mutation:
     header: "⚠️ Dateiänderungs-Prüfer: {count} Dateiänderung(en) sind in diesem Zug FEHLGESCHLAGEN, auch wenn die Formulierungen oben etwas anderes nahelegen. Führen Sie `git status` oder `read_file` aus, um zu prüfen, was tatsächlich angekommen ist."
     entry: "  • `{path}` — [{tool}] {preview}"

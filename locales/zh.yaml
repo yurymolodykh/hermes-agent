@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ 批准已过期（代理不再等待）。请让代理重试。"
   draining: "⏳ 正在等待 {count} 个活跃代理结束后重启..."
   goal_cleared: "✓ 目标已清除。"
+  confirm_start:
+    replica: "🔄 正在思考回答，请稍候..."
   no_active_goal: "当前没有活跃的目标。"
   config_read_failed: "⚠️ 无法读取 config.yaml：{error}"
   config_save_failed: "⚠️ 无法保存配置：{error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] 任务 {task_id} {status}。\n标题: {title}\n执行者: @{assignee}\n看板: {board}\n\n请检查结果或决定下一步动作。"
       handoff: "结果：{summary}"
       question: "问题：{question}"
+      artifacts: "产物：{artifacts}"
       review_detail: "评审反馈: {reason}\n请检查现有卡片及其当前评审运行；将工作返回同一实现任务。不要把此 BLOCK 视为批准，也不要创建重复任务。"
       guidance: "这是自动任务状态通知，不是再次分解任务的请求。创建后续任务前请先检查当前看板；不要重复创建已存在的任务或任务图。"
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} 超过{span}已被停止；将自动重试。"
       blocked: "⏸ {head} 已阻塞{reason}"
       crashed: "✖ {head}——其工作进程意外停止；将自动重试。"
+      commented: "💬 {head} 评论{author}：{preview}"
+      comment_author: "（@{value}）"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "本回合已停止，因为这个 worker 的写入日志仍被占用（先前的条目尚未确认，或另一个进程持有该日志文件）。数据库本身没有问题。请等待几秒后重新发送消息；若持续出现，请运行 `hermes {profile_arg}doctor`。"
     permission_denied: "Hermes 已停止，因为无法写入会话存储：文件权限拒绝了访问。释放磁盘空间没有帮助。请确认你的用户拥有 {home}/state.db 并可在其目录中写入，然后重新发送消息。"
     default: "Hermes 无法保存此对话，为避免丢失你的消息已停止。可能的原因：磁盘空间不足，或另一个 Hermes 进程正占用数据库。请关闭其他 Hermes 窗口，运行 `hermes {profile_arg}doctor` 检查存储，然后重新发送你的消息。"
+  storage:
+    header: "刚刚检查："
+    free_space: "{path} 上的可用空间：{total} 中 {free}"
+    free_space_unknown: "{path} 上的可用空间：无法测量"
+    writable: "{path}：此用户可写入"
+    not_writable: "{path}：此用户不可写入（权限拒绝写入）"
+    lock_free: "{path}：已取得写入锁（没有其他进程持有）"
+    lock_held: "{path}：无法取得写入锁 — 另一个进程正持有数据库"
+    missing: "{path}：不存在"
   file_mutation:
     header: "⚠️ 文件修改校验器：本回合有 {count} 处文件编辑失败，无论上方措辞如何暗示。请运行 `git status` 或 `read_file` 确认实际落地的内容。"
     entry: "  • `{path}`——[{tool}] {preview}"

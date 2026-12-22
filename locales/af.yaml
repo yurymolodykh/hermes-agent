@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ Goedkeuring het verval (die agent wag nie meer nie). Vra die agent om weer te probeer."
   draining: "⏳ Wag vir {count} aktiewe agent(e) voor herbegin..."
   goal_cleared: "✓ Doelwit verwyder."
+  confirm_start:
+    replica: "🔄 Dink aan die antwoord, wag asseblief..."
   no_active_goal: "Geen aktiewe doelwit nie."
   config_read_failed: "⚠️ Kon nie config.yaml lees nie: {error}"
   config_save_failed: "⚠️ Kon nie konfigurasie stoor nie: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Vraag: {question}"
+      artifacts: "Artefakte: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} het {span} oorskry en is gestop; dit sal outomaties herprobeer word."
       blocked: "⏸ {head} geblokkeer{reason}"
       crashed: "✖ {head} — sy werker het onverwags gestop; dit sal outomaties herprobeer word."
+      commented: "💬 {head} kommentaar{author}:{preview}"
+      comment_author: " deur @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "die beurt is gestop omdat hierdie werker se skryfjoernaal nog besig was ('n vroeëre inskrywing is nog nie bevestig nie, of 'n ander proses hou die joernaalêer). Die databasis self is in orde. Wag 'n paar sekondes en stuur jou boodskap weer; as dit aanhou, voer `hermes {profile_arg}doctor` uit."
     permission_denied: "Hermes het gestop omdat dit nie na die sessieberging kon skryf nie: die lêertoestemmings weier toegang. Om skyfspasie vry te maak sal nie help nie. Maak seker jou gebruiker besit {home}/state.db en mag in sy gids skryf, en stuur dan jou boodskap weer."
     default: "Hermes kon hierdie gesprek nie stoor nie, so dit het eerder gestop as om jou boodskappe te verloor. Moontlike oorsake: die skyf is vol, of 'n ander Hermes-proses hou die databasis vas. Sluit ander Hermes-vensters, voer `hermes {profile_arg}doctor` uit om die berging na te gaan, en stuur dan jou boodskap weer."
+  storage:
+    header: "Netnou ontleed:"
+    free_space: "vrye ruimte op {path}: {free} van {total}"
+    free_space_unknown: "vrye ruimte op {path}: kon nie gemeet word nie"
+    writable: "{path}: skryfbaar deur hierdie gebruiker"
+    not_writable: "{path}: NIE skryfbaar deur hierdie gebruiker nie (regte weier die skryf)"
+    lock_free: "{path}: skryfvergrendeling verkry (geen ander proses hou dit nie)"
+    lock_held: "{path}: kon NIE 'n skryfvergrendeling verkry nie — 'n ander proses hou die databasis"
+    missing: "{path}: bestaan nie"
   file_mutation:
     header: "⚠️ Lêerwysiging-verifieerder: {count} lêerwysiging(s) het in hierdie beurt MISLUK, ongeag enige bewoording hierbo wat anders mag suggereer. Voer `git status` of `read_file` uit om te bevestig wat werklik geland het."
     entry: "  • `{path}` — [{tool}] {preview}"

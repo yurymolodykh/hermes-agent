@@ -45,6 +45,8 @@ gateway:
   approval_expired: "⚠️ A aprovação expirou (o agente já não está à espera). Peça ao agente para tentar novamente."
   draining: "⏳ A aguardar que {count} agente(s) ativo(s) terminem antes de reiniciar..."
   goal_cleared: "✓ Objetivo removido."
+  confirm_start:
+    replica: "🔄 Pensando na resposta, por favor aguarde..."
   no_active_goal: "Não há objetivo ativo."
   config_read_failed: "⚠️ Não foi possível ler config.yaml: {error}"
   config_save_failed: "⚠️ Não foi possível guardar a configuração: {error}"
@@ -238,6 +240,7 @@ gateway:
       message: "[kanban] Task {task_id} {status}.\nTitle: {title}\nAssignee: @{assignee}\nBoard: {board}\n\nCheck the result or decide the next step."
       handoff: "Result: {summary}"
       question: "Pergunta: {question}"
+      artifacts: "Artefatos: {artifacts}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
     ping:
@@ -261,6 +264,9 @@ gateway:
       timed_out: "⏱ {head} ultrapassou {span} e foi interrompida; será tentada novamente automaticamente."
       blocked: "⏸ {head} bloqueada{reason}"
       crashed: "✖ {head} — seu worker parou inesperadamente; será tentada novamente automaticamente."
+      commented: "💬 {head} comentário{author}:{preview}"
+      comment_author: " por @{value}"
+      comment_body: " {value}"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
@@ -3568,6 +3574,15 @@ explainer:
     outbox_busy: "o turno foi encerrado porque o journal de escrita deste worker ainda estava ocupado (uma entrada anterior não havia sido confirmada, ou outro processo detém o arquivo do journal). O banco em si está bem. Aguarde alguns segundos e envie a mensagem novamente; se persistir, execute `hermes {profile_arg}doctor`."
     permission_denied: "o Hermes parou porque não conseguiu gravar no armazenamento de sessões: as permissões de arquivo negam o acesso. Liberar espaço em disco não resolve. Verifique se o seu usuário é dono de {home}/state.db e pode gravar no diretório dele, depois envie a mensagem novamente."
     default: "o Hermes não conseguiu salvar esta conversa, então parou em vez de perder suas mensagens. Causas possíveis: o disco está sem espaço ou outro processo do Hermes está segurando o banco de dados. Feche outras janelas do Hermes, execute `hermes {profile_arg}doctor` para verificar o armazenamento e então envie sua mensagem novamente."
+  storage:
+    header: "Verificado agora mesmo:"
+    free_space: "espaço livre em {path}: {free} de {total}"
+    free_space_unknown: "espaço livre em {path}: não foi possível medir"
+    writable: "{path}: gravável por este usuário"
+    not_writable: "{path}: NÃO gravável por este usuário (as permissões negam a gravação)"
+    lock_free: "{path}: lock de escrita adquirido (nenhum outro processo o mantém)"
+    lock_held: "{path}: não foi possível adquirir o lock de escrita — outro processo mantém o banco de dados"
+    missing: "{path}: não existe"
   file_mutation:
     header: "⚠️ Verificador de mutação de arquivos: {count} edição(ões) de arquivo FALHOU(ARAM) neste turno, apesar de qualquer redação acima que sugira o contrário. Execute `git status` ou `read_file` para confirmar o que realmente foi aplicado."
     entry: "  • `{path}` — [{tool}] {preview}"
