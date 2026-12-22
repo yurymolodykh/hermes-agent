@@ -2113,17 +2113,33 @@ def finalize_origin(conn: sqlite3.Connection, task_id: str, *, stamp_unknown: bo
     actually recorded — and stays 'unknown' when nothing exists. Never guesses.
     """
     with write_txn(conn, allow_nested=True):
-        sub_where = (
-            "SELECT {col} FROM kanban_notify_subs s WHERE s.task_id = tasks.id "
-            "AND (s.delivery_metadata IS NULL OR s.delivery_metadata NOT LIKE ?) "
-            "ORDER BY s.created_at ASC LIMIT 1"
-        )
         marker = f'%"{OWNER_HOME_FALLBACK_MARKER}"%'
+        # Each origin column maps to its ROUTING source on the subscription row
+        # (``s.platform``, ``s.chat_id``, ...), qualified with the ``s.*`` alias
+        # so the name resolves to ``kanban_notify_subs``. The pre-fix subquery
+        # selected the origin column names themselves (``origin_platform``, ...),
+        # which only exist on ``tasks``; SQLite legally resolved them to the
+        # outer NULL row, so every sub-select returned NULL and the card was
+        # stamped 'unknown' — silencing its completed/blocked delivery (t_7633e079).
+        _origin_source = {
+            "origin_platform": "s.platform",
+            "origin_chat_id": "s.chat_id",
+            "origin_thread_id": "NULLIF(TRIM(s.thread_id), '')",
+            "origin_user_id": "s.user_id",
+        }
+        def _sub(col: str) -> str:
+            # An empty thread_id normalises to NULL, mirroring normalize_origin.
+            return (
+                f"SELECT {_origin_source[col]} FROM kanban_notify_subs s "
+                "WHERE s.task_id = tasks.id "
+                "AND (s.delivery_metadata IS NULL OR s.delivery_metadata NOT LIKE ?) "
+                "ORDER BY s.created_at ASC LIMIT 1"
+            )
         conn.execute(
             "UPDATE tasks SET "
             + ", ".join(
-                f"{col} = COALESCE({col}, ({sub_where.format(col=col)}))"
-                for col in ORIGIN_COLUMNS[:4]
+                f"{col} = COALESCE({col}, ({_sub(col)}))"
+                for col in _origin_source
             )
             + " WHERE id = ? AND origin_platform IS NULL",
             (*([marker] * 4), task_id),
