@@ -1,0 +1,13 @@
+[Unit]
+Description=Nextcloud upload of durable/RAG/misc (гермес-выгрузки) — rclone copy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Живая копия скрипта (канон — ops/bin/ops-nextcloud-upload.sh в репозитории ops).
+ExecStart=/home/hermes/.hermes/scripts/ops-nextcloud-upload.sh
+Nice=10
+IOSchedulingClass=idle
+# rclone сам докачивает недостающее; обрыв не оставляет битого состояния.
+TimeoutStartSec=28800
