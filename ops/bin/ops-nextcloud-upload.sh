@@ -66,19 +66,22 @@ for pair in "${PAIRS[@]}"; do
   run_one "$src" "$dst" || fail=1
 done
 
-# Микро-DB профилей: verification_evidence.db и cron/executions.db, с именем профиля.
-ev=/tmp/nc-upload-$$/evidence ; mkdir -p "$ev" "$ev/cron"
+# Микро-DB профилей: verification_evidence.db → hermes-misc/verification-evidence,
+# cron/executions.db → hermes-misc/cron-executions. Каждый в отдельную подпапку, имя профиля в файле.
+ev=/tmp/nc-upload-$$/evidence ; mkdir -p "$ev"
 for f in "$H"/profiles/*/verification_evidence.db; do
   [ -e "$f" ] || continue
   prof=$(basename "$(dirname "$f")")
   cp -p "$f" "$ev/${prof}__verification_evidence.db"
 done
+ce=/tmp/nc-upload-$$/cron ; mkdir -p "$ce"
 for f in "$H"/profiles/*/cron/executions.db; do
   [ -e "$f" ] || continue
   prof=$(basename "$(dirname "$(dirname "$f")")")
-  cp -p "$f" "$ev/cron/${prof}__executions.db"
+  cp -p "$f" "$ce/${prof}__executions.db"
 done
 run_one "$ev" "hermes-misc/verification-evidence" || fail=1
+run_one "$ce" "hermes-misc/cron-executions" || fail=1
 rm -rf /tmp/nc-upload-$$
 
 echo "===== DONE $STAMP fail=$fail =====" >> "$LOG"
