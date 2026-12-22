@@ -3,7 +3,8 @@
 Platform test for the card-only soft budget lift in ``gateway/session_kanban.py``:
 the one-shot ``_maybe_inject_run_budget_wrapup`` notice must stay silent at 5999 s,
 appear exactly once at 6000 s, and the hard fuse ``DEFAULT_MAX_RUNTIME_SECONDS`` must
-stay 7200 s. Profile budgets (ordinary chats) are not touched.
+stay 9000 s (owner decision 22.12.2026; was 7200 s until then).
+Profile budgets (ordinary chats) are not touched.
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ def test_wrapup_notice_fires_once_at_6000_seconds():
         time.time = orig
 
 
-def test_hard_fuse_is_still_7200_in_the_running_install():
+def test_hard_fuse_is_still_9000_in_the_running_install():
     from hermes_cli import kanban_db as kb
 
-    assert kb.DEFAULT_MAX_RUNTIME_SECONDS == 7200
+    assert kb.DEFAULT_MAX_RUNTIME_SECONDS == 9000

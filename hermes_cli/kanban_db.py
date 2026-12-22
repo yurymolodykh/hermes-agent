@@ -386,24 +386,26 @@ def _resolve_rate_limit_cooldown_seconds() -> int:
 DEFAULT_BOARD = "default"
 
 # Hard wall-clock fuse written into every card created without an explicit
-# ``max_runtime_seconds``. POLICY (owner decision, refreshed 16.12.2026 by repair
-# card t_ec5537d6 after the platform audit r28 §4.3): the DEFAULT for an ordinary card is
-# TWO hours (7200 s = 2x the ~1-hour planning target); 10800 s («3 часа») remains
+# ``max_runtime_seconds``. POLICY (owner decision 22.12.2026 after the 48 h runtime
+# audit: the local qwen endpoint's p90 reached the 7200 s fuse and 26 % of its
+# machine time burned in runs longer than the fuse): the DEFAULT for an ordinary
+# card is TWO AND A HALF hours (9000 s). 10800 s («3 часа») remains
 # available ONLY as an explicit per-card exception by passing
 # ``max_runtime_seconds=10800`` (or the model-fuse override) — it is no longer the
 # default. The board's median run is ~37 min and simple cards finish 30–45 min, so a
-# fuse AT the 1-hour planning target kills cards the planner merely underestimated; 7200
-# stops runaway work without strangling a card that is close to done. 10800 as a wide
-# ceiling is preserved for genuinely large cards that explicitly opt in.
+# fuse AT the 1-hour planning target kills cards the planner merely underestimated; the
+# fuse stops runaway work without strangling a card that is close to done. 10800 as a
+# wide ceiling is preserved for genuinely large cards that explicitly opt in.
 #
 # INVARIANT — the hard fuse must be >= the soft budget, or the soft signal is dead code:
 # the wrap-up notice fires at 80 % of ``agent.run_budget_seconds``
 # (``_maybe_inject_run_budget_wrapup``) and the dispatcher kills the run at this fuse.
-# With the default 2-hour fuse the live pair is 7200 s soft (when configured) /
-# 5760 s notice / 7200 s fuse. Keep any ``run_budget_seconds``
+# The card-only soft budget is derived from the card's own fuse (25/24 of it, see
+# gateway/session_kanban.py::_card_run_budget_seconds), so it follows this constant.
+# Keep any ``run_budget_seconds``
 # (main config default: None; profile overrides may set it) below
 # this fuse; a budget above it makes the notice unreachable and the run is simply killed.
-DEFAULT_MAX_RUNTIME_SECONDS = 7200
+DEFAULT_MAX_RUNTIME_SECONDS = 9000
 _CURRENT_BOARD_OVERRIDE: ContextVar[str | None] = ContextVar(
     "hermes_kanban_current_board_override", default=None,
 )
