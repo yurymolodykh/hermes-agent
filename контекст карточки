@@ -1,0 +1,39 @@
+# контекст карточки t_6502a20e — проверка активации доставки после ночного перезапуска 05:30
+
+Время проверки: 2026-12-22T06:18+03:00 (03:18 UTC)
+
+## Живой шлюз
+- PID: 3082604
+- Время старта: 2026-12-22 05:33:59 MSK (Tue Dec 22 05:33:59 2026)
+- argv: /home/hermes/.hermes/installs/019d0d114d22b7e6/environments/2b8d16c467044accbd0d5da560477390/workspace/hermes_cli/main.py gateway run
+- code_sha: e2a04d13a38dab34a56f8aefb4abfac9fe99dd64
+- code_version: 0.23.1 / gateway_state: running
+
+## Ревизия и генерация
+- git rev-parse HEAD: e2a04d13a38dab34a56f8aefb4abfac9fe99dd64
+- git rev-parse HEAD^{tree}: 603cc2d207ad1fe1ddcec7a7a7ed974e049a91db
+- gateway-generation.json current.sha: 603cc2d207ad1fe1ddcec7a7a7ed974e049a91db (last_verified_at 2026-12-22T05:35:59+03:00)
+
+## Проверка предков (git merge-base --is-ancestor)
+- 965b9e9369 HEAD -> rc=0   (кандидат доставки A20)
+- d3ae1ab7e8 HEAD -> rc=0   (memory_guard_enabled OWASP rollback)
+- 0cdd175269 HEAD -> rc=0   (TasksMax)
+
+## Файлы процесса (sha256 install-воркспейс vs git show HEAD:<file>)
+- gateway/kanban_watchers_notifier.py SAME
+- gateway/kanban_author_duplicate.py SAME
+- gateway/kanban_owner_mirror.py SAME
+- gateway/owner_delivery_policy.py SAME
+- hermes_cli/kanban_db.py SAME
+- tools/process_registry.py SAME (0cdd175269)
+- tools/url_safety.py, tools/vision_tools.py, tools/web_tools.py SAME (0791efe2c3)
+- tools/environments/docker.py, tools/mcp_oauth.py SAME (aa0beef684)
+
+## Доставка после перезапуска
+- Карточка пробы: t_9517ff7c (done 06:17:12 MSK), артефакт /home/hermes/.hermes/profiles/02-hermes-platform/durable/delivery-probe-after-nightly.md
+- notify-delivery.jsonl (01-orchestrator): 2026-12-22T03:17:19Z t_9517ff7c telegram 125805788 verdict=delivered reason=owner-mirror:delivered:1_artifact(s) artifacts=1
+- gateway.log: 06:17:19,729 gateway.kanban_owner_mirror: [Telegram] kanban owner mirror delivered 1 artifact(s) of card t_9517ff7c to 125805788
+
+## Вывод
+Исправление доставки активно; доставка новой карточки с артефактом в Telegram владельца подтверждена.
+Отчёт: /home/hermes/.hermes/profiles/01-orchestrator/durable/rgz/system-audit-dec18/plan/delivery-live-after-nightly-result.md
