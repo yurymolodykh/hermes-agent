@@ -1515,3 +1515,110 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+# --- local (desktop) notifier_profile stamping (t_bd1428df) -------------------
+# A local subscription is claimed only by the gateway that serves the stamped
+# profile (kanban_db_notify._notify_profile_filter). The HERMES_SESSION_PROFILE
+# fallback used to pin every non-owner's desktop card to the launch profile;
+# for the ``local`` platform the initiator's personal profile is derived from
+# the ACL registry instead.
+
+
+@pytest.fixture
+def local_profile_env(monkeypatch, tmp_path):
+    """Isolated board + bindings registry with one non-owner desktop person."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    import hermes_acl_bindings as hb
+    import hermes_acl_identity
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kanban"))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path)
+    for var in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY",
+                "HERMES_SESSION_PROFILE", "HERMES_SESSION_USER_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(hermes_acl_identity, "multi_user_enabled", lambda: True)
+    path = hb.bindings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_json.dumps({
+        "schema": hb.SCHEMA, "written_at": "2026-12-22T00:00:00+00:00", "written_by": "admin",
+        "persons": [{
+            "slug": "person/ksenia.kozlovskaya", "display_name": "Ксения", "shared": False,
+            "profiles": ["01-ksenia-kozlovskaya"], "subjects": ["uid:2002"],
+            "owner": "person/ksenia.kozlovskaya", "source": "admin",
+        }],
+    }), encoding="utf-8")
+    hb.reset_cache()
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+    yield kbc
+    hb.reset_cache()
+
+
+def test_local_session_target_derives_user_profile_when_env_profile_missing(local_profile_env, monkeypatch):
+    """A local session without HERMES_SESSION_PROFILE must NOT fall back to the
+    launch profile: the subscription is stamped with the user's personal profile
+    so their own gateway claims it (t_4749e4ab)."""
+    from tools import kanban_tools as kt
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "local")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "local-ksenia")
+    monkeypatch.setenv("HERMES_SESSION_USER_ID", "person/ksenia.kozlovskaya")
+    monkeypatch.delenv("HERMES_SESSION_PROFILE", raising=False)
+    target = kt._resolve_notify_target()
+    assert target["notifier_profile"] == "01-ksenia-kozlovskaya"
+
+
+def test_local_session_target_keeps_explicit_session_profile(local_profile_env, monkeypatch):
+    """An explicit HERMES_SESSION_PROFILE (the profile actually serving the
+    chat — personal or shared) still wins over the registry derivation."""
+    from tools import kanban_tools as kt
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "local")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "local-ksenia")
+    monkeypatch.setenv("HERMES_SESSION_USER_ID", "person/ksenia.kozlovskaya")
+    monkeypatch.setenv("HERMES_SESSION_PROFILE", "03-software-engineer")
+    target = kt._resolve_notify_target()
+    assert target["notifier_profile"] == "03-software-engineer"
+
+
+def test_non_local_session_target_fallback_unchanged(local_profile_env, monkeypatch):
+    """Telegram-like routes keep the historical fallback: the bot's gateway (the
+    launch profile) delivers them, so no personal-profile derivation applies."""
+    from tools import kanban_tools as kt
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "chat-1")
+    monkeypatch.setenv("HERMES_SESSION_USER_ID", "person/ksenia.kozlovskaya")
+    monkeypatch.delenv("HERMES_SESSION_PROFILE", raising=False)
+    monkeypatch.setenv("HERMES_PROFILE", "default")
+    target = kt._resolve_notify_target()
+    assert target["notifier_profile"] == "default"
+
+
+def test_local_binding_target_derives_user_profile_without_session_env(local_profile_env):
+    """The card's binding is the durable address: a sessionless creator (worker,
+    CLI) subscribing the binding stamps the binding user's personal profile,
+    never the worker's launch profile."""
+    from hermes_cli import kanban_db as kb
+    from tools import kanban_tools as kt
+    conn = local_profile_env.connect()
+    try:
+        tid = kb.create_task(
+            conn, title="bound local card", assignee="worker1",
+            origin={"platform": "local", "chat_id": "local-ksenia",
+                    "user_id": "person/ksenia.kozlovskaya"},
+        )
+        target = kt._binding_notify_target(conn, tid)
+        assert target is not None
+        assert target["platform"] == "local"
+        assert target["chat_id"] == "local-ksenia"
+        assert target["notifier_profile"] == "01-ksenia-kozlovskaya"
+    finally:
+        conn.close()

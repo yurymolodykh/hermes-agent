@@ -307,6 +307,29 @@ def test_passive_final_text_local_drops_non_final_work_files():
     assert "MEDIA:/tmp/scratch/probe.py" not in text
 
 
+def test_passive_final_text_local_absolute_directive_for_a_non_owner_chat():
+    """t_bd1428df: the absolute-path file guarantee holds for a NON-OWNER user's
+    desktop chat, not only the owner's — the passive final row of a card closed
+    for another user's local session (their personal profile subscribed, another
+    profile's worker assigned) must carry the artifact as an absolute-path
+    directive the desktop renders, so the file of the result reaches their chat."""
+    from pathlib import Path
+    note = _notification(push=True, passive=False, kinds=["completed"])
+    note.d["events"][0].payload = {
+        "summary": "готово: отчёт собран",
+        "artifacts": [str(Path("/home/ksenia/reports/otchet.pdf"))],
+    }
+    note.platform_str = "local"
+    note.sub = {"task_id": "t_test", "chat_id": "local-ksenia-session",
+                "platform": "local", "notifier_profile": "01-ksenia-kozlovskaya"}
+    note.task = SimpleNamespace(session_id="local-ksenia-session", result="итог",
+                                assignee="03-software-engineer")
+    note.build_wake_text()
+    text = note._passive_final_text()
+    assert "completed" in note.passive_final_kinds
+    assert '::preview{file="/home/ksenia/reports/otchet.pdf"}' in text
+
+
 def test_live_local_adapter_declares_no_passive_delivery():
     """The real desktop adapter is the case that made the fix inert — assert on the class.
 

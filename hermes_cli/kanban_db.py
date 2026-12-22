@@ -2153,6 +2153,30 @@ def finalize_origin(conn: sqlite3.Connection, task_id: str, *, stamp_unknown: bo
             )
 
 
+def resolve_local_notifier_profile(origin_user_id: Optional[str]) -> str:
+    """The personal profile of the user behind a local (desktop) binding, ``""`` when unknown.
+
+    A ``local`` subscription is served by the gateway of the user's OWN profile: a NULL
+    stamp makes the row claimable only by the dispatcher-lock owner, and a launch-profile
+    stamp pins every non-owner's card to the owner's gateway — both leave the setting
+    chat silent (t_4749e4ab: ksenia's and evgenia's local cards delivered only through
+    the owner's gateway). The ACL bindings registry answers person → personal profile
+    (first = the person's primary root). An unknown person, a single-user host without a
+    registry, or a broken registry answers ``""`` and the caller keeps its legacy
+    fallback — never a guessed profile.
+    """
+    text = str(origin_user_id or "").strip()
+    if not text:
+        return ""
+    try:
+        import hermes_acl_profiles as _acl
+
+        profiles = _acl.personal_profiles_of(text)
+        return str(profiles[0]) if profiles else ""
+    except Exception:  # health: allow BLE001 -- an unreadable registry must never fail creation
+        return ""
+
+
 def _subscribe_from_binding(
     conn: sqlite3.Connection, task_id: str, *, created_at: Optional[int] = None,
 ) -> bool:
@@ -2168,17 +2192,24 @@ def _subscribe_from_binding(
         return False
     from hermes_cli.kanban_db_notify import _new_sub_watermark
     watermark = _new_sub_watermark(conn, task_id)
+    # A local binding belongs to a PERSON whose own gateway serves the desktop
+    # chat: stamp their personal profile so their gateway claims the row instead
+    # of leaving it unowned (only the dispatcher-lock owner could deliver it).
+    notifier_profile = None
+    if str(row["origin_platform"]).lower() == "local":
+        notifier_profile = resolve_local_notifier_profile(row["origin_user_id"]) or None
     conn.execute(
         """
         INSERT OR IGNORE INTO kanban_notify_subs
             (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
              chat_type, notifier_profile, delivery_mode, delivery_metadata,
              created_at, last_event_id)
-        VALUES (?, ?, ?, ?, ?, NULL, 'dm', NULL, 'notify', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, NULL, 'dm', ?, 'notify', ?, ?, ?)
         """,
         (
             task_id, row["origin_platform"], row["origin_chat_id"],
             row["origin_thread_id"] or "", row["origin_user_id"],
+            notifier_profile,
             json.dumps({"origin_binding": True}, sort_keys=True, separators=(",", ":")),
             int(created_at if created_at is not None else time.time()),
             watermark,
