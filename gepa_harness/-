@@ -1,0 +1,78 @@
+{
+  "path": "/home/hermes/.hermes/profiles/03-software-engineer/cache/scratch/tmpxxf7p_tf/candidate",
+  "skills_count": 1,
+  "skills_with_errors": 1,
+  "skills_with_warnings": 0,
+  "effective_errors": 1,
+  "warnings": 0,
+  "hermes_allowed_errors": 1,
+  "upstream_exit_code": 1,
+  "skills": [
+    {
+      "skill_dir": "/input/candidate",
+      "passed": false,
+      "errors": 2,
+      "warnings": 0,
+      "results": [
+        {
+          "level": "pass",
+          "category": "Structure",
+          "message": "SKILL.md found",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "error",
+          "category": "Frontmatter",
+          "message": "name does not match directory name (expected \"candidate\", got \"requesting-code-review\")",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "pass",
+          "category": "Frontmatter",
+          "message": "name: \"requesting-code-review\" (valid)",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "pass",
+          "category": "Frontmatter",
+          "message": "description: (170 chars)",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "pass",
+          "category": "Frontmatter",
+          "message": "license: \"MIT\"",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "error",
+          "category": "Frontmatter",
+          "message": "metadata[\"hermes\"] value must be a string",
+          "file": "SKILL.md"
+        },
+        {
+          "level": "pass",
+          "category": "Markdown",
+          "message": "no unclosed code fences found"
+        }
+      ],
+      "token_counts": {
+        "files": [
+          {
+            "file": "SKILL.md body",
+            "tokens": 2150
+          }
+        ],
+        "total": 2150
+      },
+      "hermes_allowed_errors": 1,
+      "effective_errors": 1
+    }
+  ],
+  "verdict": "BLOCK",
+  "verdict_note": "ошибки блокируют приёмку",
+  "wrapper_rc": 1,
+  "check_rc": 1,
+  "validator_rev": "9d5e2a880b968c0e",
+  "check_rev": "f7e432c594da41de"
+}
