@@ -332,6 +332,33 @@ def test_fs_read_data_url_rejects_over_cap(client, tmp_path, monkeypatch):
     assert response.status_code == 413
 
 
+def test_fs_read_data_url_rejects_over_cap_without_reading_file(client, tmp_path, monkeypatch):
+    # A preview over the cap must refuse on st_size alone, never base64-read the whole file
+    # (a file near the 300 MB attachment cap would otherwise spike ~700 MB in the process).
+    monkeypatch.setattr(web_server, "_FS_DATA_URL_MAX_BYTES", 3)
+    target = tmp_path / "image.png"
+    target.write_bytes(b"1234")
+
+    def _fail_if_read(*_args, **_kwargs):
+        raise AssertionError("file body was read despite being over the preview cap")
+
+    monkeypatch.setattr(file_routes, "_fs_read_bytes", _fail_if_read)
+
+    response = client.get("/api/fs/read-data-url", params={"path": str(target)})
+
+    assert response.status_code == 413
+
+
+def test_fs_preview_cap_is_below_attachment_limit():
+    # The inline-preview (data-URL) cap must stay independent of and below the webapp attachment
+    # limit: decoupling them is the whole point of the 128 MiB preview cap.
+    from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
+
+    assert web_server._FS_DATA_URL_MAX_BYTES < WEBAPP_ATTACHMENT_MAX_BYTES
+    # The stated preview cap is 128 MiB; keep the constant a clear power-of-two multiple.
+    assert web_server._FS_DATA_URL_MAX_BYTES <= 128 * 1024 * 1024
+
+
 def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeypatch):
     monkeypatch.setattr(web_server, "_FS_DATA_URL_MAX_BYTES", 3)
     target = tmp_path / "report with spaces.pdf"

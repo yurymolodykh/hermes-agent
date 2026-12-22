@@ -263,7 +263,7 @@ def test_browser_file_cleanup_failure_preserves_primary_staging_error(
     assert "target open denied" in exc_info.value.detail
 
 
-def test_largest_browser_upload_is_readable_by_attachment_flow(
+def test_largest_browser_upload_attaches_but_preview_refuses_over_preview_cap(
     tmp_path: Path, monkeypatch
 ):
     payload = b"x" * WEBAPP_ATTACHMENT_MAX_BYTES
@@ -275,14 +275,16 @@ def test_largest_browser_upload_is_readable_by_attachment_flow(
         )
         assert upload.status_code == 200
 
+        # The webapp attachment limit (300 MB) is unchanged and accepts the largest upload;
+        # the inline preview is capped lower (FS_DATA_URL_MAX_BYTES, 128 MiB) so a preview of
+        # that file refuses with 413 instead of base64-ing ~300 MB into a data URL in memory.
         read_back = client.get(
             "/api/fs/read-data-url",
             params={"path": upload.json()["path"]},
             headers={_SESSION_HEADER: "webapp-test-token"},
         )
 
-    assert read_back.status_code == 200
-    assert read_back.json()["dataUrl"].startswith("data:application/octet-stream;base64,")
+    assert read_back.status_code == 413
 
 
 def test_browser_upload_requires_the_server_session(tmp_path: Path, monkeypatch):
