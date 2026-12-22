@@ -365,6 +365,12 @@ class UpGreatMemoryProvider(MemoryProvider):
         self._platform = str(kwargs.get("platform") or "unknown")
         data_dir = home / "upgreat-memory"
         self._store = MemoryStore(data_dir / "memory.db")
+        # Best-effort rejection journal (owner decision 22.12.2026): every memory-guard
+        # firing is appended as one JSONL line under <hermes_home>/upgreat-memory/
+        # guard-rejections.jsonl. Only a hash and a short preview are stored, never the
+        # raw text (no secrets). A log failure must never break the write or cancel the
+        # rejection, so the append is wrapped and the guard still raises.
+        self._guard_log_path = data_dir / "guard-rejections.jsonl"
         if self._embedder is None and not self.config.get("disable_embeddings", False):
             if self._uses_onnx_embedder():
                 # Neural mode: the peerless pinned ONNX embedder (paraphrase-multilingual-
@@ -721,10 +727,43 @@ class UpGreatMemoryProvider(MemoryProvider):
                 return "memory guard: conflicting fact"
         return None
 
-    def _guard_or_raise(self, store: MemoryStore, text: str, *, kind: str) -> None:
+    def _guard_or_raise(
+        self, store: MemoryStore, text: str, *, kind: str, route: str = "tool"
+    ) -> None:
         reason = self._memory_guard_reason(store, text, kind=kind)
         if reason:
+            self._log_guard_rejection(reason, text, kind=kind, route=route)
             raise RejectedMemory(reason)
+
+    def _log_guard_rejection(self, reason: str, text: str, *, kind: str, route: str) -> None:
+        """Best-effort append of one JSONL rejection line.
+
+        The journal line carries ts (ISO UTC), reason, kind, scope, route (tool|mirror),
+        text_sha256, text_len and a <=120-char preview. A failure to write the journal
+        must never cancel the rejection, so every failure path is swallowed (the guard
+        has already decided to reject; the log is purely observational).
+        """
+        if not self.config.get("memory_guard_enabled", False):
+            return
+        try:
+            path = getattr(self, "_guard_log_path", None)
+            if path is None:
+                return
+            record = {
+                "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "reason": reason,
+                "kind": kind,
+                "scope": getattr(self, "_scope", ""),
+                "route": route,
+                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "text_len": len(text),
+                "preview": text[:120],
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001 — best-effort; a log failure must not break the write
+            logging.getLogger(__name__).exception("memory guard rejection journal failed")
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
         if tool_name != "memory_extended":
@@ -739,7 +778,7 @@ class UpGreatMemoryProvider(MemoryProvider):
                 return json.dumps({"status": "read_only_context", "context": self._agent_context})
             if action == "propose":
                 text = self._policy.validate(args.get("content", ""), kind=str(args.get("kind") or "fact"))
-                self._guard_or_raise(store, text, kind=str(args.get("kind") or "fact"))
+                self._guard_or_raise(store, text, kind=str(args.get("kind") or "fact"), route="tool")
                 locator = self._current_source_locator
                 if not locator:
                     # Provenance must never be fabricated; a propose outside any turn is
@@ -819,7 +858,7 @@ class UpGreatMemoryProvider(MemoryProvider):
             )
             return
         text = self._policy.validate(content, kind="preference" if target == "user" else "fact")
-        self._guard_or_raise(store, text, kind="preference" if target == "user" else "fact")
+        self._guard_or_raise(store, text, kind="preference" if target == "user" else "fact", route="mirror")
         deadline = (datetime.now(UTC) + timedelta(days=int(self.config.get("candidate_ttl_days", 14)))).isoformat()
         row = store.add(
             text, kind="preference" if target == "user" else "fact", scope=self._scope,
