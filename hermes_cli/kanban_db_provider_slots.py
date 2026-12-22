@@ -12,6 +12,8 @@ kanban:
     letovo: {day: 1, night: 6}              # daytime window below
   provider_models:                          # optional; defaults to providers.<name>.model
     deepseek-kb: deepseek-v4-flash-local
+  provider_by_model:                        # optional: a card with this model resolved to a
+    qwen4-35b-a3b: letovo-qwen4             #   provider on the mapped endpoint gets that name
   provider_day_window: ["08:00", "20:00"]   # Letovo day/night switch
   provider_day_window_days: [mon, tue, wed, thu, fri]  # default; weekends are always night
 ```
@@ -47,6 +49,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from datetime import time as dt_time
 from datetime import timedelta
@@ -150,6 +153,18 @@ class SlotConfig:
     tz: Any                            # tzinfo
     days: Optional[frozenset[int]] = None  # weekdays the daytime window applies to
     pool_provider: Optional[str] = None
+    model_providers: dict[str, str] = field(default_factory=dict)  # model -> provider
+    provider_endpoints: dict[str, str] = field(default_factory=dict)  # provider -> base_url
+
+    def is_pool_endpoint(self, provider: Optional[str]) -> bool:
+        """True when ``provider`` spends a key of the pool (same endpoint or the pool name)."""
+        if not provider:
+            return False
+        if provider == self.pool_provider:
+            return True
+        url = self.provider_endpoints.get(provider)
+        pool_url = self.provider_endpoints.get(self.pool_provider or "")
+        return bool(url and pool_url and url == pool_url)
 
     def limit(self, provider: str, now: Optional[float] = None) -> Optional[int]:
         """Concurrent cards allowed for ``provider`` at ``now``; ``None`` = uncapped."""
@@ -227,6 +242,27 @@ def _provider_model_map() -> dict[str, str]:
     return out
 
 
+def _provider_endpoints() -> dict[str, str]:
+    """``providers.<name>.base_url`` — the endpoint each provider name resolves to.
+
+    Behind ``kanban.provider_by_model``: the mapped provider is the SAME endpoint
+    under a second name, so only a card resolved to that endpoint is remapped.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        providers = (load_config_readonly() or {}).get("providers") or {}
+    except Exception:  # health: allow BLE001 -- an unreadable config only costs the pairing
+        return {}
+    out: dict[str, str] = {}
+    for name, entry in providers.items():
+        if isinstance(entry, dict):
+            url = entry.get("base_url")
+            if isinstance(url, str) and url.strip():
+                out[str(name)] = url.strip().rstrip("/").lower()
+    return out
+
+
 def load_slot_config() -> Optional[SlotConfig]:
     """The usable slot configuration, or ``None`` (= today's single-gate behaviour)."""
     section = _kanban_section()
@@ -248,6 +284,13 @@ def load_slot_config() -> Optional[SlotConfig]:
         for name, value in raw_models.items():
             if isinstance(value, str) and value.strip():
                 models[str(name)] = value.strip()
+    model_providers: dict[str, str] = {}
+    raw_by_model = section.get("provider_by_model")
+    if isinstance(raw_by_model, dict):
+        for model_name, provider_name in raw_by_model.items():
+            if (isinstance(model_name, str) and model_name.strip()
+                    and isinstance(provider_name, str) and provider_name.strip()):
+                model_providers[model_name.strip()] = provider_name.strip()
     window = DEFAULT_DAY_WINDOW
     raw_window = section.get("provider_day_window")
     if isinstance(raw_window, (list, tuple)) and len(raw_window) == 2:
@@ -276,6 +319,7 @@ def load_slot_config() -> Optional[SlotConfig]:
     return SlotConfig(
         order=tuple(dict.fromkeys(order)), slots=slots, models=models,
         day_window=day_window, tz=tz, days=days, pool_provider=_pool_provider(),
+        model_providers=model_providers, provider_endpoints=_provider_endpoints(),
     )
 
 
@@ -380,15 +424,58 @@ def _capacity_left(cfg: SlotConfig, provider: str, counts: dict[str, int],
     return True
 
 
+def _model_target(cfg: SlotConfig, model: Optional[str]) -> Optional[str]:
+    """``kanban.provider_by_model`` -> the provider name a ``model`` card must get."""
+    name = _text(model)
+    if not name:
+        return None
+    return cfg.model_providers.get(name) or None
+
+
+def _remapped(cfg: SlotConfig, model: Optional[str], provider: str,
+              source: str, reserved: int = 0) -> Optional[Assignment]:
+    """The model's mapped provider when ``provider`` is the same endpoint under its base name.
+
+    Owner's rule (22.12.2026): a qwen4 card must not spend
+    ``kanban.provider_slots.letovo``. A card whose ``model_override`` is listed
+    under ``kanban.provider_by_model`` and whose resolved provider sits on the
+    mapped provider's endpoint is handed the mapped name (``letovo-qwen4``),
+    which the slot table does not name — no quota of the base provider is
+    spent, and the key pool follows the endpoint as it always did. A card
+    resolved to a different endpoint (halogen, deepseek-kb) is not touched.
+    """
+    target = _model_target(cfg, model)
+    if not target or target == provider:
+        return None
+    base_url = cfg.provider_endpoints.get(provider)
+    target_url = cfg.provider_endpoints.get(target)
+    if not base_url or base_url != target_url:
+        return None
+    if cfg.is_pool_endpoint(target):
+        # The mapped name is outside the SLOT table, not outside the KEY pool:
+        # the pool still bounds how many keys the endpoint can hand out.
+        from hermes_cli.kanban_db_keypool import keypool_free_slots
+
+        if keypool_free_slots() - reserved <= 0:
+            return None
+    return Assignment(provider=target, model=_text(model), source=source)
+
+
 def choose(cfg: SlotConfig, counts: dict[str, int], *, pinned: Optional[str],
-           now: Optional[float] = None, reserved: int = 0) -> Optional[Assignment]:
+           now: Optional[float] = None, reserved: int = 0,
+           model: Optional[str] = None) -> Optional[Assignment]:
     """Pick the provider for one card; ``None`` = no capacity anywhere.
 
     A pinned provider is tried alone (the queue never moves a pin), then the
     configured order. ``counts`` is the live tally the caller keeps for this
-    tick, so two cards in one tick cannot both take the last slot.
+    tick, so two cards in one tick cannot both take the last slot. ``model``
+    is the card's ``model_override``: see :func:`_remapped` for the
+    ``kanban.provider_by_model`` hand-out.
     """
     if pinned:
+        remapped = _remapped(cfg, model, pinned, "pin", reserved)
+        if remapped is not None:
+            return remapped
         if pinned not in cfg.slots:
             # A pin to an unmanaged provider keeps its own key/endpoint: the
             # slot table only governs providers it names.
@@ -397,6 +484,10 @@ def choose(cfg: SlotConfig, counts: dict[str, int], *, pinned: Optional[str],
             return Assignment(provider=pinned, model=cfg.models.get(pinned), source="pin")
         return None
     for provider in cfg.order:
+        remapped = _remapped(cfg, model, provider, "queue", reserved)
+        if remapped is not None:
+            # The mapped name is outside the slot table: no quota is spent.
+            return remapped
         if _capacity_left(cfg, provider, counts, now, reserved):
             return Assignment(provider=provider, model=cfg.models.get(provider), source="queue")
     return None
@@ -434,12 +525,16 @@ def choose_for_row(row: Any, cfg: SlotConfig, counts: dict[str, int],
     """
     try:
         pinned = _provider_name(row["provider_override"]) or None
-        assignment = choose(cfg, counts, pinned=pinned, now=now, reserved=reserved)
+        card_model = _text(row["model_override"]) or None
+        assignment = choose(cfg, counts, pinned=pinned, now=now, reserved=reserved,
+                            model=card_model)
         if assignment is None:
             return None
         if assignment.source == "pin":
-            model = _text(row["model_override"]) or assignment.model
+            model = card_model or assignment.model
             return Assignment(provider=assignment.provider, model=model, source="pin")
+        if card_model and assignment.provider == _model_target(cfg, card_model):
+            return Assignment(provider=assignment.provider, model=card_model, source="queue")
         return assignment
     except Exception:  # health: allow BLE001 -- slot bookkeeping must never stop a tick
         log.warning("provider slots: choosing a provider failed", exc_info=True)

@@ -102,6 +102,11 @@ def provider_slots_defaults() -> dict:
                             for a provider with a narrower lane inside ``provider_day_window``.
                             A provider the table does not name is uncapped.
     ``provider_models``     optional model per provider; falls back to ``providers.<name>.model``.
+    ``provider_by_model``   optional model -> provider: a card whose ``model_override`` is
+                            listed and whose resolved provider sits on that provider's
+                            endpoint is handed the mapped provider name instead (the slot
+                            table does not name it, so no quota of the base provider is
+                            spent). Absent = every card keeps the pin/queue provider.
     ``provider_day_window`` ["HH:MM", "HH:MM"] for the day/night split (default 08:00-20:00 MSK).
     ``provider_day_window_days`` weekday names (``mon``..``sun``) or numbers (``0``..``6``,
                             Monday = 0) on which ``provider_day_window`` applies. A day not in
@@ -115,6 +120,7 @@ def provider_slots_defaults() -> dict:
         "provider_order": None,
         "provider_slots": None,
         "provider_models": None,
+        "provider_by_model": None,
         "provider_day_window": None,
         # The Mon–Fri list is the shipped default on purpose (kept in lockstep with
         # ``kanban_db_provider_slots.DEFAULT_PROVIDER_DAY_WINDOW_DAYS``): a config.yaml

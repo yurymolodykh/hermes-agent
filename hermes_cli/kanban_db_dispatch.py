@@ -3105,7 +3105,9 @@ def _note_pool_handout(assignment: Any, slot_cfg: Any,
     """
     if assignment is None or slot_cfg is None or pool_tally is None:
         return
-    if getattr(assignment, "provider", None) == getattr(slot_cfg, "pool_provider", None):
+    # A provider mapped onto the pool's endpoint (``kanban.provider_by_model``,
+    # e.g. letovo-qwen4) spends a pool key just like the pool provider itself.
+    if slot_cfg.is_pool_endpoint(getattr(assignment, "provider", None)):
         pool_tally["n"] = pool_tally.get("n", 0) + 1
 
 
