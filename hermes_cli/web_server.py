@@ -37,7 +37,6 @@ PROJECT_ROOT = Path(project_root_str())
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
 from hermes_cli.version_info import get_version_info
 
@@ -676,7 +675,13 @@ elif _GATEWAY_HEALTH_TIMEOUT > _GATEWAY_HEALTH_TIMEOUT_MAX:
 
 
 _MANAGED_FILE_MAX_BYTES = 100 * 1024 * 1024
-_FS_DATA_URL_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES
+# Inline preview ("read-data-url" data URL) is capped at 128 MiB independently of the
+# webapp attachment limit: the preview base64-encodes the whole file and holds the decoded
+# copy plus its base64 in memory at once, so a preview near the 300 MB attachment cap would
+# spike ~700 MB in the gateway process. The attachment limit (WEBAPP_ATTACHMENT_MAX_BYTES,
+# 300 MB) still governs uploads/staging; a preview of a file above the cap refuses with 413
+# instead of reading and base64-ing it whole.
+_FS_DATA_URL_MAX_BYTES = 128 * 1024 * 1024
 # Multipart uploads stream to a temp file in fixed chunks and rename into
 # place: constant memory, no base64 inflation, no proxy body-size 502s (NS-501).
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
