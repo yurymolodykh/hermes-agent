@@ -158,7 +158,7 @@ _SURFACE_PATH = re.compile(
 # Merging a moving head and re-running a full suite: the work that made the looping
 # card loop, and the one axis an acceptance-item count can never see.
 _INTEGRATION = re.compile(
-    r"(?i)(?:\bmerge\b|слияни|слить|влит|собрать дерево|сборк[аиу]|run_tests"
+    r"(?i)(?:\bmerge\b|\bслияни|\bслить\b|\bвлит|собрать дерево|\bсборк[аиу]|run_tests"
     r"|полный набор тестов|full test suite)"
 )
 #: Корень, от которого разрешаются относительные пути в теле: платформенный

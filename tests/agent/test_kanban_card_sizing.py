@@ -370,3 +370,17 @@ def test_relative_and_absolute_path_of_one_file_is_one_surface():
         "- `durable/policies/REGISTRY.md`\n"
     )
     assert count_proof_surfaces(body) == 1
+
+
+def test_integration_detector_needs_a_word_boundary_not_a_substring():
+    """«перечислить»/«вычислить»/«причислить» contain «слить» as a substring but name
+    no merge: the detector must not flag them (t_ee40e5f5 was refused verdict=trim for
+    the word «перечислить» in its body), while a real merge still matches."""
+    from agent.kanban_card_sizing import has_integration_work
+
+    assert not has_integration_work("перечислить источники")
+    assert not has_integration_work("вычислить объём")
+    assert not has_integration_work("причислить к разделу")
+    assert has_integration_work("слить ветку")
+    assert has_integration_work("слить в main")
+    assert has_integration_work("слияние ветки")
