@@ -33,7 +33,7 @@ def test_managed_turn_is_scope_wrapped_when_a_user_bus_exists(monkeypatch):
     monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: True)
     monkeypatch.setattr(
         process_registry, "_build_systemd_scope_argv",
-        lambda argv, unit_suffix: ["systemd-run", "--user", "--scope", f"--unit=hermes-worker-{unit_suffix}", *argv],
+        lambda argv, unit_suffix, *, slice_name=None: ["systemd-run", "--user", "--scope", f"--unit=hermes-worker-{unit_suffix}", *argv],
     )
 
     argv = smw._restart_safe_managed_argv(_ARGV, "session-abc")
