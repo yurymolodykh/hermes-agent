@@ -24,10 +24,12 @@ from gateway.kanban_watchers_common import _list_boards, _to_thread_process_serv
 from gateway.owner_delivery_policy import (
     CLASS_FINAL_ARTIFACT,
     CLASS_NEEDS_ATTENTION,
+    DECISION_QUESTION_CLIP,
     REASON_FOREIGN_USER,
     OwnerDeliveryConfig,
     artifact_paths,
     classify_kanban_event,
+    decision_question_text,
     deliverable_artifacts,
     filter_artifacts,
     foreign_recipient,
@@ -1148,6 +1150,33 @@ def _first_line(text: str, limit: int) -> str:
     return lines[0][:limit] if lines else text[:limit]
 
 
+def _event_is_decision(n: Any, ev: Any) -> bool:
+    """Whether ``ev`` is a decision on this channel (claim-time category, else live classify)."""
+    category = n.event_category(ev) or n._classify_kind(ev)
+    return category == CLASS_NEEDS_ATTENTION
+
+
+def _decision_clip(n: Any, ev: Any, status_limit: int) -> int:
+    """Clip limit for an event's text: a decision carries a question the reader must ANSWER,
+    so it travels whole (``DECISION_QUESTION_CLIP``); a plain status line keeps its short clip."""
+    return DECISION_QUESTION_CLIP if _event_is_decision(n, ev) else status_limit
+
+
+def _fmt_blocked(ev, n) -> tuple:
+    return t("gateway.kanban.ping.blocked", head=n.head,
+             reason=_clip(ev, "reason", "gateway.kanban.ping.reason_suffix",
+                          _decision_clip(n, ev, 160))), None, None
+
+
+def _fmt_commented(ev, n) -> tuple:
+    # A question-comment is a decision (``commented:question``): its full text travels, a
+    # routine note keeps the historical 600-char preview.
+    return t("gateway.kanban.ping.commented", head=n.head,
+             author=_clip(ev, "author", "gateway.kanban.ping.comment_author", 60),
+             preview=_clip(ev, "preview", "gateway.kanban.ping.comment_body",
+                           _decision_clip(n, ev, 600))), None, None
+
+
 def _fmt_completed(ev, n) -> tuple:
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
@@ -1230,10 +1259,7 @@ def _fmt_timed_out(ev, n) -> tuple:
 # never wake the creator.
 _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "completed": _fmt_completed,
-    "blocked": lambda ev, n: (
-        t("gateway.kanban.ping.blocked", head=n.head, reason=_clip(ev, "reason", "gateway.kanban.ping.reason_suffix", 160)),
-        None, None,
-    ),
+    "blocked": _fmt_blocked,
     "gave_up": _fmt_gave_up,
     "crashed": lambda ev, n: (t("gateway.kanban.ping.crashed", head=n.head), None, None),
     "timed_out": _fmt_timed_out,
@@ -1241,12 +1267,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "review_requested": _fmt_review_requested,
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
-    "commented": lambda ev, n: (
-        t("gateway.kanban.ping.commented", head=n.head,
-          author=_clip(ev, "author", "gateway.kanban.ping.comment_author", 60),
-          preview=_clip(ev, "preview", "gateway.kanban.ping.comment_body", 600)),
-        None, None,
-    ),
+    "commented": _fmt_commented,
 }
 
 
@@ -1285,6 +1306,11 @@ class _KanbanNotification:
         # Worker handoff carried into the synthetic wake turn so the woken
         # creator doesn't re-decompose work already on the board.
         self.wake_handoff = self.wake_review_detail = self.session_key = self.synth = ""
+        # The full question a decision event carries (block reason / question-comment), and the
+        # rendered question-comment message. Both ride into the wake text / passive row so the
+        # setting chat sees the QUESTION, not just "blocked" (card t_778057f5).
+        self.wake_question = ""
+        self.question_comment_msg = ""
         # Deterministic name of the work being woken for: ``"<task_id>:<highest event id>"`` of the
         # batch forming THIS wake. It rides the wake's admission identity, so a re-delivery of the
         # same card event is recognised as a duplicate instead of admitting a second turn.
@@ -1544,6 +1570,12 @@ class _KanbanNotification:
             self.wake_review_detail = review_detail
         if self.policy_active:
             msg = self._owner_facing_text(ev, msg)
+        if _event_is_decision(self, ev):
+            question = decision_question_text(getattr(ev, "payload", None))
+            if question:
+                self.wake_question = question
+                if ev.kind == "commented":
+                    self.question_comment_msg = msg
         return msg
 
     def _owner_facing_text(self, ev: Any, msg: str) -> str:
@@ -1558,9 +1590,11 @@ class _KanbanNotification:
             if summary and summary[:60] not in msg:
                 msg += "\n" + _first_line(summary, 400)
         elif category == CLASS_NEEDS_ATTENTION:
-            reason = str(payload.get("reason") or "").strip()
+            # The decision's substance IS its question — carry it whole (decision clip), the
+            # 160-char status clip is for status lines, not for a question the owner answers.
+            reason = decision_question_text(payload)
             if reason and reason[:40] not in msg:
-                msg += "\n" + t("gateway.kanban.ping.reason_suffix", reason=reason[:400])
+                msg += "\n" + t("gateway.kanban.ping.reason_suffix", value=reason)
         return msg
 
     def build_wake_text(self) -> None:
@@ -1595,6 +1629,7 @@ class _KanbanNotification:
             }
             self.wake_kinds = {k for k in self.wake_kinds if not self._decision_is_foreign()}
         self.passive_final_kinds = set()
+        self.passive_question_kinds = set()
         self.passive_session_key = ""
         if not self.delivers_passively:
             # The final events this batch carries that a passive channel would have delivered via
@@ -1603,6 +1638,14 @@ class _KanbanNotification:
             self.passive_final_kinds = {
                 k for k in ({ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS})
                 if self._category_for_kind(k) == CLASS_FINAL_ARTIFACT
+            }
+            # A question-comment is a decision but NOT a wake kind: on a channel whose send() is
+            # a no-op (desktop local) it must still become a visible message — recorded as a
+            # passive display row, the same mechanism finals use — instead of vanishing (card
+            # t_778057f5: "комментарий-вопрос не должен подавляться молча").
+            self.passive_question_kinds = {
+                ev.kind for ev in self.d["events"]
+                if ev.kind == "commented" and self._category_for_kind(ev.kind) == CLASS_NEEDS_ATTENTION
             }
             self.passive_session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
         # A decision (blocked / needs your input) is only actionable while the card STILL needs the
@@ -1659,6 +1702,11 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
+        # A decision wake must show the QUESTION the owner has to answer, not just "blocked"
+        # (card t_778057f5: on the desktop chat the wake text was the only visible message and
+        # it carried no reason at all).
+        if self.wake_question:
+            synth += "\n" + t("gateway.kanban.wake.question", question=self.wake_question)
         return synth + "\n\n" + t("gateway.kanban.wake.guidance")
 
     def _log_woke(self) -> None:
@@ -2091,6 +2139,7 @@ class _KanbanNotification:
                     continue
                 self.d = {**self.d, "events": events}
                 self.wake_handoff = self.wake_review_detail = ""
+                self.wake_question = self.question_comment_msg = ""
                 for ev in events:
                     self.format_event(ev)
                 self.build_wake_text()
@@ -2137,7 +2186,7 @@ class _KanbanNotification:
                 if self.passive_final_kinds:
                     # A channel with no passive send (desktop local): record the final event as a
                     # passive display row so the chat shows it WITHOUT running a turn. A failed
-                    # write must rewind the claim (raises), never be counted as delivered.
+                    # write must rewind the claim (raises), never be counted as a delivery.
                     from gateway.wake import persist_kanban_passive_delivery
                     if not self.passive_session_key:
                         raise RuntimeError(
@@ -2149,6 +2198,21 @@ class _KanbanNotification:
                     for k in sorted(self.passive_final_kinds):
                         record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
                                          chat_id=str(self.sub.get("chat_id") or ""), reason="passive_local:final")
+                if self.passive_question_kinds:
+                    # A question-comment on a channel whose send() is a no-op (desktop local):
+                    # the rendered question becomes a passive display row — a visible message
+                    # with the FULL question, no agent turn (the finals mechanism above).
+                    from gateway.wake import persist_kanban_passive_delivery
+                    if not self.passive_session_key:
+                        raise RuntimeError(
+                            f"kanban notifier: no session to deliver question of {self.task_id} passively")
+                    await persist_kanban_passive_delivery(
+                        self.runner, text=self.question_comment_msg or self.wake_question,
+                        session_id=self.passive_session_key, notify_category="result",
+                    )
+                    for k in sorted(self.passive_question_kinds):
+                        record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                                         chat_id=str(self.sub.get("chat_id") or ""), reason="passive_local:question")
                 if self.wake_kinds:
                     wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}

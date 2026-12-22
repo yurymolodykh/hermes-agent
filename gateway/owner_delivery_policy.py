@@ -285,6 +285,46 @@ def _is_terminal_assignee(task: Any, suppress_terminal_assignees: Sequence[str])
     return bool(assignee) and assignee in {a.strip().lower() for a in suppress_terminal_assignees}
 
 
+#: A comment that carries a question mark (ASCII or fullwidth) asks the reader something and
+#: is therefore a decision, not a service note. Deliberately narrow: reusing the cron lane's
+#: prose markers (``_CRON_QUESTION_MARKERS``) here would reclassify routine handoff notes that
+#: merely mention a choice.
+_QUESTION_COMMENT_RE = re.compile(r"[?？]")
+
+#: How much of a decision's question the delivery path must carry undamaged. The status ping
+#: clips at 160 (a one-line status); a question the owner must ANSWER is not a status line —
+#: the whole question travels (card t_778057f5: "блокировочный вопрос обрезается до 160 знаков").
+DECISION_QUESTION_CLIP = 1200
+
+
+def comment_is_question(payload: Mapping[str, Any] | None) -> bool:
+    """Whether a ``commented`` event payload asks the reader something.
+
+    A comment carrying a question mark (Latin or Cyrillic-adjacent fullwidth) is a question
+    requiring an answer, not a service note: suppressing it silently is exactly the complaint
+    the owner raised 22.12.2026 ("вопросы пишутся в текст карточки, пользователь не узнает").
+    Comments without a question mark keep the old ``service:commented`` behaviour unchanged.
+    """
+    p = payload if isinstance(payload, dict) else {}
+    text = str(p.get("preview") or p.get("body") or "")
+    return bool(_QUESTION_COMMENT_RE.search(text))
+
+
+def decision_question_text(payload: Mapping[str, Any] | None) -> str:
+    """The full question text a decision event carries, read from ONE structured place.
+
+    Priority: an explicit ``question`` field (the canonical name the author-duplicate lane
+    already recognises) → the block ``reason`` → a comment's ``preview``/``body``. Capped at
+    :data:`DECISION_QUESTION_CLIP`, never raises, ``""`` when the event carries no question.
+    """
+    p = payload if isinstance(payload, dict) else {}
+    for key in ("question", "reason", "preview", "body"):
+        value = str(p.get(key) or "").strip()
+        if value:
+            return " ".join(value.split())[:DECISION_QUESTION_CLIP]
+    return ""
+
+
 # health: allow CC -- AC-6 (owner decision 16.12) adds the named-lane terminal branch
 def classify_kanban_event(
     *,
@@ -312,6 +352,9 @@ def classify_kanban_event(
 
     ``reason`` is the machine-readable why, written to the suppression journal for every
     event that returns ``None`` so nothing disappears silently.
+
+    A ``commented`` event whose text asks a question is a ``decision`` (``commented:question``)
+    — a question the setting chat must answer; a plain comment stays machine flow.
     """
     kind = (kind or "").strip()
     payload = payload or {}
@@ -395,7 +438,15 @@ def classify_kanban_event(
             return None, f"{REASON_NO_ARTIFACT_COMPLETION}:no_artifacts:summary_only"
         # HEAD's spelling stays untouched: the suppression journal is already written with it.
         return None, "service:empty_completed"
-    if kind in {"review_requested", "changes_requested", "commented", "archived", "unblocked"}:
+    if kind == "commented":
+        # A comment that ASKS something is a question requiring a decision — it must reach the
+        # setting chat like any other decision (card t_778057f5: a question written as a plain
+        # comment used to vanish into the suppression journal as ``service:commented``).
+        # Comments without a question keep the old silent-service behaviour unchanged.
+        if comment_is_question(payload):
+            return "decision", "commented:question"
+        return None, "service:commented"
+    if kind in {"review_requested", "changes_requested", "archived", "unblocked"}:
         return None, f"service:{kind}"
     return None, f"service:{kind or 'unknown'}"
 

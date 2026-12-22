@@ -2518,7 +2518,7 @@ def task_graph_context(conn: sqlite3.Connection, task_id: str) -> dict:
 
 # How much of a comment body travels in the ``commented`` event for delivery to a chat.
 # Long notes stay whole in ``task_comments``; the event only carries what a ping can render.
-_COMMENT_PREVIEW_CHARS = 600
+_COMMENT_PREVIEW_CHARS = 1200
 
 
 def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) -> int:
@@ -2536,7 +2536,10 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
             "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
         )
         # The bounded preview is what lets a subscribed chat receive the note itself rather
-        # than a bare "someone commented". Redacted at the source: board events are durable
+        # than a bare "someone commented". The bound matches the decision-question clip
+        # (``owner_delivery_policy.DECISION_QUESTION_CLIP``): a question asked in a comment is
+        # delivered whole, so the stored preview must not be the place that truncates it.
+        # Redacted at the source: board events are durable
         # and the notifier delivers them outside the profile that wrote the comment.
         preview = body.strip()
         if len(preview) > _COMMENT_PREVIEW_CHARS:

@@ -19,12 +19,15 @@ from gateway.owner_delivery_policy import (
     CLASS_FINAL_ARTIFACT,
     CLASS_NEEDS_ATTENTION,
     CLASS_SESSION_REPLY,
+    DECISION_QUESTION_CLIP,
     DEFAULT_ARTIFACT_EXTENSIONS,
     OwnerDeliveryConfig,
     REASON_CARD_CREATION_WRAPPER,
     classify_kanban_event,
     classify_message,
     classify_session_reply,
+    comment_is_question,
+    decision_question_text,
     digest_key_for,
     digest_was_delivered,
     filter_artifacts,
@@ -1263,3 +1266,103 @@ def test_unbound_card_is_journalled_no_origin_chat_and_never_delivered(run_tick)
     assert adapter.documents == []
     rows = run_tick.rows()
     assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "no-origin-chat")]
+
+
+# --- a question requiring a decision reaches the setting chat (t_778057f5) ------------
+
+# > 160 chars: the historical status-clip length. The whole question must arrive, not a clip.
+_LONG_QUESTION = (
+    "Прежде чем продолжить, нужно ваше решение по архивации отчётов: вариант A — ежедневный "
+    "снимок на Nextcloud с ретеншеном девяносто дней; вариант B — еженедельный архив tar.gz "
+    "в объектное хранилище с версионированием; вариант C — ручная выгрузка по запросу. "
+    "Какой вариант принимаем?"
+)
+
+
+def test_question_comment_is_a_decision_plain_comment_is_not():
+    category, reason = classify_kanban_event(kind="commented", payload={"preview": _LONG_QUESTION})
+    assert (category, reason) == ("decision", "commented:question")
+    assert classify_kanban_event(kind="commented", payload={"preview": "готово, смотрите"}) == (
+        None, "service:commented")
+    assert comment_is_question({"body": "Какой вариант?"}) is True
+    assert comment_is_question({"body": "готово"}) is False
+
+
+def test_decision_question_text_field_priority_and_cap():
+    assert decision_question_text({"question": "A?", "reason": "B?", "preview": "C?"}) == "A?"
+    assert decision_question_text({"reason": "B?", "preview": "C?"}) == "B?"
+    assert decision_question_text({"preview": "C?"}) == "C?"
+    assert decision_question_text({}) == ""
+    assert len(decision_question_text({"question": "д" * (DECISION_QUESTION_CLIP + 500)})) == DECISION_QUESTION_CLIP
+
+
+def test_question_comment_reaches_telegram_in_full_and_is_not_suppressed(run_tick):
+    """Комментарий-вопрос не подавляется молча (service:commented) и доходит целиком (>160)."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="question card", assignee="worker")
+        _sub(tid, "telegram")
+        kb.add_comment(conn, tid, author="worker", body=_LONG_QUESTION)
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1, "the question-comment must be delivered"
+    assert _LONG_QUESTION in adapter.sent[0]["text"], "the full question travels, not a 160-char clip"
+    assert adapter.handled == [], "a question-comment is a passive decision: no wake turn"
+    assert run_tick.rows() == [], "nothing about a question may vanish into the suppression journal"
+
+
+def test_blocked_question_over_160_chars_arrives_in_full(run_tick):
+    """Блокировочный вопрос длиннее 160 знаков доходит целиком (decision clip 1200)."""
+    _blocked_task(reason=_LONG_QUESTION)
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1
+    assert _LONG_QUESTION in adapter.sent[0]["text"]
+    assert run_tick.rows() == []
+
+
+def test_question_comment_reaches_local_platform_unchanged(run_tick):
+    """local (десктоп) не покрыт политикой — вопрос и там не должен подавляться."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="desktop question", assignee="worker")
+        _sub(tid, "local")
+        kb.add_comment(conn, tid, author="worker", body=_LONG_QUESTION)
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy(), platform=Platform.LOCAL)
+    assert len(adapter.sent) == 1
+    assert _LONG_QUESTION in adapter.sent[0]["text"]
+    assert run_tick.rows() == []
+
+
+def test_question_reaches_a_non_owner_telegram_user(run_tick):
+    """У decision-полосы нет owner-гейта: вопрос доходит в чат постановки любого пользователя."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="user card", assignee="worker")
+        _sub(tid, "telegram", chat_id="user-900-not-owner")
+        kb.add_comment(conn, tid, author="worker", body=_LONG_QUESTION)
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1
+    assert _LONG_QUESTION in adapter.sent[0]["text"]
+    assert run_tick.rows() == []
+
+
+def test_comment_preview_carries_a_full_question(run_tick):
+    """The stored preview bound must not be where a question gets truncated."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="preview bound", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body=_LONG_QUESTION)
+        events = kb.list_events(conn, tid)
+    finally:
+        conn.close()
+    commented = [e for e in events if e.kind == "commented"]
+    assert commented and (commented[-1].payload or {})["preview"] == _LONG_QUESTION

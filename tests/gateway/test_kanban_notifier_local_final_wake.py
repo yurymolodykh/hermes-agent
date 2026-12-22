@@ -90,6 +90,9 @@ def _notification(*, push: bool, passive: bool, kinds, delivery_mode=None, servi
     note.wake_agent = True
     note.wake_handoff = None
     note.wake_review_detail = None
+    note.wake_question = ""
+    note.question_comment_msg = ""
+    note.head = "t_test"
     note.suppressed_foreign_kinds = set()
     note.passive_final_kinds = set()
     note.policy_active = True
@@ -348,3 +351,55 @@ def test_passive_delivery_reads_the_capability_not_the_platform_name():
         runner=SimpleNamespace(adapters={"weird-desktop-name": _LocalAdapter()}, _profile_adapters={})
     )
     assert n._Collector._platform_supports_passive_delivery(fake, "weird-desktop-name") is False
+
+
+# --- question-comments on a channel whose send() is a no-op (t_778057f5) ----------------
+
+_QUESTION = (
+    "Нужно ваше решение: продолжить публикацию отчёта в текущем виде или дождаться "
+    "проверки фактов редактором, что займёт ещё два рабочих дня?"
+)
+
+
+def _question_note(*, passive: bool, kind: str = "commented", service=(), preview=_QUESTION):
+    note = _notification(push=True, passive=passive, kinds=[kind], service=service)
+    note.d["events"][0].payload = {"author": "worker", "preview": preview}
+    return note
+
+
+def test_question_comment_lands_passively_on_local(monkeypatch):
+    """A question-comment on desktop local (send() is a no-op) becomes a visible passive row,
+    NOT a silent drop and NOT a wake turn."""
+    _set_origin(monkeypatch)
+    note = _question_note(passive=False)
+    note.build_wake_text()
+    assert "commented" not in note.wake_kinds
+    assert "commented" in note.passive_question_kinds
+    assert note.passive_session_key == "local-session"
+
+
+def test_plain_comment_never_lands_passively_or_wakes(monkeypatch):
+    _set_origin(monkeypatch)
+    note = _question_note(passive=False, service=("commented",), preview="готово, смотрите")
+    note.build_wake_text()
+    assert "commented" not in note.wake_kinds
+    assert "commented" not in note.passive_question_kinds
+
+
+def test_question_comment_is_not_passive_on_a_passive_channel(monkeypatch):
+    """Telegram-like channels deliver the question via the ordinary ping — no passive row."""
+    _set_origin(monkeypatch)
+    note = _question_note(passive=True)
+    note.build_wake_text()
+    assert note.passive_question_kinds == set()
+
+
+def test_decision_wake_text_carries_the_full_question(monkeypatch):
+    """The desktop wake must show the QUESTION the owner has to answer, not just 'blocked'."""
+    _set_origin(monkeypatch)
+    note = _notification(push=True, passive=False, kinds=["blocked"])
+    note.d["events"][0].payload = {"kind": "needs_input", "reason": _QUESTION}
+    note.format_event(note.d["events"][0])
+    note.build_wake_text()
+    assert "blocked" in note.wake_kinds
+    assert _QUESTION in note.synth, "the wake text must carry the whole question"
