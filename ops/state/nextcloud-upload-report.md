@@ -47,13 +47,116 @@ _Карточка t_e2245cc4 (ребёнок t_ff895ddb). Дата снятия 
 |---|---|---|---|---|---|
 | hermes-durable (t_0ece5536) | 3446 | 3 580 469 099 | 3444 | ~3.333 GiB | расхождение 2 — файлы `runaway-guard/*` переписываются на ходу |
 | hermes-durable-results (t_0ece5536) | 29 900 | 2 601 669 093 | 3 865→… (докачивается службой) | — | служба ещё качает; в 5 GiB целиком не влезает |
-| hermes-rag-techcontest (t_1d30e5f5) | 12 941 | 4 915 227 524 | качается (96–99 файлов / 07:34) | — | служба активна (07:26→) |
-| hermes-rag-archeo (t_1d30e5f5) | 307 | 2 893 951 581 | 0 | n/a | не начато (очередь) |
-| hermes-rag-deployments (t_1d30e5f5) | 1734 | 3 075 509 503 | 0 | n/a | не начато (очередь) |
-| hermes-kanban-attachments (t_1d30e5f5) | 2638 | 2 585 566 646 | 0 | n/a | не начато (очередь) |
+| hermes-rag-techcontest (t_1d30e5f5) | 12 938 | 4 915 227 408 | 667 | 4 496 375 525 | идёт выгрузка (09:12 MSK), см. раздел ниже |
+| hermes-rag-archeo (t_1d30e5f5) | 302 | 2 893 950 770 | 0 | 0 | не начато (directory not found) |
+| hermes-rag-deployments (t_1d30e5f5) | 1 734 | 3 075 509 503 | 0 | 0 | не начато (directory not found) |
+| hermes-kanban-attachments (t_1d30e5f5) | 2 638 | 2 585 566 646 | 0 | 0 | не начато (directory not found) |
 
 > Облачные числа сестринских деревьев уточняются в их собственных разделах отчёта; здесь
 > воспроизведены значения из тел карточек/журнала службы на момент закрытия.
+
+## RAG-корпуса и вложения — сверка на 2026-12-22 09:12 MSK
+
+На момент снятия сверки служба `ops-nextcloud-upload.service` (MainPID 3019149, rclone pid 3185421)
+всё ещё выгружает первую пару — `hermes-rag-techcontest`; три остальные пары ещё не начаты
+(`rclone lsf` → `directory not found`). Числа локальной стороны сняты `du -sb`/`find -type f`,
+облачной — `rclone ls` (файлы/байты) и `rclone size`/`lsf -R --files-only` (количество).
+
+| папка (локально ← облако) | файлов локально | байт локально | файлов в облаке | байт в облаке | расхождение |
+|---|---:|---:|---:|---:|---|
+| `hermes-rag-techcontest` ← `~/.hermes/skills/_techcontest_shared/knowledge_base` | 12 938 | 4 915 227 408 | 667 | 4 496 375 525 | идёт выгрузка (не завершена); разница 418 851 883 Б — 2 transient `cache/warm-*.json`, исчезнувших при копировании (ERROR lstat no such file в журнале), плюс ещё не переданные файлы; часть `extracted/` (12 191 мелкий файл) передаётся 4 потоками |
+| `hermes-rag-archeo` ← `~/.hermes/skills/_archeo_shared/knowledge_base` | 302 | 2 893 950 770 | 0 | 0 | не начата: `directory not found`; в дереве крупные архивы (chunked webdav upload, ожидается длинный проход) |
+| `hermes-rag-deployments` ← `~/.hermes/rag-deployments` | 1 734 | 3 075 509 503 | 0 | 0 | не начата: `directory not found` |
+| `hermes-kanban-attachments` ← `~/.hermes/kanban/attachments` | 2 638 | 2 585 566 646 | 0 | 0 | не начата: `directory not found` |
+| **ИТОГО 4 дерева** | **17 612** | **13 470 254 327** | **667** | **4 496 375 525** | |
+
+### Квота — главный ограничитель
+
+`rclone about nti-cld: --json` на 09:11 MSK:
+`total 5 368 709 120`, `used 788 495 618`, `free 4 580 213 502` (4.266 GiB).
+
+Сумма 4 деревьев 13 470 254 327 Б (12,54 GiB) при свободных 4,58 GB — **все 4 дерева целиком
+в квоту 5 GiB не помещаются**, даже по одному `hermes-rag-techcontest` (4,92 GB) близок к пределу
+(4,58 GB свободно на момент старта, часть места уже занята `hermes-durable` 3,33 GiB и
+`hermes-durable-results`).
+
+Точные числа «выгружено / осталось» на 09:12 MSK:
+- выгружено по 4 деревьям: 667 файлов / 4 496 375 525 Б (только `hermes-rag-techcontest`, выгрузка продолжается);
+- осталось (локально ещё не в облаке): 16 945 файлов / ~8 973 878 802 Б;
+- из них место в квоте под оставшееся: `free 4 580 213 502 Б` — что меньше остатка на ~4,39 GB.
+
+**Что нужно от владельца** (эскалировано в комментарии к карточке):
+1) расширить квоту аккаунта Nextcloud (нужно ≥ 13,5 GB под 4 дерева) или
+2) указать иную цель для RAG-корпусов (`_techcontest_shared/knowledge_base`, `_archeo_shared/knowledge_base`,
+   `rag-deployments`) — они производные/пересобираемые, либо
+3) выбрать приоритетную пару для выгрузки в текущую квоту (тогда выгрузка остановится на ней — порядка
+   4,5–4,9 GB; остальные не пойдут до освобождения места).
+
+## Команды сверки (воспроизводимо)
+
+```bash
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+export RCLONE_CONFIG=/home/hermes/.config/rclone/rclone.conf
+R=/home/hermes/.local/bin/rclone
+BASE="nti-cld:ЦРСТКНТИ/07_01_ИИ_материалы_скрипты для разворачивания/гермес-выгрузки"
+
+# локальные числа
+du -sb <локальный путь>
+find <локальный путь> -type f | wc -l
+
+# облачные числа
+$R ls "$BASE/<подпапка>" | awk '{s+=$1;n++} END{printf "%d %d\n", n, s}'
+$R lsf -R --files-only "$BASE/<подпапка>" | wc -l
+$R size "$BASE/<подпапка>"
+
+# квота
+$R about nti-cld: --json
+
+# проверка секретов по облаку
+$R lsf -R --files-only "$BASE" | grep -E '(^|/)\.env(\.|$)|\\.key$|\\.pem$|(^|/)id_|credential|secrets/'
+```
+
+Пары карточки (см. `/home/hermes/.hermes/scripts/ops-nextcloud-upload.sh`, sha256
+`ba599024c54eed5d9b75276885b9ed856301895766eb6ca954559b6c9d82ce17`):
+```
+~/.hermes/skills/_techcontest_shared/knowledge_base | hermes-rag-techcontest
+~/.hermes/skills/_archeo_shared/knowledge_base       | hermes-rag-archeo
+~/.hermes/rag-deployments                            | hermes-rag-deployments
+~/.hermes/kanban/attachments                         | hermes-kanban-attachments
+```
+
+## Секреты
+
+Проверка по облаку (на 09:11 MSK, по `hermes-rag-techcontest`; остальные папки ещё не созданы):
+```
+rclone lsf -R --files-only "$BASE/hermes-rag-techcontest" | grep -E '(^|/)\.env(\.|$)|\\.key$|\\.pem$|(^|/)id_|credential|secrets/'
+→ пусто (grep rc=1)
+```
+
+Список исключённых фильтром `/home/hermes/.hermes/scripts/nc-secret-filter.txt` локальных файлов
+по всем 4 деревьям (`rclone lsf -R --files-only --filter-from` против `find`): **ни одного файла**
+под маски фильтра (`.env`, `.env.*`, `*.key`, `*.pem`, `id_*`, `secrets/`, `*credential*`)
+в этих 4 деревьях нет — исключённый список пуст.
+
+## Журнал и состояние прогона
+
+- Журнал: `/home/hermes/workspaces/01-orchestrator/ops/state/nextcloud-upload.log`
+- Прогон службы: `===== RUN 2026-12-22 04:05:16 MSK =====`; 04:05–07:26 — `hermes-durable` (rc=0) и
+  `hermes-durable-results` (rc=0, Attempt 2/3); с 07:26:12 — `hermes-rag-techcontest`, pid 3185421,
+  на 09:12 MSK ещё идёт (chunked webdav для 1,95 ГБ `index/retrieval.sqlite3` и 0,8 ГБ `corpus/chunks.jsonl`).
+- `hermes-durable` в облаке: 3 444 файла / 3 578 413 496 Б; `hermes-durable-results` — 3 865+ файлов (дубль
+  сверки из карточки t_0ece5536).
+- Повторный запуск штандартно: `systemctl --user start ops-nextcloud-upload.service` (идемпотентно, `rclone copy`).
+
+## Ограничения этой сверки
+
+- Числа облачной стороны снимались `rclone ls` в момент активной загрузки — они меняются во время
+  прогона; зафиксированный срез 09:12 MSK.
+- Раздел записан в worktree карточки `t_1d30e5f5` (`ops/state/nextcloud-upload-report.md`);
+  живой `/home/hermes/workspaces/01-orchestrator/ops/state/` защищён card-tree-guard —
+  перенос/слияние выполняет оркестратор (или карточка t_e2245cc4).
+
+---
 
 ## 2. Фильтр секретов
 
