@@ -482,6 +482,70 @@ class TestFallbackExtraBodyReResolution:
         assert agent.request_overrides.get("temperature") == 0.2
 
 
+# ── named providers (providers.<name>) survive the fallback swap (t_d3f6b6f9) ──────
+
+
+class TestFallbackExtraBodyNamedProvider:
+    """A ``providers.<name>`` route carries its ``extra_body`` through the fallback swap.
+
+    Live defect: a kanban worker on halogen fell back onto ``providers.deepseek-kb`` whose
+    ONLY way to enable thinking is ``extra_body.chat_template_kwargs``; the re-scope resolved
+    ``None`` (the custom_providers resolver gates on the ``custom`` provider string), so the
+    whole session shipped zero reasoning tokens. The reverse hop left deepseek-kb's
+    ``chat_template_kwargs`` on halogen's wire.
+    """
+
+    KB_URL = "https://kb.example.com/v1"
+    FB_URL = "https://fb-llm.example.com/v1"
+    KB_EB = {"chat_template_kwargs": {"thinking": True, "enable_thinking": True}}
+
+    def _named_kb_entry(self):
+        # Normalized shape of providers.deepseek-kb (providers_dict_to_custom_providers).
+        return {"provider_key": "kb-named", "name": "kb-named", "base_url": self.KB_URL,
+                "model": "kb-model", "extra_body": dict(self.KB_EB)}
+
+    def _activate_to(self, agent, entry):
+        with patch(
+            "agent.auxiliary_client.resolve_provider_client",
+            return_value=(_mock_client(base_url=entry.get("base_url") or self.FB_URL), entry["model"]),
+        ), patch(
+            "agent.model_metadata.get_model_context_length",
+            return_value=128_000,
+        ):
+            assert agent._try_activate_fallback() is True
+
+    def test_fallback_onto_named_provider_adds_its_extra_body(self):
+        """halogen → deepseek-kb: the named entry's chat_template_kwargs must reach the wire."""
+        agent = _make_agent(fallback_model={"provider": "kb-named", "model": "kb-model",
+                                            "base_url": self.KB_URL})
+        agent.provider = "halogen"
+        agent.model = "halogen-model"
+        agent.base_url = "https://halogen.example.com/v1"
+        agent._custom_providers = [self._named_kb_entry()]
+        agent.request_overrides = {}
+        self._activate_to(agent, {"provider": "kb-named", "model": "kb-model", "base_url": self.KB_URL})
+        eb = agent.request_overrides.get("extra_body") or {}
+        assert eb.get("chat_template_kwargs") == self.KB_EB["chat_template_kwargs"]
+
+    def test_fallback_off_named_provider_scrubs_its_extra_body(self):
+        """deepseek-kb → custom fb: the named provider's contributed keys must not leak."""
+        agent = _make_agent(fallback_model={"provider": "custom:fbprov", "model": "fb-model",
+                                            "base_url": self.FB_URL})
+        agent.provider = "kb-named"
+        agent.model = "kb-model"
+        agent.base_url = self.KB_URL
+        agent._custom_providers = [
+            self._named_kb_entry(),
+            {"provider_key": "fbprov", "base_url": self.FB_URL, "extra_body": {"top_k": 20}},
+        ]
+        # As the worker route carries it (t_fc227530): named entry extra_body in request_overrides.
+        agent.request_overrides = {"extra_body": dict(self.KB_EB)}
+        self._activate_to(agent, {"provider": "custom:fbprov", "model": "fb-model", "base_url": self.FB_URL})
+        eb = agent.request_overrides.get("extra_body") or {}
+        assert "chat_template_kwargs" not in eb
+        assert eb.get("top_k") == 20
+
+
 # ── MoA preset as a fallback entry (#112525, #112623) ─────────────────────
 
 
