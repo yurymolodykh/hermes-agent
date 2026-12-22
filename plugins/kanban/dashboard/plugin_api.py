@@ -1428,6 +1428,21 @@ def _home_for_platform(platform: str, detail: str) -> dict:
     return home
 
 
+def _home_sub_notifier_profile(platform: str, chat_id: str) -> str:
+    """The profile that owns the home channel's chat (t_e3b108b2): the home-channel scan
+    answers the bot profile that declared this chat as its own (the orchestrator for the
+    owner's chat); the dashboard's active profile stays the fallback when nothing personal
+    claims it, so single-profile hosts behave exactly as before."""
+    try:
+        from hermes_cli.kanban_customer import notifier_profile_for
+        resolved = notifier_profile_for(platform, chat_id=chat_id)
+        if resolved != "default":
+            return resolved
+    except Exception:  # health: allow BLE001 -- a resolver miss keeps the legacy stamp
+        pass
+    return _active_profile_name()
+
+
 @router.get("/home-channels")
 def get_home_channels(task_id: Optional[str] = Query(None), board: Optional[str] = Query(None)):
     """Every platform with a home channel plus whether *task_id* (if given) is
@@ -1457,7 +1472,8 @@ def subscribe_home(task_id: str, platform: str, request: Request, board: Optiona
         _require_held_task(conn, task_id, request)
         kbn.add_notify_sub(
             conn, task_id=task_id, platform=platform, chat_id=home["chat_id"],
-            thread_id=home["thread_id"] or None, notifier_profile=_active_profile_name())
+            thread_id=home["thread_id"] or None, notifier_profile=_home_sub_notifier_profile(
+                platform, str(home["chat_id"])))
         return {"ok": True, "task_id": task_id, "home_channel": home}
 
 

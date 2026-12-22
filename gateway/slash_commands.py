@@ -172,6 +172,22 @@ def _home_thread_from_source(source) -> Optional[str]:
     return None if synthetic else str(thread_id)
 
 
+def _address_notifier_profile(platform_str: str, user_id: Optional[str], chat_id: Optional[str]) -> str:
+    """Stamp a subscription by its destination when the source carries no routed profile:
+    an unrouted personal chat must not silently become a ``default`` row that no notifier
+    lane claims (t_e3b108b2). ``""`` means "no answer" — the caller keeps its own fallback
+    chain — so single-profile hosts behave exactly as before.
+    """
+    if not platform_str or platform_str in ("local", "tui"):
+        return ""
+    try:
+        from hermes_cli.kanban_customer import notifier_profile_for
+        resolved = notifier_profile_for(platform_str, user_id=user_id or "", chat_id=chat_id or "")
+    except Exception:  # health: allow BLE001 -- a resolver miss keeps the legacy fallback
+        return ""
+    return "" if resolved == "default" else resolved
+
+
 class GatewaySlashCommandsMixin(
     GatewayLoginCommandsMixin,
     GatewayModelCommandsMixin,
@@ -419,7 +435,9 @@ class GatewaySlashCommandsMixin(
                     # keys the participant on ``user_id_alt or user_id``, so a replayed wake rebuilds
                     # the same session key only when the alt id survives the round-trip.
                     user_id_alt=_field("user_id_alt"),
-                    notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
+                    notifier_profile=_field("profile") or _address_notifier_profile(
+                        platform_str, _field("user_id"), chat_id
+                    ) or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
                     # Subscribing from chat: deliver the passive message and wake the destination agent.
                     delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
             finally:

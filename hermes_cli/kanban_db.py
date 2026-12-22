@@ -2198,6 +2198,17 @@ def _subscribe_from_binding(
     notifier_profile = None
     if str(row["origin_platform"]).lower() == "local":
         notifier_profile = resolve_local_notifier_profile(row["origin_user_id"]) or None
+    elif str(row["origin_platform"]).lower() not in ("", "unknown", "tui"):
+        # An external binding names a PERSON too: stamp the profile that owns the
+        # address (route/home/orchestrator) so a personal chat is not left on the
+        # unowned NULL lane nobody claims (t_e3b108b2). Unresolved keeps the legacy
+        # NULL — never a guessed profile.
+        from hermes_cli.kanban_customer import notifier_profile_for
+        resolved = notifier_profile_for(
+            str(row["origin_platform"]).lower(),
+            user_id=str(row["origin_user_id"] or ""), chat_id=str(row["origin_chat_id"] or ""),
+        )
+        notifier_profile = resolved if resolved != "default" else None
     conn.execute(
         """
         INSERT OR IGNORE INTO kanban_notify_subs

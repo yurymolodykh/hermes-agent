@@ -105,7 +105,7 @@ def test_unusable_registry_delivers_nothing(monkeypatch):
 
 
 def test_notify_target_addresses_the_customer_without_waking_an_agent(monkeypatch, registry):
-    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform: "01-orchestrator")
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
 
     (target,) = kc.notify_targets("person/anna")
     assert target["platform"] == "telegram"
@@ -153,7 +153,7 @@ def test_dashboard_card_records_the_employee_subject_and_subscribes_their_chat(
         dashboard, monkeypatch, registry):
     monkeypatch.setattr(kc, "_multi_user", lambda: True)
     monkeypatch.setattr("hermes_acl_results.request_subject", lambda request: "person/anna")
-    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform: "01-orchestrator")
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
 
     r = dashboard.post("/api/plugins/kanban/tasks",
                        json={"title": "Посчитать бюджет", "assignee": "03-software-engineer"})

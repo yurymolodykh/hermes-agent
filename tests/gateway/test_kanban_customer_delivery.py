@@ -53,7 +53,7 @@ def runner(tmp_path, monkeypatch):
     import hermes_acl_bindings as hb
 
     monkeypatch.setattr(hb, "load_cached", lambda: _FakeRegistry())
-    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform: "01-orchestrator")
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
 
     r = GatewayRunner.__new__(GatewayRunner)
     r.adapters = {Platform.TELEGRAM: RecordingAdapter()}

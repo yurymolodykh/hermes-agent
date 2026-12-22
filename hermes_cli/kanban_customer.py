@@ -111,35 +111,169 @@ def delivery_addresses(subject: Any) -> list[tuple[str, str]]:
     return out
 
 
-def notifier_profile_for(platform: str) -> str:
-    """The profile whose gateway owns *platform*'s transport.
+def _routing_configs() -> list[dict]:
+    """Config layers that can carry ``gateway.profile_routes`` / ``kanban.orchestrator_profile``.
 
-    A persisted ``profile_routes`` entry for the platform wins; otherwise the configured
-    orchestrator profile — the profile whose bot this deployment serves the platform on — and
-    ``default`` last. The stamp only says WHICH notifier may deliver the row; the recipient is
-    the ``chat_id``/``user_id`` written beside it.
+    The current profile's config first — a single-profile install keeps answering byte for
+    byte — then the default home's config, the file the multiplex gateway actually routes
+    with. A worker profile's own config carries neither key; reading only it is what made
+    every worker-created subscription answer ``default`` (t_e3b108b2). The cross-home read
+    is the same raw-file pattern ``profiles._read_config_model`` uses for another profile's
+    config, because ``load_config()`` only ever sees the ACTIVE home.
+    """
+    configs: list[dict] = []
+    try:
+        from hermes_cli.config import load_config_readonly
+        configs.append(load_config_readonly())
+    except Exception:  # health: allow BLE001 -- an unreadable layer must not fail the stamp
+        logger.debug("kanban customer: current config unreadable for route lookup", exc_info=True)
+    try:
+        from hermes_constants import get_default_hermes_root
+        from hermes_cli.config import get_config_path, read_user_config_raw
+        default_path = get_default_hermes_root() / "config.yaml"
+        if default_path.resolve() != get_config_path().resolve():
+            cfg = read_user_config_raw(default_path)
+            if isinstance(cfg, dict):
+                configs.append(cfg)
+    except Exception:  # health: allow BLE001 -- same: an unreadable layer is "no route there"
+        logger.debug("kanban customer: default-home config unreadable for route lookup", exc_info=True)
+    return configs
+
+
+def _route_profile(configs: list[dict], platform: str, user_id: str, chat_id: str) -> str:
+    """The ``profile_routes`` profile pinned to THIS address: a user_id-specific route wins,
+    then a chat_id-specific one. A route that merely shares the platform is not an answer —
+    that was the old bug: the first route for the platform stamped every chat of every other
+    user with that one user's personal profile."""
+    user_id = str(user_id or "").strip()
+    chat_id = str(chat_id or "").strip()
+    chat_hit = ""
+    for cfg in configs:
+        for route in (cfg.get("gateway") or {}).get("profile_routes") or []:
+            if not isinstance(route, dict) or route.get("enabled") is False:
+                continue
+            if str(route.get("platform") or "").strip().lower() != platform:
+                continue
+            profile = str(route.get("profile") or "").strip()
+            if not profile:
+                continue
+            if user_id and str(route.get("user_id") or "").strip() == user_id:
+                return profile
+            if chat_id and str(route.get("chat_id") or "").strip() == chat_id and not chat_hit:
+                chat_hit = profile
+    return chat_hit
+
+
+def _env_declares_chat(env_path: Any, key: str, chat_id: str) -> bool:
+    """True when a profile's .env declares *chat_id* as its ``<PLATFORM>_HOME_CHANNEL``
+    (the value may carry a ``:thread`` suffix)."""
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            name, sep, value = line.partition("=")
+            if sep and name.strip() == key:
+                if value.strip().strip('"').strip("'").split(":", 1)[0].strip() == chat_id:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _home_channel_profile(platform: str, chat_id: str) -> str:
+    """A served profile whose home channel for *platform* IS this chat.
+
+    The home channel is the profile's own statement "my credential owns this chat" —
+    ``platforms.<platform>.home_channel.chat_id`` in its config.yaml or
+    ``<PLATFORM>_HOME_CHANNEL`` in its .env — the same fact
+    ``kanban_owner_mirror.owner_home_channel_profiles`` reads at runtime for the owner's
+    fallback. The orchestrator's ``TELEGRAM_HOME_CHANNEL`` is what answers the owner's chat
+    here; a personal profile that set its own home channel answers its own chat.
+    """
+    chat_id = str(chat_id or "").strip()
+    if not chat_id:
+        return ""
+    try:
+        from hermes_constants import get_default_hermes_root
+        from hermes_cli.config import read_user_config_raw
+        default_home = get_default_hermes_root()
+        homes: list[tuple[Any, str]] = [(default_home, "default")]
+        profiles_root = default_home / "profiles"
+        if profiles_root.is_dir():
+            homes.extend(
+                (p, p.name) for p in sorted(profiles_root.iterdir()) if p.is_dir()
+            )
+    except Exception:  # health: allow BLE001 -- an unreadable home tree means "no home match"
+        return ""
+    env_key = platform.upper().replace("-", "_") + "_HOME_CHANNEL"
+    for home, name in homes:
+        try:
+            cfg = read_user_config_raw(home / "config.yaml")
+            home_cfg = ((cfg.get("platforms") or {}).get(platform) or {}).get("home_channel") or {}
+            if isinstance(home_cfg, dict) and str(home_cfg.get("chat_id") or "").strip() == chat_id:
+                return name
+            if _env_declares_chat(home / ".env", env_key, chat_id):
+                return name
+        except Exception:  # health: allow BLE001 -- one unreadable profile must not hide the rest
+            continue
+    return ""
+
+
+def _orchestrator_profile(configs: list[dict]) -> str:
+    """The configured orchestrator profile (``kanban.orchestrator_profile``), if any."""
+    for cfg in configs:
+        try:
+            from hermes_cli.config import cfg_get
+            name = str(cfg_get(cfg, "kanban", "orchestrator_profile", default="") or "").strip()
+        except Exception:  # health: allow BLE001 -- optional setting
+            name = ""
+        if name:
+            return name
+    return ""
+
+
+def _profile_acceptable(name: str) -> bool:
+    """A stamp naming a dead profile is a silent dead row (no notifier lane claims it), so
+    configured names are checked against the live profile tree. An uncheckable name is
+    trusted — the config is the operator's statement, not a guess."""
+    if name == "default":
+        return True
+    try:
+        from hermes_cli.profiles import profile_exists
+        return bool(profile_exists(name))
+    except Exception:  # health: allow BLE001 -- see docstring
+        return True
+
+
+def notifier_profile_for(platform: str, user_id: str = "", chat_id: str = "") -> str:
+    """The profile that owns a delivery address — resolved by destination, not by platform.
+
+    The stamp says which notifier lane may claim the row; the recipient is the
+    ``chat_id``/``user_id`` written beside it. Stamping ``default`` on a multiplex host whose
+    platform bot lives in another profile's adapter map leaves the row claimed by nobody and
+    the personal chat silent (t_e3b108b2: 87 telegram rows stamped ``default`` delivered
+    nothing to their personal chats). Resolution order, most specific first:
+
+    1. a ``gateway.profile_routes`` entry pinned to this address — ``platform`` + ``user_id``
+       wins, then ``platform`` + ``chat_id`` — the same table the gateway re-homes inbound
+       traffic with, so the stamp and the inbound route can never disagree;
+    2. a served profile whose ``home_channel`` for this platform IS this chat;
+    3. the orchestrator profile (``kanban.orchestrator_profile``) — the deployment's catch-all;
+    4. ``"default"`` — only when nothing personal owns the chat.
     """
     wanted = str(platform or "").strip().lower()
-    try:
-        from hermes_cli.config import cfg_get, load_config
-    except Exception:  # health: allow BLE001 -- no config module means "no route configured"
-        logger.debug("kanban customer: config module unavailable", exc_info=True)
+    if not wanted:
         return "default"
-    try:
-        config = load_config()
-    except Exception:  # health: allow BLE001 -- an unreadable config falls back to default
-        logger.debug("kanban customer: config unreadable for route lookup", exc_info=True)
-        config = {}
-    for route in (config.get("gateway") or {}).get("profile_routes") or []:
-        if not isinstance(route, dict) or route.get("enabled") is False:
-            continue
-        if str(route.get("platform") or "").strip().lower() == wanted and route.get("profile"):
-            return str(route["profile"]).strip()
-    try:
-        orchestrator = str(cfg_get(config, "kanban", "orchestrator_profile", default="") or "").strip()
-    except Exception:  # health: allow BLE001 -- optional setting
-        orchestrator = ""
-    return orchestrator or "default"
+    configs = _routing_configs()
+    for candidate in (
+        _route_profile(configs, wanted, user_id, chat_id),
+        _home_channel_profile(wanted, chat_id),
+        _orchestrator_profile(configs),
+    ):
+        if candidate and _profile_acceptable(candidate):
+            return candidate
+    return "default"
 
 
 def notify_targets(subject: Any, *, platform: str = "") -> list[dict[str, Any]]:
@@ -163,7 +297,7 @@ def notify_targets(subject: Any, *, platform: str = "") -> list[dict[str, Any]]:
             chat_id=chat_id,
             user_id=chat_id,
             chat_type="dm",
-            notifier_profile=notifier_profile_for(found_platform),
+            notifier_profile=notifier_profile_for(found_platform, user_id=chat_id, chat_id=chat_id),
             delivery_mode="notify",
             delivery_metadata={"customer_subject": text},
         ))

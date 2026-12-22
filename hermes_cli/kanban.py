@@ -214,6 +214,22 @@ def _profile_author() -> str:
     return current_profile_name("user") or "user"
 
 
+def _origin_notifier_profile(platform: str, chat_id: str, user_id: str) -> str:
+    """Stamp a CLI-created subscription by its destination address (t_e3b108b2): a personal
+    chat resolves to the profile that owns it (route / home channel / orchestrator) even
+    when the CLI runs in another profile. ``_profile_author()`` stays the fallback for
+    local/tui and for chats no route or home channel claims."""
+    if platform and str(platform).lower() not in ("local", "tui"):
+        try:
+            from hermes_cli.kanban_customer import notifier_profile_for
+            resolved = notifier_profile_for(str(platform), user_id=user_id or "", chat_id=chat_id or "")
+            if resolved != "default":
+                return resolved
+        except Exception:  # health: allow BLE001 -- a resolver miss keeps the author stamp
+            pass
+    return _profile_author()
+
+
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
     "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
@@ -464,7 +480,8 @@ def _cli_notify_target(conn, args: argparse.Namespace) -> Optional[dict]:
         platform=platform, chat_id=chat_id, thread_id=thread_id or None,
         chat_type=os.environ.get("HERMES_SESSION_CHAT_TYPE") or None,
         user_id=os.environ.get("HERMES_SESSION_USER_ID") or None,
-        notifier_profile=_profile_author(),
+        notifier_profile=_origin_notifier_profile(
+            platform, chat_id, os.environ.get("HERMES_SESSION_USER_ID") or ""),
         delivery_mode=None if platform == "tui" else "notify+wake",
     )
 
@@ -1470,7 +1487,8 @@ def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
             conn, task_id=args.task_id, platform=args.platform, chat_id=args.chat_id,
             chat_type=args.chat_type, thread_id=args.thread_id, user_id=args.user_id,
             user_id_alt=getattr(args, "user_id_alt", None),
-            notifier_profile=args.notifier_profile or _profile_author(),
+            notifier_profile=args.notifier_profile or _origin_notifier_profile(
+                args.platform, args.chat_id, getattr(args, "user_id", None) or ""),
             delivery_mode=getattr(args, "delivery_mode", None),
             delivery_metadata=delivery_metadata or None,
         )
