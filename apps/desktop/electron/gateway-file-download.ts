@@ -387,6 +387,8 @@ export interface GatewayFileSaveResult {
   canceled?: boolean
   path?: string
   saved: boolean
+  /** End-state classification observed at the finalizer (see DownloadOutcome). */
+  outcome?: DownloadOutcome
 }
 
 export interface GatewaySaveDialogOptions {
@@ -403,6 +405,64 @@ export interface GatewayFileSaveDeps {
 export interface GatewayDownloadResponse extends ReadableLike {
   statusCode?: number
   headers: { [name: string]: string | string[] | undefined }
+}
+
+/**
+ * Classification of a gateway file download's end state, observed at the
+ * Electron main-process finalizer. It deliberately does not guess the *origin*
+ * of a failure (client vs. transport proxy vs. app) beyond what the response
+ * itself can attest:
+ *
+ * - `success` — a 2xx/3xx response; the body streamed (or is streaming).
+ * - `canceled-before-headers` — the socket teardown happened before any HTTP
+ *   status line was observed, so neither the app nor the proxy claimed the
+ *   outcome. (Not imputed to a human cancel.)
+ * - `application-error` — a 4xx/5xx whose body is JSON (or carries an explicit
+ *   application label), i.e. the app itself answered.
+ * - `gateway-error` — a 5xx whose body is HTML or has no body type; the app did
+ *   not claim it, so the transport/proxy is the more plausible origin.
+ * - `unknown` — every other combination with insufficient signal.
+ */
+export type DownloadOutcome =
+  | 'success'
+  | 'canceled-before-headers'
+  | 'application-error'
+  | 'gateway-error'
+  | 'unknown'
+
+// Classify a download response end-state from the observed HTTP status, the
+// response content-type and its (already-bounded) error body. `statusCode`
+// undefined/null means the response never provided one.
+export function classifyGatewayDownloadOutcome(
+  statusCode: number | undefined | null,
+  contentType: unknown,
+  body?: string
+): DownloadOutcome {
+  if (statusCode === undefined || statusCode === null) {
+    return 'canceled-before-headers'
+  }
+
+  if (statusCode >= 200 && statusCode < 400) {
+    return 'success'
+  }
+
+  const type = String(contentType || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
+  const claimedByApp = type.includes('application/json') || type.includes('+json') || /json/.test(type)
+
+  if (claimedByApp) {
+    return 'application-error'
+  }
+
+  // 5xx with HTML or no usable body type: the app did not answer in JSON, so
+  // the gateway/proxy is the more plausible origin.
+  if (statusCode >= 500) {
+    return 'gateway-error'
+  }
+
+  return 'unknown'
 }
 
 /** The stream surface the body idle watchdog needs: Node's http.IncomingMessage
@@ -455,8 +515,11 @@ export async function finalizeGatewayDownload(
   const statusCode: number = response.statusCode || 500
 
   if (statusCode >= 400) {
-    const message: string = await readGatewayErrorText(response)
-    throw Object.assign(new Error(`${statusCode}: ${message}`), { statusCode })
+    const errorText: string = await readGatewayErrorText(response)
+    const contentType: unknown =
+      response.headers['content-type'] || response.headers['Content-Type']
+    const outcome: DownloadOutcome = classifyGatewayDownloadOutcome(statusCode, contentType, errorText)
+    throw Object.assign(new Error(`${statusCode}: ${errorText}`), { statusCode, outcome })
   }
 
   // A socket can fail while the native dialog is open, before the pump listens.

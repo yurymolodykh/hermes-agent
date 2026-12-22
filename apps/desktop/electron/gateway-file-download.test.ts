@@ -7,6 +7,7 @@ import { test } from 'vitest'
 import { pathForRegistryBackendRequest } from './connection-config'
 import type { PumpDeps } from './gateway-file-download'
 import {
+  classifyGatewayDownloadOutcome,
   downloadTempPath,
   filenameFromContentDisposition,
   gatewayFilePath,
@@ -428,4 +429,43 @@ test('saveDialogFilters reads the basename, not a directory component', () => {
     name: 'PPTX File',
     extensions: ['pptx']
   })
+})
+
+// --- Download outcome classifier (A27) --------------------------------------
+
+test('classifyGatewayDownloadOutcome: no status line is canceled-before-headers', () => {
+  assert.equal(classifyGatewayDownloadOutcome(undefined, 'text/html'), 'canceled-before-headers')
+  assert.equal(classifyGatewayDownloadOutcome(null, undefined), 'canceled-before-headers')
+})
+
+test('classifyGatewayDownloadOutcome: 2xx/3xx is a success', () => {
+  for (const status of [200, 206, 301, 304]) {
+    assert.equal(classifyGatewayDownloadOutcome(status, 'application/octet-stream'), 'success')
+  }
+})
+
+test('classifyGatewayDownloadOutcome: JSON 4xx/5xx is an application error', () => {
+  for (const status of [401, 403, 404, 413, 500, 502]) {
+    assert.equal(
+      classifyGatewayDownloadOutcome(status, 'application/json', '{"detail":"boom"}'),
+      'application-error'
+    )
+  }
+  // Header form with parameters, and a +json subtype.
+  assert.equal(
+    classifyGatewayDownloadOutcome(404, 'application/problem+json; charset=utf-8'),
+    'application-error'
+  )
+})
+
+test('classifyGatewayDownloadOutcome: 5xx with HTML or no body type is a gateway error', () => {
+  assert.equal(classifyGatewayDownloadOutcome(502, 'text/html', '<html><body>bad gateway</body></html>'), 'gateway-error')
+  assert.equal(classifyGatewayDownloadOutcome(504, undefined, ''), 'gateway-error')
+})
+
+test('classifyGatewayDownloadOutcome: insufficient 4xx signal is unknown', () => {
+  // A 4xx whose body is not JSON and has no JSON type: the app did not claim it,
+  // but 4xx is not enough to blame the gateway either.
+  assert.equal(classifyGatewayDownloadOutcome(404, 'text/plain', 'not found'), 'unknown')
+  assert.equal(classifyGatewayDownloadOutcome(404, undefined, ''), 'unknown')
 })
