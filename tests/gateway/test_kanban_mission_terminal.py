@@ -466,9 +466,11 @@ def test_failed_wake_persists_history_and_journals_persisted(monkeypatch, tmp_pa
     for tid in ("m1", "m1b", "m1c"):
         assert tid in message["content"]
     assert "mission.pdf" in message["content"]
-    # It is a passive display row: never queued to the turn FIFO.
+    # It is a passive display row: never queued to the turn FIFO. Its kind is the VISIBLE Kanban
+    # notice (t_549a3d6d), not the silent machinery row it used to be.
     assert message["role"] == "user"
-    assert message["display_kind"] == "internal_notification"
+    from gateway.wake import KANBAN_PASSIVE_DISPLAY_KIND
+    assert message["display_kind"] == KANBAN_PASSIVE_DISPLAY_KIND
     # Journal row names the session, reason persisted.
     assert any(r["reason"] == "mission_terminal:persisted" for r in recorded)
     assert any(r["chat_id"] == "sess-parent" for r in recorded
@@ -526,7 +528,8 @@ def test_failed_wake_persisted_history_no_turn_no_fifo(monkeypatch, tmp_path):
     assert published[0][2]["text"] == store.rows[0][1]["content"]
     assert published[0][2]["message_uid"] == store.rows[0][1]["display_metadata"]["message_uid"]
     # No agent turn / no FIFO: the transcript row is a passive display row, never 'user' turn.
-    assert store.rows[0][1]["display_kind"] == "internal_notification"
+    from gateway.wake import KANBAN_PASSIVE_DISPLAY_KIND
+    assert store.rows[0][1]["display_kind"] == KANBAN_PASSIVE_DISPLAY_KIND
 
 
 def test_failed_wake_persisted_and_telegram_both_available(monkeypatch, tmp_path):

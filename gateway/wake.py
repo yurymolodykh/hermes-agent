@@ -285,10 +285,14 @@ async def persist_delegation_delivery(adapter: Any, *, text: str, session_id: st
 
 
 #: The presentation kind of a Kanban event recorded passively into a live chat transcript. It is
-#: the same self-injected machinery kind the delivery path already uses for notifications the app
-#: shows WITHOUT entering the dialog as a user bubble; only a row admitted to the session FIFO
-#: (a wake) runs a turn, and this path writes only a transcript row, never an admission.
-KANBAN_PASSIVE_DISPLAY_KIND = "internal_notification"
+#: deliberately NOT a machinery kind (``MACHINERY_DISPLAY_KINDS``): a machinery row is invisible to
+#: the model context and treated as an echo by the attention heuristics, so a mission/card closing
+#: recorded with one never surfaced as a message the owner or the agent could act on (t_549a3d6d).
+#: An unknown-to-the-UI kind renders as a plain incoming message in every client (desktop
+#: hydration and the TUI both fall through to a bubble for unrecognised ``display_kind`` values),
+#: which is exactly what a closing summary must be: a visible message in the session. Only a row
+#: admitted to the session FIFO (a wake) runs a turn; this path writes only a transcript row.
+KANBAN_PASSIVE_DISPLAY_KIND = "kanban_notice"
 
 
 def owner_live_chat(runner: Any, profile: str = "") -> str:
@@ -384,13 +388,15 @@ def _owner_last_message_chat(conn: Any, ids: list[str]) -> Optional[tuple[str, s
     Machinery rows (the summary's own ``internal_notification`` writes, process-complete
     notices) ride ``role='user'`` too, so they are excluded from the "last message" itself:
     counting them would let one delivery pin every later delivery to the chat it just wrote
-    into, and the owner's real chat would lose to that echo.
+    into, and the owner's real chat would lose to that echo. The passive Kanban row is visible
+    (not machinery, t_549a3d6d) but is still an echo, not the owner speaking — it is excluded
+    here for the same reason.
     """
     import sqlite3
 
     from gateway.response_filters import MACHINERY_DISPLAY_KINDS
 
-    kinds = sorted(MACHINERY_DISPLAY_KINDS)
+    kinds = sorted(MACHINERY_DISPLAY_KINDS | {KANBAN_PASSIVE_DISPLAY_KIND})
     ph = ",".join("?" * len(ids))
     kh = ",".join("?" * len(kinds))
     try:
@@ -475,6 +481,18 @@ async def persist_kanban_passive_delivery(
     # holds the session without raising (closed window keeps just the durable row — requirement 3),
     # and raises are contained so a stream hiccup never turns a persisted delivery into a failure.
     await asyncio.to_thread(store.append_to_transcript, session_id, message)
+    # The closing must also surface the session in the list: a passive row alone leaves the row's
+    # ``last_activity_at`` at the last real turn, so the chat sits untouched at the bottom while
+    # its history holds the summary (t_549a3d6d). ``append_message`` already bumped
+    # ``message_count``; stamp the activity clock through the store's own handle. A failed stamp
+    # never rewinds a delivery whose durable row already landed.
+    touch = getattr(store, "touch_session_activity", None)
+    if callable(touch):
+        try:
+            await asyncio.to_thread(touch, session_id)
+        except Exception:  # health: allow BLE001 -- the durable row already landed
+            logger.warning("kanban notifier: passive row landed but the activity stamp failed "
+                           "for session %s", session_id, exc_info=True)
     try:
         from gateway.session_plugin_rpc import publish_session_event
         delivered = publish_session_event(

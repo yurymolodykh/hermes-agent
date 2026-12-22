@@ -418,10 +418,15 @@ def automation_display_metadata(metadata):
         raise RuntimeStoreError('invalid_params')
     return {'display_kind': kind, 'display_text': text}
 
-#: Every kind the Kanban notifier can put into a wake (``_WAKE_KINDS`` there). A wake's kinds are
-#: only ever one of these; anything else is a malformed producer claim, not a guess to make.
+#: Every kind a Kanban producer can put into a wake: the notifier's ``_WAKE_KINDS`` plus the
+#: mission terminal's ``mission_terminal`` (``kanban_mission_terminal`` stamps it on the closing
+#: wake it sends to the parent session). A wake's kinds are only ever one of these; anything else
+#: is a malformed producer claim, not a guess to make. Without ``mission_terminal`` here the
+#: closing wake died at ``automation_board_metadata`` with ``invalid_params`` and the mission
+#: summary only ever reached the session as a passive row (t_549a3d6d).
 _KANBAN_WAKE_KINDS = frozenset({"completed", "gave_up", "crashed", "timed_out", "blocked",
-                                "review_requested", "changes_requested", "block_loop_detected"})
+                                "review_requested", "changes_requested", "block_loop_detected",
+                                "mission_terminal"})
 _KANBAN_CARD_ID_RE = re.compile(r"^t_[0-9A-Za-z]+$")
 
 

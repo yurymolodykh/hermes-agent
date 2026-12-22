@@ -245,6 +245,18 @@ class SessionPersistenceMixin:
             return self._db
         return self._db_for_key(self._owner_key_for_session_id(session_id))
 
+    def touch_session_activity(self, session_id: str) -> bool:
+        """Stamp a session row's activity clock for a delivery that wrote no turn (a passive
+        Kanban closing): the message row bumps ``message_count``, and without this stamp the
+        session's ``last_activity_at`` stays at the last real turn so the chat never surfaces in
+        the list (t_549a3d6d). Never moves the clock backwards (``SessionDB`` guard). False when
+        no handle holds the session."""
+        db = self._db_for_session_id(session_id)
+        if db is None:
+            return False
+        db.touch_session_activity(session_id)
+        return True
+
     def close_all_db_handles(self) -> None:
         """Close every SessionDB handle this store opened (one per path). Closing only ``store._db``
         would strand secondary profiles' handles with their WAL lock held ('database is locked' on
