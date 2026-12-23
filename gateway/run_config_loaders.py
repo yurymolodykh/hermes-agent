@@ -572,15 +572,19 @@ class GatewayConfigLoadersMixin:
 
     @staticmethod
     def _load_fallback_model() -> list | None:
-        """Fallback chain: ``fallback_providers`` (kept first) merged with legacy ``fallback_model``."""
+        """Fallback chain: ``fallback_providers`` (kept first) merged with legacy ``fallback_model``.
+
+        A ``fallback_matrix`` row for the config's own primary model wins over that flat list.
+        """
         from gateway.run import _load_gateway_config
         try:
             # Canonical gateway loader (fail-open): managed overlay + ${VAR} expansion apply here too.
-            return get_fallback_chain(_load_gateway_config()) or None
+            from hermes_cli.fallback_config import select_fallback_chain_for_config
+            return select_fallback_chain_for_config(_load_gateway_config()) or None
         except Exception:
             return None
 
-    def _refresh_fallback_model(self) -> list | None:
+    def _refresh_fallback_model(self, provider: str = "", model: str = "", base_url: str = "") -> list | None:
         """Re-read fallback_providers from disk for the next agent create/reuse.
 
         Lets a chain edited after startup reach messaging sessions (cron already re-reads per job).
@@ -595,29 +599,42 @@ class GatewayConfigLoadersMixin:
         Reads the ACTIVE gateway home (the routed profile under multiplexing, else the launch home)
         and keeps one last-known-good chain per home: a single runner-wide slot filled from the launch
         home handed every secondary profile the default profile's fallback chain.
+
+        When the caller knows the route (``provider``/``model``/``base_url``), the chain is the
+        ``fallback_matrix`` row for THAT primary; otherwise the config's own ``model:`` section
+        decides.
         """
         from hermes_cli.config_backend import config_exists
         from gateway.run import _gateway_config_home
         from hermes_constants import hermes_home_key
+        from hermes_cli.fallback_config import select_fallback_chain, select_fallback_chain_for_config
         home = _gateway_config_home()
-        by_home = getattr(self, "_fallback_model_by_home", None)
+        by_home = getattr(self, "_fallback_config_by_home", None)
         if by_home is None:
-            by_home = self._fallback_model_by_home = {}
+            by_home = self._fallback_config_by_home = {}
         home_key = hermes_home_key(home)
+        cfg = by_home.get(home_key)
         try:
             from hermes_cli.config_effective import load_user_config_effective
             cfg_path = home / "config.yaml"
             if not config_exists(cfg_path):
-                by_home[home_key] = self._fallback_model = None
-                return self._fallback_model
-            # fail_closed: a torn mid-edit write must raise so the per-home last known-good chain
+                by_home[home_key] = None
+                self._fallback_model = None
+                return None
+            # fail_closed: a torn mid-edit write must raise so the per-home last known-good config
             # below survives, instead of being WIPED by an empty fail-open result.
             cfg = load_user_config_effective(cfg_path, fail_closed=True)
+            by_home[home_key] = cfg
         except Exception:
             logger.debug("fallback_providers refresh: config.yaml read failed; keeping last known-good chain", exc_info=True)
-            self._fallback_model = by_home.get(home_key, self._fallback_model)
-            return self._fallback_model
-        by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
+            if cfg is None:
+                self._fallback_model = getattr(self, "_fallback_model", None)
+                return self._fallback_model
+        if model:
+            chain = select_fallback_chain(cfg, provider, model, base_url)
+        else:
+            chain = select_fallback_chain_for_config(cfg)
+        self._fallback_model = chain or None
         return self._fallback_model
 
     @staticmethod

@@ -105,10 +105,15 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
 
 
 def _load_chain(empty_message: str):
-    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty."""
+    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
+
+    The chain shown is the one the config's own primary model would use (its ``fallback_matrix``
+    row when present, else the flat ``fallback_providers`` list).
+    """
     from hermes_cli.config import load_config
+    from hermes_cli.fallback_config import select_fallback_chain_for_config
     config = load_config()
-    chain = _read_chain(config)
+    chain = select_fallback_chain_for_config(config)
     if not chain:
         print(f"\n{empty_message}\n")
     return config, chain or None

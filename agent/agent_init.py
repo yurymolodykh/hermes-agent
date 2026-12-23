@@ -2219,6 +2219,10 @@ def init_agent(
     _init_prompt_cache_config(agent)
     _init_turn_state(agent, run_budget_seconds)
     _set_defaults(agent, _STREAM_STATE)
+    # A primary-specific ``fallback_matrix`` row must also drive the init-time fallback walk
+    # inside ``_build_client`` (exhausted primary credentials), not only the post-build chain.
+    from agent.agent_init_fallback import resolve_init_fallback_chain as _resolve_fb
+    fallback_model = _resolve_fb(agent, fallback_model)
     _build_client(agent, api_key, base_url, fallback_model)
     _init_fallback_chain(agent, fallback_model)
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
