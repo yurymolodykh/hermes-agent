@@ -1374,3 +1374,116 @@ def test_author_duplicate_suppressed_by_terminal_assignee_policy(monkeypatch, tm
     rows = _read_rows(tmp_path / "logs" / "author-duplicate.jsonl")
     assert any(r["task_id"] == tid and "analysis_card" in r["reason"] for r in rows), (
         f"the assignee suppression must be journaled, got {rows}")
+
+
+# ---------------------------------------------------------------------------
+# t_98cf8ee0 — non-owner subs stamped with a personal profile must be claimed and
+# delivered when the shared bot is owned by a SECONDARY profile (the live topology:
+# primary 'default' holds no telegram adapter; every profile_routes entry declares
+# bot_profile pointing at the bot's owner). Regression: the claim filter only looked
+# at the primary's adapters, and route.matches() was called without adapter_profile,
+# so a bot_profile-bearing route never matched — personal-stamp subs froze forever
+# with last_event_id behind the card's events (t_5371f0c8: 2857 events behind).
+# ---------------------------------------------------------------------------
+
+
+def _shared_bot_runner(tmp_path, monkeypatch):
+    """Multiplex gateway whose telegram bot belongs to the secondary 'orchestrator'."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(home / "kanban.db"))
+    for name in ("orchestrator", "anya"):
+        profile = home / "profiles" / name
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
+    bot = RecordingAdapter()
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner.adapters = {}  # primary 'default': no telegram adapter of its own
+    runner._profile_adapters = {"orchestrator": {Platform.TELEGRAM: bot}}
+    runner._primary_profile_name = "default"
+    runner._kanban_notifier_profile = "default"
+    runner._kanban_dispatcher_lock_handle = object()
+    runner._kanban_sub_fail_counts = {}
+    runner.config = GatewayConfig(multiplex_profiles=True, profile_routes=parse_profile_routes([
+        dict(platform="telegram", user_id="90541313", profile="anya", bot_profile="orchestrator"),
+    ]))
+    return runner, bot
+
+
+def _shared_bot_sub(chat="90541313", user="90541313", profile="anya", db=None):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="nonowner card", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id=chat,
+                           chat_type="dm", user_id=user, notifier_profile=profile)
+        _bind_origin(conn, tid)
+        kb.complete_task(conn, tid, summary="done")
+    return tid
+
+
+def _shared_bot_collect(runner):
+    from gateway.kanban_watchers_notifier import _notifier_collect
+    return _notifier_collect(runner, kb, notifier_profile="default", gc_due=False,
+                             gc_retention_days=30)
+
+
+def test_shared_bot_route_profile_sub_is_claimed_and_delivered(tmp_path, monkeypatch):
+    """A sub stamped with a personal route profile is claimed and delivered on the
+    secondary-owned shared bot; a second tick re-claims nothing (cursor advanced)."""
+    runner, bot = _shared_bot_runner(tmp_path, monkeypatch)
+    tid = _shared_bot_sub()
+    rows = _shared_bot_collect(runner)
+    assert [row["task"].id for row in rows] == [tid], (
+        "the personal-stamp sub must be claimed once the route's bot is live")
+    from gateway.kanban_watchers_notifier import _KanbanNotification
+    asyncio.run(_KanbanNotification(runner, rows[0], platform_cls=Platform,
+                                    sub_fail_counts={}).deliver())
+    assert bot.sent and bot.sent[-1]["chat_id"] == "90541313", "delivery must reach the user's chat"
+    assert not _shared_bot_collect(runner)
+
+
+def test_shared_bot_claim_filter_includes_secondary_bot_route_profiles(tmp_path, monkeypatch):
+    """The coarse claim set must include route profiles served by a SECONDARY-owned bot:
+    checking only the primary's adapters left every personal profile out (frozen cursors)."""
+    runner, _bot = _shared_bot_runner(tmp_path, monkeypatch)
+    from gateway.kanban_watchers_notifier import _Collector
+    collector = _Collector(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
+    assert "anya" in collector.notifier_profiles
+
+
+def test_shared_bot_default_stamp_warns_instead_of_silence(tmp_path, monkeypatch, caplog):
+    """A 'default'-stamped sub whose chat is pinned to another profile stays denied (the
+    stamp may not borrow a routed chat's authority) but must surface ONCE at WARNING —
+    never a silent frozen cursor."""
+    import logging
+    from gateway import kanban_watchers_notifier as notifier
+    runner, bot = _shared_bot_runner(tmp_path, monkeypatch)
+    monkeypatch.setattr(notifier, "_UNROUTABLE_WARNED", set())
+    tid = _shared_bot_sub(profile="default")
+    with caplog.at_level(logging.WARNING, logger=notifier.logger.name):
+        assert not _shared_bot_collect(runner)
+        assert not _shared_bot_collect(runner)
+    assert bot.sent == []
+    warnings = [r for r in caplog.records if "pins that chat to profile anya" in r.getMessage()
+                and tid in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
+    assert "--notifier-profile anya" in warnings[0].getMessage()
+
+
+def test_shared_bot_mismatched_stamp_not_delivered(tmp_path, monkeypatch):
+    """A personal stamp whose chat is routed to a DIFFERENT served profile is still denied:
+    the fix opens the owner's own route, it does not open other users' chats."""
+    runner, bot = _shared_bot_runner(tmp_path, monkeypatch)
+    (tmp_path / ".hermes" / "profiles" / "other").mkdir(parents=True)
+    runner._profile_adapters["other"] = {}
+    _shared_bot_sub(profile="other")
+    assert not _shared_bot_collect(runner)
+    assert bot.sent == []

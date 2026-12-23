@@ -54,6 +54,18 @@ def completion(*, profile="yuki", metadata=None, chat="post", thread="post",
                            notifier_profile=profile, delivery_mode=mode,
                            delivery_metadata=metadata if metadata is not None else
                            {"guild_id": "guild", "scope_id": "guild", "parent_chat_id": "parent"})
+        # The setting-chat binding IS the delivery address (owner rule 14.12.2026):
+        # the creation flow stamps it from the session context; tests stamp it from
+        # the card's own subscription (same as tests/gateway/test_kanban_notifier.py).
+        row = conn.execute(
+            "SELECT platform, chat_id, thread_id FROM kanban_notify_subs "
+            "WHERE task_id = ? ORDER BY created_at ASC LIMIT 1", (task,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE tasks SET origin_platform = ?, origin_chat_id = ?, origin_thread_id = ? "
+            "WHERE id = ?", (row["platform"], row["chat_id"], row["thread_id"] or "", task),
+        )
+        conn.commit()
         kb.complete_task(conn, task, result="finished")
     return task
 
