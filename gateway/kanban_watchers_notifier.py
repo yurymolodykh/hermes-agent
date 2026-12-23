@@ -638,6 +638,31 @@ class _Collector:
         self._dedupe_dm_deliveries()
         return self.deliveries
 
+    def _dm_delivery_survivor(self, indices: list[int]) -> int:
+        """Which duplicate DM delivery survives one tick (same rule as ``kanban_db_notify``).
+
+        The card's setting chat (``task.origin_chat_id``) wins when it is one of the
+        rows; otherwise the most recently ACTIVE row (one whose ping cursor moved),
+        and only then the newest ``created_at``.
+        """
+        origin_chat = ""
+        for i in indices:
+            task = self.deliveries[i].get("task")
+            origin_chat = str(getattr(task, "origin_chat_id", "") or "").strip()
+            if origin_chat:
+                break
+        if origin_chat:
+            for i in indices:
+                sub = self.deliveries[i]["sub"]
+                if str(sub.get("chat_id") or "").strip() == origin_chat:
+                    return i
+        active = [
+            i for i in indices
+            if int(self.deliveries[i]["sub"].get("last_ping_event_id") or 0) > 0
+        ]
+        pool = active or indices
+        return max(pool, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+
     def _dedupe_dm_deliveries(self) -> None:
         """Deliver at most one message per (task, platform, person) in a tick.
 
@@ -674,8 +699,7 @@ class _Collector:
         for (board, task_id, platform, person), indices in groups.items():
             if len(indices) < 2:
                 continue
-            survivor_index = max(
-                indices, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+            survivor_index = self._dm_delivery_survivor(indices)
             survivor = dict(self.deliveries[survivor_index])
             by_id: dict[int, Any] = {}
             for i in indices:

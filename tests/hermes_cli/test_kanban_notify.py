@@ -1599,6 +1599,68 @@ def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(
         conn.close()
 
 
+def test_dm_dedupe_survivor_prefers_setting_chat_then_active_then_newest(kanban_home):
+    """The chat that survives a duplicate DM group is the one the card was created
+    from; without it the most recently ACTIVE row, and only then the newest row.
+    Two people on one card stay two deliveries (different person = different key)."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="dm survivor rule", assignee="worker1")
+        _raw_dm_sub(conn, tid, "uid:1001", "local-origin", created_at=1000)
+        _raw_dm_sub(conn, tid, "uid:1001", "local-active", created_at=2000, last_ping_event_id=9)
+        _raw_dm_sub(conn, tid, "uid:1001", "local-newest", created_at=3000)
+        conn.execute("UPDATE tasks SET origin_platform='local', origin_chat_id='local-origin' WHERE id=?", (tid,))
+        conn.commit()
+
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-origin", "setting chat must win"
+        assert group["keep_reason"] == "origin_chat"
+
+        # No setting chat in the group -> the active row wins over a newer passive one.
+        conn.execute("UPDATE tasks SET origin_chat_id='local-missing' WHERE id=?", (tid,))
+        conn.commit()
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-active"
+        assert group["keep_reason"] == "active_newest"
+
+        # No active row -> newest created_at wins.
+        conn.execute("UPDATE kanban_notify_subs SET last_ping_event_id=0 WHERE task_id=?", (tid,))
+        conn.commit()
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-newest"
+
+        outcome = kbn.collapse_duplicate_dm_notify_subs(conn)
+        assert outcome == {"groups": 1, "deleted": 2}
+        assert [s["chat_id"] for s in kbn.list_notify_subs(conn, tid)] == ["local-newest"]
+        assert kbn.collapse_duplicate_dm_notify_subs(conn) == {"groups": 0, "deleted": 0}
+    finally:
+        conn.close()
+
+
+def test_dm_dedupe_delivers_once_per_person_and_keeps_two_people(kanban_home, monkeypatch):
+    """One person with two DM rows on a card receives ONE delivery per tick; two
+    different people on the same card each receive their own."""
+    from gateway import kanban_watchers_notifier as kwn
+
+    def _delivery(chat_id, user_id, created_at=1000):
+        return {"sub": {"task_id": "t1", "platform": "local", "chat_id": chat_id,
+                        "thread_id": "", "user_id": user_id, "chat_type": "dm",
+                        "created_at": created_at}, "events": [], "board": "default"}
+
+    seeded = [
+        _delivery("local-a", "uid:1001", 1000),
+        _delivery("local-b", "uid:1001", 2000),
+        _delivery("local-c", "uid:2002", 1500),
+    ]
+
+    collector = object.__new__(kwn._Collector)
+    collector.deliveries = list(seeded)
+    collector._dedupe_dm_deliveries()
+
+    kept = sorted((d["sub"]["user_id"], d["sub"]["chat_id"]) for d in collector.deliveries)
+    assert kept == [("uid:1001", "local-b"), ("uid:2002", "local-c")], kept
+
+
 def test_notifier_tick_merges_events_of_collapsed_dm_deliveries(kanban_home, monkeypatch):
     """Collapsing duplicate DM deliveries must not strand already-claimed events.
 

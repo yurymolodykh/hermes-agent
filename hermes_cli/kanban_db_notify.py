@@ -50,7 +50,10 @@ _IS_DM_SQL = "(COALESCE(chat_type, 'dm') = 'dm' AND COALESCE(thread_id, '') = ''
 # with a ``user_id``-bearing row of the same person and deliver twice. Both
 # columns are nullable, so the expression can be NULL — such a row cannot be
 # attributed to a person and is left alone rather than collapsed with strangers.
-_PERSON_KEY_SQL = "COALESCE(NULLIF(user_id, ''), NULLIF(user_id_alt, ''))"
+_PERSON_KEY_SQL = (
+    "COALESCE(NULLIF(user_id, ''), NULLIF(user_id_alt, ''),"
+    " (SELECT NULLIF(t.origin_user_id, '') FROM tasks t WHERE t.id = kanban_notify_subs.task_id))"
+)
 
 
 def _is_dm(chat_type: Optional[str]) -> bool:
@@ -429,6 +432,29 @@ def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int 
     return int(cur.rowcount or 0)
 
 
+def _keep_row_for_group(conn: sqlite3.Connection, task_id: str, rows: list[dict]) -> tuple[dict, str]:
+    """Which DM row survives a collapsed group, and why.
+
+    Rule (owner decision 23.12.2026): the setting chat (``tasks.origin_chat_id``)
+    when it is one of the group's rows — results belong to the chat the card was
+    created from; otherwise the most recently ACTIVE row (one that actually
+    delivered a ping), and only then the newest ``created_at`` (rowid breaks ties).
+    Returns ``(row, reason)``.
+    """
+    origin = conn.execute(
+        "SELECT NULLIF(origin_chat_id, '') FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    origin_chat = str(origin[0]).strip() if origin and origin[0] else ""
+    if origin_chat:
+        for row in rows:
+            if str(row.get("chat_id") or "").strip() == origin_chat:
+                return row, "origin_chat"
+    active = [r for r in rows if int(r.get("last_ping_event_id") or 0) > 0]
+    pool = active or rows
+    best = max(pool, key=lambda r: (int(r.get("created_at") or 0), int(r.get("_rowid") or 0)))
+    return best, ("active_newest" if active else "newest")
+
+
 def list_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> list[dict]:
     """Read-only view of the duplicate DM groups ``collapse_duplicate_dm_notify_subs``
     would collapse: one entry per (task, platform, person) with its surviving row
@@ -447,16 +473,21 @@ def list_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> list[dict]:
         params = (group["task_id"], group["platform"], group["person"])
         rows = [
             dict(row) for row in conn.execute(
-                "SELECT * FROM kanban_notify_subs WHERE " + group_where +
+                "SELECT rowid AS _rowid, * FROM kanban_notify_subs WHERE " + group_where +
                 " ORDER BY created_at DESC, rowid DESC",
                 params,
             ).fetchall()
         ]
         for row in rows:
             row["delivery_metadata"] = _decode_notify_delivery_metadata(row.get("delivery_metadata"))
+        keep, reason = _keep_row_for_group(conn, group["task_id"], rows)
+        redundant = [r for r in rows if r is not keep]
+        for row in [keep, *redundant]:
+            row.pop("_rowid", None)
         out.append({
             "task_id": group["task_id"], "platform": group["platform"],
-            "person": group["person"], "keep": rows[0], "redundant": rows[1:],
+            "person": group["person"], "keep": keep, "redundant": redundant,
+            "keep_reason": reason,
         })
     return out
 
@@ -496,11 +527,14 @@ def collapse_duplicate_dm_notify_subs(conn: sqlite3.Connection) -> dict[str, int
                 "WHERE " + group_where,
                 group_params,
             ).fetchone()
-            keep = conn.execute(
-                "SELECT chat_id, thread_id FROM kanban_notify_subs WHERE " + group_where +
-                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                group_params,
-            ).fetchone()
+            group_rows = [
+                dict(row) for row in conn.execute(
+                    "SELECT rowid AS _rowid, chat_id, thread_id, created_at, last_ping_event_id "
+                    "FROM kanban_notify_subs WHERE " + group_where,
+                    group_params,
+                ).fetchall()
+            ]
+            keep, _reason = _keep_row_for_group(conn, task_id, group_rows)
             deleted += conn.execute(
                 "DELETE FROM kanban_notify_subs WHERE " + group_where
                 + " AND NOT (chat_id = ? AND thread_id = ?)",
