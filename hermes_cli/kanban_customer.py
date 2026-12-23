@@ -18,7 +18,10 @@ This module is the one policy both surfaces share:
   the *second* address for the same card, never a replacement: its subscription is written
   by the caller's own session path, unchanged.
 
-Nothing here writes: the two call sites decide whether a subscription is allowed.
+Nothing here writes a subscription: the two call sites decide whether one is allowed.
+The one thing this module does write is a refusal row in the delivery journal when an
+address has no owning profile (t_324c99a1) — a refused customer is a loud row naming
+who was refused, never a silent ``default`` stamp that no notifier lane claims.
 """
 
 from __future__ import annotations
@@ -260,7 +263,10 @@ def notifier_profile_for(platform: str, user_id: str = "", chat_id: str = "") ->
        traffic with, so the stamp and the inbound route can never disagree;
     2. a served profile whose ``home_channel`` for this platform IS this chat;
     3. the orchestrator profile (``kanban.orchestrator_profile``) — the deployment's catch-all;
-    4. ``"default"`` — only when nothing personal owns the chat.
+    4. ``"default"`` — only when nothing personal owns the chat. That answer is a
+       SENTINEL for "no owner found", never a stamp to persist: a ``default`` row on a
+       multiplex host is claimed by no notifier lane (t_324c99a1). Callers treat it as
+       "no answer"; :func:`notify_targets` journals the refusal and skips the target.
     """
     wanted = str(platform or "").strip().lower()
     if not wanted:
@@ -276,13 +282,20 @@ def notifier_profile_for(platform: str, user_id: str = "", chat_id: str = "") ->
     return "default"
 
 
-def notify_targets(subject: Any, *, platform: str = "") -> list[dict[str, Any]]:
+def notify_targets(subject: Any, *, platform: str = "", task_id: str = "") -> list[dict[str, Any]]:
     """``add_notify_sub`` kwargs for every chat *subject* is reachable on.
 
     ``delivery_mode="notify"``: the person is told the card finished, they are not woken as an
     agent — a customer address is a destination, not a worker slot. The subject itself rides in
     ``delivery_metadata.customer_subject`` so the delivery journal can name who was served
     without inventing a second identity column.
+
+    An address no profile owns is REFUSED, never stamped ``default``: on a multiplex host a
+    ``default`` row is claimed by no notifier lane, so the customer hears nothing and the
+    refusal is indistinguishable from silence (t_324c99a1, owner rule 23.12: a ``default``
+    stamp is undeliverable for every platform). The refusal is one explicit row in the
+    delivery journal naming the subject, the platform and the chat; *task_id* is carried so
+    the row can be tied back to the card that was being subscribed.
     """
     text = str(subject or "").strip()
     if not text:
@@ -292,13 +305,44 @@ def notify_targets(subject: Any, *, platform: str = "") -> list[dict[str, Any]]:
     for found_platform, chat_id in delivery_addresses(text):
         if wanted and found_platform != wanted:
             continue
+        profile = notifier_profile_for(found_platform, user_id=chat_id, chat_id=chat_id)
+        if profile == "default":
+            _journal_unroutable(task_id, text, found_platform, chat_id)
+            continue
         targets.append(dict(
             platform=found_platform,
             chat_id=chat_id,
             user_id=chat_id,
             chat_type="dm",
-            notifier_profile=notifier_profile_for(found_platform, user_id=chat_id, chat_id=chat_id),
+            notifier_profile=profile,
             delivery_mode="notify",
             delivery_metadata={"customer_subject": text},
         ))
     return targets
+
+
+def _journal_unroutable(task_id: str, subject: str, platform: str, chat_id: str) -> None:
+    """One loud refusal row for an address no profile owns; never raises.
+
+    The delivery journal (``logs/notify-delivery.jsonl``) is where "nothing arrived" must
+    stay distinguishable from "refused on purpose" — a refused customer subscription is a
+    row naming who was refused and why, not silence.
+    """
+    logger.warning(
+        "kanban customer: no notifier profile owns %s chat %s for %r — subscription refused",
+        platform, chat_id, subject,
+    )
+    try:
+        from gateway.kanban_delivery import VERDICT_REFUSED, record_delivery
+
+        record_delivery(
+            task_id=str(task_id or ""),
+            platform=platform,
+            chat_id=chat_id,
+            verdict=VERDICT_REFUSED,
+            reason="no-notifier-profile-for-address: no route, home channel or orchestrator owns this chat",
+            subject=subject,
+            event_kind="subscription",
+        )
+    except Exception:  # health: allow BLE001 -- a journal failure must never fail the create
+        logger.debug("kanban customer: refusal journal unavailable", exc_info=True)

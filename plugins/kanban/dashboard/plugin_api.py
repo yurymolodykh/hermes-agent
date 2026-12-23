@@ -539,7 +539,7 @@ def _subscribe_customer(conn: sqlite3.Connection, task_id: str, created_by: str)
     committed.
     """
     try:
-        for target in kanban_customer.notify_targets(created_by):
+        for target in kanban_customer.notify_targets(created_by, task_id=task_id):
             kbn.add_notify_sub(conn, task_id=task_id, **target)
     except Exception:
         log.warning("kanban dashboard: customer subscription failed for %s", task_id, exc_info=True)

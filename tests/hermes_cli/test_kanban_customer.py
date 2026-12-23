@@ -118,6 +118,9 @@ def test_notify_target_addresses_the_customer_without_waking_an_agent(monkeypatc
 
 
 def test_platform_filter_keeps_only_the_requested_transport(monkeypatch, registry):
+    # The resolver is pinned because an unroutable address is now REFUSED (t_324c99a1),
+    # which would empty the list for reasons unrelated to the platform filter.
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
     assert kc.notify_targets("person/anna", platform="discord") == []
     assert len(kc.notify_targets("person/anna", platform="telegram")) == 1
 

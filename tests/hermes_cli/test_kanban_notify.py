@@ -2163,3 +2163,100 @@ async def test_notifier_foreign_blocked_decision_no_fallback_route_is_loud(kanba
     supp = suppression_log_path().read_text(encoding="utf-8") if suppression_log_path().exists() else ""
     assert "foreign_creator:fallback:unavailable" in supp, (
         "an unavailable fallback route must leave a loud suppression row, not a silent drop")
+
+
+# ---------------------------------------------------------------------------
+# t_324c99a1: undeliverable addressees — a routed telegram address gets a
+# personal stamp; an unroutable one gets an explicit delivery-journal refusal,
+# never a silent ``default`` row that no notifier lane claims (owner rule 23.12).
+# ---------------------------------------------------------------------------
+
+_KS_TG = "320318064"
+_KS_PROFILE = "01-ksenia-kozlovskaya"
+_ORCH_PROFILE = "01-orchestrator"
+_OWNER_TG = "125805788"
+_GHOST_TG = "999999999"
+
+_ROUTING_CFG = f"""
+gateway:
+  profile_routes:
+    - platform: telegram
+      user_id: "{_KS_TG}"
+      profile: {_KS_PROFILE}
+kanban:
+  orchestrator_profile: {_ORCH_PROFILE}
+"""
+
+_NO_ROUTING_CFG = "model:\n  default: some-model\n"
+
+
+def _customer_home(tmp_path, monkeypatch, config_text):
+    """A temp HERMES_HOME with the profile tree the resolver scans."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    for name in (_KS_PROFILE, _ORCH_PROFILE):
+        pdir = home / "profiles" / name
+        pdir.mkdir(parents=True)
+        (pdir / "config.yaml").write_text("", encoding="utf-8")
+    (home / "profiles" / _ORCH_PROFILE / ".env").write_text(
+        f"TELEGRAM_HOME_CHANNEL={_OWNER_TG}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return home
+
+
+def _bind_person(monkeypatch, slug, tg_id):
+    """One bindings-registry person reachable on ``tg:<tg_id>``."""
+    import json as _json
+
+    import hermes_acl_bindings as hb
+
+    path = hb.bindings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_json.dumps({
+        "schema": hb.SCHEMA,
+        "written_at": "2026-12-23T00:00:00+00:00",
+        "written_by": "admin",
+        "persons": [{
+            "slug": slug, "display_name": slug, "shared": False,
+            "profiles": [], "subjects": [f"tg:{tg_id}"],
+            "owner": slug, "source": "admin",
+        }],
+    }), encoding="utf-8")
+    hb.reset_cache()
+    monkeypatch.setattr(hb, "reset_cache", lambda: None)  # keep the fixture registry pinned
+
+
+def test_notify_targets_routed_telegram_address_gets_personal_stamp(tmp_path, monkeypatch):
+    """Acceptance 3a: a route for the telegram address stamps the PERSONAL profile."""
+    from hermes_cli.kanban_customer import notify_targets
+
+    _customer_home(tmp_path, monkeypatch, _ROUTING_CFG)
+    _bind_person(monkeypatch, "person/ksenia.kozlovskaya", _KS_TG)
+    targets = notify_targets("person/ksenia.kozlovskaya", task_id="t_routed")
+    assert [(t["chat_id"], t["notifier_profile"]) for t in targets] == [(_KS_TG, _KS_PROFILE)]
+    assert all(t["notifier_profile"] != "default" for t in targets)
+
+
+def test_notify_targets_unroutable_address_journals_refusal_not_default(tmp_path, monkeypatch):
+    """Acceptance 3b: an address no route/home/orchestrator owns yields a journal row
+    naming subject, platform and chat — not a ``default`` row without a trace."""
+    import json as _json
+
+    from hermes_cli.kanban_customer import notify_targets
+
+    home = _customer_home(tmp_path, monkeypatch, _NO_ROUTING_CFG)
+    _bind_person(monkeypatch, "person/ghost", _GHOST_TG)
+    targets = notify_targets("person/ghost", task_id="t_ghost")
+    assert targets == [], "an unroutable address must be refused, never stamped default"
+    journal = home / "logs" / "notify-delivery.jsonl"
+    rows = [_json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert rows, "the refusal must leave a delivery-journal row, not silence"
+    row = rows[-1]
+    assert row["verdict"] == "refused"
+    assert row["reason"].startswith("no-notifier-profile-for-address")
+    assert row["platform"] == "telegram"
+    assert row["chat_id"] == _GHOST_TG
+    assert row["subject"] == "person/ghost"
+    assert row["task_id"] == "t_ghost"

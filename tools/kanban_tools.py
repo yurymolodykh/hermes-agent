@@ -1605,7 +1605,7 @@ def _subscribe_card_customer(conn: Any, task_id: str) -> int:
             subject = str(getattr(task, "created_by", "") or "").strip()
         if not subject:
             return 0
-        for customer_target in kanban_customer.notify_targets(subject):
+        for customer_target in kanban_customer.notify_targets(subject, task_id=task_id):
             _kbn.add_notify_sub(conn, task_id=task_id, **customer_target)
             written += 1
     except Exception as _exc:
