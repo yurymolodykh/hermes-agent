@@ -26,6 +26,7 @@ from gateway.owner_delivery_policy import (
     classify_kanban_event,
     classify_message,
     classify_session_reply,
+    comment_has_decision_marker,
     comment_is_question,
     decision_question_text,
     digest_key_for,
@@ -58,9 +59,10 @@ def test_intermediate_card_completion_is_not_delivered():
 
 
 class _Task:
-    def __init__(self, assignee=None, title=""):
+    def __init__(self, assignee=None, title="", status=None):
         self.assignee = assignee
         self.title = title
+        self.status = status
 
 
 def test_analysis_card_final_is_suppressed_when_assignee_is_operator_named():
@@ -189,7 +191,10 @@ def test_source_only_artifacts_are_gated_but_a_final_mark_lets_them_through():
         has_open_ancestor=False,
     )
     assert category is None
-    assert reason == "service:empty_completed"
+    # t_c90803b1 (acc8994e9a): a handoff whose every declared file is off-list is journalled
+    # with the dropped names, not the generic ``service:empty_completed`` — a silenced report
+    # must stay distinguishable from an honest "there was no report".
+    assert reason == "no_artifact_completion:offlist:3:b.py,c.log,data.json"
 
     category, reason = classify_kanban_event(
         kind="completed",
@@ -461,7 +466,7 @@ class RecordingAdapter:
     def supports_async_delivery(self):
         return True
 
-    async def send_document(self, chat_id, file_path, metadata=None):
+    async def send_document(self, chat_id, file_path, metadata=None, caption=None):
         self.documents.append(file_path)
 
 
@@ -677,7 +682,10 @@ def test_all_offlist_completion_is_journalled_with_named_files_and_digest(run_ti
     # The digest over this real journal row names files + their extensions, not a bare count.
     import gateway.owner_delivery_policy as odp
     log = tmp_path / "home" / "logs" / "delivery-policy-suppressed.log"
-    data = odp.suppression_digest(hours=24, path=log, now=1_799_999_999)
+    # The digest window is relative to the rows' real timestamps (the notifier writes them
+    # at wall-clock time), so the digest must be taken at "now", not a fixed future instant.
+    import time as _time
+    data = odp.suppression_digest(hours=24, path=log, now=_time.time() + 60)
     assert data["count"] == 1
     text = odp.format_suppression_digest(data)
     assert "sat-imagery-rf.md" in text and "sources.json" in text, "digest names the hidden files"
@@ -1221,9 +1229,13 @@ def test_event_from_another_chat_is_suppressed_as_foreign_user(run_tick, tmp_pat
     assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "foreign_user:telegram:chat-OTHER")]
 
 
-def test_desktop_card_artifacts_still_arrive_after_foreign_rule(run_tick, tmp_path, monkeypatch):
-    """Boundary t_01ca29df: a desktop-bound card is not foreign to a Telegram subscriber —
-    html and pdf both land."""
+def test_desktop_origin_card_is_not_delivered_to_telegram_without_author_address(run_tick, tmp_path):
+    """Boundary t_01ca29df SUPERSEDED by the explicit origin-binding rule (c540f43520,
+    owner rule 14.12.2026): a cross-platform subscription does not establish identity on
+    its own. A card bound to the desktop chat reaches a Telegram subscriber only when that
+    chat is an explicitly registered address of the card's creator; without a registry
+    stamp nothing is delivered and every event is journalled.
+    """
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     page = tmp_path / "report.html"
@@ -1233,9 +1245,10 @@ def test_desktop_card_artifacts_still_arrive_after_foreign_rule(run_tick, tmp_pa
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
 
-    assert len(adapter.sent) == 1
-    assert sorted(adapter.documents) == sorted([str(pdf), str(page)])
-    assert run_tick.rows() == []
+    assert adapter.sent == [], "a desktop-bound card has no proven Telegram recipient here"
+    assert adapter.documents == []
+    rows = run_tick.rows()
+    assert rows and {r["reason"] for r in rows} == {"адресат не определён"}
 
 
 def test_same_chat_origin_is_not_foreign(run_tick, monkeypatch):
@@ -1366,3 +1379,122 @@ def test_comment_preview_carries_a_full_question(run_tick):
         conn.close()
     commented = [e for e in events if e.kind == "commented"]
     assert commented and (commented[-1].payload or {})["preview"] == _LONG_QUESTION
+
+
+# --- imperative decision request without "?" (t_d7fd3cb0) -------------------------------
+
+# No "?" anywhere — the exact shape the 23.12 orchestrator audit found suppressed as
+# ``service:commented``: a worker asks the owner to confirm a choice, in the imperative.
+_IMPERATIVE_DECISION = (
+    "Нужно ваше решение по архивации отчётов: вариант A — ежедневный снимок на Nextcloud "
+    "с ретеншеном девяносто дней, вариант B — еженедельный архив tar.gz. Подтвердите "
+    "выбор, и я продолжу."
+)
+
+
+def _commented_task(body, *, status=None, platform="telegram"):
+    """A card with a journalled ``commented`` event; optional explicit card status."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="decision comment card", assignee="worker")
+        _sub(tid, platform)
+        if status:
+            conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, tid))
+        kb.add_comment(conn, tid, author="worker", body=body)
+        conn.commit()
+        return tid
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("status", ["blocked", "triage", "review"])
+def test_imperative_decision_comment_on_awaiting_card_is_a_decision(status):
+    """Императивный запрос решения без «?» на карточке, ожидающей человека — вопрос-решение."""
+    category, reason = classify_kanban_event(
+        kind="commented",
+        payload={"preview": _IMPERATIVE_DECISION},
+        task=_Task(assignee="worker", status=status),
+    )
+    assert (category, reason) == ("decision", "commented:question")
+
+
+def test_imperative_marker_on_running_card_is_a_candidate_not_a_decision():
+    """Тот же текст на running-карточке не доставляется, но различим в журнале."""
+    category, reason = classify_kanban_event(
+        kind="commented",
+        payload={"preview": _IMPERATIVE_DECISION},
+        task=_Task(assignee="worker", status="running"),
+    )
+    assert category is None
+    assert reason == "candidate:question"
+
+
+def test_plain_comment_on_awaiting_card_stays_service_commented():
+    """Обычный комментарий на blocked-карточке — прежнее ``service:commented``."""
+    category, reason = classify_kanban_event(
+        kind="commented",
+        payload={"preview": "работаю дальше, жду результаты тестов"},
+        task=_Task(assignee="worker", status="blocked"),
+    )
+    assert (category, reason) == (None, "service:commented")
+
+
+def test_explicit_question_field_is_recognised_without_mark_or_status():
+    """Явный признак ``question`` в payload доверяется без «?» и без статуса карточки."""
+    assert comment_is_question({"question": "Подтвердите вариант А"}) is True
+    category, reason = classify_kanban_event(
+        kind="commented",
+        payload={"question": "Подтвердите вариант А"},
+        task=_Task(assignee="worker", status="running"),
+    )
+    assert (category, reason) == ("decision", "commented:question")
+
+
+def test_comment_has_decision_marker_matches_the_list():
+    assert comment_has_decision_marker({"preview": "Подтвердите выбор варианта"}) is True
+    assert comment_has_decision_marker({"preview": "Как поступим дальше"}) is True
+    assert comment_has_decision_marker({"preview": "Разрешите продолжить"}) is True
+    assert comment_has_decision_marker({"preview": "Согласны ли вы с планом"}) is True
+    assert comment_has_decision_marker({"preview": "готово, смотрите"}) is False
+
+
+def test_imperative_decision_comment_on_blocked_card_reaches_telegram(run_tick):
+    """Императивный вопрос без «?» на blocked-карточке доставляется в telegram целиком."""
+    tid = _commented_task(_IMPERATIVE_DECISION, status="blocked")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert len(adapter.sent) == 1, "an imperative decision request without '?' must be delivered"
+    assert tid in adapter.sent[0]["text"]
+    assert _IMPERATIVE_DECISION in adapter.sent[0]["text"]
+    assert adapter.handled == [], "a question-comment is a passive decision: no wake turn"
+    assert run_tick.rows() == [], "a recognised question leaves no suppression row"
+
+
+def test_imperative_decision_comment_reaches_local_platform(run_tick):
+    """local (десктоп) не покрыт политикой — императивный вопрос и там не подавляется."""
+    tid = _commented_task(_IMPERATIVE_DECISION, status="blocked", platform="local")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy(), platform=Platform.LOCAL)
+    assert len(adapter.sent) == 1
+    assert tid in adapter.sent[0]["text"]
+    assert _IMPERATIVE_DECISION in adapter.sent[0]["text"]
+    assert run_tick.rows() == []
+
+
+def test_plain_comment_on_blocked_card_stays_suppressed(run_tick):
+    """Обычный комментарий на blocked-карточке — прежнее ``service:commented`` в журнале."""
+    _commented_task("работаю дальше, жду результаты тестов", status="blocked")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.sent == []
+    assert [r["reason"] for r in run_tick.rows()] == ["service:commented"]
+
+
+def test_marker_on_running_card_is_journalled_as_candidate_question(run_tick):
+    """Кандидат-вопрос — различимая запись ``candidate:question``, а не общее ``service:commented``."""
+    tid = _commented_task(_IMPERATIVE_DECISION, status="running")
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.sent == [], "a marker on a card that awaits nothing stays suppressed"
+    rows = run_tick.rows()
+    assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "candidate:question")]

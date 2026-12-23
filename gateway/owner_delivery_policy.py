@@ -286,9 +286,7 @@ def _is_terminal_assignee(task: Any, suppress_terminal_assignees: Sequence[str])
 
 
 #: A comment that carries a question mark (ASCII or fullwidth) asks the reader something and
-#: is therefore a decision, not a service note. Deliberately narrow: reusing the cron lane's
-#: prose markers (``_CRON_QUESTION_MARKERS``) here would reclassify routine handoff notes that
-#: merely mention a choice.
+#: is therefore a decision, not a service note.
 _QUESTION_COMMENT_RE = re.compile(r"[?？]")
 
 #: How much of a decision's question the delivery path must carry undamaged. The status ping
@@ -296,18 +294,72 @@ _QUESTION_COMMENT_RE = re.compile(r"[?？]")
 #: the whole question travels (card t_778057f5: "блокировочный вопрос обрезается до 160 знаков").
 DECISION_QUESTION_CLIP = 1200
 
+#: Imperative decision-request markers for the commented lane (card t_d7fd3cb0): a worker
+#: who needs an owner decision often writes an imperative WITHOUT any ``?`` ("подтвердите
+#: выбор", "как поступим", "нужно ваше решение"), and the ``?``-only rule suppressed it as
+#: ordinary service noise (146 ``service:commented`` rows in the 23.12 audit). Narrow by
+#: design — do not widen this list and do not reuse the cron lane's prose markers
+#: (``_CRON_QUESTION_MARKERS``): routine handoff notes that merely mention a choice must
+#: not be reclassified as owner questions. The markers count ONLY on a card already
+#: awaiting a human (``_DECISION_AWAITING_STATUSES``); elsewhere they only mark a candidate.
+DECISION_REQUEST_MARKERS: tuple[str, ...] = (
+    "подтвердите",
+    "согласны ли",
+    "как поступим",
+    "нужно ваше решение",
+    "выберите",
+    "разрешите",
+)
 
-def comment_is_question(payload: Mapping[str, Any] | None) -> bool:
-    """Whether a ``commented`` event payload asks the reader something.
+#: Card statuses that await a human decision. An imperative marker in a comment on a card
+#: in one of these states IS the question the card is waiting for; on any other status the
+#: same comment is at most a ``candidate:question`` (journalled, not delivered).
+_DECISION_AWAITING_STATUSES = frozenset({"blocked", "triage", "review"})
 
-    A comment carrying a question mark (Latin or Cyrillic-adjacent fullwidth) is a question
-    requiring an answer, not a service note: suppressing it silently is exactly the complaint
-    the owner raised 22.12.2026 ("вопросы пишутся в текст карточки, пользователь не узнает").
-    Comments without a question mark keep the old ``service:commented`` behaviour unchanged.
+
+def comment_has_decision_marker(payload: Mapping[str, Any] | None) -> bool:
+    """Whether the comment text carries an imperative decision-request marker.
+
+    Recognition-agnostic on purpose: the classifier calls this only when the full question
+    rules did NOT fire, so the suppression journal records ``candidate:question`` instead
+    of a generic ``service:commented`` — the audit can then spot a possible lost question.
     """
     p = payload if isinstance(payload, dict) else {}
+    text = str(p.get("question") or p.get("preview") or p.get("body") or "").lower()
+    return any(marker in text for marker in DECISION_REQUEST_MARKERS)
+
+
+def comment_is_question(
+    payload: Mapping[str, Any] | None, *, awaiting_decision: bool = False
+) -> bool:
+    """Whether a ``commented`` event payload asks the reader something.
+
+    Three signals, in order of trust:
+
+    * explicit — the payload carries a non-empty ``question`` field (the comment tool's own
+      marker; trusted outright, no text heuristics needed);
+    * a question mark (ASCII or fullwidth) anywhere in the text (card t_778057f5: a
+      question written as a plain comment must not vanish into the suppression journal);
+    * an imperative decision-request marker (``DECISION_REQUEST_MARKERS``) without any
+      ``?`` — but ONLY when ``awaiting_decision`` says the card itself already waits for a
+      human (blocked / triage / review). The status gate is what keeps ordinary comments
+      on a running card from flooding the owner chat: a worker who needs an answer on a
+      running card must block it (the KANBAN_GUIDANCE contract), and until they do the
+      marker is journalled as ``candidate:question``, not delivered.
+
+    Comments matching none of the three keep the old ``service:commented`` behaviour.
+    """
+    p = payload if isinstance(payload, dict) else {}
+    q = p.get("question")
+    if q is True or (isinstance(q, str) and q.strip()):
+        return True
     text = str(p.get("preview") or p.get("body") or "")
-    return bool(_QUESTION_COMMENT_RE.search(text))
+    if _QUESTION_COMMENT_RE.search(text):
+        return True
+    if not awaiting_decision:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in DECISION_REQUEST_MARKERS)
 
 
 def decision_question_text(payload: Mapping[str, Any] | None) -> str:
@@ -354,7 +406,10 @@ def classify_kanban_event(
     event that returns ``None`` so nothing disappears silently.
 
     A ``commented`` event whose text asks a question is a ``decision`` (``commented:question``)
-    — a question the setting chat must answer; a plain comment stays machine flow.
+    — a question the setting chat must answer; a plain comment stays machine flow. The status
+    of ``task`` gates the imperative-without-``?`` recognition (see :func:`comment_is_question`),
+    and an unrecognised marker-bearing comment returns ``candidate:question`` as its
+    suppression reason.
     """
     kind = (kind or "").strip()
     payload = payload or {}
@@ -442,9 +497,15 @@ def classify_kanban_event(
         # A comment that ASKS something is a question requiring a decision — it must reach the
         # setting chat like any other decision (card t_778057f5: a question written as a plain
         # comment used to vanish into the suppression journal as ``service:commented``).
-        # Comments without a question keep the old silent-service behaviour unchanged.
-        if comment_is_question(payload):
+        # An imperative decision request WITHOUT "?" counts while the card itself awaits a
+        # human (t_d7fd3cb0); a marker-bearing comment the rules still do not recognise is
+        # journalled ``candidate:question`` so the audit sees the possible loss, never a
+        # silent ``service:commented``. Comments matching nothing keep the old suppression.
+        status = str(getattr(task, "status", "") or "").strip().lower()
+        if comment_is_question(payload, awaiting_decision=status in _DECISION_AWAITING_STATUSES):
             return "decision", "commented:question"
+        if comment_has_decision_marker(payload):
+            return None, "candidate:question"
         return None, "service:commented"
     if kind in {"review_requested", "changes_requested", "archived", "unblocked"}:
         return None, f"service:{kind}"
