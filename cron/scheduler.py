@@ -3508,7 +3508,7 @@ def _run_one_job_body(
             return True
 
         from cron.scheduler_bookkeeping import finish_completed_run
-        return finish_completed_run(d, fire_owner, execution_id)
+        return finish_completed_run(d, fire_owner, execution_id, adapters=adapters, loop=loop)
 
     except BaseException as e:
         from cron.scheduler_authority import CronExecutionUnknown
@@ -3597,6 +3597,9 @@ def _run_one_job_body(
                 execution_id, success=False, error=_err_text, delivery_outcome=delivery_outcome)
         except Exception as record_err:
             logger.error("Failed to finish execution record for job %s: %s", job["id"], record_err)
+        from cron.scheduler_failure_alert import alert_after_crash
+
+        alert_after_crash(job, _err_text, delivery_outcome, adapters=adapters, loop=loop)
         if not contained:
             raise
         return False

@@ -49,7 +49,9 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
-def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False) -> bool:
+def finish_completed_run(
+    d, fire_owner: Optional[str], execution_id: str, *, recovered=False, adapters=None, loop=None,
+) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
 
     ``d`` is the scheduler's ``_RunDelivery``. Store and ledger writers are read off the
@@ -126,4 +128,16 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # A drain that settled before this run's own bookkeeping landed found nothing to fence on.
         settle_quietly(job["id"], execution_id)
     journal.unlink(missing_ok=True)
+    # One visible owner notice when a silent delivery lane hides repeated failures
+    # (cron/scheduler_failure_alert.py). Runs after the ledger row exists so the streak counts it.
+    try:
+        from cron.scheduler_failure_alert import maybe_alert
+
+        maybe_alert(
+            dict(job, id=job["id"]),
+            success=d.success, error=d.error, delivery_outcome=delivery_outcome,
+            adapters=adapters, loop=loop,
+        )
+    except Exception:  # an alert must never fail the run's bookkeeping
+        scheduler.logger.debug("Failure alert hook failed for job %s", job.get("id"), exc_info=True)
     return True
