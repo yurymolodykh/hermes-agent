@@ -22,6 +22,7 @@ from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.owner_delivery_policy import (
+    CLASS_FAILED,
     CLASS_FINAL_ARTIFACT,
     CLASS_NEEDS_ATTENTION,
     DECISION_QUESTION_CLIP,
@@ -1311,11 +1312,31 @@ def _fmt_gave_up(ev, n) -> tuple:
     return t("gateway.kanban.ping.gave_up", head=n.head, count=count, last=last, task_id=n.task_id), None, None
 
 
+def _failure_reason_suffix(ev, limit: int = 160) -> str:
+    """The failure detail a terminal-failure ping carries (card t_d854b5e4): the payload's own
+    ``error``, else the exit facts the dispatcher recorded (``exit_kind``/``exit_code``).
+    ``""`` when the event carries neither — the ping then keeps its bare shape."""
+    payload = getattr(ev, "payload", None) or {}
+    err = str(payload.get("error") or "").strip()
+    if not err:
+        exit_kind = str(payload.get("exit_kind") or "").strip()
+        exit_code = payload.get("exit_code")
+        err = " ".join(p for p in (exit_kind, f"exit {exit_code}" if exit_code is not None else "") if p)
+    err = " ".join(err.split())[:limit]
+    return t("gateway.kanban.ping.last_error", value=err) if err else ""
+
+
 def _fmt_timed_out(ev, n) -> tuple:
     limit = int(_payload(ev, "limit_seconds") or 0)
     minutes = max(1, round(limit / 60)) if limit else 0
     span = t("gateway.kanban.ping.limit_minutes", minutes=minutes) if minutes else t("gateway.kanban.ping.limit_generic")
-    return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
+    return t("gateway.kanban.ping.timed_out", head=n.head, span=span,
+             reason=_failure_reason_suffix(ev)), None, None
+
+
+def _fmt_crashed(ev, n) -> tuple:
+    return t("gateway.kanban.ping.crashed", head=n.head,
+             reason=_failure_reason_suffix(ev)), None, None
 
 
 # archived / unblocked are claimed (so the cursor advances past them) but
@@ -1325,7 +1346,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "completed": _fmt_completed,
     "blocked": _fmt_blocked,
     "gave_up": _fmt_gave_up,
-    "crashed": lambda ev, n: (t("gateway.kanban.ping.crashed", head=n.head), None, None),
+    "crashed": _fmt_crashed,
     "timed_out": _fmt_timed_out,
     "status": lambda ev, n: (t("gateway.kanban.ping.status", head=n.head, status=_payload(ev, "status") or ""), None, None),
     "review_requested": _fmt_review_requested,
@@ -1694,6 +1715,7 @@ class _KanbanNotification:
             self.wake_kinds = {k for k in self.wake_kinds if not self._decision_is_foreign()}
         self.passive_final_kinds = set()
         self.passive_question_kinds = set()
+        self.passive_failed_kinds = set()
         self.passive_session_key = ""
         if not self.delivers_passively:
             # The final events this batch carries that a passive channel would have delivered via
@@ -1711,6 +1733,16 @@ class _KanbanNotification:
                 ev.kind for ev in self.d["events"]
                 if ev.kind == "commented" and self._category_for_kind(ev.kind) == CLASS_NEEDS_ATTENTION
             }
+            # A terminal failure (crashed / timed_out / non-sticky gave_up) on a channel whose
+            # send() is a no-op (desktop local) must surface its "не выполнено" line the same
+            # way — t_684f9995 crashed into silence in a local setting chat (card t_d854b5e4).
+            # Gated on the policy: with the policy off the pre-policy silence is restored
+            # byte-for-byte, exactly like the rollback contract for the telegram lane.
+            if self.policy_active:
+                self.passive_failed_kinds = {
+                    k for k in ({ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS})
+                    if self._category_for_kind(k) == CLASS_FAILED
+                }
             self.passive_session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
         # A decision (blocked / needs your input) is only actionable while the card STILL needs the
         # owner. The notifier can lag the card: an event claimed on a snapshot may reach the chat
@@ -2163,6 +2195,34 @@ class _KanbanNotification:
             return self.platform_str == 'local'
         return field in permanent_fields
 
+    async def _persist_passive_failed(self, events) -> None:
+        """Record the terminal-failure line(s) as a passive display row on a no-op-send channel.
+
+        A terminal failure (crashed / timed_out / non-sticky gave_up) on a channel whose
+        send() is a no-op (desktop local) must still surface its "не выполнено" line — the
+        chat learns the card failed and what happens next, no agent turn (card t_d854b5e4:
+        t_684f9995 crashed into silence in a local setting chat). A failed write raises so
+        the claim rewinds; it is never counted as delivered.
+        """
+        if not self.passive_failed_kinds:
+            return
+        from gateway.wake import persist_kanban_passive_delivery
+        texts = [x for x in (self.format_event(ev) for ev in events
+                             if ev.kind in self.passive_failed_kinds) if x]
+        if not texts:
+            return
+        if not self.passive_session_key:
+            raise RuntimeError(
+                f"kanban notifier: no session to deliver failure of {self.task_id} passively")
+        await persist_kanban_passive_delivery(
+            self.runner, text="\n".join(texts),
+            session_id=self.passive_session_key,
+            notify_category="diagnostic" if self.wake_diagnostic else "result",
+        )
+        for k in sorted(self.passive_failed_kinds):
+            record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
+                             chat_id=str(self.sub.get("chat_id") or ""), reason="passive_local:failed")
+
     async def deliver(self) -> None:
         try:
             self.plat = self.platform_cls(self.platform_str)
@@ -2277,6 +2337,7 @@ class _KanbanNotification:
                     for k in sorted(self.passive_question_kinds):
                         record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
                                          chat_id=str(self.sub.get("chat_id") or ""), reason="passive_local:question")
+                await self._persist_passive_failed(events)
                 if self.wake_kinds:
                     wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}

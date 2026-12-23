@@ -11,9 +11,10 @@ from gateway.kanban_watchers_notifier import _Collector
 
 @pytest.mark.parametrize("kind", ["crashed", "timed_out"])
 def test_operational_signals_are_owner_class_only(kind):
+    # Card t_d854b5e4: terminal failures are an owner-visible "не выполнено" outcome now.
     category, reason = classify_kanban_event(kind=kind, payload={})
-    assert category is None
-    assert reason == f"service:{kind}"
+    assert category == "failed"
+    assert reason == f"failed:{kind}"
 
 
 def test_unknown_origin_is_blocked_without_owner_substitution(monkeypatch):

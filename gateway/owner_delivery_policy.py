@@ -1,10 +1,11 @@
-"""Owner-facing kanban delivery policy: decisions and final deliverables only.
+"""Owner-facing kanban delivery policy: decisions, final deliverables and failures only.
 
-The owner's Telegram chat carries exactly three kinds of messages: the assistant's
-own reply inside a conversation, the finished deliverables of a card, and requests
-that need the owner's decision. Everything else the notifier can observe — a card
-crashing, timing out, being commented on, moving through review — is machine flow
-and stays on the board.
+The owner's Telegram chat carries exactly four kinds of messages: the assistant's
+own reply inside a conversation, the finished deliverables of a card, requests
+that need the owner's decision, and the explicit "не выполнено" outcome of a
+terminal failure (crashed / timed_out / gave_up). Everything else the notifier can
+observe — a card being commented on, moving through review, plain status moves — is
+machine flow and stays on the board.
 
 This module is the pure decision layer: no I/O except the best-effort suppression
 journal, so the notifier (and its tests) can ask "would this event reach the owner?"
@@ -60,6 +61,12 @@ CLASS_SESSION_REPLY = "session_reply"
 CLASS_FINAL_ARTIFACT = "final"
 CLASS_NEEDS_ATTENTION = "decision"
 CLASS_SUPPRESSED = "suppressed"
+#: Terminal failure outcome (card t_d854b5e4): ``crashed`` / ``timed_out`` / non-sticky
+#: ``gave_up`` used to be journalled ``service:<kind>`` and the setting chat heard nothing —
+#: 17 such rows in the 23.12 audit (``service:crashed`` 10, ``service:timed_out`` 7). The
+#: owner waits for an итог that never comes. This class delivers an explicit "не выполнено"
+#: line with the payload's reason and what happens next (dispatcher retry / human unblock).
+CLASS_FAILED = "failed"
 
 #: Machine-readable suppression reasons the owner's observability contract names.
 REASON_ROUTINE_DIGEST = "routine_digest"
@@ -402,7 +409,7 @@ def classify_kanban_event(
     platform: str = "",
     suppress_terminal_assignees: Sequence[str] = (),
 ) -> tuple[Optional[str], str]:
-    """``(category, reason)`` for one kanban event; category ∈ ``decision|final|None``.
+    """``(category, reason)`` for one kanban event; category ∈ ``decision|final|failed|None``.
 
     ``suppress_summary_only`` is the explicit opt-out of a summary-only completion (a card
     that finished with text and no file); by default that text handoff IS the card's result.
@@ -453,9 +460,13 @@ def classify_kanban_event(
             # for an operator forever. ``spawn_auto_blocked`` lands here too. Nobody
             # resumes it automatically — the owner has to.
             return "decision", "gave_up:sticky_park"
-        return None, "service:gave_up"
+        # Non-sticky: the breaker tripped and the card is blocked waiting for a human.
+        # That is a terminal failure outcome, not service noise (card t_d854b5e4).
+        return "failed", "failed:gave_up"
     if kind in {"crashed", "timed_out"}:
-        return None, f"service:{kind}"
+        # The attempt died; the dispatcher retries it, but the setting chat still has to
+        # learn the run ended "не выполнено" and why (card t_d854b5e4: 17 suppressed rows).
+        return "failed", f"failed:{kind}"
     if kind == "completed":
         if has_open_ancestor:
             return None, "service:intermediate_card"

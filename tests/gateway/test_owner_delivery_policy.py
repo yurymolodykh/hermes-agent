@@ -238,11 +238,22 @@ def test_gave_up_parked_sticky_is_a_decision():
     assert reason == "gave_up:sticky_park"
 
 
-def test_gave_up_without_sticky_stays_service():
+def test_gave_up_without_sticky_is_a_failed_outcome():
+    # Card t_d854b5e4: a non-sticky give-up is the breaker parking the card for a human —
+    # the setting chat gets the "не выполнено" outcome, not silence.
     for payload in ({"error": "budget"}, {"error": "budget", "sticky": False}):
         category, reason = classify_kanban_event(kind="gave_up", payload=payload)
-        assert category is None
-        assert reason == "service:gave_up"
+        assert category == "failed"
+        assert reason == "failed:gave_up"
+
+
+@pytest.mark.parametrize("kind", ["crashed", "timed_out"])
+def test_terminal_failure_kinds_are_a_failed_outcome(kind):
+    # Card t_d854b5e4: 17 ``service:crashed``/``service:timed_out`` suppression rows in the
+    # 23.12 audit — the owner waited for an итог that never came. They are delivered now.
+    category, reason = classify_kanban_event(kind=kind, payload={"error": "boom"})
+    assert category == "failed"
+    assert reason == f"failed:{kind}"
 
 
 def test_block_loop_detected_needs_input_is_decision():
@@ -269,7 +280,7 @@ def test_status_blocked_needs_input_is_decision_but_running_is_not():
 
 
 @pytest.mark.parametrize("kind", [
-    "crashed", "timed_out", "gave_up", "commented", "review_requested",
+    "commented", "review_requested",
     "changes_requested", "archived", "unblocked",
 ])
 def test_service_kinds_never_reach_the_owner(kind):
@@ -551,6 +562,9 @@ class RecordingAdapter:
         self.sent = []
         self.handled = []
         self.documents = []
+        # Mirrors ``gateway.wake.adapter_delivers_passively``'s default; tests flip it to
+        # False to model the desktop ``local`` channel whose send() is a no-op.
+        self.delivers_passively = True
 
     async def send(self, chat_id, text, metadata=None):
         self.sent.append({"chat_id": chat_id, "text": text, "metadata": metadata or {}})
@@ -958,8 +972,9 @@ def test_sticky_gave_up_is_delivered_and_wakes(run_tick):
     assert run_tick.rows() == []
 
 
-def test_non_sticky_gave_up_is_still_only_a_wake(run_tick):
-    """Without ``sticky`` the card is auto-continuable: keep it off the owner's chat."""
+def test_non_sticky_gave_up_is_delivered_without_wake(run_tick):
+    """A non-``sticky`` give-up is a terminal failure: the setting chat gets the
+    "не выполнено" ping with the payload reason; the creator is not woken (card t_d854b5e4)."""
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="flaky card", assignee="worker")
@@ -969,12 +984,17 @@ def test_non_sticky_gave_up_is_still_only_a_wake(run_tick):
         conn.close()
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
-    assert adapter.sent == []
-    assert [r["event_kind"] for r in run_tick.rows()] == ["gave_up"]
+    assert len(adapter.sent) == 1, "the parked card must message the owner"
+    assert tid in adapter.sent[0]["text"]
+    assert "boom" in adapter.sent[0]["text"], "the ping carries the payload reason"
+    assert adapter.handled == [], "a failure ping is passive: no creator turn"
+    assert run_tick.rows() == [], "nothing suppressed: the failure was delivered"
 
 
 @pytest.mark.parametrize("kind", ["crashed", "timed_out", "gave_up"])
-def test_service_failure_events_are_suppressed(run_tick, kind):
+def test_terminal_failure_events_are_delivered(run_tick, kind):
+    """Regression (card t_d854b5e4): a terminal failure reaches the setting chat as a
+    "не выполнено" outcome with the payload reason — never the suppression journal."""
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="flaky card", assignee="worker")
@@ -984,9 +1004,58 @@ def test_service_failure_events_are_suppressed(run_tick, kind):
         conn.close()
     adapter = RecordingAdapter()
     run_tick(adapter, _policy())
-    assert adapter.sent == []
-    assert adapter.handled == []
+    assert len(adapter.sent) == 1, f"a {kind} must reach the setting chat, not the suppression journal"
+    assert tid in adapter.sent[0]["text"]
+    assert "boom" in adapter.sent[0]["text"], "the ping carries the payload reason"
+    assert adapter.handled == [], "a failure ping never wakes the creator"
+    assert run_tick.rows() == [], "nothing suppressed: the failure was delivered"
+
+
+@pytest.mark.parametrize("kind,payload", [
+    ("archived", {}),
+    ("unblocked", {}),
+    ("status", {"status": "running"}),
+    ("commented", {"author": "worker", "preview": "hi"}),
+])
+def test_adjacent_service_events_stay_suppressed(run_tick, kind, payload):
+    """Regression (card t_d854b5e4): the new failed class must not leak — the neighbouring
+    suppressed service events keep their suppression and journal row."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="quiet card", assignee="worker")
+        _sub(tid, "telegram")
+        kb._append_event(conn, tid, kind, payload)
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+    run_tick(adapter, _policy())
+    assert adapter.sent == [], f"a {kind} must stay off the owner's chat"
     assert [r["event_kind"] for r in run_tick.rows()] == [kind]
+
+
+def test_local_terminal_failure_is_a_passive_row(run_tick, monkeypatch):
+    """Desktop local (send() is a no-op): the "не выполнено" line is recorded as a passive
+    display row — t_684f9995 crashed into silence in a local setting chat (card t_d854b5e4)."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="desktop flake", assignee="worker")
+        _sub(tid, "local")
+        kb._append_event(conn, tid, "crashed", {"exit_kind": "exited", "exit_code": 1})
+    finally:
+        conn.close()
+    persisted = []
+
+    async def fake_persist(runner, text, session_id, notify_category="result"):
+        persisted.append({"text": text, "session_id": session_id})
+
+    monkeypatch.setattr("gateway.wake.persist_kanban_passive_delivery", fake_persist)
+    adapter = RecordingAdapter()
+    adapter.delivers_passively = False
+    run_tick(adapter, _policy(platforms=("telegram", "local")), platform=Platform.LOCAL)
+    assert len(persisted) == 1, "the failure line must be recorded as a passive display row"
+    assert tid in persisted[0]["text"]
+    assert "exit 1" in persisted[0]["text"], "the ping carries the exit facts from the payload"
+    assert adapter.handled == [], "a failure row never spends a turn"
 
 
 def test_commented_and_review_requested_are_suppressed(run_tick):
