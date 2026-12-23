@@ -286,6 +286,34 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
         f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
 
 
+# Display kinds that carry nothing for a human to read: the gateway machinery kinds
+# (gateway/response_filters.MACHINERY_DISPLAY_KINDS — internal notifications, producer/ops cards)
+# plus ``hidden`` (model-facing scaffolding the gateway never paints). Keep in sync with that set;
+# ``failed_turn``/``steer`` stay visible on purpose — the transcript paints a line for them.
+UNREAD_MACHINE_DISPLAY_KINDS_SQL = (
+    "'internal_notification', 'process_complete', 'async_delegation_complete', 'hidden'")
+
+
+def _sql_session_last_visible_message(session_id_expr: str = "s.id") -> str:
+    """Timestamp of the newest row a human would SEE when opening the session, else NULL.
+
+    Excludes everything the transcript paints no line for: ``tool``/``session_meta`` rows, the
+    machinery display kinds, empty-content assistant rows (tool-call-only turns), compaction
+    carriers and deactivated rows. ``touch_session_activity`` heartbeats and internal
+    notifications advance ``last_activity_at`` and raw message time but never this — the unread
+    badge is computed from this so a machine line cannot raise it (owner report 23.12: badge
+    with no new message). Backward walk on idx_messages_session_active stops at the first match.
+    """
+    return (f"(SELECT _vis.timestamp FROM messages _vis INDEXED BY idx_messages_session_active"
+            f" WHERE _vis.session_id = {session_id_expr} AND _vis.active = 1"
+            f" AND _vis.role IN ('user', 'assistant')"
+            f" AND (_vis.display_kind IS NULL OR _vis.display_kind NOT IN ({UNREAD_MACHINE_DISPLAY_KINDS_SQL}))"
+            f" AND TRIM(COALESCE(_vis.content, '')) <> ''"
+            f" AND COALESCE(_vis._compressed_summary, 0) = 0"
+            f" AND _vis.timestamp {_SQL_IN_WINDOW}"
+            f" ORDER BY _vis.timestamp DESC LIMIT 1)")
+
+
 # v32 (#140315): no data migration. #106742 added runtime_epoch, session_admissions, worker_executions,
 # worker_receipts and three columns to SCHEMA_SQL under v31. Drift is detected by the schema read probe
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative

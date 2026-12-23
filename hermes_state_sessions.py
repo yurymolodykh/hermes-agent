@@ -20,6 +20,7 @@ from hermes_state_common import (
     _RECOVERABLE_END_REASONS_SQL, _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql,
     _shape_preview, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY,
     _sql_in_window, _sql_json_extract, _sql_session_last_active, _sql_session_last_active_by_id,
+    _sql_session_last_visible_message,
     escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks, _placeholders as _session_ids_placeholders,
     _source_match_clause, emit_session_deleted, launch_stub_filter_sql,
 )
@@ -1120,12 +1121,9 @@ class SessionSessionsMixin:
 
     @staticmethod
     def session_unread(session_row: dict[str, Any]) -> bool:
-        """Unread = activity postdates the ``last_read_at`` watermark (NULL = read)."""
-        last_read = session_row.get("last_read_at")
-        if last_read is None:
-            return False
-        last_active = session_row.get("last_active") or session_row.get("started_at")
-        return float(last_active or 0) > float(last_read)
+        """Unread = a user-VISIBLE message postdates the ``last_read_at`` watermark (NULL = read)."""
+        from hermes_state_session_list import session_unread
+        return session_unread(session_row)
 
     # compact_rows excludes only payload-heavy blobs no list consumer renders.
     _SESSION_COMPACT_EXCLUDED = frozenset(
@@ -1413,6 +1411,7 @@ class SessionSessionsMixin:
             f"SELECT {self._compact_session_cols() if compact_rows else 's.*'}"
             + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
             + f",\n                    {_sql_preview_raw()},\n                    "
+            + f"{_sql_session_last_visible_message()} AS last_visible_message_at,\n                    "
         )
         prompt_join = (
             "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
