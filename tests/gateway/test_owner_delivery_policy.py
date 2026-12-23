@@ -35,6 +35,7 @@ from gateway.owner_delivery_policy import (
     foreign_recipient,
     format_suppression_digest,
     mark_digest_delivered,
+    record_delivered,
     record_suppressed,
     summarize_suppressed,
     suppression_digest,
@@ -413,6 +414,104 @@ def test_record_suppressed_can_name_the_dropped_files(tmp_path):
     row = rows[0]
     assert row["reason"] == "no_artifact_completion:offlist:2:sat-imagery-rf.md,sources.json"
     assert row["artifacts"] == ["sat-imagery-rf.md", "sources.json"]
+
+
+# --- unified delivery journal (card t_2912af8e) ------------------------------------------
+
+
+@pytest.fixture
+def unified_journal(tmp_path, monkeypatch):
+    """Point the unified journal at a temp file; legacy logs stay wherever the test puts them."""
+    path = tmp_path / "root" / "logs" / "delivery-events.jsonl"
+    monkeypatch.setattr("gateway.owner_delivery_policy.delivery_events_log_path", lambda: path)
+    return path
+
+
+def _unified_rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_record_delivered_lands_in_unified_journal(unified_journal, tmp_path):
+    legacy = tmp_path / "legacy.log"
+    ok = record_delivered(
+        task_id="t_u1", event_kind="completed", platform="telegram", chat_id="chat-1",
+        reason="owner-mirror:delivered:1_artifact(s)", artifacts=["report.md"],
+        path=legacy, now=1_700_000_000,
+    )
+    assert ok is True
+    rows = _unified_rows(unified_journal)
+    assert len(rows) == 1, "one call, one unified row"
+    row = rows[0]
+    assert row["ts"] == "2023-11-14T22:13:20Z"
+    assert row["task_id"] == "t_u1"
+    assert row["event_kind"] == "completed"
+    assert row["category"] == "owner-mirror"
+    assert row["platform"] == "telegram"
+    assert row["chat_id"] == "chat-1"
+    assert row["outcome"] == "delivered"
+    assert row["reason"] == "owner-mirror:delivered:1_artifact(s)"
+    assert row["artifacts"] == ["report.md"]
+    assert row["notifier_profile"], "every row names its writing profile"
+    # the legacy journal keeps its exact old row — existing readers are untouched
+    assert json.loads(legacy.read_text(encoding="utf-8").strip()) == {
+        "ts": "2023-11-14T22:13:20Z", "task_id": "t_u1", "event_kind": "completed",
+        "platform": "telegram", "chat_id": "chat-1",
+        "reason": "owner-mirror:delivered:1_artifact(s)", "artifacts": ["report.md"],
+    }
+
+
+def test_record_suppressed_lands_in_unified_journal(unified_journal, tmp_path):
+    record_suppressed(
+        task_id="t_u2", event_kind="commented", platform="telegram", chat_id="chat-2",
+        reason="service:commented", path=tmp_path / "legacy.log", now=1_700_000_000,
+    )
+    row = _unified_rows(unified_journal)[0]
+    assert row["outcome"] == "suppressed"
+    assert row["category"] == "service"
+    assert row["reason"] == "service:commented"
+
+
+def test_unified_journal_maps_fail_reason_to_failed(unified_journal, tmp_path):
+    """A mission-terminal fail row must not be journalled as a delivery that arrived."""
+    record_delivered(
+        task_id="t_u3", event_kind="mission_terminal", platform="telegram", chat_id="chat-3",
+        reason="mission_terminal:fail", outcome="wake refused",
+        path=tmp_path / "legacy.log", now=1_700_000_000,
+    )
+    row = _unified_rows(unified_journal)[0]
+    assert row["outcome"] == "failed"
+    assert row["detail"] == "wake refused"
+
+
+def test_unified_journal_one_row_per_call(unified_journal, tmp_path):
+    for i in range(3):
+        record_suppressed(task_id=f"t_x{i}", event_kind="completed", platform="telegram",
+                          chat_id="c", reason="service:crashed", path=tmp_path / "l.log")
+    assert len(_unified_rows(unified_journal)) == 3
+
+
+def test_unified_journal_failure_never_breaks_delivery(tmp_path, monkeypatch):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    monkeypatch.setattr("gateway.owner_delivery_policy.delivery_events_log_path",
+                        lambda: blocker / "logs" / "delivery-events.jsonl")
+    legacy = tmp_path / "legacy.log"
+    assert record_suppressed(task_id="t_u4", event_kind="crashed", platform="telegram",
+                             chat_id="c", reason="service:crashed", path=legacy) is True
+    assert legacy.exists(), "an unwritable unified journal must not lose the legacy row"
+
+
+def test_unified_journal_names_the_writing_profile(tmp_path, monkeypatch):
+    root = tmp_path / ".hermes"
+    profile_home = root / "profiles" / "alpha"
+    profile_home.mkdir(parents=True)
+    (root / "config.yaml").write_text("kanban: {}\n", encoding="utf-8")  # marks a real hermes root
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+    unified = root / "logs" / "delivery-events.jsonl"
+    monkeypatch.setattr("gateway.owner_delivery_policy.delivery_events_log_path", lambda: unified)
+    record_suppressed(task_id="t_u5", event_kind="crashed", platform="telegram",
+                      chat_id="c", reason="service:crashed", path=tmp_path / "l.log")
+    assert _unified_rows(unified)[0]["notifier_profile"] == "alpha"
 
 
 def test_suppression_digest_reports_count_platform_cards_and_extensions(tmp_path):

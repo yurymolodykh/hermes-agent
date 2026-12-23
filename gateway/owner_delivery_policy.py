@@ -37,6 +37,18 @@ _DECISION_BLOCK_KINDS = frozenset({"needs_input", "capability"})
 
 _SUPPRESSION_LOG_NAME = "delivery-policy-suppressed.log"
 _DELIVERY_LOG_NAME = "delivery-journal.log"
+#: Unified delivery journal (card t_2912af8e): one JSONL row per delivery event AND per
+#: suppression, so "did the owner get their result, question or file" is one query instead
+#: of a manual join of the two legacy logs across every profile home.
+_DELIVERY_EVENTS_NAME = "delivery-events.jsonl"
+
+#: Unified-journal outcomes. ``delivered``/``suppressed`` are written by
+#: :func:`record_delivered`/:func:`record_suppressed`; ``failed`` marks a row whose reason
+#: proves the event did not arrive (the mission-terminal fail spelling) and is reserved for
+#: future writers that observe a send error directly.
+OUTCOME_DELIVERED = "delivered"
+OUTCOME_SUPPRESSED = "suppressed"
+OUTCOME_FAILED = "failed"
 
 _DIGEST_LEDGER_NAME = "cron-digest-seen.json"
 
@@ -533,6 +545,86 @@ def delivery_log_path() -> Path:
     return get_hermes_home() / "logs" / _DELIVERY_LOG_NAME
 
 
+def delivery_events_log_path() -> Path:
+    """``<hermes-root>/logs/delivery-events.jsonl`` — the unified delivery journal.
+
+    One file at the ROOT, not one per profile, on purpose: the audit question "did the owner
+    get their result, question or file" is asked once for the whole fleet, and the per-profile
+    split of the two legacy journals is exactly the manual three-way join this journal removes
+    (card t_2912af8e). Every profile's notifier appends here and names itself in
+    ``notifier_profile``; the legacy journals keep being written for their existing readers.
+    """
+    from hermes_constants import get_default_hermes_root
+
+    return get_default_hermes_root() / "logs" / _DELIVERY_EVENTS_NAME
+
+
+def _notifier_profile() -> str:
+    """The profile whose scope is writing the row — read at call time, never at import."""
+    from hermes_constants import get_hermes_home, profile_name_for_home
+
+    try:
+        return profile_name_for_home(get_hermes_home()) or "default"
+    except Exception:  # health: allow BLE001 -- a naming problem must not lose the row
+        return "unknown"
+
+
+def unified_outcome(written_by: str, reason: str) -> str:
+    """Map the writing function plus the reason to the unified ``outcome`` enum.
+
+    A ``record_delivered`` row whose reason proves nothing arrived (``mission_terminal:fail``,
+    the one fail spelling that travels through the delivery journal) is ``failed``, not
+    ``delivered`` — the journal must not claim a delivery the sender already disowned.
+    """
+    if written_by == OUTCOME_DELIVERED and (reason == "fail" or reason.endswith(":fail")):
+        return OUTCOME_FAILED
+    return written_by
+
+
+def _record_unified_event(
+    *,
+    outcome: str,
+    task_id: str,
+    event_kind: str,
+    platform: str,
+    chat_id: str,
+    reason: str,
+    detail: str = "",
+    artifacts: Sequence[str] = (),
+    now: Optional[float] = None,
+) -> bool:
+    """Append one row to the unified journal; never raises (logging problem, not delivery).
+
+    Exactly one row per :func:`record_delivered`/``record_suppressed`` call: the callers
+    already journal once per event (claims and dedup ledgers live upstream), so a retried
+    delivery cannot duplicate a unified row any more than it duplicates a legacy one.
+    """
+    row: dict[str, Any] = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
+        "task_id": task_id,
+        "event_kind": event_kind,
+        "category": reason.split(":", 1)[0],
+        "platform": platform,
+        "chat_id": chat_id,
+        "notifier_profile": _notifier_profile(),
+        "outcome": outcome,
+        "reason": reason,
+    }
+    if detail:
+        row["detail"] = detail
+    if artifacts:
+        row["artifacts"] = list(artifacts)
+    try:
+        target = delivery_events_log_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return True
+    except OSError as exc:
+        logger.debug("kanban owner policy: cannot append unified delivery journal: %s", exc)
+        return False
+
+
 def record_delivered(
     *,
     task_id: str,
@@ -552,7 +644,10 @@ def record_delivered(
     optional list of file names this row concerns, kept for the observability digests.
     ``outcome`` is an optional free-text cause/outcome detail (e.g. why a delivery fell back or
     failed) kept for the observability digests; a reader greps by ``reason`` and never depends on
-    ``outcome`` being present.
+    ``outcome`` being present. Every call also lands one row in the unified journal
+    (:func:`delivery_events_log_path`) with ``outcome=delivered`` (or ``failed`` for a fail
+    reason); the return value still reports only the legacy journal write, the contract
+    mission-terminal callers use as proof of delivery.
     """
     row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
@@ -566,15 +661,21 @@ def record_delivered(
         row["outcome"] = outcome
     if artifacts:
         row["artifacts"] = list(artifacts)
+    landed = False
     try:
         target = Path(path) if path is not None else delivery_log_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        return True
+        landed = True
     except OSError as exc:
         logger.debug("kanban owner policy: cannot append delivery journal: %s", exc)
-        return False
+    _record_unified_event(
+        outcome=unified_outcome(OUTCOME_DELIVERED, reason),
+        task_id=task_id, event_kind=event_kind, platform=platform, chat_id=chat_id,
+        reason=reason, detail=outcome, artifacts=artifacts, now=now,
+    )
+    return landed
 
 
 def record_suppressed(
@@ -594,7 +695,9 @@ def record_suppressed(
     not turn into a delivery problem. ``artifacts`` is the optional list of dropped file
     names this row concerns, kept for the observability digests; the ``reason`` above it
     already carries the names when the classifier dropped them (``offlist``), so a silenced
-    report is never indistinguishable from "there was no report".
+    report is never indistinguishable from "there was no report". Every call also lands one
+    row in the unified journal (:func:`delivery_events_log_path`) with ``outcome=suppressed``;
+    the return value still reports only the legacy journal write.
     """
     row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now if now is not None else time.time())),
@@ -606,15 +709,21 @@ def record_suppressed(
     }
     if artifacts:
         row["artifacts"] = list(artifacts)
+    landed = False
     try:
         target = Path(path) if path is not None else suppression_log_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        return True
+        landed = True
     except OSError as exc:  # journal unavailable is a logging problem, not a delivery one
         logger.debug("kanban owner policy: cannot append suppression journal: %s", exc)
-        return False
+    _record_unified_event(
+        outcome=OUTCOME_SUPPRESSED,
+        task_id=task_id, event_kind=event_kind, platform=platform, chat_id=chat_id,
+        reason=reason, artifacts=artifacts, now=now,
+    )
+    return landed
 
 # --- cron-report classification -------------------------------------------------------
 
