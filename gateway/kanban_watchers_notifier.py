@@ -431,8 +431,14 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     # route's matcher (including platform-specific identity aliases), not a second
     # hand-maintained equality implementation.
     for route in getattr(config, "profile_routes", None) or []:
+        # The notifier CHOOSES its bot, so the route's own ``bot_profile`` is the
+        # receiving-bot identity: match the destination discriminators and resolve the
+        # serving adapter from that bot. A shared bot owned by a secondary profile lives in
+        # ``_profile_adapters``, not in the primary's map — passing no ``adapter_profile``
+        # made every ``bot_profile`` route never match, freezing personal-stamp subs.
         if route.matches(platform.value, guild_id=guild, chat_id=chat,
-                         thread_id=thread, parent_chat_id=parent, user_id=user_id):
+                         thread_id=thread, parent_chat_id=parent,
+                         adapter_profile=route.bot_profile, user_id=user_id):
             if route.profile != profile:
                 _warn_unroutable_sub_once(
                     sub, platform,
@@ -443,10 +449,19 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
                 return None
             from gateway.run import _multiplex_profile_homes
             served = {name for name, _home in _multiplex_profile_homes(config)}
-            return primary if profile in served else None
+            if profile not in served:
+                return None
+            adapter = runner._adapters_for_profile(route.bot_profile).get(platform)
+            if adapter is None:
+                _warn_unroutable_sub_once(
+                    sub, platform,
+                    "kanban notifier: subscription for %s on %s chat %s is routed to profile %s whose "
+                    "%s bot is not live in this gateway; it will not be delivered.",
+                    route.profile, getattr(platform, "value", platform))
+            return adapter
         if route.matches(platform.value, guild_id=guild or route.guild_id, chat_id=chat,
                          thread_id=thread, parent_chat_id=parent or (route.chat_id if thread_like else None),
-                         user_id=user_id or route.user_id):
+                         user_id=user_id or route.user_id, adapter_profile=route.bot_profile):
             return None
     # A stateless (api_server) subscription carries a RAW session id, not a routable chat, so no
     # profile_routes entry can anchor it — and a platform-wide api_server route would deny the
@@ -457,6 +472,14 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     if profile != primary_profile and getattr(platform, "value", platform) == "api_server" \
             and session_owned_by_profile(config, profile, chat):
         return primary
+    if profile == primary_profile and primary is None:
+        # The stamp names THIS gateway but no adapter for the platform is live here:
+        # a permanent dead-end, so journal it once instead of rewinding in silence.
+        _warn_unroutable_sub_once(
+            sub, platform,
+            "kanban notifier: subscription for %s on %s chat %s is stamped with profile %s but this "
+            "gateway holds no %s adapter; it will not be delivered.",
+            profile, getattr(platform, "value", platform))
     return primary if profile == primary_profile else None
 
 
@@ -570,9 +593,17 @@ class _Collector:
         self.notifier_profiles.update(str(p).strip() for p in self.profile_adapters if str(p).strip())
         config = getattr(runner, "config", None)
         if getattr(config, "multiplex_profiles", False):
+            # A route is served by THIS process when its bot (``bot_profile``, None = the
+            # primary's bot) holds a live adapter for the route's platform. The shared-bot
+            # topology puts every user route behind a secondary profile's bot, so checking
+            # only the primary's adapters left every personal route profile out of the claim
+            # set — their subscriptions were never listed, never claimed (frozen cursors).
+            bot_platforms = {None: _platform_names(runner.adapters)}
+            for _prof, _adapters in (self.profile_adapters or {}).items():
+                bot_platforms[str(_prof).strip()] = _platform_names(_adapters)
             self.notifier_profiles.update(
                 route.profile for route in config.profile_routes
-                if route.enabled and route.platform in _platform_names(runner.adapters)
+                if route.enabled and route.platform in bot_platforms.get(route.bot_profile, set())
             )
         # Include every platform any secondary profile has live. This is only a
         # coarse pre-filter; exact destination authorization runs before claim
@@ -907,6 +938,29 @@ class _Collector:
                 return adapter_delivers_passively(adapter)
         return True
 
+    def _exempt_foreign_decisions(self, platform: str, events: list) -> tuple[list, dict]:
+        """Needs-attention decisions a foreign gate must hand to the delivery stage.
+
+        A decision (blocked / needs your input) must ALWAYS reach the owner: on a
+        channel without passive delivery the delivery stage suppresses the foreign
+        wake and falls back to the owner's home channel
+        (``_deliver_foreign_decision_to_owner``). Dropping such an event at claim
+        time re-silenced the blocked cards that fallback was written for. Passive
+        channels keep the claim-time drop — their delivery stage has no foreign
+        gate of its own and would deliver the wake to the foreign chat itself.
+        """
+        if self._platform_supports_passive_delivery(platform):
+            return [], {}
+        kept: list = []
+        cats: dict = {}
+        for ev in events:
+            category, _reason = classify_kanban_event(
+                kind=ev.kind, payload=getattr(ev, "payload", None))
+            if category == CLASS_NEEDS_ATTENTION:
+                kept.append(ev)
+                cats[ev.kind] = category
+        return kept, cats
+
     def _apply_owner_policy(self, conn: Any, sub: dict, platform: str, events: list):
         """Keep only owner-facing events for a covered platform; journal every drop.
 
@@ -943,7 +997,10 @@ class _Collector:
             target_platform=platform,
             target_chat_id=str(sub.get("chat_id") or ""),
         ):
+            kept_decisions, decision_categories = self._exempt_foreign_decisions(platform, events)
             for ev in events:
+                if ev.kind in decision_categories:
+                    continue
                 record_suppressed(
                     task_id=task_id,
                     event_kind=ev.kind,
@@ -951,6 +1008,8 @@ class _Collector:
                     chat_id=sub.get("chat_id") or "",
                     reason=f"{REASON_FOREIGN_USER}:{origin_platform}:{origin_chat}",
                 )
+            if kept_decisions:
+                return kept_decisions, decision_categories
             return [], {}
         # Cross-platform subscriptions do not establish identity on their own. Only an
         # explicitly registered Telegram address of the card creator may receive a copy.
@@ -960,9 +1019,14 @@ class _Collector:
             allowed = (str(platform).strip().lower() == "telegram"
                        and target in author_telegram_addresses(task, []))
             if not allowed:
+                kept_decisions, decision_categories = self._exempt_foreign_decisions(platform, events)
                 for ev in events:
+                    if ev.kind in decision_categories:
+                        continue
                     record_suppressed(task_id=task_id, event_kind=ev.kind, platform=platform,
                                       chat_id=target, reason="адресат не определён")
+                if kept_decisions:
+                    return kept_decisions, decision_categories
                 return [], {}
         if not self.owner_policy.covers(platform):
             return events, {}
