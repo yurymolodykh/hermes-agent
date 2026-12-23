@@ -533,6 +533,10 @@ def _cmd_create(args: argparse.Namespace) -> int:
         print(f"⚠  kanban: {form_gate['warning']}", file=sys.stderr)
     elif form_gate.get("title_remark"):
         print(f"⚠  kanban: {form_gate['title_remark']}", file=sys.stderr)
+    # Смысловые предупреждения общего гейта (серия «Нарезка задач»): совет до
+    # создания карточки на любом вердикте; создание не прерывают.
+    for _advisory in form_gate.get("advisories") or []:
+        print(f"⚠  kanban: {_advisory}", file=sys.stderr)
 
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
