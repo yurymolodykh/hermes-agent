@@ -1044,15 +1044,10 @@ class _Collector:
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
-                # A chat with no passive delivery cannot show a text-only completion any
-                # other way: suppressing the summary there hides the card's whole result.
-                suppress_summary_only=(
-                    self.owner_policy.suppress_summary_only_completion
-                    and self._platform_supports_passive_delivery(platform)
-                ),
-                # Per-platform gate (defense in depth with the notifier gate above): the pure
-                # decision layer itself never suppresses ``final:summary`` for the desktop
-                # ``local`` chat the card was born in — see ``classify_kanban_event``.
+                # Owner rule 23.12.2026: a text-only completion IS the result on every
+                # platform of the policy (local and telegram alike); the explicit operator
+                # opt-out is uniform and no platform is exempt from it.
+                suppress_summary_only=self.owner_policy.suppress_summary_only_completion,
                 platform=platform,
                 # AC-6 is Telegram-only (owner goal: desktop ``local`` unchanged): the
                 # analysis-lane suppression never applies to any other covered platform,

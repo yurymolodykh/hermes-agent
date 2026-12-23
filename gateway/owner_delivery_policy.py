@@ -412,14 +412,12 @@ def classify_kanban_event(
     """``(category, reason)`` for one kanban event; category ∈ ``decision|final|failed|None``.
 
     ``suppress_summary_only`` is the explicit opt-out of a summary-only completion (a card
-    that finished with text and no file); by default that text handoff IS the card's result.
+    that finished with text and no file); by default that text handoff IS the card's result
+    on every platform of the policy — ``local`` and ``telegram`` alike (owner rule
+    23.12.2026). The opt-out is uniform: no platform keeps it while another is exempt.
 
     ``platform`` is the delivery platform the event would reach (e.g. ``local`` for the
-    desktop chat, ``telegram``). It feeds the per-platform gate below: the summary-only
-    opt-out is permitted on platforms that can actually deliver a file (Telegram), but is
-    never applied to the desktop ``local`` channel — the card is born there, its ``send()``
-    is a no-op, so its text handoff IS the whole result and suppressing it hides the card's
-    outcome entirely.
+    desktop chat, ``telegram``); it scopes the policy and names the destination in journals.
 
     ``reason`` is the machine-readable why, written to the suppression journal for every
     event that returns ``None`` so nothing disappears silently.
@@ -507,12 +505,12 @@ def classify_kanban_event(
             return None, f"{REASON_NO_ARTIFACT_COMPLETION}:offlist:{len(suppressed)}:{names}"
         if summary:
             # No artifacts were declared at all on the handoff — the card finished with text
-            # and a summary, and ``suppress_summary_only`` hides that text-only completion.
-            # The per-platform gate overrides the opt-out for the desktop ``local`` channel:
-            # a card born there has no file transport, so its text handoff IS the result and
-            # must ride out as ``final:summary``. Telegram keeps the configured suppression.
-            if (platform or "").strip().lower() == "local":
-                return "final", "final:summary"
+            # and a summary. Owner rule 23.12.2026: «итоги работы — тот текст, который
+            # пишется по итогам выполнения работы» — the text handoff IS the result on every
+            # platform of the policy (local and telegram alike). The explicit operator opt-out
+            # ``suppress_summary_only`` applies uniformly to all platforms: no per-platform
+            # asymmetry, so enabling it on the desktop ``local`` no longer hides the whole
+            # outcome while Telegram keeps it. Shipped default is false (new installs talk).
             return None, f"{REASON_NO_ARTIFACT_COMPLETION}:no_artifacts:summary_only"
         # HEAD's spelling stays untouched: the suppression journal is already written with it.
         return None, "service:empty_completed"
