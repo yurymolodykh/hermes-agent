@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 import pytest
 
@@ -2163,3 +2164,147 @@ async def test_notifier_foreign_blocked_decision_no_fallback_route_is_loud(kanba
     supp = suppression_log_path().read_text(encoding="utf-8") if suppression_log_path().exists() else ""
     assert "foreign_creator:fallback:unavailable" in supp, (
         "an unavailable fallback route must leave a loud suppression row, not a silent drop")
+
+
+# ---------------------------------------------------------------------------
+# ensure_person_channels — the person gets BOTH channels or the reason (t_e9e14f27)
+# ---------------------------------------------------------------------------
+
+class _PersonRegistry:
+    """Owner-shaped registry: Telegram stored as a BARE number beside scope labels."""
+
+    _PEOPLE = {
+        "person/yury": ("person/yury", "uid:1001", "cron-owner", "125805788", "basic:yury"),
+        "person/quiet": ("person/quiet", "uid:77"),
+    }
+
+    def person_of(self, subject):
+        text = str(subject or "").strip()
+        for slug, stamps in self._PEOPLE.items():
+            if text == slug or text in stamps:
+                return slug
+        return None
+
+    def subjects_of(self, subject):
+        slug = self.person_of(subject)
+        if slug is None:
+            return ()
+        return tuple(dict.fromkeys((slug, *self._PEOPLE[slug])))
+
+
+@pytest.fixture
+def person_registry(monkeypatch):
+    import hermes_acl_bindings as hb
+    from hermes_cli import kanban_customer as kc
+
+    fake = _PersonRegistry()
+    monkeypatch.setattr(hb, "load_cached", lambda: fake)
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
+    return fake
+
+
+def test_ensure_person_channels_subscribes_telegram_beside_local(kanban_home, tmp_path, person_registry):
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="person channels", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-1", user_id="uid:1001")
+        journal = tmp_path / "journal.jsonl"
+
+        res = kbn.ensure_person_channels(conn, task_id=tid, subject="uid:1001", journal=journal)
+        assert res["person"] == "person/yury"
+        assert res["missing"] == []
+        subs = kbn.list_notify_subs(conn, tid)
+        tg = [s for s in subs if s["platform"] == "telegram"]
+        assert [(s["chat_id"], s["user_id"], s["delivery_mode"]) for s in tg] == [
+            ("125805788", "125805788", "notify")]
+        assert tg[0]["notifier_profile"] == "01-orchestrator"
+        # Both channels present: nothing to journal.
+        assert not journal.exists()
+
+        # Idempotent: a second call adds no rows (add_notify_sub is upsert-by-key).
+        before = len(kbn.list_notify_subs(conn, tid))
+        kbn.ensure_person_channels(conn, task_id=tid, subject="uid:1001", journal=journal)
+        assert len(kbn.list_notify_subs(conn, tid)) == before
+    finally:
+        conn.close()
+
+
+def test_ensure_person_channels_journals_the_missing_telegram_address(kanban_home, tmp_path, person_registry):
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="quiet person", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-1", user_id="uid:77")
+        journal = tmp_path / "journal.jsonl"
+
+        res = kbn.ensure_person_channels(conn, task_id=tid, subject="person/quiet", journal=journal)
+        assert res["written"] == 0
+        assert res["missing"] == ["telegram"]
+        rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        assert rows == [r for r in rows if r["task_id"] == tid]
+        assert rows[0]["verdict"] == "refused"
+        assert rows[0]["reason"] == "no-telegram-address"
+        assert rows[0]["subject"] == "person/quiet"
+    finally:
+        conn.close()
+
+
+def test_ensure_person_channels_journals_the_missing_local_channel(kanban_home, tmp_path, person_registry):
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="telegram-born card", assignee="worker")
+        journal = tmp_path / "journal.jsonl"
+
+        res = kbn.ensure_person_channels(conn, task_id=tid, subject="uid:1001", journal=journal)
+        # The Telegram sub was written; the desktop chat is unknown for this card — journalled.
+        assert res["missing"] == ["local"]
+        assert any(s["platform"] == "telegram" for s in kbn.list_notify_subs(conn, tid))
+        rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        assert [r["reason"] for r in rows] == ["no-local-address"]
+    finally:
+        conn.close()
+
+
+def test_ensure_person_channels_surface_label_stays_silent(kanban_home, tmp_path, person_registry):
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="surface card", assignee="worker")
+        journal = tmp_path / "journal.jsonl"
+
+        res = kbn.ensure_person_channels(conn, task_id=tid, subject="dashboard", journal=journal)
+        assert res == {"written": 0, "person": "", "missing": []}
+        assert kbn.list_notify_subs(conn, tid) == []
+        assert not journal.exists()
+    finally:
+        conn.close()
+
+
+def test_child_card_sliced_by_a_worker_subscribes_the_tree_roots_person(
+        kanban_home, tmp_path, person_registry, monkeypatch):
+    """A worker-sliced child names the worker as creator; the PERSON rides on the
+    origin stamps inherited from the tree root — the child's customer subscription
+    must follow the root's requester, not the worker label (t_e9e14f27)."""
+    import tools.kanban_tools as kt
+
+    for var in ("HERMES_SESSION_ACTOR_ID", "HERMES_SESSION_USER_ID",
+                "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_PLATFORM"):
+        monkeypatch.delenv(var, raising=False)
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="root ordered by the owner", assignee="01-orchestrator",
+                              created_by="uid:1001",
+                              origin={"platform": "local", "chat_id": "local-1", "user_id": "uid:1001"})
+        child = kb.create_task(conn, title="child sliced by the worker", assignee="04-web-researcher",
+                               created_by="01-orchestrator", parents=[root])
+        # The dispatcher-owned child carries the root's origin binding, not a human session.
+        conn.execute(
+            "UPDATE tasks SET origin_platform=?, origin_chat_id=?, origin_user_id=?"
+            " WHERE id = ?",
+            ("local", "local-1", "uid:1001", child))
+        conn.commit()
+
+        written = kt._subscribe_card_customer(conn, child)
+        assert written >= 1
+        subs = kbn.list_notify_subs(conn, child)
+        assert any(s["platform"] == "telegram" and s["chat_id"] == "125805788" for s in subs)
+    finally:
+        conn.close()

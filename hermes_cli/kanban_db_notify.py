@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
@@ -19,6 +20,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
+
+logger = logging.getLogger(__name__)
 
 
 # Notifier reaction to a terminal event: "notify" = passive adapter.send only
@@ -298,6 +301,58 @@ def list_notify_subs(
             item["delivery_metadata"] = _decode_notify_delivery_metadata(item.get("delivery_metadata"))
         out.append(item)
     return out
+
+
+def ensure_person_channels(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    subject: str,
+    journal: Optional[Path] = None,
+) -> dict:
+    """Subscribe every reachable channel of the person *subject* and journal each gap.
+
+    The person's Telegram address comes from the bindings registry via
+    ``kanban_customer.notify_targets`` (a bare numeric stamp counts — the owner's
+    record predates the ``tg:`` convention). The local channel is the card's own
+    setting-chat subscription, written by the creation path beside this call; this
+    function only VERIFIES it is there. When the person cannot be reached on one of
+    the two channels the reason is journalled to the delivery journal — "nothing
+    arrived" must never be indistinguishable from "nobody has that channel"
+    (t_e9e14f27). A subject no registry record names (a surface label) is not a
+    person: nothing is written and nothing is journalled.
+
+    Returns ``{"written": n_new_subs, "person": slug, "missing": [platform, ...]}``.
+    """
+    from hermes_cli import kanban_customer as kc
+
+    result: dict = {"written": 0, "person": "", "missing": []}
+    text = str(subject or "").strip()
+    if not text:
+        return result
+    result["person"] = kc.person_subject(text)
+    for target in kc.notify_targets(text):
+        add_notify_sub(conn, task_id=task_id, **target)
+        result["written"] += 1
+    if not result["person"]:
+        return result
+    have = {str(sub.get("platform") or "").strip().lower() for sub in list_notify_subs(conn, task_id)}
+    for platform, present in (("telegram", "telegram" in have), ("local", bool({"local", "tui"} & have))):
+        if present:
+            continue
+        result["missing"].append(platform)
+        try:
+            from gateway.kanban_delivery import VERDICT_REFUSED, record_delivery
+
+            record_delivery(
+                task_id=task_id, platform=platform, chat_id="",
+                verdict=VERDICT_REFUSED, reason=f"no-{platform}-address",
+                subject=result["person"], path=journal,
+            )
+        except Exception:  # health: allow BLE001 -- a journal gap must not fail the create
+            logger.debug("kanban notify: cannot journal the missing %s channel for %s",
+                         platform, task_id, exc_info=True)
+    return result
 
 
 def count_notify_subs(

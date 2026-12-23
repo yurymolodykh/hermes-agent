@@ -76,7 +76,56 @@ def _stamp_address(stamp: str) -> Optional[tuple[str, str]]:
         chat_id = text[len(prefix):].strip()
         if chat_id:
             return platform, chat_id
+    # A bare numeric stamp is a Telegram chat id: the owner's bootstrap record
+    # (``bootstrap-owner``) predates the ``tg:`` convention and stores the address
+    # un-prefixed — ``125805788`` beside ``uid:1001``. Reading only ``tg:`` made
+    # ``delivery_addresses('person/yury')`` answer [] while the human demonstrably
+    # has Telegram (t_e9e14f27). Normalized at parse time; the registry file is not
+    # rewritten. ``uid:<n>``/``cron-owner`` keep failing closed: they are scope labels.
+    if text.isdigit():
+        return "telegram", text
     return None
+
+
+def telegram_addresses(subject: Any) -> list[str]:
+    """The Telegram chat ids the person behind *subject* is reachable on.
+
+    Same registry read as :func:`delivery_addresses`, narrowed to Telegram — the
+    question the notifier's cross-platform gate asks ("is this chat a registered
+    Telegram address of the card's author?") deserves one named answer.
+    """
+    return [chat_id for platform, chat_id in delivery_addresses(subject) if platform == "telegram"]
+
+
+def person_subject(*stamps: Any) -> str:
+    """The registry slug of the first stamp that names a person, else ``""``.
+
+    Lets a card whose ``created_by`` is only a service label still find its customer:
+    the origin stamps (``uid:1001``, a bare Telegram id) name the person the work was
+    ordered for, and a child sliced by a worker inherits them from the tree root.
+    The registry decides — a stamp no record names resolves to nothing, never a guess.
+    """
+    try:
+        import hermes_acl_bindings as hb
+
+        registry = hb.load_cached()
+    except Exception:  # health: allow BLE001 -- an unusable registry names nobody
+        logger.debug("kanban customer: bindings registry unusable for person lookup", exc_info=True)
+        return ""
+    if registry is None:
+        return ""
+    for stamp in stamps:
+        text = str(stamp or "").strip()
+        if not text:
+            continue
+        try:
+            slug = registry.person_of(text)
+        except Exception:  # health: allow BLE001 -- same refusal as an unusable registry
+            logger.debug("kanban customer: person lookup failed for %r", text, exc_info=True)
+            return ""
+        if slug:
+            return slug
+    return ""
 
 
 def delivery_addresses(subject: Any) -> list[tuple[str, str]]:

@@ -1487,3 +1487,103 @@ def test_shared_bot_mismatched_stamp_not_delivered(tmp_path, monkeypatch):
     _shared_bot_sub(profile="other")
     assert not _shared_bot_collect(runner)
     assert bot.sent == []
+
+
+# ---------------------------------------------------------------------------
+# t_e9e14f27 — one person, both channels: text AND artifacts reach each of them.
+# The card was set in the desktop chat; the person's Telegram address is stored
+# as a BARE number in the ACL registry (the bootstrap-owner record shape). The
+# cross-platform gate must let the Telegram copy through on that bare stamp —
+# before the fix it answered "адресат не определён" and the person's Telegram
+# stayed silent while the desktop chat only announced the file.
+# ---------------------------------------------------------------------------
+
+
+class _AttachingTelegramAdapter:
+    """Telegram-shaped adapter with a native file transport (records uploads)."""
+
+    attaches_files = True
+
+    def __init__(self):
+        self.sent = []
+        self.documents = []
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.sent.append({"chat_id": chat_id, "text": content, "metadata": metadata or {}})
+        from gateway.platforms.base import SendResult
+        return SendResult(success=True, message_id="1")
+
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None,
+                            reply_to=None, metadata=None, **kwargs):
+        self.documents.append({"chat_id": chat_id, "path": file_path})
+        from gateway.platforms.base import SendResult
+        return SendResult(success=True, message_id="2")
+
+    def extract_local_files(self, text):
+        return [], []
+
+
+class _BareStampRegistry:
+    """person/yury with the Telegram address stored un-prefixed (live ACL shape)."""
+
+    def person_of(self, subject):
+        text = str(subject or "").strip()
+        if text in ("person/yury", "uid:1001", "125805788"):
+            return "person/yury"
+        return None
+
+    def record(self, slug):
+        if slug != "person/yury":
+            return None
+        from types import SimpleNamespace
+        return SimpleNamespace(slug=slug, shared=False,
+                               subjects=("person/yury", "uid:1001", "cron-owner", "125805788", "basic:yury"))
+
+    def subjects_of(self, subject):
+        return self.record(self.person_of(subject)).subjects if self.person_of(subject) else ()
+
+
+def test_completed_card_reaches_both_channels_of_one_person(monkeypatch, tmp_path):
+    db = tmp_path / "both-channels.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
+    import hermes_acl_bindings as hb
+    monkeypatch.setattr(hb, "load_cached", lambda: _BareStampRegistry())
+    from gateway.platforms.base import BasePlatformAdapter
+    monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
+                        staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="итог в оба канала", assignee="worker",
+                             created_by="uid:1001")
+        kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-9",
+                           user_id="uid:1001")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="125805788",
+                           user_id="125805788", chat_type="dm", delivery_mode="notify",
+                           delivery_metadata={"customer_subject": "uid:1001"})
+        _bind_origin(conn, tid)
+        conn.execute("UPDATE tasks SET origin_user_id = 'uid:1001' WHERE id = ?", (tid,))
+        conn.commit()
+        artifact = tmp_path / "итог.html"
+        artifact.write_text("<html>готово</html>", encoding="utf-8")
+        kb.complete_task(conn, tid, summary="готово: итог посчитан",
+                         metadata={"artifacts": [str(artifact)]})
+    finally:
+        conn.close()
+
+    local, telegram = RecordingAdapter(), _AttachingTelegramAdapter()
+    rows = _author_tick(_author_runner(local=local, telegram=telegram))
+    assert rows, "both subscriptions must be claimed"
+
+    local_texts = [d["text"] for d in local.sent if d["chat_id"] == "local-chat-9"]
+    tg_texts = [d["text"] for d in telegram.sent if d["chat_id"] == "125805788"]
+    assert local_texts and tg_texts, (
+        f"both channels must receive the text: local={local.sent} tg={telegram.sent}")
+    assert any("итог посчитан" in t for t in local_texts)
+    assert any("итог посчитан" in t for t in tg_texts), (
+        "the bare-stamp Telegram address must pass the cross-platform gate")
+    assert [d["path"] for d in telegram.documents] == [str(artifact)], (
+        "the artifact must ride the person's own Telegram subscription")

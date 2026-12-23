@@ -634,3 +634,34 @@ def test_owner_home_channel_profiles_names_only_matching_telegram_homes(monkeypa
 
     assert mirror.owner_home_channel_profiles(_Broken()) == []
 
+
+
+def test_owner_telegram_subscription_of_the_same_person_suppresses_the_mirror(tmp_path, monkeypatch, journals):
+    """Regression (t_e9e14f27): a card whose owner holds BOTH a local and a Telegram
+    subscription — the backfilled bare-stamp address — must not get a second mirror copy.
+
+    Unlike the stubbed dedup case above, the deduplication fact is read from the card's
+    real rows here: neither ``owner_telegram_subscription_chats`` nor
+    ``subscription_is_owner`` is stubbed, so the bare numeric owner stamp (``555000``
+    beside ``uid:1001``, the bootstrap record shape) must match on its own.
+    """
+    monkeypatch.setattr(mirror, "owner_telegram_chat_ids", lambda: ["555000"])
+    monkeypatch.setattr(mirror, "owner_subject", lambda: "person/yury")
+    monkeypatch.setattr(mirror, "owner_identity_stamps",
+                        lambda: {"uid:1001", "cron-owner", "person/yury", "555000"})
+    monkeypatch.setattr(mirror, "_list_subs", lambda **kw: [
+        {"platform": "local", "chat_id": "local-1", "user_id": "uid:1001"},
+        {"platform": "telegram", "chat_id": "555000", "user_id": "555000"},
+    ])
+    monkeypatch.setattr(BasePlatformAdapter, "filter_local_delivery_paths",
+                        staticmethod(lambda paths, **kw: [p for p in paths if Path(p).is_file()]))
+    telegram = AttachingAdapter()
+    artifact = _html(tmp_path)
+
+    reason = _run(runner=_Runner(telegram), task=_Task(), source_adapter=NoAttachAdapter(),
+                  source_platform="local", source_chat_id="local-1",
+                  event_payload={"artifacts": [artifact], "summary": "готово"},
+                  **_paths(journals))
+
+    assert reason == "owner-mirror:skipped:telegram-subscription-exists"
+    assert telegram.documents == [], "the owner's own telegram sub delivers the file once"

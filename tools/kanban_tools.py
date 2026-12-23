@@ -1590,24 +1590,33 @@ def _subscribe_card_customer(conn: Any, task_id: str) -> int:
 
     The calling session's subscription (above) is the working profile's address and stays
     untouched; this adds the person who ordered the work — the session's actor subject, with
-    the row's ``created_by`` as the fallback for a card that already names a person. A profile
-    label resolves to no address, so nothing is written. Two rows on one card are two
-    destinations, not two mechanisms: the composite key is (task, platform, chat, thread).
+    the row's ``created_by`` as the fallback, and — when neither names a person, as happens
+    for a child sliced by a worker whose ``created_by`` is the worker profile — the registry
+    person behind the card's INHERITED origin stamps (the tree root's requester rides down
+    the tree, t_e9e14f27). A label no registry record names resolves to no address, so
+    nothing is written. Two rows on one card are two destinations, not two mechanisms: the
+    composite key is (task, platform, chat, thread). A person missing one of the two
+    channels gets the reason journalled, never silence.
 
     Best-effort: the create already committed, so a booking failure is logged, never raised.
     """
     written = 0
     try:
-        from hermes_cli import kanban_customer, kanban_db as _kb, kanban_db_notify as _kbn
+        from hermes_cli import kanban_customer as _kc, kanban_db as _kb, kanban_db_notify as _kbn
         subject = _session_customer_subject()
         if not subject:
             task = _kb.get_task(conn, task_id)
             subject = str(getattr(task, "created_by", "") or "").strip()
+            if not _kc.person_subject(subject):
+                origin_person = _kc.person_subject(
+                    getattr(task, "origin_user_id", ""),
+                    getattr(task, "origin_chat_id", ""),
+                )
+                if origin_person:
+                    subject = origin_person
         if not subject:
             return 0
-        for customer_target in kanban_customer.notify_targets(subject):
-            _kbn.add_notify_sub(conn, task_id=task_id, **customer_target)
-            written += 1
+        written = _kbn.ensure_person_channels(conn, task_id=task_id, subject=subject)["written"]
     except Exception as _exc:
         logger.warning("_subscribe_card_customer failed for %s: %r", task_id, _exc)
     return written

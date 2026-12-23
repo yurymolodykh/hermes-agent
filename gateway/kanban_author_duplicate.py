@@ -119,22 +119,31 @@ def author_telegram_addresses(task: Any, subs: list[dict]) -> list[str]:
     ``subs`` is the card's ``kanban_notify_subs`` rows (read by the caller so one connection serves
     both the notifier and this module). Empty when the author is unknown or has no Telegram binding
     — the caller journals ``no-telegram-for-author`` rather than guess.
+
+    The author is read from ``created_by`` first, then from the card's inherited
+    ``origin_user_id`` — a child sliced by a worker names the worker as creator but carries
+    the tree root's requester in its origin binding. A bare numeric stamp counts as a
+    Telegram address (the owner's bootstrap record predates the ``tg:`` convention; the
+    same normalization ``kanban_customer._stamp_address`` applies, t_e9e14f27).
     """
-    subject = str(getattr(task, "created_by", "") or "").strip()
-    if not subject:
-        return []
     try:
         import hermes_acl_bindings as bindings
+        from hermes_cli.kanban_customer import telegram_addresses
 
         registry = bindings.load_cached()
-        person = registry.person_of(subject) if registry is not None else None
-        record = registry.record(person) if person else None
-        if not record or record.shared:
+        if registry is None:
             return []
-        # A bare tg: subject or a subscription is not evidence of a binding.
-        # Only stamps explicitly stored on the creator's personal registry record qualify.
-        return list(dict.fromkeys(stamp[3:] for stamp in record.subjects
-                                  if stamp.startswith("tg:") and stamp[3:]))
+        for subject in (getattr(task, "created_by", ""), getattr(task, "origin_user_id", "")):
+            person = registry.person_of(str(subject or "").strip())
+            record = registry.record(person) if person else None
+            if not record or record.shared:
+                continue
+            # Only stamps explicitly stored on the creator's personal registry record
+            # qualify — a bare subject or a subscription is not evidence of a binding.
+            found = telegram_addresses(person)
+            if found:
+                return list(dict.fromkeys(found))
+        return []
     except Exception:  # health: allow BLE001 -- an unreadable registry contributes nothing
         logger.debug("kanban author duplicate: bindings registry unavailable", exc_info=True)
         return []
