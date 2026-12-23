@@ -126,6 +126,96 @@ def check_title(title: str) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Смысловые предупреждения (серия «Нарезка задач», 23.12.2026): машинная опора правилам
+# «Замысел и границы», «Факты и источник», разделению исследования и производства и
+# карточке проверяющего с дословным заказом. Совет, а не отказ: вердикты и ``blocked``
+# этих правил не касаются. До этого правила жили только в личном ``card-sanity.py``
+# оркестратора (урок 22.12.2026 — пресс-релиз СНО без блоков дошёл до владельца);
+# в общем слое они срабатывают у всех оркестраторов — и в инструменте ``kanban_create``,
+# и в CLI.
+# ---------------------------------------------------------------------------
+DOC_PROFILE = "07-document-producer"
+REVIEWER_PROFILE = "09-independent-reviewer"
+#: Заголовки-маркеры внешнего текста: карточка прозы даже без признака профиля.
+_DOC_TITLE_MARKERS = ("пресс-релиз", "релиз", "статья", "доклад", "требования заказчика", "методика")
+_DOC_BLOCK_HEADS = {
+    "Замысел и границы": re.compile(r"^\s*#{1,6}\s*Замысел\s+и\s+границы\b", re.IGNORECASE | re.MULTILINE),
+    "Факты и источник": re.compile(r"^\s*#{1,6}\s*Факты\s+и\s+источник\b", re.IGNORECASE | re.MULTILINE),
+}
+_TODO_HEAD = re.compile(r"^\s*#{1,6}\s*Что\s+сделать\b.*$", re.IGNORECASE | re.MULTILINE)
+_SOURCE_VERB = re.compile(
+    r"(?i)\b(?:прочит\w*|свер(?:ь|ить|ивши|яй)|выпиш\w*|собер\w*|собрать|собира\w*|проанализ\w*)")
+_SOURCE_PATH = re.compile(
+    r"((?:/|~/|[\w.~-]+/)[\w./~<>-]{2,200}?\.(?:docx|doc|pdf|md|txt))(?![./\w-])", re.IGNORECASE)
+_OUTPUT_LINE = re.compile(r"^\s*(?:ВЫХОД|OUTPUT)\s*:(.*)$", re.MULTILINE)
+#: Карточка проверяющего: дословный заказ владельца (допустимы синонимичные заголовки).
+_REVIEWER_ORDER_HEADS = (
+    re.compile(r"^\s*#{1,6}\s*Заказ\s+владельц\w*\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^\s*#{1,6}\s*Дословн\w*\s+заказ\w*\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^\s*#{1,6}\s*Исходн\w*\s+заказ\w*\b", re.IGNORECASE | re.MULTILINE),
+)
+
+
+def _section_text(body: str, head_re: re.Pattern[str]) -> str:
+    """Текст раздела от заголовка *head_re* до следующего заголовка любого уровня."""
+    m = head_re.search(body)
+    if not m:
+        return ""
+    rest = body[m.end():]
+    nxt = re.search(r"^\s*#{1,6}\s+\S", rest, re.MULTILINE)
+    return rest[:nxt.start()] if nxt else rest
+
+
+def _quality_warnings(title: str, body: str, assignee: str) -> list[str]:
+    out: list[str] = []
+    # (а) карточка внешнего текста: обязательные смысловые блоки.
+    if assignee == DOC_PROFILE or any(k in title.lower() for k in _DOC_TITLE_MARKERS):
+        for name, head_re in _DOC_BLOCK_HEADS.items():
+            if not head_re.search(body):
+                out.append(f"нет блока „{name}“ — карточка внешнего текста: "
+                           "заполни его до постановки")
+    # (б) исследование и производство в одной карточке: 07 читает/сверяет 2+ файла-источника.
+    if assignee == DOC_PROFILE:
+        todo = _section_text(body, _TODO_HEAD)
+        if todo and _SOURCE_VERB.search(todo):
+            declared = {p.strip().strip("`").strip()
+                        for m in _OUTPUT_LINE.finditer(body)
+                        for p in re.split(r"[|,]", m.group(1)) if p.strip()}
+            srcs = set()
+            for m in _SOURCE_PATH.finditer(body):
+                p = m.group(1).rstrip(".,;:)")
+                if p.strip("`") in declared:
+                    continue  # объявленный выход (сам документ), а не источник
+                srcs.add(p)
+            if len(srcs) >= 2:
+                out.append("похоже на исследование и производство в одной карточке: "
+                           "выделить факт-лист (06/04/05) и документ (07)")
+    # (в) карточка проверяющего: дословный заказ и матрица «пункт заказа → доказательство».
+    if assignee == REVIEWER_PROFILE:
+        if not any(rx.search(body) for rx in _REVIEWER_ORDER_HEADS):
+            out.append("нет блока „Заказ владельца“ с дословным текстом заказа — "
+                       "приёмка сверит карточку, а не заказ")
+        low = body.lower()
+        if not ("пункт заказа" in low and "доказательств" in low):
+            out.append("нет матрицы „пункт заказа → доказательство“ — "
+                       "приёмке нечего предъявить по каждому пункту заказа")
+    return out
+
+
+def card_quality_warnings(title: str, body: str, assignee: Optional[str] = None) -> list[str]:
+    """Смысловые предупреждения постановки: список строк, пустой если чисто.
+
+    Чистая функция по тексту (без БД и файлов). Любое исключение внутри — пустой
+    список: совет не имеет права ломать постановку (тот же fail-open, что и у
+    порога формы).
+    """
+    try:
+        return _quality_warnings(str(title or ""), str(body or ""), str(assignee or ""))
+    except Exception:  # health: allow BLE001 -- an advisory check must never break filing
+        return []
+
+
 def check_card_form(
     title: str,
     body: str,
@@ -136,21 +226,26 @@ def check_card_form(
     """Проверить тело перед постановкой.
 
     Возвращает словарь:
-      ``rc``       — код проверки (0..3) или ``None``, если проверить не удалось;
-      ``verdict``  — PASS / TRIM / SPLIT / NO_AC / UNCHECKED;
-      ``blocked``  — True, если постановку нужно отклонить;
-      ``text``     — вывод проверки (для сообщения об отказе/замечания);
-      ``warning``  — почему проверить не удалось (при ``UNCHECKED``);
-      ``script``   — путь к использованному скрипту.
+      ``rc``          — код проверки (0..3) или ``None``, если проверить не удалось;
+      ``verdict``     — PASS / TRIM / SPLIT / NO_AC / UNCHECKED;
+      ``blocked``     — True, если постановку нужно отклонить;
+      ``text``        — вывод проверки (для сообщения об отказе/замечания);
+      ``warning``     — почему проверить не удалось (при ``UNCHECKED``);
+      ``script``      — путь к использованному скрипту;
+      ``advisories``  — смысловые предупреждения (:func:`card_quality_warnings`),
+                        на всех ветках возврата; вердикт и ``blocked`` не меняют.
     """
+    advisories = card_quality_warnings(title, body, assignee)
     if gate_disabled():
         return {"rc": None, "verdict": "PASS", "blocked": False, "text": "",
-                "warning": f"порог формы выключен переменной {MODE_ENV}", "script": None}
+                "warning": f"порог формы выключен переменной {MODE_ENV}", "script": None,
+                "advisories": advisories}
 
     script = find_script()
     if script is None:
         return {"rc": None, "verdict": "UNCHECKED", "blocked": False, "text": "",
-                "warning": "card-fit.py не найден — тело не проверено", "script": None}
+                "warning": "card-fit.py не найден — тело не проверено", "script": None,
+                "advisories": advisories}
 
     cmd = [sys.executable or shutil.which("python3") or "python3", str(script), "-"]
     if title:
@@ -165,17 +260,18 @@ def check_card_form(
     except (OSError, subprocess.SubprocessError) as exc:
         return {"rc": None, "verdict": "UNCHECKED", "blocked": False, "text": "",
                 "warning": f"проверка формы не запустилась ({type(exc).__name__}: {exc})",
-                "script": str(script)}
+                "script": str(script), "advisories": advisories}
 
     rc = int(proc.returncode)
     text = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if rc not in VERDICTS:
         return {"rc": None, "verdict": "UNCHECKED", "blocked": False, "text": text[:4000],
-                "warning": f"проверка формы вернула неизвестный код {rc}", "script": str(script)}
+                "warning": f"проверка формы вернула неизвестный код {rc}", "script": str(script),
+                "advisories": advisories}
     _remark = check_title(title)
     return {"rc": rc, "verdict": VERDICTS[rc], "blocked": rc in BLOCKING,
             "text": text, "warning": "", "script": str(script),
-            "title_remark": _remark}
+            "title_remark": _remark, "advisories": advisories}
 
 
 def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
@@ -200,6 +296,7 @@ def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
 __all__ = [
     "BLOCKING",
     "VERDICTS",
+    "card_quality_warnings",
     "check_card_form",
     "check_title",
     "find_script",

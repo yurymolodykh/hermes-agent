@@ -1349,6 +1349,10 @@ def _handle_create(args: dict, **kw) -> str:
         kb.finalize_origin(conn, new_tid)
         return _ok(task_id=new_tid, **landed, **gate,
                    **({"card_form": form_note} if form_note else {}),
+                   # Смысловые предупреждения общего гейта (серия «Нарезка задач»):
+                   # совет на любом вердикте, создание не прерывают.
+                   **({"card_advisories": form_gate["advisories"]}
+                      if form_gate.get("advisories") else {}),
                    **({"sizing_warning": sizing_note} if sizing_note else {}),
                    **({"estimated_minutes": estimated_minutes}
                       if estimated_minutes is not None else {}),
