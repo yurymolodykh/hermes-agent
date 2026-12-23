@@ -1,0 +1,395 @@
+{
+ "window": {
+  "start": "2026-12-22T05:33:59+03:00",
+  "end": "2026-12-23T05:30:01+03:00",
+  "hours": 23.93
+ },
+ "kanban": {
+  "spawned": 558,
+  "claimed": 558,
+  "completed": 133,
+  "crashed": 7,
+  "timed_out": 7,
+  "gave_up": 3,
+  "reclaimed": 9,
+  "key_slot_wait": 381,
+  "claim_rejected": 511,
+  "capacity_wait": 622,
+  "protocol_violation": 3,
+  "rate_limited": 2,
+  "interrupted": 0,
+  "worker_lost": 393,
+  "worker_result": 538,
+  "blocked": 27,
+  "dispatch_refused_same_cause": 376,
+  "runs_started": 565,
+  "tasks_created": 146,
+  "tasks_done": 133,
+  "worker_lost_reasons": [
+   [
+    "managed_worker_failed",
+    381
+   ],
+   [
+    "reassigned: остановлен: карточка перепризначена, попытка осв",
+    6
+   ],
+   [
+    "unknown (BrokenPipeError)",
+    3
+   ],
+   [
+    "unknown (EOFError)",
+    2
+   ],
+   [
+    "limit_exceeded: остановлен: прогон не сделал ни шага (no_pro",
+    1
+   ]
+  ],
+  "crashed_tasks": [
+   [
+    "12-22 05:35:44",
+    "t_ff895ddb"
+   ],
+   [
+    "12-22 05:35:44",
+    "t_1b6de562"
+   ],
+   [
+    "12-22 05:35:44",
+    "t_1d64e2b9"
+   ],
+   [
+    "12-22 05:35:44",
+    "t_1f6e8528"
+   ],
+   [
+    "12-22 11:05:42",
+    "t_1c9f2159"
+   ],
+   [
+    "12-22 11:22:15",
+    "t_4749e4ab"
+   ],
+   [
+    "12-22 20:36:21",
+    "t_e3182e91"
+   ]
+  ],
+  "timed_out_kinds": [
+   [
+    "12-22 08:30:13",
+    "t_1d64e2b9",
+    "limit_exceeded"
+   ],
+   [
+    "12-22 08:56:30",
+    "t_0bc23478",
+    "Iteration budget exhausted (240/240) — остановлено по бюджету 240/240 "
+   ],
+   [
+    "12-22 13:22:49",
+    "t_0a630dd2",
+    "limit_exceeded"
+   ],
+   [
+    "12-22 16:21:54",
+    "t_791eb629",
+    "Iteration budget exhausted (240/240) — остановлено по бюджету 240/240 "
+   ],
+   [
+    "12-22 20:56:54",
+    "t_358fbb67",
+    "Iteration budget exhausted (240/240) — остановлено по бюджету 240/240 "
+   ],
+   [
+    "12-22 21:55:05",
+    "t_1c9f2159",
+    "Iteration budget exhausted (240/240) — остановлено по бюджету 240/240 "
+   ],
+   [
+    "12-23 04:09:40",
+    "t_ed51755b",
+    "Iteration budget exhausted (240/240) — остановлено по бюджету 240/240 "
+   ]
+  ]
+ },
+ "now": {
+  "tasks": [
+   [
+    "t_6710f2cf",
+    "ready",
+    "02-hermes-platform"
+   ],
+   [
+    "t_048ff847",
+    "running",
+    "15-sre-qa"
+   ],
+   [
+    "t_67c9b597",
+    "running",
+    "03-software-engineer"
+   ],
+   [
+    "t_75c92d0f",
+    "running",
+    "01-orchestrator"
+   ],
+   [
+    "t_9ce2381c",
+    "scheduled",
+    "02-hermes-platform"
+   ],
+   [
+    "t_cfdd12fd",
+    "scheduled",
+    "02-hermes-platform"
+   ],
+   [
+    "t_a1e09500",
+    "scheduled",
+    "01-orchestrator"
+   ],
+   [
+    "t_f6e8904d",
+    "scheduled",
+    "04-web-researcher"
+   ],
+   [
+    "t_fba5068b",
+    "todo",
+    "01-orchestrator"
+   ],
+   [
+    "t_ed51755b",
+    "todo",
+    "15-sre-qa"
+   ],
+   [
+    "t_82c08e43",
+    "todo",
+    "09-independent-reviewer"
+   ],
+   [
+    "t_e823e29d",
+    "todo",
+    "09-independent-reviewer"
+   ],
+   [
+    "t_84b8fa3e",
+    "todo",
+    "02-hermes-platform"
+   ]
+  ]
+ },
+ "delivery": {
+  "notify_total": 44,
+  "by": [
+   [
+    [
+     "local",
+     "failed",
+     "attachment-unsupported:1"
+    ],
+    17
+   ],
+   [
+    [
+     "telegram",
+     "delivered",
+     "owner-mirror:delivered:1_artifact(s)"
+    ],
+    17
+   ],
+   [
+    [
+     "telegram",
+     "delivered",
+     "recipient-on-card"
+    ],
+    4
+   ],
+   [
+    [
+     "local",
+     "failed",
+     "attachment-unsupported:2"
+    ],
+    2
+   ],
+   [
+    [
+     "local",
+     "failed",
+     "attachment-unsupported:3"
+    ],
+    1
+   ],
+   [
+    [
+     "telegram",
+     "delivered",
+     "owner-mirror:delivered:3_artifact(s)"
+    ],
+    1
+   ],
+   [
+    [
+     "telegram",
+     "delivered",
+     "owner-mirror:delivered:2_artifact(s)"
+    ],
+    1
+   ],
+   [
+    [
+     "telegram",
+     "refused",
+     "owner-mirror:skipped:telegram-subscription-exists"
+    ],
+    1
+   ]
+  ],
+  "suppressed": 683,
+  "suppressed_reasons": [
+   [
+    "no-origin-chat",
+    411
+   ],
+   [
+    "service:archived",
+    106
+   ],
+   [
+    "service:commented",
+    80
+   ],
+   [
+    "адресат не определён",
+    47
+   ],
+   [
+    "service:unblocked",
+    18
+   ],
+   [
+    "service:timed_out",
+    6
+   ],
+   [
+    "foreign_user:local:local-6adf98573b8a1204f5268bb96b21f9081e81271adbfabeabaffa627c68a8631a",
+    5
+   ],
+   [
+    "service:crashed",
+    4
+   ],
+   [
+    "no_artifact_completion:no_artifacts:summary_only",
+    4
+   ],
+   [
+    "foreign_user:local:local-f2fad7d6cd9f68524b645ee2a7b674d62879ac0ea45b00faff3888e9919d8c60",
+    1
+   ]
+  ]
+ },
+ "gateway_watch": {
+  "ticks": 288,
+  "alive_false": [
+   "2026-12-22T05:35:00+03:00",
+   "2026-12-22T11:00:11+03:00",
+   "2026-12-22T11:15:11+03:00",
+   "2026-12-22T11:20:10+03:00",
+   "2026-12-22T21:00:10+03:00"
+  ],
+  "degraded": [
+   "2026-12-22T05:35:00+03:00",
+   "2026-12-22T11:00:11+03:00",
+   "2026-12-22T11:15:11+03:00",
+   "2026-12-22T11:20:10+03:00"
+  ],
+  "pulse_nonok": 0
+ },
+ "alerts": {
+  "total": 240,
+  "by_sev": [
+   [
+    "critical",
+    170
+   ],
+   [
+    "warning",
+    44
+   ],
+   [
+    "info",
+    15
+   ],
+   [
+    null,
+    11
+   ]
+  ],
+  "by_source": [
+   [
+    "ops-deadman",
+    142
+   ],
+   [
+    "ops-health",
+    18
+   ],
+   [
+    null,
+    11
+   ],
+   [
+    "unit-failure:ops-job@gitpush",
+    6
+   ],
+   [
+    "unit-failure:ops-job@cron-retry",
+    4
+   ],
+   [
+    "kanban-watch:t_1d64e2b9",
+    3
+   ],
+   [
+    "kanban-watch:t_1c9f2159",
+    3
+   ],
+   [
+    "kanban-watch:t_4749e4ab",
+    3
+   ],
+   [
+    "unit-failure:ops-job@git-mirror",
+    3
+   ],
+   [
+    "unit-failure:ops-job@kanban-adjudicate",
+    3
+   ],
+   [
+    "kanban-watch:t_ff895ddb",
+    2
+   ],
+   [
+    "kanban-watch:t_1f6e8528",
+    2
+   ]
+  ]
+ },
+ "kanban_watch": {
+  "ticks": 288,
+  "new_events": 45,
+  "failures": 0,
+  "undelivered_distinct": 1,
+  "sent": 30,
+  "suppressed": 15
+ }
+}
