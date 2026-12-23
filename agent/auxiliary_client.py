@@ -4317,8 +4317,8 @@ def _try_main_fallback_chain(
     ``fallback_providers`` and legacy ``fallback_model`` keep the main agent's order."""
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.fallback_config import get_fallback_chain
-        chain = get_fallback_chain(load_config_readonly())
+        from hermes_cli.fallback_config import select_fallback_chain_for_config
+        chain = select_fallback_chain_for_config(load_config_readonly())
     except Exception as exc:
         logger.debug("Auxiliary %s: could not load main fallback chain: %s", task or "call", exc)
         return None, None, ""

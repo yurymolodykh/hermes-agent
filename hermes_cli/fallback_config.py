@@ -143,6 +143,118 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     return chain
 
 
+# ---------------------------------------------------------------------------
+# fallback_matrix: chain chosen by the PRIMARY model
+# ---------------------------------------------------------------------------
+
+def _canonical_provider_name(value: Any) -> str:
+    """Canonical provider id for matrix matching (drops a ``custom:`` prefix, collapses aliases)."""
+    name = str(value or "").strip().lower()
+    if name.startswith("custom:"):
+        name = name.split(":", 1)[1].strip()
+    return _normalize_provider_id(name) if name else ""
+
+
+def _configured_provider_base_url(config: dict[str, Any], provider: str) -> str:
+    """``providers.<name>.base_url`` from the same config (used for alias matching)."""
+    providers = config.get("providers")
+    if not isinstance(providers, dict):
+        return ""
+    for name, spec in providers.items():
+        if _canonical_provider_name(name) == _canonical_provider_name(provider) and isinstance(spec, dict):
+            return _normalized_base_url(spec.get("base_url")).lower()
+    return ""
+
+
+def _matrix_primary_matches(
+    primary: Any, config: dict[str, Any], provider: str, model: str, base_url: str,
+) -> bool:
+    """Whether a ``fallback_matrix`` row's ``primary`` describes the given primary route.
+
+    The model must match (case-insensitive); the provider matches by canonical id, by the
+    ``custom:``-stripped alias, or by sharing the same configured ``base_url`` (``letovo`` and
+    ``letovo-qwen4`` are two names for one endpoint). A row without a model never matches.
+    """
+    if not isinstance(primary, dict):
+        return False
+    row_model = str(primary.get("model") or "").strip().lower()
+    if not row_model or row_model != (model or "").strip().lower():
+        return False
+    row_provider = _canonical_provider_name(primary.get("provider"))
+    want_provider = _canonical_provider_name(provider)
+    if not row_provider or not want_provider:
+        return False
+    if row_provider == want_provider:
+        return True
+    row_url = _normalized_base_url(primary.get("base_url")).lower() or _configured_provider_base_url(
+        config, row_provider)
+    want_url = _normalized_base_url(base_url).lower() or _configured_provider_base_url(config, want_provider)
+    return bool(row_url and want_url and row_url == want_url)
+
+
+def matrix_chain_for_primary(
+    config: dict[str, Any] | None,
+    primary_provider: Any,
+    primary_model: Any,
+    primary_base_url: Any = "",
+) -> list[dict[str, Any]] | None:
+    """The ``fallback_matrix`` row for this primary, or ``None`` when no row matches.
+
+    An explicit empty ``chain`` on a matching row returns ``[]`` (fallback deliberately off for that
+    primary) — callers must distinguish that from ``None`` (no row: keep the flat behaviour).
+    """
+    config = config or {}
+    rows = config.get("fallback_matrix")
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not _matrix_primary_matches(
+            row.get("primary"), config, str(primary_provider or ""),
+            str(primary_model or ""), str(primary_base_url or ""),
+        ):
+            continue
+        return _iter_fallback_entries(row.get("chain"))
+    return None
+
+
+def select_fallback_chain(
+    config: dict[str, Any] | None,
+    primary_provider: Any,
+    primary_model: Any,
+    primary_base_url: Any = "",
+) -> list[dict[str, Any]]:
+    """Fallback chain for the given primary: its ``fallback_matrix`` row, else ``fallback_providers``.
+
+    The matrix lets each primary model own its own backup list (two independent pairs running side
+    by side). Primary models with no matrix row keep the pre-matrix behaviour exactly.
+    """
+    matched = matrix_chain_for_primary(config, primary_provider, primary_model, primary_base_url)
+    if matched is not None:
+        return matched
+    return get_fallback_chain(config)
+
+
+def configured_primary_route(config: dict[str, Any] | None) -> tuple[str, str, str]:
+    """``(provider, model, base_url)`` of the ``model:`` section — the config's own primary."""
+    model_cfg = (config or {}).get("model")
+    if isinstance(model_cfg, dict):
+        provider = str(model_cfg.get("provider") or "").strip()
+        model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
+        base_url = str(model_cfg.get("base_url") or "").strip()
+        return provider, model, base_url
+    if isinstance(model_cfg, str):
+        return "", model_cfg.strip(), ""
+    return "", "", ""
+
+
+def select_fallback_chain_for_config(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Chain for the config's own primary (``model:`` section): ``fallback_matrix`` row, else flat."""
+    provider, model, base_url = configured_primary_route(config)
+    return select_fallback_chain(config, provider, model, base_url)
+
+
 def scoped_fallback_chain(
     inherited: list[dict[str, Any]] | None, declared: Any, *, pinned: bool, owner: str,
 ) -> list[dict[str, Any]] | None:

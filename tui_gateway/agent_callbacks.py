@@ -354,8 +354,8 @@ def _parse_tui_skills_env() -> list[str]:
 def _load_fallback_model():
     """Configured fallback chain via the shared ``get_fallback_chain`` (parity with
     HermesCLI/gateway: ``fallback_providers`` first, legacy ``fallback_model`` merged after)."""
-    from hermes_cli.fallback_config import get_fallback_chain
-    return get_fallback_chain(_load_cfg())
+    from hermes_cli.fallback_config import select_fallback_chain_for_config
+    return select_fallback_chain_for_config(_load_cfg())
 
 
 def _load_prefill_messages() -> list:
@@ -383,8 +383,9 @@ def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
     try:
         from gateway.run import GatewayRunner
         from hermes_cli.config_effective import load_user_config_effective
-        from hermes_cli.fallback_config import get_fallback_chain
-        chain = get_fallback_chain(load_user_config_effective(_active_config_path(), fail_closed=True))
+        from hermes_cli.fallback_config import select_fallback_chain_for_config
+        chain = select_fallback_chain_for_config(
+            load_user_config_effective(_active_config_path(), fail_closed=True))
     except Exception as e:
         logger.warning("fallback chain sync skipped for %s (keeping current chain): %s", sid, e)
         return

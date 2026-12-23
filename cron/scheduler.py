@@ -47,7 +47,8 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.config import (
     load_config, load_config_readonly)
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_cli.fallback_config import get_fallback_chain, scoped_fallback_chain
+from hermes_cli.fallback_config import (
+    get_fallback_chain, scoped_fallback_chain, select_fallback_chain_for_config)
 from hermes_time import now as _hermes_now, safe_strftime
 from agent.interrupt_compat import request_hard_interrupt
 from agent.delegation_context import (
@@ -107,7 +108,7 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     credential-pool rotation is not the chain and still applies. Unpinned jobs inherit the chain.
     """
     return scoped_fallback_chain(
-        get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
+        select_fallback_chain_for_config(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
 
 
 def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
@@ -123,7 +124,7 @@ def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
         )
     try:
         cfg = load_config() or {}
-        chain = get_fallback_chain(cfg)
+        chain = select_fallback_chain_for_config(cfg)
     except Exception:
         return "No backup provider succeeded either."
     if chain:
