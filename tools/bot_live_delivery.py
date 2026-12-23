@@ -29,7 +29,13 @@ _TERMINAL = frozenset({"settled", "failed", "cancelled", "ambiguous"})
 
 
 def _bot_chat_tip(home: Path) -> str | None:
-    """Current Bot Chat tip id, or None when the profile has no store or no Bot Chat yet."""
+    """Current Bot Chat tip id, or None when the profile has no store or no Bot Chat yet.
+
+    The compression tip follows compression rotations, but a ``session_reset`` fork stays outside
+    the compression chain (#114271) and leaves the title on the closed parent, so after a reset
+    this names that closed parent. The door accepts a pin naming any segment of the live target's
+    local lineage (``session_bot._pinned_same_local_conversation``), so the beat still lands.
+    """
     from hermes_state import SessionDB
 
     if not (home / 'state.db').is_file():

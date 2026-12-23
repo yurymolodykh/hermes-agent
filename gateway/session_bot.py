@@ -319,6 +319,23 @@ def _moved_aside_by_this_door(authority, holder, pinned):
     return str((db.get_session(holder['id']) or {}).get('title') or '').startswith('Bot Chat (')
 
 
+def _pinned_same_local_conversation(authority, pinned, target_id):
+    """Whether *pinned*, the Bot Chat the producer discovered, is an earlier physical segment of the
+    same local conversation as the resolved target *target_id*.
+
+    A ``session_reset`` fork moves the receipt's target and the route entry onto the fresh child but
+    leaves the canonical title on the closed parent, and the compression tip a producer pins
+    deliberately stops at the reset edge (#114271) — so after a context-overflow auto-reset the pin
+    keeps naming the closed parent forever and a strict equality check refuses every later beat with
+    ``admission_conflict`` until an operator intervenes. The receipt lineage is the one record both
+    sides agree is the same logical chat: a pin naming any of its segments names this chat, whatever
+    physical segment the producer last saw. Every segment but the last is closed by construction
+    (``validate_local_lineage``), so membership alone is the whole check."""
+    from hermes_state_local import local_conversation_ids
+    with authority.db._read_ctx() as conn:
+        return pinned in local_conversation_ids(conn, target_id)
+
+
 def _displace_bot_chat(db, sid):
     """Free the canonical title from *sid*: it keeps its id and history under a visible name the
     user can find, rename or delete: ``Bot Chat (API <id>)`` for an API conversation, else named by
@@ -870,7 +887,8 @@ async def _deliver(connection, params):
             holder = authority.db.get_session_by_title('Bot Chat')
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
-            if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
+            if (pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned)
+                    and not _pinned_same_local_conversation(authority, pinned, entry.session_id)):
                 raise RuntimeStoreError('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)
