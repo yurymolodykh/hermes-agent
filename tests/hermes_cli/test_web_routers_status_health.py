@@ -34,3 +34,26 @@ def test_health_reports_the_boot_commit_from_version_info(monkeypatch, commit):
     assert body["ok"] is True
     assert "commit" in body, "attaching clients key the boot-identity decision on this field"
     assert body["commit"] == commit
+    # t_99792240: a null commit must still say WHICH tree ran and where the
+    # identity came from, so activation readers never mistake a borrowed HEAD
+    # for the executing generation.
+    assert body["codePath"] == str(status.executing_tree_root())
+    assert body["commitSource"] == "git"
+
+
+def test_health_unknown_commit_keeps_the_executing_path(monkeypatch):
+    """An unstamped tree without ``.git`` reports unknown + its path, never a neighbour's HEAD."""
+    from starlette.testclient import TestClient
+
+    from hermes_cli.version_info import VersionInfo
+    from hermes_cli.web_routers import status
+    import hermes_cli.web_server as ws
+
+    monkeypatch.setattr(status, "get_version_info", lambda: VersionInfo(
+        "unknown", "unknown", None, None, None, "unknown"))
+
+    body = TestClient(ws.app).get("/api/health").json()
+
+    assert body["commit"] is None
+    assert body["commitSource"] == "unknown"
+    assert body["codePath"]

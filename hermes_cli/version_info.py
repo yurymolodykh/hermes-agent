@@ -70,18 +70,26 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
     return value if result.returncode == 0 and value else None
 
 
+def executing_tree_root() -> Path:
+    """The root of the tree this process's code was imported from."""
+    return Path(__file__).resolve().parent.parent
+
+
 def _resolve_repo_dir() -> Path | None:
-    """Use the executing checkout before a profile's optional clone."""
-    repo_dir = Path(__file__).parent.parent.resolve()
+    """The checkout the executing code lives in, or None when there is none.
+
+    Identity is a fact about the executing tree alone: a tree without ``.git``
+    (a PM-install generation, an unpacked archive) has no git identity and
+    reports unknown. It must never borrow the HEAD of a neighbouring checkout
+    (e.g. ``<HERMES_HOME>/hermes-agent``) — that tree may name code this
+    process does not run, which made ``/api/health`` confirm a false activation
+    match while the gateway executed an older generation (t_99792240).
+    Packaged builds carry their provenance in ``install-stamp.json``, resolved
+    as step 1 of :func:`get_version_info`.
+    """
+    repo_dir = executing_tree_root()
     if (repo_dir / ".git").exists():
         return repo_dir
-    # The PROCESS home: this is the running code's identity and is cached
-    # process-wide, so a profile's context-local override must not pick it.
-    from hermes_constants import get_process_hermes_home
-
-    candidate = get_process_hermes_home() / "hermes-agent"
-    if (candidate / ".git").exists():
-        return candidate
     return None
 
 
