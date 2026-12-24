@@ -1037,6 +1037,12 @@ def _sparse_cone_include(repo_root: Path) -> list[str]:
     return include
 
 
+def _cone_mode_active(target: Path) -> bool:
+    """True when the worktree's sparse state is actually cone mode."""
+    result = _git(target, "config", "--bool", "core.sparseCheckoutCone", timeout=10)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
 def _apply_worktree_sparse(repo_root: Path, target: Path) -> None:
     """Turn ``target`` into a sparse (cone-mode) linked worktree.
 
@@ -1058,7 +1064,11 @@ def _apply_worktree_sparse(repo_root: Path, target: Path) -> None:
         ["sparse-checkout", "set", "--cone", *include],
     ):
         result = _git(target, *args, timeout=60)
-        if result.returncode == 0:
+        # A return code of 0 does not prove cone mode ran: git < 2.35 does not
+        # know ``--force`` and records it (and ``--cone``) as literal patterns,
+        # "succeeding" in non-cone mode with garbage entries in the sparse file.
+        # Verify cone actually took, else try the next form.
+        if result.returncode == 0 and _cone_mode_active(target):
             return
     # Fall back to pattern form so paths with unusual names are still honoured.
     result = _git(target, "sparse-checkout", "set", *include, timeout=60)
