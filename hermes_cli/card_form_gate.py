@@ -346,16 +346,83 @@ def card_semantic_blockers(title: str, body: str, assignee: Optional[str] = None
         return []
 
 
-def _apply_semantic(result: dict, semantic: list[str]) -> dict:
-    """Слить смысловые отказы в вердикт проверки размера (смысловой порог t_0368798b)."""
-    if not semantic:
+# ---------------------------------------------------------------------------
+# Контракт карточки проверяющего (решение владельца 23.12.2026, разбор по пресс-
+# релизу СНО): приёмка ред. 5 выдала 3 дефекта, 2 из них не воспроизводились в
+# артефакте («около года», «наибольшим потенциалом» — 0 вхождений в ред. 5), а
+# приёмка ред. 4 завершилась 13:40, когда ред. 5 уже существовала, и была закрыта
+# как «перекрыто» только в 16:49. Гейт требует три блока в теле карточки для
+# 09-independent-reviewer до её создания: (а) каждый дефект = дословная цитата из
+# артефакта + команда проверки (grep) или номер строки; (б) отметка «редакция
+# заморожена»; (в) правило снятия приёмки при появлении новой редакции. Отказ
+# через blocked/verdict="NO_REVIEWER"; force_form обходит с событием на карточке.
+# Аварийный рубильник и недоступная проверка размера (UNCHECKED) не блокируют:
+# fail-open порога сохранён (тот же закон, что у смыслового порога).
+# ---------------------------------------------------------------------------
+
+REVIEWER_VERDICT = "NO_REVIEWER"
+
+_REVIEWER_CMD_RE = re.compile(r"grep|\bномер\s+стр[оа]к", re.IGNORECASE)
+
+
+def _reviewer_blockers(title: str, body: str, assignee: str) -> list[str]:
+    if (assignee or "").strip().lower() != REVIEWER_PROFILE:
+        return []
+    low = (body or "").lower()
+    out: list[str] = []
+    if "дословная цитата" not in low:
+        out.append("нет требования «дословная цитата» к каждому дефекту — добавь строку: "
+                   "«Каждый дефект: дословная цитата из артефакта и команда проверки "
+                   "(grep -n «фрагмент» файл) или номер строки»")
+    elif not _REVIEWER_CMD_RE.search(low):
+        out.append("нет команды проверки дефекта — добавь «grep» или «номер строки»: "
+                   "«Каждый дефект: дословная цитата из артефакта и команда проверки "
+                   "(grep -n «фрагмент» файл) или номер строки»")
+    if "редакция заморожена" not in low and "предмет заморожен" not in low:
+        out.append("нет отметки о заморозке — добавь строку: «Редакция заморожена: "
+                   "приёмка идёт по указанной редакции»")
+    if not ("при появлении новой редакции" in low and "снимается" in low):
+        out.append("нет правила снятия приёмки — добавь строку: «При появлении новой "
+                   "редакции приёмка снимается и перепроводится по новой редакции»")
+    return out
+
+
+def card_reviewer_blockers(title: str, body: str,
+                           assignee: Optional[str] = None) -> list[str]:
+    """Дефекты контракта карточки проверяющего: список причин отказа, пустой если чисто.
+
+    Только для карточек с assignee 09-independent-reviewer. Чистая функция по
+    тексту (без БД и файлов). Любое исключение внутри — пустой список: недоступная
+    проверка хуже, чем её отсутствие (тот же fail-open, что у порога формы).
+    """
+    try:
+        return _reviewer_blockers(str(title or ""), str(body or ""), str(assignee or ""))
+    except Exception:  # health: allow BLE001 -- a reviewer-contract gate must never break filing
+        return []
+
+
+def _apply_blockers(result: dict, semantic: list[str], reviewer: list[str]) -> dict:
+    """Слить блокеры (смысловые и контракт проверяющего) в вердикт проверки размера.
+
+    SPLIT/NO_AC (дефекты размера) не перекрываются. При обеих группах вердикт
+    NO_SEMANTICS (смысловой порог документной карточки первичен), причины
+    прикладываются обе.
+    """
+    if not semantic and not reviewer:
         return result
     result = dict(result)
     result["blocked"] = True
-    sem_text = "смысловой порог внешнего текста:\n" + "\n".join(f"— {s}" for s in semantic)
-    result["text"] = (str(result.get("text") or "") + "\n\n" + sem_text).strip() or sem_text
+    parts = []
+    if semantic:
+        parts.append("смысловой порог внешнего текста:\n"
+                     + "\n".join(f"— {s}" for s in semantic))
+    if reviewer:
+        parts.append("контракт карточки проверяющего:\n"
+                     + "\n".join(f"— {r}" for r in reviewer))
+    block_text = "\n\n".join(parts)
+    result["text"] = (str(result.get("text") or "") + "\n\n" + block_text).strip() or block_text
     if result["verdict"] not in ("SPLIT", "NO_AC"):
-        result["verdict"] = "NO_SEMANTICS"
+        result["verdict"] = "NO_SEMANTICS" if semantic else REVIEWER_VERDICT
     return result
 
 
@@ -378,13 +445,15 @@ def check_card_form(
       ``advisories``  — смысловые предупреждения (:func:`card_quality_warnings`),
                         на всех ветках возврата; вердикт и ``blocked`` не меняют.
 
-    Смысловые отказы (:func:`card_semantic_blockers`) добавляются к вердикту
-    размера: ``blocked=True``, вердикт ``NO_SEMANTICS`` (SPLIT/NO_AC не
+    Смысловые отказы (:func:`card_semantic_blockers`) и отказы контракта
+    проверяющего (:func:`card_reviewer_blockers`) добавляются к вердикту размера:
+    ``blocked=True``, вердикт ``NO_SEMANTICS`` / ``NO_REVIEWER`` (SPLIT/NO_AC не
     перекрываются). Выключенный порог и недоступная проверка (UNCHECKED)
     не блокируют: fail-open порога сохранён.
     """
     advisories = card_quality_warnings(title, body, assignee)
     semantic = card_semantic_blockers(title, body, assignee)
+    reviewer = card_reviewer_blockers(title, body, assignee)
     if gate_disabled():
         return {"rc": None, "verdict": "PASS", "blocked": False, "text": "",
                 "warning": f"порог формы выключен переменной {MODE_ENV}", "script": None,
@@ -418,11 +487,11 @@ def check_card_form(
                 "warning": f"проверка формы вернула неизвестный код {rc}", "script": str(script),
                 "advisories": advisories}
     _remark = check_title(title)
-    return _apply_semantic(
+    return _apply_blockers(
         {"rc": rc, "verdict": VERDICTS[rc], "blocked": rc in BLOCKING,
          "text": text, "warning": "", "script": str(script),
          "title_remark": _remark, "advisories": advisories},
-        semantic)
+        semantic, reviewer)
 
 
 def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
@@ -433,6 +502,9 @@ def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
         "NO_AC": "в теле нет раздела критериев приёмки — проверять нечего",
         "NO_SEMANTICS": "документная карточка не проходит смысловой порог — "
                         "не заполнен замысел, локаторы фактов или наблюдаемые критерии",
+        "NO_REVIEWER": "карточка проверяющего не проходит контракт приёмки — нет "
+                       "требования дословной цитаты с командой проверки, отметки "
+                       "«редакция заморожена» или правила снятия приёмки",
     }.get(verdict, "тело не проходит порог формы")
     body = (result.get("text") or "").strip()
     override = ("Обход возможен и виден на доске: передай force_form=True"
@@ -451,6 +523,7 @@ __all__ = [
     "DOC_PROFILES",
     "VERDICTS",
     "card_quality_warnings",
+    "card_reviewer_blockers",
     "card_semantic_blockers",
     "check_card_form",
     "check_title",

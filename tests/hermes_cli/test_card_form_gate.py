@@ -289,10 +289,13 @@ def test_07_research_split_warns_and_empty_fields_block(fake_script):
 
 
 def test_09_without_order_and_matrix_two_advisories(fake_script):
+    """С 24.12.2026 (t_5c013b69) голое тело проверяющего — отказ NO_REVIEWER
+    (контракт: цитата+команда, заморозка, снятие); прежние предупреждения
+    (заказ/матрица) прикладываются к отказу как советы."""
     from hermes_cli.card_form_gate import check_card_form
     fake_script(0)
     r = check_card_form("Приёмка поставки", BODY_09_BARE, "09-independent-reviewer")
-    assert r["verdict"] == "PASS" and r["blocked"] is False
+    assert r["verdict"] == "NO_REVIEWER" and r["blocked"] is True
     assert len(r["advisories"]) == 2
     assert any("Заказ владельца" in a for a in r["advisories"])
     assert any("пункт заказа → доказательство" in a for a in r["advisories"])
