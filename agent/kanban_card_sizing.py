@@ -156,11 +156,33 @@ _SURFACE_PATH = re.compile(
     r"""[`"']?([~/.]?[^`"'\s,;:()\[\]]*/[^`"'\s,;:()\[\]]{0,140}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']?"""
 )
 # Merging a moving head and re-running a full suite: the work that made the looping
-# card loop, and the one axis an acceptance-item count can never see.
+# card loop, and the one axis an acceptance-item count can never see. Narrowed to the
+# git sense on 24.12.2026 (t_63bfc42c): the old pattern matched any «сборка» and any
+# «влит», so «штатная сборка отчёта» and a card merely *describing* an already-merged
+# fix scored as integration work — 10 of the 19 size_gate blocks on 24.12 were that
+# noise. Integration is now one of: an explicit git verb (merge/слить/влить/rebase), a
+# named full-suite run, or an assembly word («сборка», «собрать», «сведение»,
+# «слияние») only while a git-context word sits within ``_INTEGRATION_WINDOW`` of it.
+# Past-tense «влито/влита/влит» describes history the card does not perform and never
+# matches; the action infinitive «влить» does.
 _INTEGRATION = re.compile(
-    r"(?i)(?:\bmerge\b|\bслияни|\bслить\b|\bвлит|собрать дерево|\bсборк[аиу]|run_tests"
-    r"|полный набор тестов|full test suite)"
+    r"(?i)(?:\bmerge\b(?!\s*(?:-base|commit))|\bмердж|\bсмерж|\brebase\b"
+    r"|\bслить\b|\bвлить\b|\bвлива(?:ть|ю|ем|ете)\b"
+    r"|run_tests|полный набор тестов|full test suite)"
 )
+#: Assembly words: integration only next to git context — «сборка отчёта» is not a merge.
+_INTEGRATION_ASSEMBLY = re.compile(
+    r"(?i)(?:сборк|собра[а-яё]{0,4}|\bсвести\b|\bсведени|\bслияни)"
+)
+#: The git words that make an assembly word mean integration. `merge` keeps the same
+#: lookaheads as ``_INTEGRATION``: `git merge-base --is-ancestor` is a read-only check,
+#: not integration work (t_e844401c carried it in its acceptance criteria).
+_INTEGRATION_CONTEXT = re.compile(
+    r"(?i)(?:ветк|\bmain\b|\bmaster\b|\bmerge\b(?!\s*(?:-base|commit))|мердж|rebase"
+    r"|слиян|\bслить\b|\bвлить\b|дерев|релиз)"
+)
+#: How close a git-context word must sit to an assembly word, characters per side.
+_INTEGRATION_WINDOW = 60
 #: Корень, от которого разрешаются относительные пути в теле: платформенный
 #: `~/.hermes` (durable/, hermes-agent/, skills/ лежат под ним), а ``~``/``~user`` —
 #: домашняя папка. Один и тот же файл, названный абсолютным и относительным путём,
@@ -214,8 +236,23 @@ def count_proof_surfaces(body: Optional[str]) -> int:
 
 
 def has_integration_work(body: Optional[str]) -> bool:
-    """True when the card names a merge, a tree assembly or a full-suite run."""
-    return bool(_INTEGRATION.search(body or ""))
+    """True when the card names a merge, a tree assembly or a full-suite run.
+
+    Git sense only (t_63bfc42c): an assembly word («сборка», «собрать», «сведение»,
+    «слияние») counts only while a git-context word sits within
+    ``_INTEGRATION_WINDOW`` characters of it — «штатная сборка отчёта» is not a
+    merge. Past-tense «влито» in a history description is not work the card
+    performs; the action infinitive «влить» is.
+    """
+    text = body or ""
+    if _INTEGRATION.search(text):
+        return True
+    for m in _INTEGRATION_ASSEMBLY.finditer(text):
+        left = text[max(0, m.start() - _INTEGRATION_WINDOW):m.start()]
+        right = text[m.end():m.end() + _INTEGRATION_WINDOW]
+        if _INTEGRATION_CONTEXT.search(left) or _INTEGRATION_CONTEXT.search(right):
+            return True
+    return False
 
 
 def sizing_verdict(estimate: CardSizeEstimate, body: Optional[str]) -> str:

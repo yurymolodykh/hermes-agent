@@ -384,3 +384,32 @@ def test_integration_detector_needs_a_word_boundary_not_a_substring():
     assert has_integration_work("слить ветку")
     assert has_integration_work("слить в main")
     assert has_integration_work("слияние ветки")
+
+
+def test_integration_recogniser_is_narrowed_to_the_git_sense():
+    """«сборка»/«влит» outside the git sense produced false trims: 10 of the 19
+    size_gate blocks on 24.12.2026 were cards whose only "integration" was a routine
+    report build or a fix *described* as already merged (t_63bfc42c). Assembly words
+    count only next to git context; past-tense «влито» is history, not work.
+    """
+    from agent.kanban_card_sizing import has_integration_work
+
+    # Not integration: assembly without git context...
+    assert not has_integration_work("штатная сборка отчёта")
+    assert not has_integration_work("пересборка пакета")
+    # ...a fix described as already in main (past tense is not work the card does)...
+    assert not has_integration_work("исправление уже в main 24.12")
+    assert not has_integration_work(
+        "после неё влито исправление редакции (`t_5aa17957` → слияние `t_7cedaadd`, 02.12)"
+    )
+    # ...and the read-only ancestry probe `git merge-base` is not a merge.
+    assert not has_integration_work(
+        "коммиты — предки HEAD (`git merge-base --is-ancestor <sha> HEAD` → YES)"
+    )
+    # Integration: the git verbs and a named full-suite run...
+    assert has_integration_work("свести ветку в main")
+    assert has_integration_work("влить ветку в main")
+    assert has_integration_work("run_tests")
+    # ...and assembly words only because git context sits next to them.
+    assert has_integration_work("сборка ветки перед сведением")
+    assert has_integration_work("сборка дерева перед слиянием")
