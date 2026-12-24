@@ -564,10 +564,21 @@ class Venv(StatePackage):
                 generations = install_state_dir(project) / "environments"
                 if (previous.parent != generations.resolve() or recorded != previous / "workspace" / "uv.lock"
                         or not recorded.is_file()):
-                    raise InstallError(self.name, "recorded dependency lock is missing; refusing to drop plugins")
+                    raise InstallError(self.name, "recorded dependency lock is missing; refusing to drop plugins",
+                                       "run `hermes pm install` to re-resolve the plugin graph from the tree")
                 replay = recorded.parent
-            seed = (Path(prior["resolved_lock"]) if members and prior.get("resolved_lock")
-                    else project / "uv.lock")
+            seed = project / "uv.lock"
+            if members and prior.get("resolved_lock"):
+                recorded_seed = Path(prior["resolved_lock"])
+                if recorded_seed.is_file():
+                    seed = recorded_seed
+                else:
+                    # A sibling install-state sharing environments/ can collect the generation this
+                    # record names (t_c9046d77); the explicit install is the documented recovery, so
+                    # a dead seed re-resolves from the tree lock instead of dying on FileNotFoundError
+                    # reading it inside lock_and_sync.
+                    print(f"⚠ recorded lock unavailable ({recorded_seed}); "
+                          "re-resolving the plugin graph from the tree lock", file=sys.stderr, flush=True)
             lock_and_sync(members, extras, root=generation / "workspace",
                           seed_lock=seed, frozen=repair or not members, replay=replay,
                           source=project, environment=environment)

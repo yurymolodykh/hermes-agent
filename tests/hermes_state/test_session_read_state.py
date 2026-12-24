@@ -103,3 +103,62 @@ def test_marking_root_unread_marks_projected_conversation(db):
     rows = db.list_sessions_rich(order_by_last_active=True)
     assert [s["id"] for s in rows] == ["tip"]
     assert rows[0]["unread"] is True
+
+
+# --- machine rows must not raise the badge (owner report 23.12: «захожу и новых
+# сообщений не вижу» — a badge fired by a row the transcript never paints) ---
+
+
+def _read_exchange(db, sid="s1"):
+    """A read session whose exchange predates the read watermark."""
+    base = time.time()
+    db.create_session(session_id=sid, source="cli")
+    db.append_message(session_id=sid, role="user", content="вопрос", timestamp=base - 100)
+    db.append_message(session_id=sid, role="assistant", content="ответ", timestamp=base - 99)
+    db.set_session_read(sid)
+    assert _row(db, sid)["unread"] is False
+
+
+def test_machine_notification_after_read_keeps_session_read(db):
+    _read_exchange(db)
+    db.append_message("s1", "user", "[kanban] Task t_x status changed.",
+                      display_kind="internal_notification", timestamp=time.time() + 100)
+    db.append_message("s1", "assistant", "process finished",
+                      display_kind="process_complete", timestamp=time.time() + 101)
+    db.append_message("s1", "assistant", "delegation done",
+                      display_kind="async_delegation_complete", timestamp=time.time() + 102)
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_tool_empty_and_hidden_rows_after_read_keep_session_read(db):
+    _read_exchange(db)
+    db.append_message("s1", "tool", '{"ok": true}', tool_call_id="call_1", timestamp=time.time() + 100)
+    db.append_message("s1", "assistant", "", timestamp=time.time() + 101)  # tool-call-only turn
+    db.append_message("s1", "session_meta", "", timestamp=time.time() + 102)
+    db.append_message("s1", "assistant", "scaffold", display_kind="hidden", timestamp=time.time() + 103)
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_activity_heartbeat_without_message_keeps_session_read(db):
+    """Mid-turn ``touch_session_activity`` (before any message row lands) must not badge."""
+    _read_exchange(db)
+    db.touch_session_activity("s1", ts=time.time() + 100, description="tool running")
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_visible_reply_after_read_unreads_then_reread_clears(db):
+    _read_exchange(db)
+    db.append_message("s1", "assistant", "новый видимый ответ")  # lands after the read stamp
+    assert _row(db, "s1")["unread"] is True
+    db.set_session_read("s1")
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_compression_tip_visible_reply_unreads_projected_conversation(db):
+    """A visible reply on the live tip badges the projected conversation row."""
+    _compression_pair(db)
+    db.set_session_read("tip")
+    db.append_message("tip", "assistant", "ответ после ротации", timestamp=time.time() + 100)
+    rows = db.list_sessions_rich(order_by_last_active=True)
+    assert [s["id"] for s in rows] == ["tip"]
+    assert rows[0]["unread"] is True

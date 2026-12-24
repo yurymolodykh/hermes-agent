@@ -27,7 +27,7 @@ from gateway.status import (
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.config import get_config_path, get_env_path
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import executing_tree_root, get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
 from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
@@ -171,10 +171,16 @@ async def get_health():
     ``commit`` is the code this process BOOTED from (``get_version_info`` is cached at
     ``web_server`` import): Desktop refuses to attach to a backend whose commit differs from
     its checkout, so a serve that outlived ``hermes update`` is never re-adopted.
+    ``commit`` is ``null`` when the executing tree carries no provenance (no stamp, no
+    ``.git``) — never the HEAD of a neighbouring checkout. ``codePath`` names the executing
+    tree so a reader can tell WHICH tree ran, and ``commitSource`` says where the commit
+    came from (``git``, a stamp source, or ``unknown``).
     """
     info = get_version_info()
     return {"ok": True, "version": info.base_version, "displayVersion": info.display_version,
             "commit": info.commit,
+            "codePath": str(executing_tree_root()),
+            "commitSource": info.source,
             "auth_required": bool(getattr(app.state, "auth_required", False))}
 
 

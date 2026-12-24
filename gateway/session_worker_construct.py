@@ -27,10 +27,33 @@ def _fallback_chain(authority, policy):
     if policy.safe_mode:
         return None
     if policy.ignore_user_config:
-        from hermes_cli.fallback_config import get_fallback_chain
-        return get_fallback_chain(policy.config(authority)) or None
+        from hermes_cli.fallback_config import select_fallback_chain_for_config
+        return select_fallback_chain_for_config(policy.config(authority)) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
-    return refresh() if refresh is not None else None
+    if refresh is not None:
+        provider, model, base_url = _session_primary_route(authority, policy)
+        try:
+            return refresh(provider=provider, model=model, base_url=base_url)
+        except TypeError:  # a test double with the legacy zero-arg signature
+            return refresh()
+    return None
+
+
+def _session_primary_route(authority, policy) -> tuple[str, str, str]:
+    """``(provider, model, base_url)`` of the session's own primary, for the ``fallback_matrix`` lookup.
+
+    Reads the same ``policy.effective()`` snapshot the turn will run on, so a session pinned to its
+    own model gets that model's row instead of the profile default's. Any failure returns empty
+    strings — the chain then falls back to the config's ``model:`` section.
+    """
+    try:
+        config, model = policy.effective(authority, secrets=False)
+    except Exception:  # health: allow BLE001 -- a policy without an effective route keeps no hint
+        return '', '', ''
+    block = (config or {}).get('model') or {}
+    block = block if isinstance(block, dict) else {}
+    return (str(block.get('provider') or '').strip(), str(model or '').strip(),
+            str(block.get('base_url') or '').strip())
 
 
 def _ephemeral_prompt(authority, policy, chat_id):

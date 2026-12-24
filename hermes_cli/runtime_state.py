@@ -179,6 +179,35 @@ def lease_directory(generation: Path) -> Callable[[], None]:
     return release
 
 
+def _sibling_referenced_generations(installs_root: Path, generations: Path) -> set[Path]:
+    """Generations under ``generations`` that any install-state's facts.json names.
+
+    Install-states can share one environments/ directory (an explicit worktree link, or a
+    selection published from another tree). Each facts.json is authoritative for what its
+    install runs; deleting a generation a sibling still names strands that install with a
+    dead resolved_lock no pm command could recover (t_c9046d77). Unreadable facts never
+    authorize a deletion, so they are skipped rather than trusted.
+    """
+    referenced: set[Path] = set()
+    try:
+        states = list(installs_root.iterdir())
+    except OSError:
+        return referenced
+    for state in states:
+        try:
+            facts = json.loads((state / "facts.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        packages = facts.get("packages") if isinstance(facts, dict) else None
+        if not isinstance(packages, dict):
+            continue
+        for record in packages.values():
+            environment = record.get("environment") if isinstance(record, dict) else None
+            if isinstance(environment, str) and environment:
+                referenced.add(Path(environment).resolve().parent)
+    return referenced
+
+
 def collect_generations(project: Path, *, min_age_seconds: float = 86400) -> list[Path]:
     """Remove unselected lease-managed generations after their readers exit."""
     from pm.environments import selected_venv
@@ -194,8 +223,11 @@ def collect_generations(project: Path, *, min_age_seconds: float = 86400) -> lis
         generations = root / "environments"
         if not generations.is_dir():
             return removed
+        referenced = _sibling_referenced_generations(root.parent, generations)
         for generation in generations.iterdir():
             if generation.is_symlink() or not generation.is_dir() or generation.resolve() == selected:
+                continue
+            if generation.resolve() in referenced:
                 continue
             marker = generation / ".lease-managed"
             if not marker.is_file() or time.time() - marker.stat().st_mtime < min_age_seconds:

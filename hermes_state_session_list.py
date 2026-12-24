@@ -2,6 +2,29 @@
 from typing import Any
 
 
+def session_unread(session_row: dict[str, Any]) -> bool:
+    """Unread = a user-VISIBLE message postdates the ``last_read_at`` watermark (NULL = read).
+
+    ``last_visible_message_at`` (carried by the list projections) is the newest row the
+    transcript paints: a machine line — internal notification, ops-notify, cron summary,
+    tool row, empty tool-call-only assistant row, or a bare ``touch_session_activity``
+    heartbeat — advances ``last_active`` but must NOT raise the badge, or the owner opens
+    the chat and sees nothing new (owner report 23.12). Rows from a projection without the
+    column keep the historical raw-activity rule. ``last_read_at`` NULL = never tracked =
+    read; 0 = explicit mark-unread (always unread).
+    """
+    last_read = session_row.get("last_read_at")
+    if last_read is None:
+        return False
+    if float(last_read) == 0.0:
+        return True  # explicit mark-unread stamp (0 = unread), not a watermark
+    if "last_visible_message_at" in session_row:
+        last_visible = session_row.get("last_visible_message_at")
+        return last_visible is not None and float(last_visible) > float(last_read)
+    last_active = session_row.get("last_active") or session_row.get("started_at")
+    return float(last_active or 0) > float(last_read)
+
+
 def project_compression_tips(db, sessions: list[dict[str, Any]], compact_rows: bool) -> list[dict[str, Any]]:
     """Replace each compression root's surfaced fields with its live tip's (root ``started_at`` kept
     for stable ordering), one batched query. ``_lineage_ids`` carries every chain id (a tile may
@@ -27,6 +50,7 @@ def project_compression_tips(db, sessions: list[dict[str, Any]], compact_rows: b
         merged = dict(s)
         for key in (
             "id", "ended_at", "end_reason", "message_count", "tool_call_count", "title", "last_active",
+            "last_visible_message_at",
             "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root",
         ):
             if key in tip_row:

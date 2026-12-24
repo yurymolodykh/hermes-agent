@@ -21,7 +21,7 @@ from hermes_state_keys import (
     prefix_range,
 )
 from hermes_state_local import POLICY_PREFIX
-from hermes_state_common import SCHEMA_SQL, _shape_preview, _sql_preview_raw, _sql_session_last_active
+from hermes_state_common import SCHEMA_SQL, _shape_preview, _sql_preview_raw, _sql_session_last_active, _sql_session_last_visible_message
 from hermes_state_messages import _parse_tool_calls, _tool_calls_count
 import itertools
 
@@ -83,6 +83,7 @@ def _rich_select(select_cols: str, where: str, tail: str = "", prompt_select: Op
     return f"""
             SELECT {select_cols}{prompt_select or ""},
                 {_sql_preview_raw()},
+                {_sql_session_last_visible_message()} AS last_visible_message_at,
                 {_sql_session_last_active("s")} AS last_active
             FROM sessions s
             {prompt_join}

@@ -339,13 +339,12 @@ def test_no_artifacts_declared_is_a_distinct_reason():
     assert reason == "no_artifact_completion:no_artifacts:summary_only"
 
 
-def test_desktop_local_summary_only_is_final_despite_suppress_opt_out():
-    """A summary-only completion for the desktop ``local`` chat is NEVER suppressed.
+def test_desktop_local_summary_only_opt_out_is_uniform():
+    """Card t_ff433791: the operator opt-out is uniform across policy platforms.
 
-    Per-platform gate: a card born in the desktop chat has no file transport (its ``send()``
-    is a no-op), so its text handoff IS the whole result. Even with ``suppress_summary_only``
-    on, it must classify as ``final:summary`` so it reaches ``passive_final_kinds`` and the
-    desktop chat. (Acceptance: desktop card with text and no file → ``final`` for ``local``.)
+    Owner rule 23.12.2026: a text handoff IS the result on every platform; the explicit
+    ``suppress_summary_only`` opt-out (file-only mode) therefore suppresses summary-only
+    completions on ``local`` exactly as on ``telegram`` — no platform asymmetry.
     """
     category, reason = classify_kanban_event(
         kind="completed",
@@ -354,16 +353,30 @@ def test_desktop_local_summary_only_is_final_despite_suppress_opt_out():
         suppress_summary_only=True,
         platform="local",
     )
-    assert category == "final"
-    assert reason == "final:summary"
+    assert category is None
+    assert reason == "no_artifact_completion:no_artifacts:summary_only"
 
 
-def test_telegram_summary_only_stays_suppressed():
-    """Telegram keeps the configured ``suppress_summary_only`` opt-out.
+def test_telegram_summary_only_is_final_by_default():
+    """Card t_ff433791: telegram summary-only completion is ``final:summary`` by default.
 
-    The per-platform gate must NOT leak the desktop exception to Telegram: a summary-only
-    completion there is still suppressed, so file-only delivery holds on telegram.
+    The shipped default is ``suppress_summary_only=false``, so a completed card with a text
+    summary and no files reaches Telegram as ``final:summary`` — текст-итог равен файлу.
     """
+    for platform in ("telegram", "local", ""):
+        category, reason = classify_kanban_event(
+            kind="completed",
+            payload={"summary": "итог"},
+            has_open_ancestor=False,
+            suppress_summary_only=False,
+            platform=platform,
+        )
+        assert category == "final"
+        assert reason == "final:summary"
+
+
+def test_telegram_summary_only_stays_suppressed_under_explicit_opt_out():
+    """Telegram keeps the explicit ``suppress_summary_only=true`` opt-out (file-only mode)."""
     category, reason = classify_kanban_event(
         kind="completed",
         payload={"summary": "итог"},
@@ -756,6 +769,71 @@ def test_completed_without_summary_or_artifacts_sends_nothing(run_tick):
     run_tick(adapter, _policy())
     assert adapter.sent == []
     assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
+
+
+def test_telegram_summary_only_completion_is_delivered_as_final(run_tick):
+    """Card t_ff433791: completed with a text summary and no artifacts reaches Telegram.
+
+    Default policy (``suppress_summary_only_completion=false``) → the notifier sends the
+    summary text on telegram; the suppression journal stays empty.
+    """
+    tid = _completed_task(summary="Итог: отчёт собран, файлов нет")
+    adapter = RecordingAdapter()
+    run_tick(adapter, OwnerDeliveryConfig(enabled=True, platforms=("telegram",)))
+
+    assert len(adapter.sent) == 1, "summary-only completion must ride out on telegram"
+    assert tid in adapter.sent[0]["text"]
+    assert "Итог: отчёт собран, файлов нет" in adapter.sent[0]["text"]
+    assert adapter.handled == [], "a final summary is passive: no wake turn"
+    assert run_tick.rows() == [], "a delivered summary is not a suppression"
+
+
+def test_telegram_completion_with_artifacts_is_unchanged(run_tick, tmp_path):
+    """With artifacts the delivery is exactly as before: attachments ride, summary passive."""
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    tid = _completed_task(summary="Отчёт готов", artifacts=[str(pdf)])
+    adapter = RecordingAdapter()
+    run_tick(adapter, OwnerDeliveryConfig(enabled=True, platforms=("telegram",)))
+
+    assert len(adapter.sent) == 1
+    assert tid in adapter.sent[0]["text"]
+    assert adapter.documents == [str(pdf)]
+    assert adapter.handled == []
+    assert run_tick.rows() == []
+
+
+def test_telegram_empty_completed_stays_suppressed(run_tick):
+    """A completed event with neither summary nor artifacts is still ``service:empty_completed``."""
+    _completed_task(summary="", artifacts=None)
+    adapter = RecordingAdapter()
+    run_tick(adapter, OwnerDeliveryConfig(enabled=True, platforms=("telegram",)))
+    assert adapter.sent == []
+    assert [r["reason"] for r in run_tick.rows()] == ["service:empty_completed"]
+
+
+def test_shipped_policy_default_never_suppresses_summary_only():
+    """Card t_ff433791: the shipped default is false — a new install never goes silent."""
+    from hermes_cli.config_defaults_kanban import owner_delivery_policy_default
+
+    shipped = owner_delivery_policy_default()
+    assert shipped["suppress_summary_only_completion"] is False
+    cfg = OwnerDeliveryConfig.from_config({"owner_delivery_policy": shipped})
+    assert cfg.suppress_summary_only_completion is False
+
+
+def test_telegram_analysis_card_summary_only_is_still_suppressed(run_tick):
+    """Analysis-lane exception (suppress_terminal_assignees) is intact for summary-only cards."""
+    _completed_task(summary="ИТОГ разбора", artifacts=None, assignee="09-independent-reviewer")
+    adapter = RecordingAdapter()
+    policy = OwnerDeliveryConfig(
+        enabled=True,
+        platforms=("telegram",),
+        suppress_terminal_assignees=("09-independent-reviewer",),
+    )
+    run_tick(adapter, policy)
+    assert adapter.sent == []
+    assert [r["reason"] for r in run_tick.rows()] == ["service:analysis_card"]
 
 
 def test_all_offlist_completion_is_journalled_with_named_files_and_digest(run_tick, tmp_path):

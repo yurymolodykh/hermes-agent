@@ -1600,6 +1600,68 @@ def test_collapse_duplicate_dm_notify_subs_cleans_history_without_losing_anyone(
         conn.close()
 
 
+def test_dm_dedupe_survivor_prefers_setting_chat_then_active_then_newest(kanban_home):
+    """The chat that survives a duplicate DM group is the one the card was created
+    from; without it the most recently ACTIVE row, and only then the newest row.
+    Two people on one card stay two deliveries (different person = different key)."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="dm survivor rule", assignee="worker1")
+        _raw_dm_sub(conn, tid, "uid:1001", "local-origin", created_at=1000)
+        _raw_dm_sub(conn, tid, "uid:1001", "local-active", created_at=2000, last_ping_event_id=9)
+        _raw_dm_sub(conn, tid, "uid:1001", "local-newest", created_at=3000)
+        conn.execute("UPDATE tasks SET origin_platform='local', origin_chat_id='local-origin' WHERE id=?", (tid,))
+        conn.commit()
+
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-origin", "setting chat must win"
+        assert group["keep_reason"] == "origin_chat"
+
+        # No setting chat in the group -> the active row wins over a newer passive one.
+        conn.execute("UPDATE tasks SET origin_chat_id='local-missing' WHERE id=?", (tid,))
+        conn.commit()
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-active"
+        assert group["keep_reason"] == "active_newest"
+
+        # No active row -> newest created_at wins.
+        conn.execute("UPDATE kanban_notify_subs SET last_ping_event_id=0 WHERE task_id=?", (tid,))
+        conn.commit()
+        group = kbn.list_duplicate_dm_notify_subs(conn)[0]
+        assert group["keep"]["chat_id"] == "local-newest"
+
+        outcome = kbn.collapse_duplicate_dm_notify_subs(conn)
+        assert outcome == {"groups": 1, "deleted": 2}
+        assert [s["chat_id"] for s in kbn.list_notify_subs(conn, tid)] == ["local-newest"]
+        assert kbn.collapse_duplicate_dm_notify_subs(conn) == {"groups": 0, "deleted": 0}
+    finally:
+        conn.close()
+
+
+def test_dm_dedupe_delivers_once_per_person_and_keeps_two_people(kanban_home, monkeypatch):
+    """One person with two DM rows on a card receives ONE delivery per tick; two
+    different people on the same card each receive their own."""
+    from gateway import kanban_watchers_notifier as kwn
+
+    def _delivery(chat_id, user_id, created_at=1000):
+        return {"sub": {"task_id": "t1", "platform": "local", "chat_id": chat_id,
+                        "thread_id": "", "user_id": user_id, "chat_type": "dm",
+                        "created_at": created_at}, "events": [], "board": "default"}
+
+    seeded = [
+        _delivery("local-a", "uid:1001", 1000),
+        _delivery("local-b", "uid:1001", 2000),
+        _delivery("local-c", "uid:2002", 1500),
+    ]
+
+    collector = object.__new__(kwn._Collector)
+    collector.deliveries = list(seeded)
+    collector._dedupe_dm_deliveries()
+
+    kept = sorted((d["sub"]["user_id"], d["sub"]["chat_id"]) for d in collector.deliveries)
+    assert kept == [("uid:1001", "local-b"), ("uid:2002", "local-c")], kept
+
+
 def test_notifier_tick_merges_events_of_collapsed_dm_deliveries(kanban_home, monkeypatch):
     """Collapsing duplicate DM deliveries must not strand already-claimed events.
 
@@ -2308,3 +2370,100 @@ def test_child_card_sliced_by_a_worker_subscribes_the_tree_roots_person(
         assert any(s["platform"] == "telegram" and s["chat_id"] == "125805788" for s in subs)
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# t_324c99a1: undeliverable addressees — a routed telegram address gets a
+# personal stamp; an unroutable one gets an explicit delivery-journal refusal,
+# never a silent ``default`` row that no notifier lane claims (owner rule 23.12).
+# ---------------------------------------------------------------------------
+
+_KS_TG = "320318064"
+_KS_PROFILE = "01-ksenia-kozlovskaya"
+_ORCH_PROFILE = "01-orchestrator"
+_OWNER_TG = "125805788"
+_GHOST_TG = "999999999"
+
+_ROUTING_CFG = f"""
+gateway:
+  profile_routes:
+    - platform: telegram
+      user_id: "{_KS_TG}"
+      profile: {_KS_PROFILE}
+kanban:
+  orchestrator_profile: {_ORCH_PROFILE}
+"""
+
+_NO_ROUTING_CFG = "model:\n  default: some-model\n"
+
+
+def _customer_home(tmp_path, monkeypatch, config_text):
+    """A temp HERMES_HOME with the profile tree the resolver scans."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    for name in (_KS_PROFILE, _ORCH_PROFILE):
+        pdir = home / "profiles" / name
+        pdir.mkdir(parents=True)
+        (pdir / "config.yaml").write_text("", encoding="utf-8")
+    (home / "profiles" / _ORCH_PROFILE / ".env").write_text(
+        f"TELEGRAM_HOME_CHANNEL={_OWNER_TG}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return home
+
+
+def _bind_person(monkeypatch, slug, tg_id):
+    """One bindings-registry person reachable on ``tg:<tg_id>``."""
+    import json as _json
+
+    import hermes_acl_bindings as hb
+
+    path = hb.bindings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_json.dumps({
+        "schema": hb.SCHEMA,
+        "written_at": "2026-12-23T00:00:00+00:00",
+        "written_by": "admin",
+        "persons": [{
+            "slug": slug, "display_name": slug, "shared": False,
+            "profiles": [], "subjects": [f"tg:{tg_id}"],
+            "owner": slug, "source": "admin",
+        }],
+    }), encoding="utf-8")
+    hb.reset_cache()
+    monkeypatch.setattr(hb, "reset_cache", lambda: None)  # keep the fixture registry pinned
+
+
+def test_notify_targets_routed_telegram_address_gets_personal_stamp(tmp_path, monkeypatch):
+    """Acceptance 3a: a route for the telegram address stamps the PERSONAL profile."""
+    from hermes_cli.kanban_customer import notify_targets
+
+    _customer_home(tmp_path, monkeypatch, _ROUTING_CFG)
+    _bind_person(monkeypatch, "person/ksenia.kozlovskaya", _KS_TG)
+    targets = notify_targets("person/ksenia.kozlovskaya", task_id="t_routed")
+    assert [(t["chat_id"], t["notifier_profile"]) for t in targets] == [(_KS_TG, _KS_PROFILE)]
+    assert all(t["notifier_profile"] != "default" for t in targets)
+
+
+def test_notify_targets_unroutable_address_journals_refusal_not_default(tmp_path, monkeypatch):
+    """Acceptance 3b: an address no route/home/orchestrator owns yields a journal row
+    naming subject, platform and chat — not a ``default`` row without a trace."""
+    import json as _json
+
+    from hermes_cli.kanban_customer import notify_targets
+
+    home = _customer_home(tmp_path, monkeypatch, _NO_ROUTING_CFG)
+    _bind_person(monkeypatch, "person/ghost", _GHOST_TG)
+    targets = notify_targets("person/ghost", task_id="t_ghost")
+    assert targets == [], "an unroutable address must be refused, never stamped default"
+    journal = home / "logs" / "notify-delivery.jsonl"
+    rows = [_json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert rows, "the refusal must leave a delivery-journal row, not silence"
+    row = rows[-1]
+    assert row["verdict"] == "refused"
+    assert row["reason"].startswith("no-notifier-profile-for-address")
+    assert row["platform"] == "telegram"
+    assert row["chat_id"] == _GHOST_TG
+    assert row["subject"] == "person/ghost"
+    assert row["task_id"] == "t_ghost"

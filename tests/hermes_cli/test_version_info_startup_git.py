@@ -23,8 +23,9 @@ def _run_logging_git(tmp_path: Path, code: str) -> tuple[dict, list[str]]:
     if real_git is None:
         pytest.skip("git not installed")
     home = tmp_path / "home"
-    # Version resolution falls back to <HERMES_HOME>/hermes-agent when the executing tree has no
-    # .git (sdist/archive test runs); give it a tagged checkout so the release walk always has one.
+    # The release walk reads the EXECUTING tree (ROOT, a real checkout with tags) — identity
+    # never borrows <HERMES_HOME>/hermes-agent anymore (t_99792240); the home dir only serves
+    # as HERMES_HOME for the subprocess.
     repo = home / "hermes-agent"
     repo.mkdir(parents=True)
     # The fixture's own git ignores the developer's config (signing, hooks): run_tests.sh keeps the

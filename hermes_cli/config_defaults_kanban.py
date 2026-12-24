@@ -44,6 +44,10 @@ def owner_delivery_policy_default() -> dict:
         # owner and stay in the suppression journal instead of the Telegram chat. Fail-open:
         # an empty list suppresses nothing. Desktop (local) is never covered by this policy.
         "suppress_terminal_assignees": [],
+        # Owner rule 23.12.2026: a completion with a text summary and no files IS a result —
+        # it rides out as `final:summary` on every platform of the policy. Explicit opt-out for
+        # file-only delivery; shipped default false so a new install never goes silent.
+        "suppress_summary_only_completion": False,
         # Owner rule 20.12.2026: the author-duplicate Telegram message ("дубль автору")
         # repeats the same completion the owner already sees; true silences it and journals
         # the suppression (`logs/author-duplicate.jsonl`). false keeps the old behaviour.

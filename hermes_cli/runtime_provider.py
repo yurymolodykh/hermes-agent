@@ -1209,8 +1209,13 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
         return resolve_runtime_provider(requested=requested, target_model=target_model,
                                         explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
     except AuthError as primary_exc:
-        from hermes_cli.fallback_config import effective_runtime_provider, get_fallback_chain, resolve_entry_api_key
-        for entry in get_fallback_chain(config):
+        from hermes_cli.fallback_config import (
+            configured_primary_route, effective_runtime_provider, resolve_entry_api_key, select_fallback_chain)
+        _cfg_provider, _cfg_model, _cfg_url = configured_primary_route(config)
+        for entry in select_fallback_chain(
+            config, requested or _cfg_provider, target_model or _cfg_model,
+            explicit_base_url or _cfg_url,
+        ):
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
             if not provider or not model:

@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -179,6 +181,47 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
     text = _without_release_age(text)
     _copy_core_inputs(source, root)
     target.write_text(text, encoding="utf-8")
+    _stamp_generation(source, root)
+
+
+def _stamp_generation(source: Path, root: Path) -> None:
+    """Record the source commit in a fresh generation so identity survives the copy.
+
+    The generation tree has no ``.git``; without a stamp a process running from it
+    cannot say which commit it executes. Runtime identity must report unknown
+    rather than borrow a neighbouring checkout's HEAD (t_99792240: ``/api/health``
+    confirmed a false activation match while the gateway ran an older generation),
+    but the builder DOES know the source commit — so it records the canonical
+    packaged-build provenance (``install-stamp.json``, read by
+    ``hermes_cli.version_info``) while the fact is at hand.
+
+    Best-effort by design: a source without git (or a git failure) leaves the
+    generation unstamped — unknown beats a borrowed identity, and a build never
+    fails over provenance.
+    """
+    try:
+        from hermes_cli.version_info import _git_version_info
+
+        info = _git_version_info(source)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if info.commit is None:
+        return  # source is not a git checkout — nothing honest to record
+    stamp = {
+        "schemaVersion": 2,
+        "commit": info.commit,
+        "commitDate": info.commit_date,
+        "branch": info.branch,
+        "builtAt": datetime.now(UTC).isoformat(),
+        "dirty": info.dirty,
+        "source": "local",
+        "updateMechanism": "external",
+    }
+    if info.base_version != "unknown":
+        stamp["baseVersion"] = info.base_version
+        stamp["displayVersion"] = info.display_version
+        stamp["distance"] = info.distance
+    (root / "install-stamp.json").write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
 
 
 def _without_release_age(text: str) -> str:

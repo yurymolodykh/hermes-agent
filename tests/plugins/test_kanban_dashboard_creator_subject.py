@@ -52,6 +52,14 @@ def home(tmp_path, monkeypatch):
     """Isolated HERMES_HOME carrying a bindings registry for one person."""
     hermes_home = tmp_path / ".hermes"
     (hermes_home / "acl").mkdir(parents=True)
+    # t_324c99a1: an address no profile owns is REFUSED at subscription time (never a
+    # silent ``default`` stamp), so the isolated home declares the catch-all profile
+    # that owns Anna's chat — the fact the resolver must find for the row to be written.
+    (hermes_home / "config.yaml").write_text(
+        "kanban:\n  orchestrator_profile: 01-orchestrator\n", encoding="utf-8")
+    orch = hermes_home / "profiles" / "01-orchestrator"
+    orch.mkdir(parents=True)
+    (orch / "config.yaml").write_text("", encoding="utf-8")
     (hermes_home / "acl" / "profile-bindings.json").write_text(json.dumps({
         "schema": 1,
         "persons": [{

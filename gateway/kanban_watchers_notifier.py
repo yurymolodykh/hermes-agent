@@ -638,6 +638,31 @@ class _Collector:
         self._dedupe_dm_deliveries()
         return self.deliveries
 
+    def _dm_delivery_survivor(self, indices: list[int]) -> int:
+        """Which duplicate DM delivery survives one tick (same rule as ``kanban_db_notify``).
+
+        The card's setting chat (``task.origin_chat_id``) wins when it is one of the
+        rows; otherwise the most recently ACTIVE row (one whose ping cursor moved),
+        and only then the newest ``created_at``.
+        """
+        origin_chat = ""
+        for i in indices:
+            task = self.deliveries[i].get("task")
+            origin_chat = str(getattr(task, "origin_chat_id", "") or "").strip()
+            if origin_chat:
+                break
+        if origin_chat:
+            for i in indices:
+                sub = self.deliveries[i]["sub"]
+                if str(sub.get("chat_id") or "").strip() == origin_chat:
+                    return i
+        active = [
+            i for i in indices
+            if int(self.deliveries[i]["sub"].get("last_ping_event_id") or 0) > 0
+        ]
+        pool = active or indices
+        return max(pool, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+
     def _dedupe_dm_deliveries(self) -> None:
         """Deliver at most one message per (task, platform, person) in a tick.
 
@@ -674,8 +699,7 @@ class _Collector:
         for (board, task_id, platform, person), indices in groups.items():
             if len(indices) < 2:
                 continue
-            survivor_index = max(
-                indices, key=lambda i: self.deliveries[i]["sub"].get("created_at") or 0)
+            survivor_index = self._dm_delivery_survivor(indices)
             survivor = dict(self.deliveries[survivor_index])
             by_id: dict[int, Any] = {}
             for i in indices:
@@ -1044,15 +1068,10 @@ class _Collector:
                 task=task,
                 has_open_ancestor=open_ancestor,
                 extensions=self.owner_policy.artifact_extensions,
-                # A chat with no passive delivery cannot show a text-only completion any
-                # other way: suppressing the summary there hides the card's whole result.
-                suppress_summary_only=(
-                    self.owner_policy.suppress_summary_only_completion
-                    and self._platform_supports_passive_delivery(platform)
-                ),
-                # Per-platform gate (defense in depth with the notifier gate above): the pure
-                # decision layer itself never suppresses ``final:summary`` for the desktop
-                # ``local`` chat the card was born in — see ``classify_kanban_event``.
+                # Owner rule 23.12.2026: a text-only completion IS the result on every
+                # platform of the policy (local and telegram alike); the explicit operator
+                # opt-out is uniform and no platform is exempt from it.
+                suppress_summary_only=self.owner_policy.suppress_summary_only_completion,
                 platform=platform,
                 # AC-6 is Telegram-only (owner goal: desktop ``local`` unchanged): the
                 # analysis-lane suppression never applies to any other covered platform,

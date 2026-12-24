@@ -19,6 +19,33 @@ def _fallback_entries(fallback_model) -> list[dict[str, Any]]:
     ]
 
 
+def _matrix_chain_for_agent(agent) -> list[dict[str, Any]] | None:
+    """``fallback_matrix`` row for this agent's own primary route, or ``None`` when no row matches."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.fallback_config import matrix_chain_for_primary
+        return matrix_chain_for_primary(
+            load_config_readonly(),
+            getattr(agent, "provider", ""),
+            getattr(agent, "model", ""),
+            getattr(agent, "base_url", ""),
+        )
+    except Exception:  # health: allow BLE001 -- config read must never block agent init
+        logger.debug("fallback_matrix lookup skipped", exc_info=True)
+        return None
+
+
+def resolve_init_fallback_chain(agent, fallback_model):
+    """The chain agent init should carry: the primary's ``fallback_matrix`` row, else the passed chain.
+
+    Callers build ``fallback_model`` from the flat ``fallback_providers`` list, which cannot tell two
+    concurrent primary models apart. A matrix row keyed by this agent's provider+model replaces it;
+    no row keeps the inherited chain untouched.
+    """
+    matched = _matrix_chain_for_agent(agent)
+    return matched if matched is not None else fallback_model
+
+
 def _init_fallback_chain(agent, fallback_model):
     # Stable pool-entry identity: OAuth refreshes can replace the token before a failed
     # request is recovered, so the key value alone can't attribute the failure.
@@ -26,6 +53,7 @@ def _init_fallback_chain(agent, fallback_model):
     sync_credential_pool_entry_id(agent)
 
     # Ordered backups tried when the primary is exhausted (legacy single-dict or list).
+    fallback_model = resolve_init_fallback_chain(agent, fallback_model)
     agent._fallback_chain = _fallback_entries(fallback_model)
     agent._fallback_index = 0
     agent._fallback_activated = getattr(agent, "_fallback_activated", False)
