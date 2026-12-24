@@ -35,21 +35,34 @@ class _FakeRegistry:
     def __init__(self, people: dict[str, tuple[str, ...]]):
         self._people = people
 
-    def subjects_of(self, subject):
-        return self._people.get(str(subject or "").strip(), ())
+    def subjects_of(self, subject: str) -> tuple[str, ...]:
+        slug = self.person_of(subject)
+        if slug is None:
+            return ()
+        return tuple(dict.fromkeys((slug, *self._people[slug])))
+
+    def person_of(self, subject: str):
+        text = str(subject or "").strip()
+        for slug, stamps in self._people.items():
+            if text == slug or text in stamps:
+                return slug
+        return None
 
 
 @pytest.fixture
 def registry(monkeypatch):
-    """Bindings registry with ``person/anna`` on Telegram and ``person/quiet`` nowhere."""
-    fake = _FakeRegistry({
+    people = {
         "person/anna": ("person/anna", "tg:555000111"),
-        "person/quiet": ("person/quiet",),
-    })
+        "person/quiet": ("person/quiet", "uid:77"),
+        "person/both": ("person/both", "tg:555000111", "discord:999"),
+        # The owner's real record shape (t_e9e14f27): the bootstrap record stores the
+        # Telegram address as a BARE number, beside uid/cron/basic scope labels.
+        "person/yury": ("person/yury", "uid:1001", "cron-owner", "125805788", "basic:yury"),
+    }
+    fake = _FakeRegistry(people)
     import hermes_acl_bindings as hb
-
     monkeypatch.setattr(hb, "load_cached", lambda: fake)
-    return fake
+    return people
 
 
 # ---------------------------------------------------------------------------
@@ -192,3 +205,53 @@ def test_multi_user_off_writes_the_legacy_literal_and_no_customer_row(dashboard,
 
     assert task.created_by == "dashboard"
     assert subs == []
+
+
+# ---------------------------------------------------------------------------
+# the owner's bare numeric stamp — t_e9e14f27
+# ---------------------------------------------------------------------------
+
+def test_bare_numeric_stamp_is_a_telegram_address():
+    # The bootstrap-owner record stores the address un-prefixed; reading only ``tg:``
+    # answered [] for a human who demonstrably has Telegram.
+    assert kc._stamp_address("125805788") == ("telegram", "125805788")
+    assert kc._stamp_address("tg:555") == ("telegram", "555")
+    # Scope labels stay non-addresses — fail closed, as before.
+    assert kc._stamp_address("uid:1001") is None
+    assert kc._stamp_address("cron-owner") is None
+    assert kc._stamp_address("basic:yury") is None
+
+
+def test_owner_uid_stamp_resolves_to_telegram(registry):
+    # The acceptance pair: uid:1001 → person/yury → Telegram 125805788.
+    assert kc.delivery_addresses("uid:1001") == [("telegram", "125805788")]
+    assert kc.telegram_addresses("person/yury") == ["125805788"]
+
+
+def test_notify_targets_for_a_uid_stamp(monkeypatch, registry):
+    monkeypatch.setattr(kc, "notifier_profile_for", lambda platform, user_id="", chat_id="": "01-orchestrator")
+
+    (target,) = kc.notify_targets("uid:1001")
+    assert (target["platform"], target["chat_id"], target["user_id"]) == ("telegram", "125805788", "125805788")
+    assert target["delivery_mode"] == "notify"
+    assert target["delivery_metadata"]["customer_subject"] == "uid:1001"
+
+
+def test_person_subject_resolves_from_any_stamp(registry):
+    assert kc.person_subject("uid:1001") == "person/yury"
+    assert kc.person_subject("125805788") == "person/yury"
+    # First stamp that names a person wins; labels name nobody.
+    assert kc.person_subject("dashboard", "uid:1001") == "person/yury"
+    assert kc.person_subject("dashboard", "01-web-researcher") == ""
+    assert kc.person_subject("", None) == ""
+
+
+def test_person_subject_is_empty_when_registry_unusable(monkeypatch):
+    import hermes_acl_bindings as hb
+
+    def _boom():
+        raise RuntimeError("corrupt registry")
+
+    monkeypatch.setattr(hb, "load_cached", _boom)
+    assert kc.person_subject("uid:1001") == ""
+

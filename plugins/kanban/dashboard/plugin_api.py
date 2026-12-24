@@ -533,14 +533,14 @@ def _subscribe_customer(conn: sqlite3.Connection, task_id: str, created_by: str)
     registry knows the chats that person holds, so the notifier has a destination. The
     orchestrator's subscription is written separately by the caller's session path and is never
     replaced: this is an ADDITIONAL address, and a card whose creator is a surface label
-    (``"dashboard"``, a profile name) resolves to no address at all — today's behaviour.
+    (``"dashboard"``, a profile name) resolves to no address at all — today's behaviour. A
+    person reachable on only one of the two channels gets the gap journalled (t_e9e14f27).
 
     Best-effort by contract: a bookkeeping failure must never fail the create that already
     committed.
     """
     try:
-        for target in kanban_customer.notify_targets(created_by, task_id=task_id):
-            kbn.add_notify_sub(conn, task_id=task_id, **target)
+        kbn.ensure_person_channels(conn, task_id=task_id, subject=created_by)
     except Exception:
         log.warning("kanban dashboard: customer subscription failed for %s", task_id, exc_info=True)
 
