@@ -18,6 +18,15 @@ import type { RosterRow } from './types'
 // fresh mount doesn't mark ancient history unread.
 export const rosterWatermarks = new Map<string, number>()
 
+// Newest-VISIBLE-message watermark per source-qualified bot, seeded on the
+// first poll alongside rosterWatermarks. The unread badge fires only when this
+// advances: raw last_active moves on machine rows (internal notifications,
+// cron summaries, tool rows, heartbeats) that paint no line in the transcript,
+// and badging those shows the owner a dot with nothing to read (t_434c0711).
+// The raw map keeps gating the open-chat refresh and the toast — liveness must
+// react to any activity.
+export const rosterVisibleWatermarks = new Map<string, number>()
+
 // Last preview text we actually surfaced (toasted) per bot, used to suppress
 // duplicate activity toasts when last_active keeps advancing (a busy bridge
 // re-pinging the same message) but the visible content is unchanged. Seeded on

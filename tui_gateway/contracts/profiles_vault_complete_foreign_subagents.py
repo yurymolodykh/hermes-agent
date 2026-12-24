@@ -121,6 +121,7 @@ class ProfileSessionPreview(Result):
     preview: str = ""
     started_at: float | int = 0
     last_active: float | int = 0
+    last_visible_message_at: float | int | None = None
     message_count: int = 0
     live_message_count: int | None = None
 
@@ -144,6 +145,7 @@ class ProfileCanonicalSession(Result):
     preview: str = ""
     started_at: float | int = 0
     last_active: float | int = 0
+    last_visible_message_at: float | int | None = None
     message_count: int = 0
     live_message_count: int | None = None
 

@@ -17,6 +17,7 @@ import {
   $selectedBot,
   clearSelectedRosterBot,
   focusedRosterOwner,
+  rosterVisibleWatermarks,
   rosterWatermarks
 } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
@@ -482,6 +483,7 @@ export async function deleteBot(bot: RosterRow) {
   // compression lineage.
   forgetSessionUnread([bot.canonical_session?.id, bot.canonical_session?.resolved_id], bot.name)
   rosterWatermarks.delete(botSelectionKey(bot))
+  rosterVisibleWatermarks.delete(botSelectionKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
   avatarPushInflight.delete(botMetaKey(bot))

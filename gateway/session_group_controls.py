@@ -420,6 +420,7 @@ def _bot_sessions(authority, actor):
 
 
 def _read_bot_sessions(db, subject, operator):
+    from hermes_state_common import _sql_session_last_visible_message
     from hermes_state_local_migration import LEGACY_PREFIX
     from hermes_state_sessions import INTERNAL_LISTING_SOURCES
     hidden_sources = ','.join('?' * len(INTERNAL_LISTING_SOURCES))
@@ -435,11 +436,17 @@ def _read_bot_sessions(db, subject, operator):
                 "AND role IN ('user','assistant') AND TRIM(COALESCE(content,''))!='' "
                 "ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
             text = ' '.join(str(message[0] or '').split()) if message else ''
+            # Newest row the transcript PAINTS (same SQL as the session-list unread rule):
+            # machine rows move last_active but never this, so the desktop roster poll can
+            # badge unread off visible content only (t_434c0711).
+            visible = conn.execute(
+                f'SELECT {_sql_session_last_visible_message("?")} AS v', (tip,)).fetchone()
             return {'id': root['id'], 'resolved_id': tip, 'title': target['title'] or '',
                     'root_title': root['title'] or '',
                     'preview': text[:80] + '...' if len(text) > 80 else text,
                     'started_at': target['started_at'] or 0,
                     'last_active': target['last_activity_at'] or target['started_at'] or 0,
+                    'last_visible_message_at': visible['v'] if visible else None,
                     'message_count': target['message_count'] or 0}
 
         fields: dict = {'last_session': None, 'worker_session': None, 'canonical_session': None}

@@ -2117,6 +2117,7 @@ export interface ProfileSessionPreview {
   preview?: string
   started_at?: number
   last_active?: number
+  last_visible_message_at?: number | null
   message_count?: number
   live_message_count?: number | null
 }
@@ -2136,6 +2137,7 @@ export interface ProfileCanonicalSession {
   preview?: string
   started_at?: number
   last_active?: number
+  last_visible_message_at?: number | null
   message_count?: number
   live_message_count?: number | null
 }

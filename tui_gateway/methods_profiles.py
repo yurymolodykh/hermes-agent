@@ -123,6 +123,25 @@ def _latest_message_preview(db, session_id):
     return text[:80] + "..." if len(text) > 80 else text
 
 
+def _last_visible_message_at(db, session_id):
+    """Timestamp of the newest row the transcript PAINTS for this session (None = none).
+
+    Same SQL as the session-list projection behind ``hermes_state_session_list.session_unread``
+    — machine rows (internal notifications, ops-notify, cron summaries, tool rows, heartbeats)
+    advance ``last_active`` but never this. The desktop roster poll badges unread off this so a
+    machine line cannot raise the Bot Chat dot (t_434c0711); keep the two readers in step.
+    """
+    from hermes_state_common import _sql_session_last_visible_message
+    try:
+        with db._lock:
+            row = db._conn.execute(
+                f"SELECT {_sql_session_last_visible_message('?')} AS v",
+                (session_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
 def _resurrect_recoverable_canonical(db, profile_path, session_id):
     """Un-archive an accidentally archived canonical row (judged read-only, written via a
     short-lived writable handle); False otherwise.
@@ -191,6 +210,7 @@ def _canonical_session_row(db, profile_path):
             "title": tip_row.get("title") or "", "preview": _latest_message_preview(db, tip),
             "started_at": tip_row.get("started_at") or started,
             "last_active": tip_row.get("last_activity_at") or tip_row.get("started_at") or started,
+            "last_visible_message_at": _last_visible_message_at(db, tip),
             "message_count": tip_row.get("message_count") or 0, **_live_count_field(db, tip)}
     except Exception:
         return None
@@ -220,6 +240,7 @@ def _latest_profile_session_rows(db):
                 human = {"id": s["id"], "title": title,
                          "preview": _latest_message_preview(db, s["id"]) or s.get("preview") or "",
                          "started_at": s.get("started_at") or 0, "last_active": last_active,
+                         "last_visible_message_at": s.get("last_visible_message_at"),
                          "message_count": s.get("message_count") or 0,
                          **_live_count_field(db, s["id"])}
             if human is not None and worker is not None:

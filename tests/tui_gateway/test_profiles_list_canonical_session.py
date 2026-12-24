@@ -635,3 +635,60 @@ def test_profiles_list_does_not_wait_out_write_lock(home):
     canonical = row["canonical_session"]
     assert canonical is not None, "WAL readers must still resolve Bot Chat under a live writer"
     assert "hello from bot" in canonical["preview"]
+
+
+# ---------------------------------------------------------------------------
+# last_visible_message_at — the desktop roster poll badges unread off this, not
+# raw last_active: a machine row (internal notification, cron summary, tool row,
+# heartbeat) must not look like new content to the Bot Chat dot (t_434c0711).
+# ---------------------------------------------------------------------------
+
+
+def _machine_touch(db, sid, *, ts):
+    """A machine row + a raw-activity heartbeat well after the visible exchange."""
+    db.append_message(sid, "user", "[kanban] Task t_x status changed.",
+                      display_kind="internal_notification", timestamp=ts)
+    with db._lock:
+        db._conn.execute("UPDATE sessions SET last_activity_at = ? WHERE id = ?", (ts + 10, sid))
+        db._conn.commit()
+
+
+def test_canonical_session_visible_stamp_ignores_machine_rows(home):
+    db = _db(home)
+    _add_session(db, "forever1", title="Bot Chat", ts=1000, text="visible reply")
+    _machine_touch(db, "forever1", ts=5000)
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+
+    assert canonical["last_active"] == 5010  # raw activity: the heartbeat moved it
+    assert canonical["last_visible_message_at"] == 1000  # the visible reply, not the machine row
+
+
+def test_last_session_visible_stamp_ignores_machine_rows(home):
+    db = _db(home)
+    _add_session(db, "scratch1", title="Scratch", ts=1000, text="visible question")
+    _machine_touch(db, "scratch1", ts=5000)
+    db.close()
+
+    last = _row(_profiles({}), "default")["last_session"]
+
+    assert last["id"] == "scratch1"
+    assert last["last_active"] == 5010
+    assert last["last_visible_message_at"] == 1000
+
+
+def test_canonical_session_visible_stamp_null_for_machine_only_chat(home):
+    db = _db(home)
+    db.create_session("forever1", "cli")
+    with db._lock:
+        db._conn.execute("UPDATE sessions SET title = ? WHERE id = ?", ("Bot Chat", "forever1"))
+        db._conn.commit()
+    db.append_message("forever1", "user", "heartbeat only",
+                      display_kind="internal_notification", timestamp=5000)
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+
+    assert canonical["id"] == "forever1"
+    assert canonical["last_visible_message_at"] is None

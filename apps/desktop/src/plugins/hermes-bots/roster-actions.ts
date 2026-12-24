@@ -15,6 +15,7 @@ import {
   $pendingBotOpen,
   $selectedBot,
   lastToastedPreview,
+  rosterVisibleWatermarks,
   rosterWatermarks,
   saveSelectedRosterBot
 } from './bot-state'
@@ -69,8 +70,20 @@ export function trackInboundActivity(roster: RosterRow[]) {
     const key = botSelectionKey(bot)
     const activity = botActivitySession(bot)
     const ts = activity?.last_active || 0
+
+    // The unread badge is about content the owner can READ. Raw last_active moves on
+    // machine rows too (internal notifications, cron summaries, tool rows, heartbeats);
+    // the backend carries the newest row the transcript paints and the badge keys off
+    // that. undefined = a gateway predating the field: keep the historical raw rule;
+    // null = the chat has no visible row yet: there is nothing to read, never badge.
+    const visibleTs = activity?.last_visible_message_at === undefined
+      ? ts
+      : activity.last_visible_message_at || 0
+
     const prev = rosterWatermarks.get(key) || 0
+    const prevVisible = rosterVisibleWatermarks.get(key) || 0
     rosterWatermarks.set(key, Math.max(prev, ts))
+    rosterVisibleWatermarks.set(key, Math.max(prevVisible, visibleTs))
 
     if (seeding || ts <= prev) {
       // Seed (or refresh) the last-toasted preview so a fresh mount, or a row
@@ -92,10 +105,11 @@ export function trackInboundActivity(roster: RosterRow[]) {
 
     // Straight into core's unread store, keyed by the same canonical id the
     // row's SessionStatusDot reads — a parallel map here would be a second
-    // badge that drifts from the dot.
+    // badge that drifts from the dot. Gated on VISIBLE content advancing: a
+    // machine row moving last_active must not raise a dot with nothing to read.
     const canonicalSessionId = botCanonicalSessionId(bot)
 
-    if (canonicalSessionId) {
+    if (canonicalSessionId && visibleTs > prevVisible) {
       markSessionUnreadFinished(canonicalSessionId, bot.name)
     }
 

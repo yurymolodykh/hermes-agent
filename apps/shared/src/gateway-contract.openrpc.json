@@ -30344,6 +30344,21 @@
             "default": 0,
             "title": "Last Active"
           },
+          "last_visible_message_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Visible Message At"
+          },
           "message_count": {
             "default": 0,
             "title": "Message Count",
@@ -30643,6 +30658,21 @@
             ],
             "default": 0,
             "title": "Last Active"
+          },
+          "last_visible_message_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Visible Message At"
           },
           "message_count": {
             "default": 0,

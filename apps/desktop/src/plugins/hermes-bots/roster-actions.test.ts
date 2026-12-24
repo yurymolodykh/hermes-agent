@@ -72,6 +72,15 @@ vi.mock('./group-panes', () => ({ closeGroupChatMainTab: vi.fn() }))
 const chatting = (name: string, lastActive: number, preview = 'hello'): RosterRow =>
   ({ canonical_session: { id: `${name}-chat`, last_active: lastActive, preview }, name }) as RosterRow
 
+/** Same, with the backend's newest-VISIBLE-row stamp: machine rows (internal
+ *  notifications, cron summaries, tool rows, heartbeats) move `last_active`
+ *  but never `lastVisible` (t_434c0711 — the dot must mean "there is to read"). */
+const chattingVisible = (name: string, lastActive: number, lastVisible: number | null, preview = 'hello'): RosterRow =>
+  ({
+    canonical_session: { id: `${name}-chat`, last_active: lastActive, last_visible_message_at: lastVisible, preview },
+    name
+  }) as RosterRow
+
 async function loadActions() {
   vi.resetModules()
 
@@ -225,6 +234,52 @@ describe('new activity after the seed', () => {
     trackInboundActivity([scoped('a', 6000), scoped('b', 5000)])
 
     expect(markUnreadMock.mock.calls).toEqual([['a-chat', 'default']])
+  })
+})
+
+describe('the unread dot follows VISIBLE content, not raw activity (t_434c0711)', () => {
+  it('does not badge when only a machine row moved last_active', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    trackInboundActivity([chattingVisible('researcher', 5000, 5000)])
+    // A kanban notification / heartbeat advances raw last_active; the newest
+    // row the transcript paints is unchanged — opening the chat shows nothing
+    // new, so no dot (the owner report that started this: захожу и не вижу сообщений).
+    trackInboundActivity([chattingVisible('researcher', 6000, 5000, '[kanban] Task t_x status changed.')])
+
+    expect(markUnreadMock).not.toHaveBeenCalled()
+  })
+
+  it('badges once a visible message arrives after the machine row', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    trackInboundActivity([chattingVisible('researcher', 5000, 5000)])
+    trackInboundActivity([chattingVisible('researcher', 6000, 5000)])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+
+    trackInboundActivity([chattingVisible('researcher', 7000, 7000, 'real reply')])
+    expect(markUnreadMock).toHaveBeenCalledWith('researcher-chat', 'researcher')
+  })
+
+  it('never badges a chat whose only rows are machine rows (null stamp)', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    trackInboundActivity([chattingVisible('researcher', 5000, null)])
+    trackInboundActivity([chattingVisible('researcher', 6000, null, 'heartbeat only')])
+
+    expect(markUnreadMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the historical raw rule for a gateway without the stamp', async () => {
+    // An older backend sends no last_visible_message_at at all (undefined):
+    // degrading to the raw rule is the pre-fix contract, pinned so the
+    // fallback cannot silently drop.
+    const { trackInboundActivity } = await loadActions()
+
+    trackInboundActivity([chatting('researcher', 5000)])
+    trackInboundActivity([chatting('researcher', 6000)])
+
+    expect(markUnreadMock).toHaveBeenCalledWith('researcher-chat', 'researcher')
   })
 })
 

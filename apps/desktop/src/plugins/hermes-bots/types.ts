@@ -46,6 +46,10 @@ export interface CanonicalSession {
   /** Compression-lineage tip — the live session a durable id currently maps to. */
   resolved_id?: string
   last_active?: number
+  /** Unix seconds of the newest row the transcript PAINTS (null = none yet). Machine
+   *  rows (internal notifications, cron summaries, tool rows, heartbeats) move
+   *  `last_active` but never this — the unread badge keys off it, the pulse dot does not. */
+  last_visible_message_at?: number | null
   preview?: string
   root_title?: string
   title?: string
@@ -56,6 +60,8 @@ export interface SessionPreview {
   id?: string
   /** Unix seconds, not milliseconds. */
   last_active?: number
+  /** Newest row the transcript paints (null = none yet); see `CanonicalSession`. */
+  last_visible_message_at?: number | null
   message_count?: number
   live_message_count?: ProfileSessionPreview['live_message_count']
   preview?: string
