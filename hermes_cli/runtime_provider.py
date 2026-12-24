@@ -1109,8 +1109,9 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
         try:
             runtime = apply_card_key(runtime)
         except KeyPoolError:
-            # Pool is live and this card cannot be keyed: fail loudly rather than
-            # silently share another account's key.
+            # Pool is live and this call cannot be keyed (card OR background):
+            # fail loudly rather than silently share another account's key —
+            # the shared ``.env`` key is pool key #1's account.
             raise
         except Exception:
             logger.warning(

@@ -20,6 +20,12 @@ that keeps the prompt cache intact:
   has been idle longer than ``rebind_idle_seconds`` (its cache is cold anyway)
   or it has been bound longer than ``rebind_hard_seconds`` (the backstop for a
   session that never goes quiet).
+* **A call with no session rotates the ring.** It has no cache to protect and
+  no binding row to balance on, so it takes the next key on the persisted
+  ``background_rr_cursor`` ring instead of the least-loaded key: a weight pick
+  never grows the weight of the key it picks on this path, so it always returns
+  the SAME key and concentrates all session-less traffic on one account
+  (ЛЕТОВО-БАЛАНС 2/5).
 
 Split out of ``agent/kanban_key_pool.py``: that facade is over its line
 ratchet and this is a self-contained topic. The facade keeps the public names
@@ -28,6 +34,7 @@ ratchet and this is a self-contained topic. The facade keeps the public names
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Any
 from typing import Dict
@@ -68,6 +75,24 @@ def _as_int(raw: Any) -> Optional[int]:
         return None
 
 
+def _rotate_unbound(state: dict[str, Any], ids: list[int]) -> int:
+    """Hand out the next key on the persisted background ring.
+
+    Shares ``background_rr_cursor`` with the fresh-session picker's tie-break:
+    both answer "which background key was handed out last", so the two paths
+    continue one ring instead of independently piling onto the same key. A
+    cursor naming a key the config no longer has restarts the ring at the
+    lowest id.
+    """
+    cursor = _as_int(state.get("background_rr_cursor"))
+    if cursor is None or cursor not in ids:
+        chosen = ids[0]
+    else:
+        chosen = ids[(ids.index(cursor) + 1) % len(ids)]
+    state["background_rr_cursor"] = chosen
+    return chosen
+
+
 def binding_for_session(
     cfg: Any, session_id: Optional[str], now: Optional[float] = None
 ) -> int:
@@ -78,9 +103,10 @@ def binding_for_session(
     same under-loaded key and cannot lose each other's bindings.
 
     ``session_id is None`` (a caller that has no session, e.g. a bare cron
-    shell) gets the least-loaded key and writes **nothing**: there is no
-    session to pin, and inventing one key would make every such call contend
-    for the same binding row.
+    shell) rotates the persisted background ring and writes only the cursor:
+    there is no session to pin, and a weight pick would return the same key
+    forever (nothing on this path grows its weight), concentrating all
+    session-less traffic on one account.
     """
     kp = _module()
     ids = list(cfg.background_key_ids)
@@ -114,8 +140,13 @@ def binding_for_session(
 
         wrote = False
         if chosen is None:
-            chosen = _pick_least_loaded(state, weights, ids)
-            if session is not None:
+            if session is None:
+                # No session to pin: rotate the ring instead of the weights —
+                # see the module docstring (ЛЕТОВО-БАЛАНС 2/5).
+                chosen = _rotate_unbound(state, ids)
+                wrote = True
+            else:
+                chosen = _pick_least_loaded(state, weights, ids)
                 bindings[session] = {
                     "key_id": chosen,
                     "assigned_at": stamp,
@@ -136,6 +167,40 @@ def binding_for_session(
         if wrote:
             kp._write_state(path, state)
     return chosen
+
+
+def apply_background_key(cfg: Any, runtime: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the background key for ``runtime`` — or raise, never the shared key.
+
+    The shared ``.env`` key IS pool key #1's account (sha256-verified
+    23.12.2026), so a silent fallback to it re-concentrates exactly the
+    traffic this pool exists to spread. A failure to produce a pooled key is
+    an explicit ``KeyPoolError`` labelled "unpooled" — the same fail-closed
+    contract the card path has (ЛЕТОВО-БАЛАНС 2/5).
+    """
+    kp = _module()
+    try:
+        bg = kp.background_key(
+            session_identity(runtime, os.environ.get(kp.ENV_SESSION_ID))
+        )
+    except kp.KeyPoolError:
+        raise
+    except Exception as exc:
+        raise kp.KeyPoolError(
+            f"key pool is enabled for {cfg.base_url} but no background key "
+            f"could be resolved ({type(exc).__name__}: {exc}); refusing to "
+            f"run this call on the shared key (unpooled)"
+        ) from exc
+    if bg is None or not bg.api_key:
+        raise kp.KeyPoolError(
+            f"key pool is enabled for {cfg.base_url} but resolved no usable "
+            f"background key; refusing to run this call on the shared key "
+            f"(unpooled)"
+        )
+    out = dict(runtime)
+    out["api_key"] = bg.api_key
+    out["key_pool"] = bg.to_audit()
+    return out
 
 
 def session_identity(runtime: Dict[str, Any], env_value: Optional[str]) -> Optional[str]:

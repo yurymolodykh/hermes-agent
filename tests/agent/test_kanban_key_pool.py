@@ -2372,26 +2372,6 @@ class TestFailClosedOnPoolErrors:
         )
         assert kp.current_binding() is None
 
-    def test_background_still_degrades_gracefully(self, tmp_path, monkeypatch):
-        """The forgiving path stays: background work must never be bricked."""
-        write_keys(tmp_path)
-        as_background()
-        monkeypatch.setattr(
-            kp, "background_key",
-            lambda: (_ for _ in ()).throw(OSError(28, "No space")),
-        )
-        # A background caller is not the feature's subject; the resolver's own
-        # `except Exception` covers it and the unpooled runtime is returned.
-        from hermes_cli import runtime_provider as rp
-
-        monkeypatch.setattr(
-            rp, "_resolve_runtime_provider_impl",
-            lambda **kw: {"provider": "custom", "base_url": BASE_URL,
-                          "api_key": "SHARED_ENV_KEY", "api_mode": "chat_completions"},
-        )
-        out = rp.resolve_runtime_provider(requested="custom")
-        assert out["api_key"] == "SHARED_ENV_KEY"
-
 
 class TestSiblingCanMarkTheKey:
     """D3a: the process that holds an adopted key may report it dead."""

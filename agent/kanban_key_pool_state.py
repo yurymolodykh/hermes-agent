@@ -206,11 +206,18 @@ def serialize_state(state: Dict[str, Any]) -> Dict[str, Any]:
     # session pinned yet keeps byte-identical state, so a rollback to the
     # previous build reads a file it fully understands.
     bindings = state.get("background_bindings")
+    has_bindings = isinstance(bindings, dict) and bool(bindings)
     if isinstance(bindings, dict) and bindings:
         out["background_bindings"] = {
             str(k): dict(v) for k, v in bindings.items() if isinstance(v, dict)
         }
-        out["background_rr_cursor"] = state.get("background_rr_cursor")
+    # The ring cursor is written whenever a turn was taken, not only with
+    # bindings: session-less calls advance it without ever creating a binding
+    # row, and a cursor that is not persisted restarts at the ring's first key
+    # in every fresh process — the exact skew the rotation replaces.
+    cursor = state.get("background_rr_cursor")
+    if has_bindings or cursor is not None:
+        out["background_rr_cursor"] = cursor
     return out
 
 
