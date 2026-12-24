@@ -440,6 +440,19 @@ class GatewaySlashCommandsMixin(
                     ) or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
                     # Subscribing from chat: deliver the passive message and wake the destination agent.
                     delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
+                # The ordering chat is one address; the PERSON behind the sender stamp is
+                # the card's customer. Book their other reachable channels (Telegram from
+                # the ACL bindings registry) and journal each gap — the same resolution the
+                # tool/dashboard create paths run (t_e9e14f27, F6/t_6e38e89c). A sender no
+                # registry record names resolves to no person and books nothing.
+                try:
+                    from hermes_cli import kanban_customer as _kc
+                    person = _kc.person_subject(_field("user_id"), _field("user_id_alt"))
+                    if person:
+                        _kbn.ensure_person_channels(conn, task_id=task_id, subject=person)
+                except Exception as _exc:  # health: allow BLE001 -- bookkeeping must never fail the origin subscription
+                    logger.warning(
+                        "kanban create person-channel booking failed for %s: %r", task_id, _exc)
             finally:
                 conn.close()
         await asyncio.to_thread(_sub)
