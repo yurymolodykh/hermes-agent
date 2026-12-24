@@ -53,3 +53,50 @@ sys.stdin.readline()
     assert not first.exists()
     assert (state / "environments" / "second").is_dir()
     assert legacy.is_dir()
+
+
+def test_generation_referenced_by_sibling_install_state_survives(tmp_path, monkeypatch):
+    """A sibling install-state's facts protect the generation they select (t_c9046d77).
+
+    Two installs can share one environments/ directory (an explicit worktree
+    link, or a selection published from another tree). The collector of one tree
+    must treat the sibling's facts as authoritative: deleting what they reference
+    strands that install with a dead resolved_lock no pm command could recover.
+    """
+    from pm.environments import install_state_dir, runtime_facts_path
+    from hermes_cli.runtime_state import collect_generations
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    state = install_state_dir(repo)
+    generations = state / "environments"
+
+    def make(name):
+        venv = generations / name / "venv"
+        venv.mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("version = 3.11")
+        (venv.parent / ".lease-managed").touch()
+        return venv
+
+    selected = make("selected")
+    referenced = make("sibling-referenced")
+    orphan = make("orphan")
+    runtime_facts_path(repo).write_text(json.dumps(
+        {"packages": {"venv": {"environment": str(selected)}}}))
+    sibling = state.parent / "sibling-install"
+    sibling.mkdir()
+    (sibling / "facts.json").write_text(json.dumps({"packages": {"venv": {
+        "environment": str(referenced),
+        "resolved_lock": str(referenced.parent / "workspace" / "uv.lock"),
+    }}}))
+
+    collect_generations(repo, min_age_seconds=0)
+    assert selected.is_dir()
+    assert referenced.is_dir(), "a sibling install's facts select this generation"
+    assert not orphan.exists()
+
+    # Once the sibling stops referencing it, the generation is collectable again.
+    (sibling / "facts.json").write_text(json.dumps({"packages": {"venv": {}}}))
+    collect_generations(repo, min_age_seconds=0)
+    assert not referenced.exists()
