@@ -38,6 +38,10 @@ _TERMINAL_STATUSES = frozenset({"done", "archived"})
 _OPEN_STATUSES = frozenset({"todo", "ready", "running", "scheduled", "blocked", "review"})
 # Journal reasons this module writes.
 REASON = "mission_terminal"
+# The artifact-suppression reason: the card closed while ANOTHER card of its connected
+# component (acceptance, assembly, delivery) is still open, so its artifacts are a draft and
+# must not reach the owner's chat; the terminal card of the component delivers them.
+REASON_AWAITING_ACCEPTANCE = "awaiting-acceptance"
 # The wake to the parent session failed but the closing was durably recorded INTO the parent
 # session's history (``mission_terminal:persisted``) — the new guaranteed path; a telegram copy
 # may or may not also have landed (the row's ``outcome`` says which). It is distinct from
@@ -195,6 +199,36 @@ def mission_is_terminal(conn: sqlite3.Connection, task_id: str) -> tuple[bool, l
              row["status"] if hasattr(row, "keys") else row[1] for row in rows}
     unclosed = [tid for tid in ids if str(found.get(tid, "")).lower() not in _TERMINAL_STATUSES]
     return (not unclosed), sorted(unclosed or sorted(ids - set(found)) or [])
+
+
+def open_component_members(conn: sqlite3.Connection, task_id: str,
+                           limit: int = 400) -> list[str]:
+    """Other cards of ``task_id``'s connected component that are still open (not done/archived).
+
+    The connected component is the undirected ``task_links`` graph (children, parents, siblings —
+    one mission). ``task_id`` itself is excluded: the question is whether a *peer* card of the
+    component is still in flight (an acceptance, a delivery card), which makes this card's closing
+    a draft. Empty list means "alone or every peer closed" — deliver as before. Never raises: an
+    unreadable graph returns ``[]`` (the pre-existing behaviour — a lost read must not start
+    withholding real deliverables).
+    """
+    try:
+        ids = mission_component_ids(conn, task_id, limit=limit)
+        peers = sorted(ids - {task_id})
+        if not peers:
+            return []
+        placeholders = ",".join("?" * len(peers))
+        rows = conn.execute(
+            f"SELECT id, status FROM tasks WHERE id IN ({placeholders})", peers,
+        ).fetchall()
+    except Exception:  # health: allow BLE001 -- a graph read must never misfire delivery
+        logger.debug("kanban mission terminal: component read failed for %s", task_id, exc_info=True)
+        return []
+    return [
+        (row["id"] if hasattr(row, "keys") else row[0])
+        for row in rows
+        if str(row["status"] if hasattr(row, "keys") else row[1]).lower() not in _TERMINAL_STATUSES
+    ]
 
 
 def _first_event_line(conn: sqlite3.Connection, task_id: str) -> str:
