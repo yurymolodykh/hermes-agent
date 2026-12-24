@@ -16,6 +16,22 @@ from pathlib import Path
 
 from hermes_constants import get_default_hermes_root, project_venv_dir
 
+# A live gateway pins the dependency generation it activated at boot into this variable when it
+# spawns a managed worker, so the worker keeps the gateway's generation instead of re-reading a
+# ``facts.json`` that PM may have switched since the gateway started (the gateway cannot switch
+# without a restart). Honored only when it names a real generation of the same install.
+PINNED_GENERATION_ENV = "HERMES_PINNED_DEPENDENCY_GENERATION"
+
+# The generation THIS process activated at boot, recorded by ``activate_dependencies``.
+_activated_generation: str | None = None
+
+
+def activated_generation() -> str | None:
+    """The dependency generation this process activated at boot, or ``None`` before
+    ``activate_dependencies`` ran. A gateway hands this to a spawned worker so the worker keeps
+    the gateway's generation rather than following a ``facts.json`` switch made after boot."""
+    return _activated_generation
+
 
 def install_key(project_root: Path) -> str:
     canonical = str(Path(project_root).resolve())
@@ -568,6 +584,33 @@ def _require_own_dependencies(project_root: Path) -> None:
         raise NoCommittedEnvironment("no dependency environment is committed for this install")
 
 
+def _pinned_generation(project_root: Path) -> Path | None:
+    """The generation a spawning parent pinned for this process via ``PINNED_GENERATION_ENV``.
+
+    Honored only when it names a real generation of THIS install (under ``environments/`` with a
+    ``pyvenv.cfg`` and site-packages); anything else is ignored so a stale, foreign or tampered
+    marker can never brick boot — activation falls back to the committed selection exactly as
+    before. This is the whole point of the pin: a worker must NOT follow a ``facts.json`` switch
+    made after its gateway booted, but a bad pin must not be worse than no pin.
+    """
+    raw = os.environ.get(PINNED_GENERATION_ENV)
+    if not raw:
+        return None
+    try:
+        environment = Path(raw).resolve()
+    except OSError:
+        return None
+    generations = install_state_dir(project_root) / "environments"
+    try:
+        if not environment.is_relative_to(generations.resolve()):
+            return None
+    except OSError:
+        return None
+    if not (environment / "pyvenv.cfg").is_file() or not site_packages(environment).is_dir():
+        return None
+    return environment
+
+
 def activate_dependencies(project_root: Path) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
@@ -585,15 +628,24 @@ def activate_dependencies(project_root: Path) -> None:
         with runtime_lock(project_root) as held:
             if held:
                 recover_publication(project_root)
-            environment = committed_venv(project_root)
-            if environment is None:
-                return _require_own_dependencies(project_root)
-            release = lease_generation(environment)
-            # Without the lock, an installer may commit a new generation between the
-            # read and the lease, leaving the leased one unselected and collectable.
-            while not held and (current := committed_venv(project_root)) not in (None, environment):
-                release()
-                environment, release = current, lease_generation(current)
+            pinned = _pinned_generation(project_root)
+            if pinned is not None:
+                # A worker spawned by a live gateway keeps the gateway's generation even if PM
+                # committed a new one since the gateway booted: the gateway cannot re-activate
+                # without a restart, so its children must not drift onto a generation the gateway
+                # itself is not running. The pin is leased exactly like a committed selection.
+                environment = pinned
+                release = lease_generation(environment)
+            else:
+                environment = committed_venv(project_root)
+                if environment is None:
+                    return _require_own_dependencies(project_root)
+                release = lease_generation(environment)
+                # Without the lock, an installer may commit a new generation between the
+                # read and the lease, leaving the leased one unselected and collectable.
+                while not held and (current := committed_venv(project_root)) not in (None, environment):
+                    release()
+                    environment, release = current, lease_generation(current)
             selected = site_packages(environment)
             if not selected.is_dir() and not runtime_facts_path(project_root).is_file():
                 return
@@ -608,6 +660,8 @@ def activate_dependencies(project_root: Path) -> None:
             return  # External/Nix interpreter owns its original sys.path.
     if not selected.is_dir():
         raise RuntimeError(f"dependency environment has no site-packages: {selected}")
+    global _activated_generation
+    _activated_generation = str(environment)
     import site
 
     sys.path[:] = [entry for entry in sys.path
