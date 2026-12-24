@@ -279,6 +279,10 @@ def record_response_usage(
             # _ensure_db_session() may fail, and UPDATE on a missing row affects 0 rows.
             if not agent._session_db_created:
                 agent._ensure_db_session()
+            # Per-key ledger: which pool key carried this call (None = not pool traffic;
+            # see agent.kanban_key_pool_ledger).
+            from agent.kanban_key_pool_ledger import usage_key_audit
+            _key_audit = usage_key_audit(getattr(agent, "api_key", None), agent.base_url)
             agent._session_db.queue_token_counts(
                 agent.session_id,
                 source=_agent_session_source(agent),
@@ -297,6 +301,8 @@ def record_response_usage(
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",
+                key_id=_key_audit[0] if _key_audit else None,
+                key_role=_key_audit[1] if _key_audit else None,
             )
         except Exception as e:  # silent loss here undercounts analytics
             logger.debug(

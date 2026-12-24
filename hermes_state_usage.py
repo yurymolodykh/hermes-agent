@@ -67,8 +67,8 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    task, api_call_count, input_tokens, output_tokens,
                    cache_read_tokens, cache_write_tokens, reasoning_tokens,
                    estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
-                   first_seen, last_seen
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   first_seen, last_seen, key_id, key_role
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(session_id, model, billing_provider, billing_base_url, billing_mode, task)
                DO UPDATE SET
                    api_call_count = api_call_count + excluded.api_call_count,
@@ -81,6 +81,8 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    actual_cost_usd = actual_cost_usd + excluded.actual_cost_usd,
                    cost_status = COALESCE(excluded.cost_status, cost_status),
                    cost_source = COALESCE(excluded.cost_source, cost_source),
+                   key_id = COALESCE(excluded.key_id, key_id),
+                   key_role = COALESCE(excluded.key_role, key_role),
                    last_seen = excluded.last_seen"""
 
 
@@ -89,7 +91,7 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
 _MODEL_USAGE_FIELDS = frozenset((
     "model", "billing_provider", "billing_base_url", "billing_mode", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
-    "actual_cost_usd", "cost_status", "cost_source", "api_call_count"))
+    "actual_cost_usd", "cost_status", "cost_source", "api_call_count", "key_id", "key_role"))
 
 # The keys a ``usage.main`` receipt may carry ON TOP of ``_MODEL_USAGE_FIELDS``: what
 # ``hermes_state_runtime._worker_usage`` accepts for a worker's normal usage batch. One named
@@ -351,13 +353,17 @@ class SessionUsageMixin:
         pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
         billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False,
         source: Optional[str]=None, task: str = "",
+        key_id: Optional[int] = None, key_role: Optional[str] = None,
     ) -> None:
         """Update totals and route attribution, ensuring the legacy missing-row backfill.
         *absolute*=False increments (per-API-call deltas, CLI path); *absolute*=True sets directly
         (gateway path, where the cached agent holds cumulative totals). ``source`` is the session's
         real surface for the row-existence guard; callers that don't know it leave the placeholder.
         ``task`` names a per-turn route (``voice_chat``): its calls count in the session totals and
-        land in ``session_model_usage`` under that task, but never become the session's recorded route."""
+        land in ``session_model_usage`` under that task, but never become the session's recorded route.
+        ``key_id``/``key_role`` attribute the delta to a kanban key-pool key (see the
+        ``session_model_usage.key_id`` column comment); ``None`` leaves any stored attribution
+        untouched."""
         values = dict(locals())
         values.pop('self')
         values.pop('session_id')
@@ -376,6 +382,7 @@ class SessionUsageMixin:
         actual_cost_usd: Optional[float]=None, cost_status: Optional[str]=None, cost_source: Optional[str]=None,
         pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
         billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False, task: str="",
+        key_id: Optional[int] = None, key_role: Optional[str] = None,
     ) -> None:
         usage = {k: v for k, v in locals().items() if k in _MODEL_USAGE_FIELDS}
         sql = _TOKEN_UPDATE_ABSOLUTE_SQL if absolute else _TOKEN_UPDATE_DELTA_SQL
@@ -427,6 +434,7 @@ class SessionUsageMixin:
         output_tokens: int=0, cache_read_tokens: int=0, cache_write_tokens: int=0, reasoning_tokens: int=0,
         estimated_cost_usd: Optional[float]=None, actual_cost_usd: Optional[float]=None,
         cost_status: Optional[str]=None, cost_source: Optional[str]=None, api_call_count: int=0, task: str="",
+        key_id: Optional[int]=None, key_role: Optional[str]=None,
     ) -> None:
         """Accumulate a per-API-call usage delta into session_model_usage, inside the caller's
         write txn after the ``sessions`` UPDATE. A missing model/provider falls back to
@@ -449,13 +457,14 @@ class SessionUsageMixin:
             billing_provider or sess.get("billing_provider") or "",
             billing_base_url or sess.get("billing_base_url") or "",
             billing_mode or sess.get("billing_mode") or "", task or "", api_call_count or 0, *counts,
-            float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now))
+            float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now,
+            key_id, key_role))
 
     def record_auxiliary_usage(
         self, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
         billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
         cache_write_tokens: int=0, reasoning_tokens: int=0, estimated_cost_usd: Optional[float]=None,
-        api_call_count: int=1,
+        api_call_count: int=1, key_id: Optional[int]=None, key_role: Optional[str]=None,
     ) -> None:
         """Record an auxiliary LLM call's usage (vision, compression, title generation, ...)
         as a per-(model, provider, task) delta in ``session_model_usage`` WITHOUT touching

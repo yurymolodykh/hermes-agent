@@ -16,7 +16,9 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# (session_db, session_id) for the active agent turn, or None outside one.
+# (session_db, session_id, api_key) for the active agent turn, or None outside one.
+# The api_key is the session's wire credential — the aux client has no other way to
+# tell which pool key its call used (see agent.kanban_key_pool_ledger).
 _accounting: ContextVar[Optional[tuple]] = ContextVar("aux_accounting_context", default=None)
 
 # MoA advisor/aggregator usage is already folded into conversation_loop's
@@ -24,14 +26,15 @@ _accounting: ContextVar[Optional[tuple]] = ContextVar("aux_accounting_context", 
 _EXCLUDED_TASKS = frozenset({"moa_reference", "moa_aggregator"})
 
 
-def set_accounting_context(session_db: Any, session_id: Optional[str]):
+def set_accounting_context(session_db: Any, session_id: Optional[str], api_key: Optional[str] = None):
     """Publish the active session's accounting handles; returns the token for ``reset_accounting_context``.
 
-    ``None`` handles (no DB / no session id) clear the context.
+    ``None`` handles (no DB / no session id) clear the context. ``api_key`` (the session's
+    wire credential) lets aux usage attribute to the right pool key; omitted = unattributed.
     """
     if session_db is None or not session_id:
         return _accounting.set(None)
-    return _accounting.set((session_db, session_id))
+    return _accounting.set((session_db, session_id, api_key))
 
 
 def reset_accounting_context(token) -> None:
@@ -59,7 +62,8 @@ def record_aux_usage(
         ctx = _accounting.get()
         if ctx is None:
             return
-        session_db, session_id = ctx
+        session_db, session_id, *ctx_rest = ctx
+        aux_api_key = ctx_rest[0] if ctx_rest else None
         raw_usage = getattr(response, "usage", None)
         if raw_usage is None:
             return
@@ -84,12 +88,16 @@ def record_aux_usage(
         # Inside a Relay-driven tool callback the thread runs Relay's loop; a worker store refuses
         # synchronous RPC there (#139029).
         from agent.runtime_session_store import call_off_event_loop
+        from agent.kanban_key_pool_ledger import usage_key_audit
+        _key_audit = usage_key_audit(aux_api_key, base_url)
         call_off_event_loop(
             session_db.record_auxiliary_usage,
             session_id, task, model=model, billing_provider=provider, billing_base_url=base_url,
             input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
             cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
             reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=estimated_cost,
+            key_id=_key_audit[0] if _key_audit else None,
+            key_role=_key_audit[1] if _key_audit else None,
         )
     except Exception:
         logger.debug("Aux usage recording failed (non-fatal)", exc_info=True)

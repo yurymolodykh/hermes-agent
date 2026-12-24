@@ -894,8 +894,10 @@ def _worker_usage(db, conn, session_id, payload, *, auxiliary=False):
     if set(payload) - allowed:
         raise RuntimeStoreError('invalid_params')
     for key, value in payload.items():
-        if key in (*_TOKEN_COUNTERS, 'api_call_count'):
-            valid = type(value) is int and 0 <= value <= 2**53
+        if key in (*_TOKEN_COUNTERS, 'api_call_count', 'key_id'):
+            # key_id is the nullable pool attribution (NULL passes); the counters are not.
+            valid = ((type(value) is int and 0 <= value <= 2**53)
+                     or (key == 'key_id' and value is None))
         elif key in ('estimated_cost_usd', 'actual_cost_usd'):
             valid = value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
         elif key == 'absolute':

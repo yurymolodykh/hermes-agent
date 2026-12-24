@@ -614,6 +614,16 @@ CREATE TABLE IF NOT EXISTS session_model_usage (
     cost_source TEXT,
     first_seen REAL,
     last_seen REAL,
+    -- Per-key usage ledger (kanban key pool): which pool key carried this route's calls.
+    -- NULL = never attributed (legacy row, pool off, or a non-pool endpoint); 0 = pool
+    -- endpoint traffic that provably carries NO pool key; 1..N = the pool key id whose
+    -- secret matched the wire credential. NOT part of the PK on purpose: one row per
+    -- (session, model, route, task) keeps ONE attribution (last known key wins via
+    -- COALESCE), matching the table's existing "one row cannot represent mixed usage"
+    -- rule for the billing route. A card key never changes mid-run (the pool forbids it);
+    -- a background rebind mid-session re-stamps the row to the current key.
+    key_id INTEGER,
+    key_role TEXT,
     PRIMARY KEY (session_id, model, billing_provider, billing_base_url, billing_mode, task)
 );
 

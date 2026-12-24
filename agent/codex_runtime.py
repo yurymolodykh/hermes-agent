@@ -141,7 +141,11 @@ def _queue_token_counts(agent, fail_msg: str, *fail_extra: Any, counts: Callable
         if not agent._session_db_created:
             agent._ensure_db_session()
         from agent.turn_usage import _agent_session_source
-        agent._session_db.queue_token_counts(agent.session_id, source=_agent_session_source(agent), **counts())
+        from agent.kanban_key_pool_ledger import usage_key_audit
+        _key_audit = usage_key_audit(getattr(agent, "api_key", None), getattr(agent, "base_url", None))
+        agent._session_db.queue_token_counts(agent.session_id, source=_agent_session_source(agent),
+            key_id=_key_audit[0] if _key_audit else None,
+            key_role=_key_audit[1] if _key_audit else None, **counts())
     except Exception as exc:
         logger.debug(fail_msg, agent.session_id, *fail_extra, exc)
 

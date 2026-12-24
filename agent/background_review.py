@@ -799,11 +799,17 @@ def _record_review_usage_to_parent(
         counts = {key: int(usage.get(key) or 0) for key in _USAGE_COUNTERS}
         if session_db is None or not session_id or not any(counts.values()):
             return  # no DB, or the fork made no successful API calls (e.g. failed at spawn)
+        from agent.kanban_key_pool_ledger import usage_key_audit
+        # The fork serves the parent's session on the parent's credential — attribute to
+        # the same pool key (None when the fork's route is not pool traffic).
+        _key_audit = usage_key_audit(getattr(parent_agent, "api_key", None), usage.get("base_url"))
         session_db.record_auxiliary_usage(
             session_id, task=task, model=usage.get("model"),
             billing_provider=usage.get("provider"), billing_base_url=usage.get("base_url"),
             estimated_cost_usd=usage.get("estimated_cost_usd"),
             api_call_count=counts.pop("api_calls"), **counts,
+            key_id=_key_audit[0] if _key_audit else None,
+            key_role=_key_audit[1] if _key_audit else None,
         )
     except Exception as e:
         logger.debug("Background review usage recording failed (non-fatal): %s", e)
