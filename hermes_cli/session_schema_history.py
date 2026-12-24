@@ -271,7 +271,7 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
             ('+', 'cost_source', 'cost_status'),
         )),
         ('02 2026-07-16T11:23Z eb6aa03609', (('+', 'task', 'billing_mode'),)),
-        ('03 2026-12-24T21:30Z t_9063d5c0', (
+        ('03 2026-12-24T21:30Z b70de3d385', (
             ('+', 'key_id', 'last_seen'),
             ('+', 'key_role', 'key_id'),
         )),
