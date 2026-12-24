@@ -53,8 +53,16 @@ def test_uv_failure_retains_utf8_build_diagnostic(
         destination=tmp_path / "venv", cache=tmp_path / "cache", env=dict(os.environ),
     )
     completed = []
+    real_run = subprocess.run  # captured before the patch below replaces it
 
     def run_uv(cmd, **kwargs):
+        if cmd[1] not in ("lock", "sync"):
+            # The patch below sets subprocess.run process-wide (pm.environment
+            # shares the subprocess module), so unrelated callers in the code
+            # under test — e.g. the generation stamp's git probes in
+            # hermes_cli.version_info — must reach the real subprocess, not
+            # uv's canned diagnostic bytes (t_16a6ad4a).
+            return real_run(cmd, **kwargs)
         # Successful lock output must also be decoded before sync can run.
         output = {stream: raw} if cmd[1] == stage else {"stdout": raw, "stderr": raw}
         result = legacy_locale_child(
