@@ -125,3 +125,42 @@ def test_gc_keeps_uncommitted_work_on_live_card(tmp_path, sparse_off):
     kbw._reclaim_terminal_card_worktrees(repo, None)  # live card -> untouched
     assert target.exists() and (target / "src" / "app.py").exists()
     assert "UNCOMMITTED" in (target / "src" / "app.py").read_text(encoding="utf-8")
+
+
+def test_sparse_file_never_carries_flag_garbage(tmp_path, sparse_off):
+    """A cone attempt that "succeeds" without activating cone must not be taken
+    as done. git < 2.35 does not know ``--force`` (and, on some builds, not
+    ``--cone`` either): it records the flags as literal patterns and returns 0,
+    leaving a non-cone sparse file polluted with ``--cone``/``--force`` lines.
+    The written pattern list must never carry that garbage, and the exclusion
+    itself must still hold."""
+    repo = _make_repo(tmp_path)
+    tid = "t_22222222"
+    target = (repo / ".worktrees" / tid).resolve()
+    kbw._ensure_git_worktree(repo, target, f"wt/{tid}", conn=None)
+    listing = subprocess.run(
+        ["git", "-C", str(target), "sparse-checkout", "list"],
+        check=True, capture_output=True, text=True,
+    ).stdout.splitlines()
+    assert "--cone" not in listing and "--force" not in listing
+    assert not (target / "tests" / "test_0.py").exists()
+    assert (target / "tests" / "conftest.py").exists()
+
+
+def test_cone_attempt_without_cone_active_falls_through(monkeypatch):
+    """Version-independent form of the same contract: a cone attempt returning
+    0 while cone mode stays inactive (git < 2.35 behaviour) must not end the
+    ladder — the clean non-cone ``set`` must still run."""
+    calls: list[list[str]] = []
+
+    def fake_git(repo_root, *args, timeout):
+        calls.append(list(args))
+        if args[:2] == ("config", "--bool"):
+            # cone probe: unset, exactly what git < 2.35 reports after the
+            # "successful" set --cone --force call.
+            return subprocess.CompletedProcess(list(args), 1, "", "")
+        return subprocess.CompletedProcess(list(args), 0, "src\ntests\nREADME.md\n", "")
+
+    monkeypatch.setattr(kbw, "_git", fake_git)
+    kbw._apply_worktree_sparse(Path("repo"), Path("repo/.worktrees/t_33333333"))
+    assert calls[-1][:2] == ["sparse-checkout", "set"] and "--cone" not in calls[-1]

@@ -60,7 +60,13 @@ unset HERMES_BUNDLED_LOCALES || true
 # Kanban worktrees are sparse checkouts with tests/ excluded (provisioning
 # blocklist). This script is the sanctioned test entry point for a card, so
 # materialize tests/ on first use instead of failing with "file not found".
-if [ ! -f "$HERE/tests/__init__.py" ] && git -C "$HERE" sparse-checkout list >/dev/null 2>&1; then
+# The guard keys on skip-worktree entries under tests/, NOT on the absence of
+# tests/__init__.py: provisioning re-adds a conftest-support subset that
+# includes tests/__init__.py, so a PARTIAL tests/ tree (fixtures and test
+# modules still skip-worktree) slipped through the old check and collection
+# died with ModuleNotFoundError on the first excluded import.
+if git -C "$HERE" sparse-checkout list >/dev/null 2>&1 \
+   && git -C "$HERE" ls-files -v -- tests | grep -q '^S'; then
     git -C "$HERE" sparse-checkout add tests >/dev/null 2>&1 || true
 fi
 
