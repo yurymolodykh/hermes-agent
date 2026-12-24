@@ -55,7 +55,8 @@ def conn(home):
         yield c
 
 
-def slot_cfg(order=("deepseek-kb", "letovo"), slots=None, models=None, pool: str | None = "letovo"):
+def slot_cfg(order=("deepseek-kb", "letovo"), slots=None, models=None, pool: str | None = "letovo",
+             endpoints=None):
     return kbslots.SlotConfig(
         order=tuple(order),
         slots=slots or {"deepseek-kb": 3, "letovo": {"day": 1, "night": 6}},
@@ -64,6 +65,7 @@ def slot_cfg(order=("deepseek-kb", "letovo"), slots=None, models=None, pool: str
         day_window=(kbslots.dt_time(8, 0), kbslots.dt_time(20, 0)),
         tz=kbslots._FALLBACK_TZ,
         pool_provider=pool,
+        provider_endpoints=endpoints or {},
     )
 
 
@@ -151,6 +153,58 @@ def test_the_pool_ceiling_narrows_the_provider_it_owns(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 2)
     assert kbslots.choose(cfg, {"deepseek-kb": 3}, pinned=None).provider == "letovo"
+
+
+# ── t_97843aa9: a pin on the pool endpoint is bounded by the pool ─────────
+#
+# ``letovo-qwen4`` names the pool's own endpoint under a second name and is
+# deliberately absent from provider_slots (the owner's config comment). The
+# bypass: choose() handed out that pin without looking at the pool, so every
+# such card spawned a worker that died at key resolution (exit 79) and burned
+# its retry budget — 53 key_slot_wait + 53 worker_lost in stability window 2,
+# 49 of them this pin. The pin spends pool keys; the pool must bound it.
+
+POOL_URL = "https://llm.letovo.test/openai"
+PIN_ENDPOINTS = {"letovo": POOL_URL, "letovo-qwen4": POOL_URL,
+                 "halogen": "https://halogen.test/v1"}
+
+
+def test_pin_on_a_pool_endpoint_waits_when_the_pool_is_full(monkeypatch):
+    cfg = slot_cfg(endpoints=PIN_ENDPOINTS)
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 0)
+    assert kbslots.choose(cfg, {}, pinned="letovo-qwen4") is None
+
+
+def test_pin_on_a_pool_endpoint_runs_when_a_key_is_free(monkeypatch):
+    cfg = slot_cfg(endpoints=PIN_ENDPOINTS)
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 1)
+    a = kbslots.choose(cfg, {}, pinned="letovo-qwen4")
+    assert a is not None and a.provider == "letovo-qwen4" and a.source == "pin"
+    # A key already promised earlier in the same tick counts against the pin.
+    assert kbslots.choose(cfg, {}, pinned="letovo-qwen4", reserved=1) is None
+
+
+def test_pin_on_a_non_pool_provider_ignores_the_pool(monkeypatch):
+    """halogen is outside the slot table AND off the pool endpoint: unchanged."""
+    cfg = slot_cfg(endpoints=PIN_ENDPOINTS)
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 0)
+    a = kbslots.choose(cfg, {}, pinned="halogen")
+    assert a is not None and a.provider == "halogen" and a.source == "pin"
+
+
+def test_pin_on_the_pool_provider_keeps_the_slot_path(monkeypatch):
+    """``letovo`` is IN the slot table: the pre-existing path, not the new branch."""
+    cfg = slot_cfg(endpoints=PIN_ENDPOINTS)
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 0)
+    assert kbslots.choose(cfg, {}, pinned="letovo") is None  # pool empty → wait
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_keypool.keypool_free_slots", lambda: 2)
+    a = kbslots.choose(cfg, {}, pinned="letovo")
+    assert a is not None and a.provider == "letovo" and a.source == "pin"
 
 
 def test_absent_config_is_todays_behaviour(monkeypatch):
@@ -298,6 +352,52 @@ def test_letovo_card_is_deferred_when_the_pool_is_exhausted(conn, monkeypatch, h
     )
     assert spawned == []
     assert card in res.skipped_keypool_capped, "a full key pool is not a provider limit"
+    assert card not in res.skipped_no_capacity
+
+
+def test_pool_endpoint_pin_waits_in_the_keypool_bucket(conn, monkeypatch, home):
+    """t_97843aa9: a full pool + a pin on the pool endpoint — the card WAITS.
+
+    ``letovo-qwen4`` is not in the slot table but sits on the pool endpoint.
+    Before the fix the dispatcher spawned it anyway and the worker died at key
+    resolution (exit 79, burned retry budget). Now the gate holds the card in
+    ``ready``, files the wait under ``skipped_keypool_capped`` and journals a
+    ``capacity_wait`` line.
+    """
+    cfg = slot_cfg(order=("letovo",), endpoints=PIN_ENDPOINTS)
+    _install(monkeypatch, cfg, pool_free=0)
+    card = _ready(conn, "qwen4-pinned", provider_override="letovo-qwen4",
+                  model_override="qwen4-35b-a3b")
+    spawned: list = []
+    res = kbd.dispatch_once(
+        conn, spawn_fn=lambda task, ws, board=None: spawned.append(task.id) or 1,
+    )
+    assert spawned == [], "no worker may spawn without a key"
+    assert card in res.skipped_keypool_capped
+    assert card not in res.skipped_no_capacity
+    task = kb.get_task(conn, card)
+    assert task is not None and task.status == "ready"
+    kinds = [r["kind"] for r in conn.execute(
+        "SELECT kind FROM task_events WHERE task_id=? ORDER BY id", (card,))]
+    assert "capacity_wait" in kinds, "the wait must be named in the card's journal"
+
+
+def test_pool_endpoint_pin_is_bucketed_as_pool_even_off_the_queue_order(
+        conn, monkeypatch, home):
+    """The bucket names the pool even when the pool provider is not in the order.
+
+    The pin is not in ``cfg.slots``, so the old candidate rule (pin-in-slots or
+    the whole order) missed the pool and filed the wait as a provider limit.
+    """
+    cfg = slot_cfg(order=("deepseek-kb",), endpoints=PIN_ENDPOINTS)
+    _install(monkeypatch, cfg, pool_free=0)
+    card = _ready(conn, "qwen4-off-order", provider_override="letovo-qwen4")
+    spawned: list = []
+    res = kbd.dispatch_once(
+        conn, spawn_fn=lambda task, ws, board=None: spawned.append(task.id) or 1,
+    )
+    assert spawned == []
+    assert card in res.skipped_keypool_capped
     assert card not in res.skipped_no_capacity
 
 

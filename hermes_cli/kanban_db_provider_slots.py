@@ -477,8 +477,18 @@ def choose(cfg: SlotConfig, counts: dict[str, int], *, pinned: Optional[str],
         if remapped is not None:
             return remapped
         if pinned not in cfg.slots:
-            # A pin to an unmanaged provider keeps its own key/endpoint: the
-            # slot table only governs providers it names.
+            # A pin to an unmanaged provider keeps its own key/endpoint: the slot
+            # table only governs providers it names. But a pin that sits ON THE POOL
+            # ENDPOINT (same base_url as the pool's provider — ``letovo-qwen4`` on
+            # the letovo endpoint) still spends pool keys: the worker resolves its
+            # key by base_url, so spawning it with the pool full dies at key
+            # resolution (exit 79) and burns the run — the bypass window 2 measured
+            # as 53 key_slot_wait + 53 worker_lost, 49 of them this pin
+            # (t_97843aa9). The pool bounds it too: wait cheaply instead.
+            if cfg.is_pool_endpoint(pinned):
+                from hermes_cli.kanban_db_keypool import keypool_free_slots
+                if keypool_free_slots() - reserved <= 0:
+                    return None
             return Assignment(provider=pinned, model=cfg.models.get(pinned), source="pin")
         if _capacity_left(cfg, pinned, counts, now, reserved):
             return Assignment(provider=pinned, model=cfg.models.get(pinned), source="pin")
@@ -570,9 +580,11 @@ def pool_is_the_blocker(row: Any, cfg: SlotConfig, *, reserved: int = 0,
     if not pool:
         return False
     pinned = _provider_name(row["provider_override"]) or None
-    # A pin to another provider is never held by the pool.
+    # A pin to another provider is never held by the pool — unless the pin sits
+    # on the pool endpoint itself under a second name (``letovo-qwen4``): its
+    # worker spends pool keys too, so the pool is the ceiling (t_97843aa9).
     candidates = (pinned,) if (pinned and pinned in cfg.slots) else tuple(cfg.order)
-    if pool not in candidates:
+    if pool not in candidates and not (pinned and cfg.is_pool_endpoint(pinned)):
         return False
     if free_slots is None:
         from hermes_cli.kanban_db_keypool import keypool_free_slots as free_slots
