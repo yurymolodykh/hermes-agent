@@ -276,7 +276,7 @@ class TestSessionPinning:
         entry = read_state_file(pool)["background_bindings"]["session-a"]
         assert entry["weight"] == 5.0
 
-    def test_no_session_still_gets_the_least_loaded_key(self, pool):
+    def test_no_session_gets_a_key_without_a_binding_row(self, pool):
         # A cron shell has no session id. It must still get a key, and it must
         # not fake a binding row under some invented id.
         write_pool(pool, background_ids=(1, 8))
@@ -288,16 +288,23 @@ class TestSessionPinning:
         assert kid in (1, 8)
         assert after == before
 
-    def test_no_session_prefers_the_emptier_key(self, pool):
+    def test_no_session_rotates_regardless_of_weights(self, pool):
+        # ЛЕТОВО-БАЛАНС 2/5: the old picker returned the emptier key on every
+        # unbound call — and since nothing on this path grows a weight, that
+        # was the SAME key forever. The ring ignores weights: two consecutive
+        # unbound calls land on two different keys even while one key is far
+        # heavier.
         write_pool(pool, background_ids=(1, 8))
         cfg = kp.load_config()
-        # Pile seven resolutions onto one session's key, then ask with no
-        # session: the pick must go to the other (emptier) key.
         first = bg.binding_for_session(cfg, "s1", now=1000.0)
         for step in range(6):
             bg.binding_for_session(cfg, "s1", now=1001.0 + step)
-        other = 1 if first == 8 else 8
-        assert bg.binding_for_session(cfg, None, now=1100.0) == other
+        a = bg.binding_for_session(cfg, None, now=1100.0)
+        b = bg.binding_for_session(cfg, None, now=1101.0)
+        assert {a, b} == {1, 8}
+        # One of the two lands on s1's key — the heavier one the old picker
+        # would never return for an unbound call.
+        assert first in (a, b)
 
     def test_thousand_sessions_split_between_forty_and_sixty_percent(self, pool):
         write_pool(pool, background_ids=(1, 8))
@@ -529,6 +536,129 @@ class TestApplyCardKeyIdentity:
         out = kp.apply_card_key({"base_url": BASE_URL})
         assert out["key_pool"]["role"] == "background"
         assert read_state_file(pool).get("background_bindings", {}) == {}
+
+
+# ── unbound rotation (ЛЕТОВО-БАЛАНС 2/5) ───────────────────────────────────
+
+
+class TestUnboundRotation:
+    """Session-less calls rotate the ring instead of always taking the lightest.
+
+    The acceptance shape of the card: 50 consecutive ``binding_for_session(cfg,
+    None)`` calls spread over all four background keys — the old least-loaded
+    pick gave one key all 50, because nothing on this path grows a weight.
+    """
+
+    def test_fifty_unbound_calls_spread_over_all_four_keys(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        cfg = kp.load_config()
+        counts = {kid: 0 for kid in (1, 6, 7, 8)}
+        for _ in range(50):
+            counts[bg.binding_for_session(cfg, None)] += 1
+        print("unbound call counters:", counts)
+        assert sum(counts.values()) == 50
+        assert max(counts.values()) < 50, counts
+        assert all(counts.values()), counts
+        # A ring over four keys is exactly 13/13/12/12 for 50 calls.
+        assert sorted(counts.values(), reverse=True) == [13, 13, 12, 12]
+
+    def test_rotation_survives_a_process_restart(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        cfg = kp.load_config()
+        first = bg.binding_for_session(cfg, None)
+        kp.reset_process_cache()
+        second = bg.binding_for_session(kp.load_config(), None)
+        assert second != first
+        assert read_state_file(pool)["background_rr_cursor"] == second
+
+    def test_unbound_call_writes_only_the_cursor(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        cfg = kp.load_config()
+        kid = bg.binding_for_session(cfg, None)
+        state = read_state_file(pool)
+        assert state.get("background_bindings", {}) == {}
+        assert state["background_rr_cursor"] == kid
+
+    def test_cursor_naming_a_retired_key_restarts_the_ring(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        (pool / "kanban-keypool.state.json").write_text(json.dumps({
+            "version": 2, "reservations": {}, "failed_keys": {}, "usage": {},
+            "background_rr_cursor": 99,
+        }), encoding="utf-8")
+        cfg = kp.load_config()
+        assert bg.binding_for_session(cfg, None) == 1
+
+
+# ── background fail-closed (no silent .env fallback) ────────────────────────
+
+
+class TestBackgroundFailClosed:
+    """No pooled key ⇒ an explicit error, never the shared ``.env`` key.
+
+    The shared key IS pool key #1's account (sha256-verified 23.12.2026):
+    silently running on it while the pool is live but broken re-concentrates
+    exactly the traffic the pool exists to spread. The documented rollback
+    (pool disabled) keeps returning the runtime unchanged — that is an
+    explicit owner decision, not a silent fallback.
+    """
+
+    def test_broken_state_raises_instead_of_the_shared_key(self, pool, monkeypatch):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        # A state path whose parent is a regular file: the lock/state write
+        # cannot exist, so key resolution must fail — loudly.
+        blocker = pool / "blocked"
+        blocker.write_text("not a directory", encoding="utf-8")
+        monkeypatch.setenv(kp.ENV_KEYPOOL_STATE, str(blocker / "state.json"))
+        with pytest.raises(kp.KeyPoolError) as exc:
+            kp.apply_card_key({"base_url": BASE_URL, "api_key": "SHARED_ENV_KEY"})
+        assert "unpooled" in str(exc.value)
+        assert "SHARED_ENV_KEY" not in str(exc.value)
+
+    def test_healthy_state_never_shows_the_shared_key(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        out = kp.apply_card_key({"base_url": BASE_URL, "api_key": "SHARED_ENV_KEY"})
+        assert out["api_key"].startswith("KEY_BG_")
+        assert out["api_key"] != "SHARED_ENV_KEY"
+
+    def test_disabled_pool_keeps_the_documented_rollback(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5),
+                   extra={"enabled": False})
+        out = kp.apply_card_key({"base_url": BASE_URL, "api_key": "SHARED_ENV_KEY"})
+        assert out["api_key"] == "SHARED_ENV_KEY"
+        assert "key_pool" not in out
+
+    def test_other_endpoint_keeps_its_own_key(self, pool):
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        out = kp.apply_card_key(
+            {"base_url": "https://api.other-host.example/v1", "api_key": "OTHER"}
+        )
+        assert out["api_key"] == "OTHER"
+        assert "key_pool" not in out
+
+    def test_plumbing_error_raises_not_the_shared_key(self, pool, monkeypatch):
+        """Any plumbing failure inside resolution surfaces as KeyPoolError.
+
+        The old contract let such an error fall through the resolver's
+        generic ``except Exception`` to the shared ``.env`` key — which IS
+        pool key #1's account, so the "graceful" degradation was the silent
+        skew this pool exists to remove.
+        """
+        write_pool(pool, background_ids=(1, 6, 7, 8), card_ids=(2, 3, 4, 5))
+        monkeypatch.setattr(
+            kp, "background_key",
+            lambda *_a, **_kw: (_ for _ in ()).throw(OSError(28, "No space")),
+        )
+        from hermes_cli import runtime_provider as rp
+
+        monkeypatch.setattr(
+            rp, "_resolve_runtime_provider_impl",
+            lambda **kw: {"provider": "custom", "base_url": BASE_URL,
+                          "api_key": "SHARED_ENV_KEY", "api_mode": "chat_completions"},
+        )
+        with pytest.raises(kp.KeyPoolError) as exc:
+            rp.resolve_runtime_provider(requested="custom")
+        assert "unpooled" in str(exc.value)
+        assert "SHARED_ENV_KEY" not in str(exc.value)
 
 
 # ── status surface ─────────────────────────────────────────────────────────

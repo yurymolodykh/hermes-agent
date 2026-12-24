@@ -1570,7 +1570,9 @@ def apply_card_key(runtime: Dict[str, Any]) -> Dict[str, Any]:
       falls back to the background key or to the shared env key.
     * background (everything else — including a stale bare
       ``HERMES_KANBAN_TASK`` and an in-process cron run inside a worker) → the
-      background key.
+      background key. Failure to produce one raises: the shared ``.env`` key
+      is pool key #1's account, so a quiet fallback to it is the skew this
+      pool exists to remove, never a legitimate answer.
     """
     # Honour the WHOLE enable gate, not just the file flag: ``is_enabled()``
     # also covers the ``HERMES_KANBAN_KEYPOOL=off`` env override and the
@@ -1601,15 +1603,10 @@ def apply_card_key(runtime: Dict[str, Any]) -> Dict[str, Any]:
 
     task_id, run_id = _card_identity()
     if not task_id:
-        bg = background_key(
-            _background.session_identity(runtime, os.environ.get(ENV_SESSION_ID))
-        )
-        if bg is None or not bg.api_key:
-            return runtime
-        out = dict(runtime)
-        out["api_key"] = bg.api_key
-        out["key_pool"] = bg.to_audit()
-        return out
+        # Background (interactive chat, cron, aux): fail-closed on the pool —
+        # the shared ``.env`` key is pool key #1's account, never a silent
+        # fallback. See ``_background.apply_background_key``.
+        return _background.apply_background_key(cfg, runtime)
 
     # ── card path: fail closed, never fall back ────────────────────────────
     #
