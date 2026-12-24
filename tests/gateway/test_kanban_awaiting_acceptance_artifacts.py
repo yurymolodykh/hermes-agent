@@ -168,6 +168,7 @@ def test_card_with_open_child_withholds_artifacts_and_journals_refusal(home):
     rows = [r for r in _rows(home / "logs" / "notify-delivery.jsonl") if r["task_id"] == doc]
     refused = [r for r in rows if r["verdict"] == "refused" and r["reason"] == "awaiting-acceptance"]
     assert refused, f"в журнале должна быть строка refused/awaiting-acceptance: {rows}"
+    assert len(refused) == 1, f"отказ журналируется один раз на уведомление: {refused}"
     assert refused[0]["artifacts"] == 1
 
     with kbc.connect() as conn:

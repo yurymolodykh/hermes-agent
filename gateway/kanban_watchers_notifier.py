@@ -1602,7 +1602,15 @@ class _KanbanNotification:
         return awaiting
 
     def _journal_awaiting_refusal(self, events) -> None:
-        """Journal ``verdict=refused``/``reason=awaiting-acceptance`` for withheld artifacts."""
+        """Journal ``verdict=refused``/``reason=awaiting-acceptance`` for withheld artifacts.
+
+        One row per notification: ``_send_event``, the passive row and the author duplicate all
+        hit the same batch of withheld files, and three identical rows would read as three
+        separate refusals.
+        """
+        if getattr(self, "_awaiting_journalled", False):
+            return
+        self._awaiting_journalled = True
         from gateway import kanban_delivery
         count = 0
         kinds = []
