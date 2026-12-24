@@ -1,0 +1,188 @@
+"""A card with open owner inputs waits for the answer — it does not burn a run.
+
+23.12.2026 разбор «Гибридный полёт»: cards were filed 22.12 at 14:24 with seven open
+owner questions; the answers arrived at 16:48. The two runs in between (14:49–15:01
+derailed onto web search instead of local sources, 15:12–16:21 out of a 240-iteration
+budget) burned time guessing; after the answers the document took 22 minutes. This
+file pins both halves of the machine fix:
+
+* the dispatcher does not claim a ready card whose body still carries a non-empty
+  «ОТКРЫТЫЕ ВХОДЫ» / «ОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ» section, and journals exactly one
+  ``open_inputs_wait`` event naming the input (deduplicated across ticks);
+* a card without the marker (or with «ОТКРЫТЫЕ ВХОДЫ: нет») claims and spawns exactly
+  as before — the gate is marker-driven and never touches unmarked cards;
+* every worker context carries the 15-minute rule: an unresolved owner question
+  becomes a ``needs_input`` block, not a budget burn.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_open_inputs as kboi
+
+OPEN_BODY = (
+    "## Цель\nСобрать документ по локальным источникам.\n\n"
+    "## ОТКРЫТЫЕ ВХОДЫ\n- нужен доступ к базе заказчика\n- подтвердить формат выгрузки\n\n"
+    "## Что сделать\nСобрать.\n"
+)
+INLINE_BODY = "## Цель\nY\n\nОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ: где лежат исходники ТЗ?\n"
+CLEAN_BODY = "## Цель\nСобрать документ.\n\n## Факты\nВсё на месте.\n"
+EMPTY_MARKER_BODY = "## Цель\nX\n\n## ОТКРЫТЫЕ ВХОДЫ\nнет\n\n## Что сделать\nСобрать.\n"
+PROSE_BODY = "## Цель\nКарточка упоминает «ОТКРЫТЫЕ ВХОДЫ» в прозе — это не раздел.\n"
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    """Isolated board + home (scratch workspaces resolve under the kanban home; tests
+    never write to ~/.hermes) and a load gate that never defers on host memory."""
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
+    monkeypatch.setattr(kbd, "_system_memory_sample", dict)
+    monkeypatch.setattr(kbd._kbslots, "load_slot_config", lambda: None)
+    path = tmp_path / "kanban.db"
+    kbc.init_db(path)
+    conn = kbc.connect(path)
+    yield conn, path
+    conn.close()
+
+
+def _ready(conn, **kw):
+    tid = kb.create_task(conn, assignee="worker", **kw)
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+    return tid
+
+
+def _state(conn, tid):
+    return dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
+
+
+def _events(conn, tid, kind):
+    return conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = ?", (tid, kind)
+    ).fetchall()
+
+
+def _tick(conn):
+    spawned: list = []
+    res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: spawned.append(a) or 4242)
+    return res, spawned
+
+
+# --- the dispatcher side: an open input is a wait, not a run ------------------------------------
+
+def test_a_card_with_open_inputs_is_not_claimed(board, all_assignees_spawnable):
+    """(а) ready + non-empty «ОТКРЫТЫЕ ВХОДЫ» → no claim, no spawn, card stays ready."""
+    conn, _ = board
+    tid = _ready(conn, title="ждёт вход от владельца", body=OPEN_BODY)
+    res, spawned = _tick(conn)
+    assert spawned == [], "a card missing an owner input must not start a worker"
+    assert tid in res.open_inputs_wait
+    st = _state(conn, tid)
+    assert st["status"] == "ready", "the card waits in ready — the gate never blocks it"
+    assert st["claim_lock"] is None, "the card must not be claimed"
+    evs = _events(conn, tid, "open_inputs_wait")
+    assert len(evs) == 1, "the wait must be named in the card's journal exactly once"
+    assert "нужен доступ к базе заказчика" in json.loads(evs[0]["payload"])["open_input"]
+
+
+def test_the_same_open_input_is_not_re_journaled(board, all_assignees_spawnable):
+    """A tick every 30 s must not bury the journal: the same snippet is written once."""
+    conn, _ = board
+    tid = _ready(conn, title="повтор события", body=OPEN_BODY)
+    _tick(conn)
+    _tick(conn)
+    _tick(conn)
+    assert len(_events(conn, tid, "open_inputs_wait")) == 1
+
+
+def test_an_edited_open_input_journals_a_fresh_event(board, all_assignees_spawnable):
+    """The owner answered one question and left another: the changed snippet is a new
+    wait, not a repeat of the old one."""
+    conn, _ = board
+    tid = _ready(conn, title="вход изменился", body=OPEN_BODY)
+    _tick(conn)
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET body = ? WHERE id = ?",
+                     ("## ОТКРЫТЫЕ ВХОДЫ\n- подтвердите формат выгрузки\n", tid))
+    _tick(conn)
+    assert len(_events(conn, tid, "open_inputs_wait")) == 2
+
+
+def test_an_inline_owner_questions_line_gates(board, all_assignees_spawnable):
+    """«ОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ: …» on one line is an open input too."""
+    conn, _ = board
+    tid = _ready(conn, title="вопрос на строке", body=INLINE_BODY)
+    res, spawned = _tick(conn)
+    assert spawned == []
+    assert tid in res.open_inputs_wait
+
+
+def test_a_card_without_the_marker_spawns_as_before(board, all_assignees_spawnable):
+    """(б) the gate is marker-driven: an unmarked card claims and spawns exactly as before."""
+    conn, _ = board
+    tid = _ready(conn, title="обычная карточка", body=CLEAN_BODY)
+    _res, spawned = _tick(conn)
+    assert [a[0].id for a in spawned] == [tid]
+    assert _state(conn, tid)["status"] == "running"
+    assert _events(conn, tid, "open_inputs_wait") == []
+
+
+def test_an_empty_marker_is_not_an_open_input(board, all_assignees_spawnable):
+    """(г) «ОТКРЫТЫЕ ВХОДЫ» with only «нет» under it is the owner saying nothing is
+    missing — the card spawns."""
+    conn, _ = board
+    tid = _ready(conn, title="входы закрыты", body=EMPTY_MARKER_BODY)
+    _res, spawned = _tick(conn)
+    assert [a[0].id for a in spawned] == [tid]
+    assert _events(conn, tid, "open_inputs_wait") == []
+
+
+def test_a_prose_mention_of_the_marker_does_not_gate(board, all_assignees_spawnable):
+    """A card ABOUT the open-inputs rule quotes the marker mid-sentence; a mention is
+    not a section — gating it would lock the fixer out of its own card."""
+    conn, _ = board
+    tid = _ready(conn, title="карточка про правило", body=PROSE_BODY)
+    _res, spawned = _tick(conn)
+    assert [a[0].id for a in spawned] == [tid]
+
+
+# --- the parser: what counts as an open section -----------------------------------------------------
+
+def test_section_runs_to_the_next_heading_and_stops_there():
+    body = "## ОТКРЫТЫЕ ВХОДЫ\nнужен доступ\n## Что сделать\n- пункт\n"
+    assert kboi.extract_open_inputs(body) == "нужен доступ"
+
+
+def test_closed_sections_are_not_open_inputs():
+    for body in ("## ОТКРЫТЫЕ ВХОДЫ\nнет\n", "ОТКРЫТЫЕ ВХОДЫ: нет\n",
+                 "## ОТКРЫТЫЕ ВХОДЫ\n—\n", "## ОТКРЫТЫЕ ВХОДЫ\n",
+                 "## ОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ: none\n"):
+        assert kboi.extract_open_inputs(body) is None, body
+
+
+def test_open_sections_are_returned_verbatim():
+    got = kboi.extract_open_inputs(OPEN_BODY)
+    assert got is not None and "нужен доступ к базе заказчика" in got
+    assert kboi.extract_open_inputs(INLINE_BODY) == "где лежат исходники ТЗ?"
+    assert kboi.extract_open_inputs("") is None
+    assert kboi.extract_open_inputs(None) is None
+
+
+# --- the worker side: the 15-minute rule rides in every context ------------------------------------
+
+def test_the_worker_context_carries_the_fifteen_minute_rule(board):
+    """(в) the first message every worker reads names the early-stop rule."""
+    conn, _ = board
+    tid = kb.create_task(conn, title="контекст с правилом", assignee="worker", body=CLEAN_BODY)
+    ctx = kb.build_worker_context(conn, tid)
+    assert "в первые 15 минут" in ctx
+    assert "kind=needs_input" in ctx

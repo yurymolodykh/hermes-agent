@@ -13,9 +13,36 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from typing import Optional
 
 log = logging.getLogger(__name__)
+
+# A held card stays ``ready`` for hours; re-stamping ``capacity_wait`` on every tick (30 s)
+# would bury the journal. One line per window is enough to answer "why is this card stuck".
+CAPACITY_WAIT_EVENT_INTERVAL_SECONDS = 600
+
+
+def note_capacity_wait(conn: sqlite3.Connection, task_id: str, bucket: str) -> None:
+    """Journal one ``capacity_wait`` line per window for a card the gate held back.
+
+    The tick summary is not the card's own history: ``hermes kanban tail <task>`` is where an
+    operator looks, and a card that sat in ``ready`` for an hour must say why. Throttled so a
+    full pool does not write an event per card per tick.
+    """
+    from hermes_cli import kanban_db as _kb
+    last = conn.execute(
+        "SELECT created_at FROM task_events WHERE task_id = ? AND kind = 'capacity_wait' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if last is not None and int(time.time()) - int(last["created_at"] or 0) < CAPACITY_WAIT_EVENT_INTERVAL_SECONDS:
+        return
+    if bucket == "skipped_keypool_capped":
+        reason = "no free card key slot (the key pool is full; the card waits for capacity)"
+    else:
+        reason = "no free provider slot (every configured provider is at its limit)"
+    with _kb.write_txn(conn):
+        _kb._append_event(conn, task_id, "capacity_wait", {"reason": reason, "bucket": bucket})
 
 
 def count_running_tasks(conn: sqlite3.Connection) -> int:

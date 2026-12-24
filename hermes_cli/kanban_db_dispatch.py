@@ -33,6 +33,7 @@ from hermes_cli import kanban_db_capacity as _kbcap
 from hermes_cli import kanban_auto_continue as _kac
 from hermes_cli import kanban_db_day_window as _kbday
 from hermes_cli import kanban_db_load_gate as _kbgate
+from hermes_cli import kanban_db_open_inputs as _kboi
 from hermes_cli import kanban_db_provider_slots as _kbslots
 from hermes_cli import kanban_db_schedule as _kbschedule
 from hermes_cli import kanban_db_worker_env as _kbenv
@@ -162,6 +163,11 @@ class DispatchResult:
     skipped_unassigned: list[str] = field(default_factory=list)
     """Ready task ids with no assignee at all — operator-actionable (usually a
     misfiled task waiting for routing)."""
+    open_inputs_wait: list[str] = field(default_factory=list)
+    """Ready task ids held back because the body still carries a non-empty
+    «ОТКРЫТЫЕ ВХОДЫ» / «ОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ» section (event
+    ``open_inputs_wait``). The card waits for the owner's answer, not for
+    capacity: the owner edits the body, the next tick spawns."""
     skipped_anonymous: list[str] = field(default_factory=list)
     """Ready/review task ids refused on the LIVE board because they carry no
     author and only an assignee no real profile can run (a placeholder such as
@@ -2215,33 +2221,7 @@ def adopt_worker_pid(conn: sqlite3.Connection, task_id: str, run_id: int, pid: i
     return True
 
 
-# A held card stays ``ready`` for hours; re-stamping ``capacity_wait`` on every tick (30 s)
-# would bury the journal. One line per window is enough to answer "why is this card stuck".
-_CAPACITY_WAIT_EVENT_INTERVAL_SECONDS = 600
-
-
-def _note_capacity_wait(conn: sqlite3.Connection, task_id: str, bucket: str) -> None:
-    """Journal one ``capacity_wait`` line per window for a card the gate held back.
-
-    The tick summary is not the card's own history: ``hermes kanban tail <task>`` is where an
-    operator looks, and a card that sat in ``ready`` for an hour must say why. Throttled so a
-    full pool does not write an event per card per tick.
-    """
-    last = conn.execute(
-        "SELECT created_at FROM task_events WHERE task_id = ? AND kind = 'capacity_wait' "
-        "ORDER BY id DESC LIMIT 1", (task_id,),
-    ).fetchone()
-    if last is not None and int(time.time()) - int(last["created_at"] or 0) < _CAPACITY_WAIT_EVENT_INTERVAL_SECONDS:
-        return
-    if bucket == "skipped_keypool_capped":
-        reason = "no free card key slot (the key pool is full; the card waits for capacity)"
-    else:
-        reason = "no free provider slot (every configured provider is at its limit)"
-    with _kb.write_txn(conn):
-        _kb._append_event(conn, task_id, "capacity_wait", {"reason": reason, "bucket": bucket})
-
-
-# Same throttle as ``_note_capacity_wait``: one ``worktree_ceiling_wait`` line per
+# Same throttle as ``_kbcap.note_capacity_wait``: one ``worktree_ceiling_wait`` line per
 # window, so a full ceiling does not bury the journal with a line per card per tick.
 _WORKTREE_CEILING_WAIT_INTERVAL_SECONDS = 600
 
@@ -3111,6 +3091,29 @@ def _note_pool_handout(assignment: Any, slot_cfg: Any,
         pool_tally["n"] = pool_tally.get("n", 0) + 1
 
 
+def _refuse_same_cause(
+    conn: sqlite3.Connection, task_id: str, row, lane: str, result: DispatchResult,
+    *, dry_run: bool,
+) -> bool:
+    """True when this spawn must be refused as a same-cause burn-loop.
+
+    A card whose latest blocking outcome (``blocked``/deterministic ``spawn_failed``)
+    carries the SAME cause and no work-input change is a pure burn-loop — a
+    re-dispatch would only re-record the same outcome. Refuse and return the card to
+    ``blocked`` with an explicit ``dispatch_refused_same_cause`` verdict instead of
+    starting a new run. Sits AFTER the respawn guard so a card skipped for a reason
+    of its own is reported as such.
+    """
+    verdict = same_cause_guard(conn, task_id, row=row, lane=lane)
+    if verdict is None:
+        return False
+    result.skipped_same_cause.append(task_id)
+    if not dry_run:
+        with _kb.write_txn(conn):
+            _apply_same_cause_refusal(conn, task_id, verdict, cause=verdict)
+    return True
+
+
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -3136,6 +3139,12 @@ def _dispatch_lane_task(
     skip is recorded on ``result``.
     """
     task_id = row["id"]
+    # Open-inputs gate: a body still carrying a non-empty «ОТКРЫТЫЕ ВХОДЫ» /
+    # «ОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬЦУ» section means the card waits for the owner's
+    # answer — spawning now only burns a run guessing at the missing input. The
+    # card stays in its queue lane; one ``open_inputs_wait`` event names the wait.
+    if _kboi.hold_for_open_inputs(conn, task_id, result, dry_run=dry_run):
+        return False
     if not dry_run:
         # Lifetime gate: the per-run caps bound one attempt; nothing bounded the card.
         # A card over three runs (or two budget stops, two review returns, or its machine
@@ -3183,19 +3192,9 @@ def _dispatch_lane_task(
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
         return False
 
-    # Same-cause re-dispatch guard: a card whose latest blocking outcome
-    # (``blocked``/deterministic ``spawn_failed``) carries the SAME cause and no
-    # work-input change is a pure burn-loop — a re-dispatch would only re-record
-    # the same outcome. Refuse and return the card to ``blocked`` with an
-    # explicit ``dispatch_refused_same_cause`` verdict instead of starting a new
-    # run. Sits AFTER the respawn guard so a card skipped for a reason of its
-    # own is reported as such.
-    same_cause = same_cause_guard(conn, task_id, row=row, lane=lane)
-    if same_cause is not None:
-        result.skipped_same_cause.append(task_id)
-        if not dry_run:
-            with _kb.write_txn(conn):
-                _apply_same_cause_refusal(conn, task_id, same_cause, cause=same_cause)
+    # Same-cause re-dispatch guard: a card whose latest blocking outcome carries
+    # the SAME cause is a pure burn-loop; see ``_refuse_same_cause``.
+    if _refuse_same_cause(conn, task_id, row, lane, result, dry_run=dry_run):
         return False
 
     # Crash-loop dead-letter guard: the card already spent enough non-successful
@@ -3244,7 +3243,7 @@ def _dispatch_lane_task(
         # the one the card body calls "нет свободного ключа"; the provider bucket is a slot
         # limit. Neither is a quota wall.
         if not dry_run and denied in ("skipped_keypool_capped", "skipped_no_capacity"):
-            _note_capacity_wait(conn, task_id, denied)
+            _kbcap.note_capacity_wait(conn, task_id, denied)
         return False
 
     def _count_spawn(name: str) -> None:
