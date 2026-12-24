@@ -133,7 +133,8 @@ def check_title(title: str) -> Optional[str]:
 # этих правил не касаются. До этого правила жили только в личном ``card-sanity.py``
 # оркестратора (урок 22.12.2026 — пресс-релиз СНО без блоков дошёл до владельца);
 # в общем слое они срабатывают у всех оркестраторов — и в инструменте ``kanban_create``,
-# и в CLI.
+# и в CLI. Для документных карточек сверх совета действует блокирующий смысловой порог
+# ниже (``card_semantic_blockers``).
 # ---------------------------------------------------------------------------
 DOC_PROFILE = "07-document-producer"
 REVIEWER_PROFILE = "09-independent-reviewer"
@@ -216,6 +217,148 @@ def card_quality_warnings(title: str, body: str, assignee: Optional[str] = None)
         return []
 
 
+# ---------------------------------------------------------------------------
+# Смысловой ПОРОГ внешнего текста (решение владельца 23.12.2026): те же дефекты,
+# что выше советом, для документных карточек становятся отказом. Разбор владельца:
+# пресс-релиз СНО — 6 редакций за 29,5 ч (тело карточки предписало структуру
+# справки и вписало непроверенные факты); презентации Up Great — 4 круга за 7 ч
+# («бренд-материалов нет» без источника); ТЗ «Гибридный полёт» — карточка
+# стартовала до ответов на 7 вопросов. Смысловой дефект постановки ловится
+# машиной до создания карточки, а не владельцем после кругов правок. Отказ идёт
+# через ``blocked``/``verdict="NO_SEMANTICS"``: ``kanban_create`` и CLI возвращают
+# его без обхода; ``force_form`` обходит с событием на карточке. Аварийный
+# рубильник и недоступная проверка размера (UNCHECKED) не блокируют: fail-open
+# порога сохранён.
+# ---------------------------------------------------------------------------
+
+#: Профили, чьи карточки — внешний текст: для них смысловой порог блокирующий.
+DOC_PROFILES = (DOC_PROFILE, "06-contest-methodologist", "08-visual-media-designer")
+
+#: Маркеры в заголовке: карточка прозы распознаётся и без признака профиля.
+#: Границы слов обязательны: «дека» не должна ловить «декабрь», «статьи» — «застать».
+_DOC_BLOCKING_TITLE_RE = re.compile(
+    r"пресс-релиз|\bстать[яюи]\b|\bдоклад|требования заказчика|\bметодик|\bпрезентац"
+    r"|\bдек[ауе]\b|сводная таблица",
+    re.IGNORECASE)
+
+#: Поля блока «Замысел и границы»: у каждого должно быть непустое значение.
+_INTENT_FIELDS = ("Жанр", "Читатель", "Назначение", "Анти-цели")
+
+_AC_HEAD_RE = re.compile(r"^\s*#{1,6}\s*Критерии\s+при[ёе]мк", re.IGNORECASE | re.MULTILINE)
+
+#: Пункт критериев приёмки: нумерованная или маркированная строка.
+_AC_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*])\s+\S")
+
+#: Путь с расширением — наблюдаемый признак критерия (файл — осязаемый выход).
+_PATH_EXT_RE = re.compile(
+    r"\S+\.(?:py|sh|md|json|ya?ml|csv|tsv|txt|pdf|docx?|xlsx?|pptx?|html?)\b", re.IGNORECASE)
+
+#: Значения колонки источника, означающие «источника нет».
+_EMPTY_SOURCE = {"", "—", "–", "-", "?", "—/?", "?/—"}
+
+
+def _is_doc_card(title: str, assignee: str) -> bool:
+    if (assignee or "").strip().lower() in DOC_PROFILES:
+        return True
+    return bool(_DOC_BLOCKING_TITLE_RE.search(title or ""))
+
+
+def _intent_field_re(field: str) -> re.Pattern:
+    """Строка поля: обычная, маркированная или заголовок; значение может быть в **bold**."""
+    name = re.escape(field).replace("\\-", r"[-\s]")
+    return re.compile(
+        rf"^\s*(?:#{{1,6}}\s*)?(?:[-*]\s*)?(?:\*\*)?\s*{name}\s*(?:\*\*)?\s*[::]\s*(.*)$",
+        re.IGNORECASE | re.MULTILINE)
+
+
+def _empty_intent_fields(section: str) -> list[str]:
+    """Поля «Замысел и границы» без значения (или без строки поля вовсе)."""
+    empty = []
+    for field in _INTENT_FIELDS:
+        m = _intent_field_re(field).search(section)
+        value = "" if m is None else m.group(1).replace("*", "").strip()
+        if not value:
+            empty.append(field)
+    return empty
+
+
+def _fact_rows_without_source(section: str) -> list[str]:
+    """Строки таблицы «Факты и источник» с пустой третьей колонкой (или «—»/«?»)."""
+    rows: list[tuple[str, list[str]]] = []
+    for line in section.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if cells and all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+            continue  # разделитель шапки таблицы
+        rows.append((line, cells))
+    return [line for line, cells in rows[1:]  # первая строка — шапка таблицы
+            if len(cells) >= 3 and cells[2] in _EMPTY_SOURCE]
+
+
+def _observable_item(item: str) -> bool:
+    """Наблюдаемый признак пункта приёмки: команда, путь с расширением или «→ ожидаемое»."""
+    return ("`" in item or "→" in item or "->" in item or "rc=" in item or "YES" in item
+            or bool(_PATH_EXT_RE.search(item)))
+
+
+def _semantic_blockers(title: str, body: str, assignee: str) -> list[str]:
+    if not _is_doc_card(title, assignee):
+        return []
+    out: list[str] = []
+    intent_head = _DOC_BLOCK_HEADS["Замысел и границы"]
+    facts_head = _DOC_BLOCK_HEADS["Факты и источник"]
+    if not intent_head.search(body):
+        out.append("нет блока «Замысел и границы» — допиши жанр, читателя, назначение, анти-цели")
+    else:
+        empty = _empty_intent_fields(_section_text(body, intent_head))
+        if empty:
+            out.append("в блоке «Замысел и границы» пусто: "
+                       + ", ".join(f"«{f}»" for f in empty)
+                       + " — заполни каждое поле (Жанр:, Читатель:, Назначение:, Анти-цели:)")
+    if not facts_head.search(body):
+        out.append("нет раздела «Факты и источник» — у каждой строки факта должен быть локатор источника")
+    else:
+        bad = _fact_rows_without_source(_section_text(body, facts_head))
+        if bad:
+            out.append(f"в «Факты и источник» {len(bad)} стр. без источника (пусто или «—»/«?»): "
+                       + "; ".join(row[:80] for row in bad[:3]))
+    unobserved = [ln.strip() for ln in _section_text(body, _AC_HEAD_RE).splitlines()
+                  if _AC_ITEM_RE.match(ln) and not _observable_item(ln)]
+    if unobserved:
+        out.append("критерий приёмки без наблюдаемого признака (нет команды в обратных "
+                   "апострофах, пути с расширением, «→», «rc=», «YES») — перепиши в "
+                   "«действие → наблюдаемое»: " + "; ".join(it[:80] for it in unobserved[:3]))
+    return out
+
+
+def card_semantic_blockers(title: str, body: str, assignee: Optional[str] = None) -> list[str]:
+    """Смысловые дефекты документной карточки: список причин отказа, пустой если чисто.
+
+    Чистая функция по тексту (без БД и файлов). Любое исключение внутри — пустой
+    список: недоступная проверка хуже, чем её отсутствие (тот же fail-open, что и
+    у порога формы). Нетоковые карточки возвращают пустой список всегда.
+    """
+    try:
+        return _semantic_blockers(str(title or ""), str(body or ""), str(assignee or ""))
+    except Exception:  # health: allow BLE001 -- a semantic gate must never break filing
+        return []
+
+
+def _apply_semantic(result: dict, semantic: list[str]) -> dict:
+    """Слить смысловые отказы в вердикт проверки размера (смысловой порог t_0368798b)."""
+    if not semantic:
+        return result
+    result = dict(result)
+    result["blocked"] = True
+    sem_text = "смысловой порог внешнего текста:\n" + "\n".join(f"— {s}" for s in semantic)
+    result["text"] = (str(result.get("text") or "") + "\n\n" + sem_text).strip() or sem_text
+    if result["verdict"] not in ("SPLIT", "NO_AC"):
+        result["verdict"] = "NO_SEMANTICS"
+    return result
+
+
 def check_card_form(
     title: str,
     body: str,
@@ -227,15 +370,21 @@ def check_card_form(
 
     Возвращает словарь:
       ``rc``          — код проверки (0..3) или ``None``, если проверить не удалось;
-      ``verdict``     — PASS / TRIM / SPLIT / NO_AC / UNCHECKED;
+      ``verdict``     — PASS / TRIM / SPLIT / NO_AC / NO_SEMANTICS / UNCHECKED;
       ``blocked``     — True, если постановку нужно отклонить;
       ``text``        — вывод проверки (для сообщения об отказе/замечания);
       ``warning``     — почему проверить не удалось (при ``UNCHECKED``);
       ``script``      — путь к использованному скрипту;
       ``advisories``  — смысловые предупреждения (:func:`card_quality_warnings`),
                         на всех ветках возврата; вердикт и ``blocked`` не меняют.
+
+    Смысловые отказы (:func:`card_semantic_blockers`) добавляются к вердикту
+    размера: ``blocked=True``, вердикт ``NO_SEMANTICS`` (SPLIT/NO_AC не
+    перекрываются). Выключенный порог и недоступная проверка (UNCHECKED)
+    не блокируют: fail-open порога сохранён.
     """
     advisories = card_quality_warnings(title, body, assignee)
+    semantic = card_semantic_blockers(title, body, assignee)
     if gate_disabled():
         return {"rc": None, "verdict": "PASS", "blocked": False, "text": "",
                 "warning": f"порог формы выключен переменной {MODE_ENV}", "script": None,
@@ -269,9 +418,11 @@ def check_card_form(
                 "warning": f"проверка формы вернула неизвестный код {rc}", "script": str(script),
                 "advisories": advisories}
     _remark = check_title(title)
-    return {"rc": rc, "verdict": VERDICTS[rc], "blocked": rc in BLOCKING,
-            "text": text, "warning": "", "script": str(script),
-            "title_remark": _remark, "advisories": advisories}
+    return _apply_semantic(
+        {"rc": rc, "verdict": VERDICTS[rc], "blocked": rc in BLOCKING,
+         "text": text, "warning": "", "script": str(script),
+         "title_remark": _remark, "advisories": advisories},
+        semantic)
 
 
 def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
@@ -280,6 +431,8 @@ def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
     head = {
         "SPLIT": "тело требует деления на несколько поставок — это не одна карточка",
         "NO_AC": "в теле нет раздела критериев приёмки — проверять нечего",
+        "NO_SEMANTICS": "документная карточка не проходит смысловой порог — "
+                        "не заполнен замысел, локаторы фактов или наблюдаемые критерии",
     }.get(verdict, "тело не проходит порог формы")
     body = (result.get("text") or "").strip()
     override = ("Обход возможен и виден на доске: передай force_form=True"
@@ -295,8 +448,10 @@ def rejection_message(result: dict, *, tool: str = "kanban_create") -> str:
 
 __all__ = [
     "BLOCKING",
+    "DOC_PROFILES",
     "VERDICTS",
     "card_quality_warnings",
+    "card_semantic_blockers",
     "check_card_form",
     "check_title",
     "find_script",

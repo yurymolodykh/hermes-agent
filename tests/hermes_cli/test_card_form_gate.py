@@ -262,24 +262,30 @@ BODY_09_GOOD = """## Заказ владельца
 """
 
 
-def test_07_without_blocks_two_advisories_verdict_unchanged(fake_script):
+def test_07_without_blocks_is_blocked(fake_script):
+    """С 23.12.2026 карточка внешнего текста без блоков не создаётся (t_0368798b):
+    совет стал отказом, предупреждения прикладываются к отказу."""
     from hermes_cli.card_form_gate import check_card_form
     fake_script(0)
     r = check_card_form("Пресс-релиз СНО", BODY_07_NO_BLOCKS, "07-document-producer")
-    assert r["verdict"] == "PASS" and r["blocked"] is False
+    assert r["verdict"] == "NO_SEMANTICS" and r["blocked"] is True
+    assert "Замысел и границы" in r["text"] and "Факты и источник" in r["text"]
     assert len(r["advisories"]) == 2
     assert all("нет блока" in a for a in r["advisories"])
     assert any("Замысел и границы" in a for a in r["advisories"])
     assert any("Факты и источник" in a for a in r["advisories"])
 
 
-def test_07_research_and_production_split_warns(fake_script):
+def test_07_research_split_warns_and_empty_fields_block(fake_script):
+    """Разделение исследования/производства осталось советом; пустые поля
+    «Замысел и границы» (ни одного из четырёх) — отказ."""
     from hermes_cli.card_form_gate import check_card_form
     fake_script(0)
     r = check_card_form("Статья по обзору", BODY_07_SPLIT_RESEARCH, "07-document-producer")
-    assert r["verdict"] == "PASS" and r["blocked"] is False
+    assert r["verdict"] == "NO_SEMANTICS" and r["blocked"] is True
     assert len(r["advisories"]) == 1
     assert "исследование и производство" in r["advisories"][0]
+    assert "«Жанр»" in r["text"] and "«Анти-цели»" in r["text"]
 
 
 def test_09_without_order_and_matrix_two_advisories(fake_script):
@@ -312,6 +318,7 @@ def test_advisories_present_on_every_return_branch(tmp_path, monkeypatch):
 
 
 def test_advisory_failure_never_breaks_the_gate(fake_script, monkeypatch):
+    """Сбой совета не ломает постановку (нетоковая карточка: смысловой порог тут ни при чём)."""
     from hermes_cli import card_form_gate as g
     fake_script(0)
 
@@ -319,6 +326,6 @@ def test_advisory_failure_never_breaks_the_gate(fake_script, monkeypatch):
         raise RuntimeError("сбой смысловой проверки")
 
     monkeypatch.setattr(g, "_quality_warnings", boom)
-    r = g.check_card_form("Пресс-релиз СНО", BODY_07_NO_BLOCKS, "07-document-producer")
+    r = g.check_card_form("Ремонт канала", BODY_09_BARE, "03-software-engineer")
     assert r["verdict"] == "PASS" and r["blocked"] is False and r["advisories"] == []
 
