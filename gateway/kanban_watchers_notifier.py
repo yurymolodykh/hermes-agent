@@ -1442,6 +1442,9 @@ class _KanbanNotification:
         # real-wake mission summary (deliver_mission_terminal) instead of a passive row for any
         # single card, and no ``passive_local:final`` record is written for it.
         self.mission_root = d.get("mission_root") or None
+        # None = not yet read; True = another card of the connected component is still open
+        # (artifacts are a draft: the terminal card of the component delivers them).
+        self._component_awaiting: Optional[bool] = None
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -1554,7 +1557,74 @@ class _KanbanNotification:
             return True
         return (origin_platform or "").strip().lower() != self.platform_str
 
-    def _passive_final_text(self) -> str:
+    def _recipient_subject(self) -> str:
+        """The card's recipient subject for a journal row (mirrors ``_deliver_kanban_artifacts``)."""
+        metadata = self.sub.get("delivery_metadata") if isinstance(self.sub, dict) else None
+        if isinstance(metadata, dict):
+            subj = str(metadata.get("customer_subject") or "").strip()
+            if subj:
+                return subj
+        return str(getattr(self.task, "created_by", "") or "").strip() if self.task else ""
+
+    def component_awaiting_acceptance(self) -> bool:
+        """Whether another card of this card's connected component is still open.
+
+        The component is the undirected ``task_links`` graph (children, parents, siblings — one
+        mission: the document card plus its acceptance cards, the delivery card). An open peer
+        means THIS close is a working draft — its artifacts must not reach the owner's chat;
+        the component's terminal card delivers the accepted file. A card alone in its component
+        (or with every peer done/archived) answers False and delivers exactly as before. Cached
+        per notification; an unreadable board answers False (deliver as before, never withhold
+        on a lost read).
+        """
+        cached = getattr(self, "_component_awaiting", None)
+        if cached is not None:
+            return bool(cached)
+        awaiting = False
+        try:
+            from gateway import kanban_mission_terminal as kmt
+            conn = _kbc().connect(board=self.board_slug)
+            try:
+                awaiting = bool(kmt.open_component_members(conn, self.task_id))
+            finally:
+                with contextlib.suppress(Exception):
+                    conn.close()
+        except Exception:  # health: allow BLE001 -- a graph read must never break the tick
+            logger.debug("kanban notifier: component read failed for %s", self.task_id, exc_info=True)
+        self._component_awaiting = awaiting
+        return awaiting
+
+    def _withhold_passive_if_awaiting(self, events) -> bool:
+        """True when this batch's artifacts must be withheld, journalling the refusal."""
+        awaiting = self.component_awaiting_acceptance()
+        if awaiting:
+            self._journal_awaiting_refusal(events)
+        return awaiting
+
+    def _journal_awaiting_refusal(self, events) -> None:
+        """Journal ``verdict=refused``/``reason=awaiting-acceptance`` for withheld artifacts."""
+        from gateway import kanban_delivery
+        count = 0
+        kinds = []
+        for ev in events or ():
+            payload = getattr(ev, "payload", None)
+            raw = payload.get("artifacts") if isinstance(payload, dict) else None
+            count += len(artifact_paths(raw if isinstance(raw, (list, tuple)) else ()))
+            k = str(getattr(ev, "kind", "") or "")
+            if k:
+                kinds.append(k)
+        kanban_delivery.record_delivery(
+            task_id=self.task_id, platform=self.platform_str,
+            chat_id=str(self.sub.get("chat_id") or ""),
+            verdict=kanban_delivery.VERDICT_REFUSED,
+            reason="awaiting-acceptance", subject=self._recipient_subject(),
+            event_kind=kinds[0] if kinds else "", artifacts=count,
+        )
+        logger.info(
+            "kanban notifier: artifacts of %s withheld (awaiting-acceptance, %d file(s)); "
+            "the component's terminal card delivers them", self.task_id, count)
+
+    def _passive_final_text(self, *, withhold_artifacts: bool = False) -> str:
         """The rendered final-event message recorded into a no-passive-delivery chat (desktop).
 
         Independent of ``synth`` (which only exists when a decision wakes): this is what the
@@ -1586,13 +1656,18 @@ class _KanbanNotification:
         artifacts = []
         final = _final_artifact_paths(getattr(self, "d", {}).get("events", ()),
                                      owner_policy=getattr(self, "owner_policy", None))
+        if withhold_artifacts:
+            # Another card of the component is still open (acceptance/assembly/delivery): the
+            # status line stays, the artifacts do not — no basenames, no ::preview/MEDIA directive.
+            final = []
         for ev in getattr(self, "d", {}).get("events", ()):
             payload = getattr(ev, "payload", None) or {}
             if not summary:
                 summary = str(payload.get("summary") or "").strip()
-            artifacts.extend(
-                Path(p).name for p in artifact_paths(payload.get("artifacts") or ())
-            )
+            if not withhold_artifacts:
+                artifacts.extend(
+                    Path(p).name for p in artifact_paths(payload.get("artifacts") or ())
+                )
         if not summary and task is not None:
             summary = str(getattr(task, "result", "") or "").strip()
         if summary and summary[:60] not in msg:
@@ -1928,6 +2003,15 @@ class _KanbanNotification:
         # rewound only when a send failed).
         if ev.kind in ("completed", "review_requested"):
             event_payload = getattr(ev, "payload", None)
+            if self.component_awaiting_acceptance():
+                # The card closed while ANOTHER card of its connected component (acceptance,
+                # assembly, delivery) is still open: its artifacts are a working draft and the
+                # owner must not see them in the chat. The status ping above stays; the terminal
+                # card of the component delivers the accepted file. A refusal is a JOURNAL ROW —
+                # "nothing arrived" is never the whole story. Checked before the owner-policy
+                # narrowing so the refusal row counts every artifact the card declared.
+                self._journal_awaiting_refusal([ev])
+                return True
             if self.policy_active:
                 # Owner policy: only final deliverables ride out. The artifact set is narrowed to
                 # the owner's whitelist (plus any artifact the card marks final); every suppressed
@@ -2122,6 +2206,18 @@ class _KanbanNotification:
         decision is a journaled skip, so Telegram sees only the two classes.
         """
         if not self.task or not self.d.get("events"):
+            return
+        if self.component_awaiting_acceptance() and any(
+            str(getattr(ev, "kind", "") or "") == "completed"
+            for ev in self.d.get("events") or ()
+        ):
+            # Same rule as the artifact upload: while a peer card of the component is still
+            # open (acceptance, assembly, delivery) the author must not get the draft's
+            # artifact list either — the terminal card delivers the accepted file.
+            self._journal_awaiting_refusal([
+                ev for ev in self.d.get("events") or ()
+                if str(getattr(ev, "kind", "") or "") == "completed"
+            ])
             return
         try:
             from hermes_cli import kanban_db as _kb
@@ -2334,8 +2430,10 @@ class _KanbanNotification:
                     if not self.passive_session_key:
                         raise RuntimeError(
                             f"kanban notifier: no session to deliver final event of {self.task_id} passively")
+                    awaiting = self._withhold_passive_if_awaiting(events)
                     await persist_kanban_passive_delivery(
-                        self.runner, text=self._passive_final_text(), session_id=self.passive_session_key,
+                        self.runner, text=self._passive_final_text(withhold_artifacts=awaiting),
+                        session_id=self.passive_session_key,
                         notify_category="diagnostic" if self.wake_diagnostic else "result",
                     )
                     for k in sorted(self.passive_final_kinds):
