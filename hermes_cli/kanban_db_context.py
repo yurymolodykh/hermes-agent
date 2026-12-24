@@ -109,6 +109,17 @@ def _ctx_header(lines: list[str], task: Task) -> None:
         lines.append("## Body")
         lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
         lines.append("")
+    # Owner-question early-stop rule (23.12.2026 разбор «Гибридный полёт»: two runs,
+    # 70 minutes and 240 iterations burned guessing at answers the owner gave in 40
+    # minutes). The dispatcher side of the same rule: ``kanban_db_open_inputs``.
+    lines.append("## Правило: нерешённый вопрос владельцу")
+    lines.append(
+        "Если для работы не хватает решения владельца/внешнего входа и вопрос не решён "
+        "в первые 15 минут работы — не продолжай перебор: зафиксируй вопрос в комментарии "
+        "и блокируй карточку с kind=needs_input, приложив дословный вопрос и что уже "
+        "проверено."
+    )
+    lines.append("")
 
 
 def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
