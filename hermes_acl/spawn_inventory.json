@@ -121,9 +121,9 @@
     },
     {
       "path": "hermes_cli/gateway.py",
-      "spawn_sites": 1,
+      "spawn_sites": 2,
       "status": "out-of-scope",
-      "reason": "os.execvp('sleep', ['sleep','infinity']) — a container keep-alive with a fixed argv. Nothing from a turn; also the last statement of a boot path."
+      "reason": "os.execvp('sleep', ['sleep','infinity']) — a container keep-alive with a fixed argv. Nothing from a turn; also the last statement of a boot path. subprocess.run(['bash', _OWNER_GATEWAY_ACTIVATION_SCRIPT, '--note', source]) (930d246639, the owner's sanctioned restart door) — argv is fixed in code: a constant script path owned by the operator (claim + systemctl reload) and a literal source ('cli'/'dashboard'); no turn-controllable string reaches it, so there is no command string to confine and wrap_argv would add nothing. Same category as the keep-alive: a fixed argv decided by us, not by whoever wrote the turn."
     },
     {
       "path": "hermes_cli/main_container.py",

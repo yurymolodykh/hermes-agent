@@ -10,8 +10,9 @@ Two answers are acceptable and both are tested here:
 
 * the file is COPIED into the recipient's own inbox (``{HERMES_HOME}/delivery/<subject-slug>/``),
   which is a file root for that person alone — the returned path is the copy, it downloads for
-  them (200 through the real files router), answers 403 to a third verified user and 401 to an
-  anonymous tab, and the SOURCE is left untouched;
+  them (200 through the real files router), never answers a third verified user with these bytes
+  (403, or at most that person's own same-named file under the 08.12 redirect, f6e4031d1b),
+  answers 401 to an anonymous tab, and the SOURCE is left untouched;
 * the handover is impossible — then the path is DROPPED with a readable reason in ``dropped``,
   never offered as a link.
 
@@ -282,17 +283,52 @@ class TestMediaDeliveryGate:
 
     def test_a_third_user_cannot_download_the_copy(
             self, multi_user, registry, profile_homes, monkeypatch, fs_client_factory):
-        """Д2: the delivered copy is NOT readable by a third verified person (403, not 200)."""
+        """Д2: the delivered copy is NOT readable by a third verified person — at the byte level.
+
+        The status code alone no longer tells the whole story: the 08.12 owner rule (f6e4031d1b,
+        t_8f822292) redirects an out-of-roots download to the requester's OWN same-named file
+        when they own one — and this fixture gives every person a ``secret.txt`` — so a third
+        person may see 200, but only ever their own bytes. The invariant that may never move is
+        that the recipient's copy never crosses. Both branches are pinned:
+        * a name the third person does NOT own anywhere in their roots: hard 403 (the fallback
+          answers None and the original refusal stands);
+        * a name they DO own: 200 with their own bytes, never the recipient's copy.
+        """
         foreign = profile_homes[BOB_ROOT] / "secret.txt"
         out, _ = _filter(foreign, _Source(ALICE), monkeypatch)
         delivered = out[0][0]
+        copy_bytes = Path(delivered).read_bytes()
 
         assert fs_client_factory("alice").get(
-            "/api/fs/download", params={"path": delivered}).status_code == 200
-        assert fs_client_factory("bob").get(
-            "/api/fs/download", params={"path": delivered}).status_code == 403
+            "/api/fs/download", params={"path": delivered}).content == copy_bytes
+
+        # Rewrite bob's own file AFTER the copy was made: if bob's request answers 200 it must
+        # be HIS file (the 08.12 redirect), never the copy sitting in alice's inbox — the copy
+        # holds bob's own bytes, so only a divergence proves which file was actually served.
+        (profile_homes[BOB_ROOT] / "secret.txt").write_text(
+            "bob rewrote his own file", encoding="utf-8")
+        bob_now = (profile_homes[BOB_ROOT] / "secret.txt").read_bytes()
+        response = fs_client_factory("bob").get(
+            "/api/fs/download", params={"path": delivered})
+        assert response.status_code != 200 or response.content == bob_now, (
+            "bob was served the copy from alice's inbox, not his own file")
+
+        response = fs_client_factory("carol").get(
+            "/api/fs/download", params={"path": delivered})
+        assert response.status_code != 200 or response.content != copy_bytes, (
+            "carol received the recipient's copy bytes")
+        if response.status_code == 200:
+            assert response.content == (
+                profile_homes[CAROL_ROOT] / "secret.txt").read_bytes(), (
+                "carol's 200 must be her OWN same-named file (08.12 redirect), nothing else")
+
+        # A name nobody else owns keeps the hard refusal for every third person.
+        unique = profile_homes[BOB_ROOT] / "bob-only-report.txt"
+        unique.write_text("bob only", encoding="utf-8")
+        out2, _ = _filter(unique, _Source(ALICE), monkeypatch)
+        delivered2 = out2[0][0]
         assert fs_client_factory("carol").get(
-            "/api/fs/download", params={"path": delivered}).status_code == 403
+            "/api/fs/download", params={"path": delivered2}).status_code == 403
 
     def test_the_copy_is_refused_to_an_anonymous_caller(
             self, multi_user, registry, profile_homes, monkeypatch, fs_client_factory):
@@ -323,11 +359,27 @@ class TestMediaDeliveryGate:
 
     def test_the_original_foreign_path_still_refuses_her(
             self, multi_user, registry, profile_homes, monkeypatch, fs_client_factory):
-        """The counter-example: the source path itself stays a 403 for the recipient."""
+        """The counter-example: the neighbour's bytes never answer the source path.
+
+        Pre-08.12 this was a bare 403. The owner rule (f6e4031d1b, t_8f822292) redirects an
+        out-of-roots request to the requester's own same-named file when they own one — this
+        fixture gives alice a ``secret.txt`` too — so the invariant is the BYTES: alice may get
+        a 200, but only ever her own file; bob's content never crosses. With no same-named file
+        of her own the original hard refusal stands (the fallback answers None).
+        """
         foreign = profile_homes[BOB_ROOT] / "secret.txt"
+        bob_bytes = foreign.read_bytes()
         response = fs_client_factory("alice").get(
             "/api/fs/download", params={"path": str(foreign)})
-        assert response.status_code == 403
+        assert response.status_code != 200 or response.content != bob_bytes, \
+            "the neighbour's bytes crossed the boundary"
+        if response.status_code == 200:
+            assert response.content == (
+                profile_homes[ALICE_ROOT] / "secret.txt").read_bytes(), \
+                "a 200 here must be alice's OWN same-named file (08.12 redirect)"
+        (profile_homes[ALICE_ROOT] / "secret.txt").unlink()
+        assert fs_client_factory("alice").get(
+            "/api/fs/download", params={"path": str(foreign)}).status_code == 403
 
     def test_an_own_file_is_delivered_unchanged_and_not_copied(self, multi_user, registry,
                                                                profile_homes, monkeypatch):
