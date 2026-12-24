@@ -187,6 +187,16 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
             from gateway.status import consume_planned_stop_marker_for_self
             return consume_planned_stop_marker_for_self()
 
+        # Planned external stop: the code-activation door stops the gateway with `systemctl kill
+        # -s TERM` (RefuseManualStop blocks stop/restart), and a kill is not a stop job — ExecStop
+        # never runs, so no planned-stop marker exists (nightly 24.12: exit 1 → systemd
+        # "exit-code" failure → auto-restart booked as an unclaimed emergency). The door writes
+        # the drain marker as its quiesce-then-stop handshake; while one is active this SIGTERM
+        # IS the planned stop — the same signal _planned_activation() reads for the gate ceiling.
+        def _external_drain_stop() -> bool:
+            from gateway.drain_control import drain_requested
+            return drain_requested()
+
         # Fast (<10ms) sync snapshot: stdlib + /proc, no subprocesses (`ps aux` here once blocked ~3s).
         def _snapshot():
             from gateway.shutdown_forensics import snapshot_shutdown_context
@@ -194,7 +204,9 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
 
         planned_takeover = bool(_best_effort(_takeover, "Takeover marker check failed: %s"))
         planned_stop = received_signal == signal.SIGINT or (
-            not planned_takeover and bool(_best_effort(_planned_stop, "Planned stop marker check failed: %s")))
+            not planned_takeover and (
+                bool(_best_effort(_planned_stop, "Planned stop marker check failed: %s"))
+                or bool(_best_effort(_external_drain_stop, "External drain marker check failed: %s"))))
         # `hermes gateway stop` writes the marker, THEN signals: the planned-stop watcher can consume
         # the marker in between, and the CLI's own SIGTERM must not then read as an external kill.
         if planned_stop:
