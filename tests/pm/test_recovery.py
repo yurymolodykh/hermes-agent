@@ -134,8 +134,12 @@ def test_repair_restores_recorded_plugin_dependencies_without_config(tmp_path, m
             monkeypatch.setattr(recovery, "validate_environment", fail)
         elif failure == "publication":
             monkeypatch.setattr(Facts, "record_state", fail)
-        with pytest.raises((InstallError, ValueError)):
+        with pytest.raises((InstallError, ValueError)) as raised:
             engine.sync_venv(repair=True)
+        if failure == "missing_lock":
+            # The refusal must name the command that actually recovers: repair cannot
+            # replay a lost lock, but an explicit install re-resolves from the tree.
+            assert "hermes pm install" in str(raised.value)
         assert paths.runtime_facts_path().read_bytes() == old_facts
         if failure not in {"corrupt_facts", "empty_environment"}:
             assert selected_venv(core) == old
@@ -157,6 +161,54 @@ def test_repair_restores_recorded_plugin_dependencies_without_config(tmp_path, m
     assert Path(new_fact["resolved_lock"]).read_bytes() == old_lock
     assert old.is_dir() and not (site_packages(old) / "plugin_dep").exists()
     assert config.read_bytes() == config_before
+
+
+def test_explicit_install_recovers_from_lost_recorded_lock(tmp_path, monkeypatch, recovery_graph, capsys):
+    """A recorded generation deleted from disk must not wedge recovery (t_c9046d77).
+
+    A sibling install-state sharing the environments/ directory can collect a
+    generation that only this install's facts reference; the recorded
+    ``resolved_lock`` then names bytes that no longer exist. An explicit install
+    is the documented remedy, so it must re-resolve from the tree lock with a
+    warning — not die on FileNotFoundError reading the dead seed.
+    """
+    from pm import paths
+    from pm import workspace
+    from pm.environments import selected_venv
+
+    engine = importlib.import_module("pm.install")
+    uv = shutil.which("uv")
+    assert uv, "recovery integration requires real uv"
+    core, plugin = recovery_graph
+    monkeypatch.setattr(paths, "repo_root", lambda: core)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("pm._uv._toolchain", lambda **kwargs: (Path(uv), Path(sys.executable)))
+    monkeypatch.setattr(engine, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(workspace, "enabled_member_dirs", lambda: [plugin])
+    env = {**runtime_environment(), "UV_PYTHON": sys.executable, "UV_OFFLINE": "1"}
+    env.pop("UV_NO_CONFIG", None)
+    subprocess.run([uv, "lock"], cwd=core, env=env, capture_output=True, check=True, timeout=60)
+    engine.sync_venv([], explicit=True)
+    old = selected_venv(core)
+    fact = Facts(paths.runtime_facts_path()).get("venv")
+    assert fact is not None
+    assert Path(fact["resolved_lock"]).is_file()
+    # The incident: the whole recorded generation is collected from under this install.
+    shutil.rmtree(Path(fact["environment"]).parent)
+
+    engine.sync_venv([], explicit=True)
+
+    rebuilt = selected_venv(core)
+    assert rebuilt != old and rebuilt.is_dir()
+    new_fact = Facts(paths.runtime_facts_path()).get("venv")
+    assert new_fact is not None
+    assert Path(new_fact["resolved_lock"]).is_file()
+    python = rebuilt / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        [str(python), "-I", "-c", "import core_dep, plugin_dep; print(core_dep.__version__, plugin_dep.__version__)"],
+        cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert "recorded lock unavailable" in capsys.readouterr().err
 
 
 def test_uncertain_profile_selection_skips_sync_but_not_admission_or_recorded_repair(tmp_path, monkeypatch, recovery_graph, caplog):
