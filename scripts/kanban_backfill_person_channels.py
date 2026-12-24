@@ -94,9 +94,10 @@ def backfill(db_path: Path, *, dry_run: bool, journal: Optional[Path]) -> dict:
                 if "local" not in {p for p, _ in before} and row["origin_platform"] == "local" \
                         and (row["origin_chat_id"] or "").strip():
                     report["local_added"].append(task_id)
-                for target in kc.notify_targets(subject):
-                    if (target["platform"], target["chat_id"]) not in before:
-                        report["telegram_added"].append(task_id)
+                if person:  # ensure_person_channels writes telegram subs only for a registry person
+                    for target in kc.notify_targets(subject):
+                        if (target["platform"], target["chat_id"]) not in before:
+                            report["telegram_added"].append(task_id)
                 continue
             # The setting-chat subscription first: the origin binding IS the address.
             if "local" not in {p for p, _ in before} and row["origin_platform"] == "local" \

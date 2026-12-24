@@ -255,3 +255,20 @@ def test_person_subject_is_empty_when_registry_unusable(monkeypatch):
     monkeypatch.setattr(hb, "load_cached", _boom)
     assert kc.person_subject("uid:1001") == ""
 
+
+def test_person_subject_a_broken_stamp_does_not_shadow_a_valid_one(monkeypatch):
+    # t_106855bb (F5 of the t_e9e14f27 review): person_of raising on the FIRST stamp
+    # used to return "" and skip the remaining stamps — one corrupt stamp shadowed a
+    # valid one behind it. The refusal is per stamp; the walk continues.
+    import hermes_acl_bindings as hb
+
+    class _FlakyRegistry:
+        def person_of(self, subject):
+            text = str(subject or "").strip()
+            if text == "uid:boom":
+                raise RuntimeError("corrupt stamp")
+            return "person/yury" if text == "uid:1001" else None
+
+    monkeypatch.setattr(hb, "load_cached", lambda: _FlakyRegistry())
+    assert kc.person_subject("uid:boom", "uid:1001") == "person/yury"
+

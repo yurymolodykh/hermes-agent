@@ -2285,8 +2285,11 @@ def test_ensure_person_channels_subscribes_telegram_beside_local(kanban_home, tm
 
         # Idempotent: a second call adds no rows (add_notify_sub is upsert-by-key).
         before = len(kbn.list_notify_subs(conn, tid))
-        kbn.ensure_person_channels(conn, task_id=tid, subject="uid:1001", journal=journal)
+        res2 = kbn.ensure_person_channels(conn, task_id=tid, subject="uid:1001", journal=journal)
         assert len(kbn.list_notify_subs(conn, tid)) == before
+        # t_106855bb (F7): "written" counts NEW rows — an upsert re-write of an
+        # existing row is not a write.
+        assert res2["written"] == 0
     finally:
         conn.close()
 
@@ -2333,6 +2336,23 @@ def test_ensure_person_channels_surface_label_stays_silent(kanban_home, tmp_path
         journal = tmp_path / "journal.jsonl"
 
         res = kbn.ensure_person_channels(conn, task_id=tid, subject="dashboard", journal=journal)
+        assert res == {"written": 0, "person": "", "missing": []}
+        assert kbn.list_notify_subs(conn, tid) == []
+        assert not journal.exists()
+    finally:
+        conn.close()
+
+
+def test_ensure_person_channels_refuses_an_unregistered_bare_number(kanban_home, tmp_path, person_registry):
+    # t_106855bb (F4): delivery_addresses' ``(text,)`` fallback hands any bare number
+    # out as a Telegram address; the person guard must stop it BEFORE a subscription is
+    # written — a number no registry record names belongs to no person to notify.
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="stray number", assignee="worker")
+        journal = tmp_path / "journal.jsonl"
+
+        res = kbn.ensure_person_channels(conn, task_id=tid, subject="999999999", journal=journal)
         assert res == {"written": 0, "person": "", "missing": []}
         assert kbn.list_notify_subs(conn, tid) == []
         assert not journal.exists()

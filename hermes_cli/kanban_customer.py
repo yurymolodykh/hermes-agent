@@ -125,7 +125,7 @@ def person_subject(*stamps: Any) -> str:
             slug = registry.person_of(text)
         except Exception:  # health: allow BLE001 -- same refusal as an unusable registry
             logger.debug("kanban customer: person lookup failed for %r", text, exc_info=True)
-            return ""
+            continue  # a broken stamp must not shadow the valid stamps behind it (t_106855bb)
         if slug:
             return slug
     return ""
@@ -134,9 +134,13 @@ def person_subject(*stamps: Any) -> str:
 def delivery_addresses(subject: Any) -> list[tuple[str, str]]:
     """``(platform, chat_id)`` pairs *subject* is reachable on, per the bindings registry.
 
-    Fail closed: an absent/corrupt registry or a subject no record names answers ``[]`` — a
-    card with no provable address simply has no customer subscription, which is exactly
-    today's behaviour.
+    Fail closed: an absent/corrupt registry answers ``[]``. A subject no record names
+    answers ``[]`` too — unless the subject itself parses as an address (a bare number,
+    ``tg:<id>``): the ``(text,)`` fallback hands it out as its own address, which is how
+    the owner's un-prefixed bootstrap stamp resolves. The subscription boundary
+    (``kanban_db_notify.ensure_person_channels``) refuses such an address without a
+    person behind it — a card with no provable person has no customer subscription,
+    which is exactly today's behaviour.
     """
     text = str(subject or "").strip()
     if not text:

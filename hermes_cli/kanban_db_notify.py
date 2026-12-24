@@ -306,6 +306,15 @@ def list_notify_subs(
     return out
 
 
+def _person_sub_keys(conn: sqlite3.Connection, task_id: str) -> set[tuple[str, str, str]]:
+    """The card's subscription key set — what :func:`ensure_person_channels` diffs to
+    count NEW rows; an upsert re-write of an existing key is not a write (t_106855bb)."""
+    return {
+        (str(s.get("platform") or "").strip().lower(), str(s.get("chat_id") or ""), str(s.get("thread_id") or ""))
+        for s in list_notify_subs(conn, task_id)
+    }
+
+
 def ensure_person_channels(
     conn: sqlite3.Connection,
     *,
@@ -322,10 +331,14 @@ def ensure_person_channels(
     function only VERIFIES it is there. When the person cannot be reached on one of
     the two channels the reason is journalled to the delivery journal — "nothing
     arrived" must never be indistinguishable from "nobody has that channel"
-    (t_e9e14f27). A subject no registry record names (a surface label) is not a
-    person: nothing is written and nothing is journalled.
+    (t_e9e14f27). A subject no registry record names is not a person — neither a
+    surface label nor a bare number the ``(text,)`` fallback would hand out as an
+    address: the person check gates the whole write, so nothing is written and
+    nothing is journalled (t_106855bb).
 
-    Returns ``{"written": n_new_subs, "person": slug, "missing": [platform, ...]}``.
+    Returns ``{"written": n_new_subs, "person": slug, "missing": [platform, ...]}``
+    where ``written`` counts rows this call actually INSERTED — re-subscribing an
+    existing key is an upsert, not a write.
     """
     from hermes_cli import kanban_customer as kc
 
@@ -334,12 +347,14 @@ def ensure_person_channels(
     if not text:
         return result
     result["person"] = kc.person_subject(text)
-    for target in kc.notify_targets(text, task_id=task_id):
-        add_notify_sub(conn, task_id=task_id, **target)
-        result["written"] += 1
     if not result["person"]:
         return result
-    have = {str(sub.get("platform") or "").strip().lower() for sub in list_notify_subs(conn, task_id)}
+    before = _person_sub_keys(conn, task_id)
+    for target in kc.notify_targets(text, task_id=task_id):
+        add_notify_sub(conn, task_id=task_id, **target)
+    after = _person_sub_keys(conn, task_id)
+    result["written"] = len(after - before)
+    have = {platform for platform, _, _ in after}
     for platform, present in (("telegram", "telegram" in have), ("local", bool({"local", "tui"} & have))):
         if present:
             continue
