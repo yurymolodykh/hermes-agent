@@ -257,8 +257,10 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: st
     failure path instead of a silent empty success.
 
     The cause prose is scrubbed once (``_redact_degraded_text``) and the SAME scrubbed text feeds
-    both user-facing fields, ``degraded_reason`` and ``notice``. The legacy ``data.backend_error``
-    is deliberately left raw, where that text already lived before this marker existed.
+    both user-facing fields, ``degraded_reason`` and ``notice``; ``data.primary_error`` is scrubbed
+    from the same cause for the same reason — a provider can echo its own key into its error. The
+    legacy ``data.backend_error`` is deliberately left raw, where that text already lived before
+    this marker existed.
 
     ``served_from`` can be a routing label rather than a backend (``managed_primary`` means "the
     managed Firecrawl fallback answered"); ``primary`` then names the backend that actually failed,
@@ -272,8 +274,13 @@ def _annotate_degraded(resp: dict, served_from: str, explanation: str, cause: st
     data.update({field: served_from, "status": "degraded", "backend_error": explanation})
     if primary:
         # Provenance for the top-level marker: which backend failed and with what error, kept
-        # separate from the routing label so a reader cannot mistake one for the other.
-        data.update({"primary_backend": primary_name, "primary_error": (cause or "")[:300]})
+        # separate from the routing label so a reader cannot mistake one for the other. Scrubbed
+        # like the prose fields; the scrub runs BEFORE the length cut so a cut landing inside a
+        # secret cannot leave a fragment no redactor pattern recognises.
+        data.update({
+            "primary_backend": primary_name,
+            "primary_error": _redact_degraded_text(cause or "")[:300],
+        })
     # Top-level markers too: an agent that reads the response as text (and a program that only
     # checks ``success``) must be able to see that the results came from a fallback, not from the
     # configured backend. ``notice`` states it in one sentence; both fields quote the scrubbed cause.

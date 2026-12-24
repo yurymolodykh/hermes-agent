@@ -433,6 +433,50 @@ class TestTopLevelDegradationContract:
         # Legacy contract untouched: the raw provider text still lands where it always did.
         assert token in out["data"]["backend_error"]
 
+    def test_managed_fallback_primary_error_is_scrubbed(self, monkeypatch):
+        """``data.primary_error`` quotes the failing primary's error, so it passes the redactor.
+
+        Same leak class as ``degraded_reason``/``notice`` (a provider can echo its key into its
+        error), but this provenance field kept the raw cause. The legacy ``data.backend_error``
+        stays raw by contract — the assertion below pins that boundary, it is not an oversight.
+        """
+        monkeypatch.setattr(
+            "agent.web_search_provider.get_provider_env",
+            lambda name: "",  # no direct Perplexity key → managed fallback is allowed
+        )
+        monkeypatch.setattr(web_tools, "_managed_web_search", lambda: True)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: True)
+        token = "pplx-" + "S" * 30
+
+        class _LeakyPerplexity(_KeyedBoomProvider):
+            name = "perplexity"
+
+            def search(self, query, limit=5):
+                return {"success": False, "error": f"HTTP 401 invalid api key {token}"}
+
+        class _ManagedFirecrawl(_KeyedBoomProvider):
+            name = "firecrawl"
+
+            def search(self, query, limit=5):
+                return _ring_ok("firecrawl")
+
+        def _provider(name):
+            return _LeakyPerplexity() if name == "perplexity" else _ManagedFirecrawl()
+
+        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr("agent.web_search_registry.get_provider", _provider)
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "perplexity"})
+        out = json.loads(web_tools.web_search_tool("q", limit=2))
+
+        assert out["degraded"] is True
+        assert out["data"]["primary_error"], "the provenance field must keep the cause"
+        assert token not in out["data"]["primary_error"]
+        assert "401" in out["data"]["primary_error"]   # the cause still reads as a cause
+        # Neighbouring contracts unchanged: prose fields stay scrubbed, backend_error stays raw.
+        assert token not in out["degraded_reason"]
+        assert token not in out["notice"]
+        assert token in out["data"]["backend_error"]
+
 
 class TestExtractRescue:
     async def _dispatch(self, monkeypatch, provider, urls):
