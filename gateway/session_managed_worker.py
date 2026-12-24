@@ -522,6 +522,23 @@ def _launch_env_only_credentials(home, env):
     return {k: v for k, v in missing.items() if k not in plain}
 
 
+def _pin_worker_generation(env: dict | None) -> dict | None:
+    """Pin a spawned worker to the dependency generation THIS gateway activated at boot.
+
+    A ``facts.json`` switch made after the gateway started must not leave the worker on a
+    generation the gateway itself is not running (the gateway cannot re-activate without a
+    restart). No-op when this process never activated a generation (a test, a non-PM launch):
+    the worker then follows the committed selection exactly as before. When *env* is ``None``
+    (a single-profile worker inherits the launch environ) the marker is added to a copy of
+    ``os.environ`` — the same content the child would have inherited, plus the pin.
+    """
+    from pm.environments import PINNED_GENERATION_ENV, activated_generation
+    generation = activated_generation()
+    if not generation:
+        return env
+    return {**(os.environ if env is None else env), PINNED_GENERATION_ENV: generation}
+
+
 def _interrupted_before_bootstrap(authority, row, cause=None):
     authority.pending_results[row['admission_id']] = {
         'result': {'final_response': '', 'interrupted': True, **({'interrupt_message': cause} if cause else {})},
@@ -660,6 +677,7 @@ async def _spawn_registered_worker(authority, ref, row):
     generation = row.get('generation')
     try:
         env = await asyncio.to_thread(_worker_env, authority)
+        env = _pin_worker_generation(env)
         cwd = (await asyncio.to_thread(Path(__file__).resolve)).parents[1]
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
