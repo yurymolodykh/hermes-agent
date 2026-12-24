@@ -153,7 +153,7 @@ def _scan_db(path: Path, route: str, cutoff: float) -> tuple[dict[int, int], dic
     return by_key, by_session
 
 
-def _scan(cfg: Any, bindings: dict[str, Any], ids: tuple[int, ...], route: str,
+def _scan(cfg: Any, bindings: Optional[dict[str, Any]], ids: tuple[int, ...], route: str,
           now: float) -> Optional[TokenLoad]:
     from agent.kanban_key_pool import key_pool_path
 
@@ -175,10 +175,11 @@ def _scan(cfg: Any, bindings: dict[str, Any], ids: tuple[int, ...], route: str,
             source="ledger",
         )
     # No attribution yet: estimate through the bindings (interim until the
-    # gateway restart makes key_id real — see the module docstring).
+    # gateway restart makes key_id real — see the module docstring). A caller
+    # with no bindings to offer (card keys) has no estimate: ``None``.
     key_tokens = {kid: 0 for kid in ids}
     seen = False
-    for session_id, entry in bindings.items():
+    for session_id, entry in (bindings or {}).items():
         kid = entry.get("key_id")
         tokens = sessions.get(str(session_id), 0)
         if kid in key_tokens and tokens:
@@ -189,16 +190,26 @@ def _scan(cfg: Any, bindings: dict[str, Any], ids: tuple[int, ...], route: str,
     return TokenLoad(key_tokens=key_tokens, session_tokens=sessions, source="bindings")
 
 
-def token_load(cfg: Any, bindings: dict[str, Any], *, now: Optional[float] = None) -> Optional[TokenLoad]:
-    """Tokens each background key carried in the last 24 h, or ``None``.
+def token_load(
+    cfg: Any,
+    bindings: Optional[dict[str, Any]],
+    *,
+    now: Optional[float] = None,
+    key_ids: Optional[tuple[int, ...]] = None,
+) -> Optional[TokenLoad]:
+    """Tokens each pooled key carried in the last 24 h, or ``None``.
 
     ``None`` (no journal data, unreadable stores, any plumbing failure) tells
     the caller to keep balancing by weight. Cached per (key set, route) for
     ``CACHE_TTL_SECONDS``; a concurrent refresh returns the previous (possibly
     stale) answer rather than stacking scans on the same hot path.
+
+    ``key_ids`` widens the answer beyond the background group (ЛЕТОВО-БАЛАНС
+    4/5 asks the same question for the card keys, where the caller has no
+    bindings to offer and passes ``bindings=None`` — ledger source only).
     """
     try:
-        ids = tuple(sorted(cfg.background_key_ids))
+        ids = tuple(sorted(key_ids if key_ids is not None else cfg.background_key_ids))
         if not ids:
             return None
         route = route_substr(cfg.base_url)

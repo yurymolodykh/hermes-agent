@@ -565,8 +565,9 @@ def _pick_key(
     occupied: Dict[int, List[Dict[str, Any]]],
     last_key_id: Optional[int],
     usage: Optional[Dict[str, Any]] = None,
+    tokens: Optional[Dict[int, int]] = None,
 ) -> int:
-    """Choose the next card key: least loaded, then least busy, then round-robin.
+    """Choose the next card key: least loaded, then least burned, then round-robin.
 
     Three rules, in this order — the owner asked for both the rotation (card
     K4-Р, 2026-11-08: «чтобы ключи постоянно ротировались, а не всегда
@@ -576,14 +577,16 @@ def _pick_key(
     1. **Least loaded.** The key with the fewest occupied slots wins. That is
        what spreads two cards of a two-slot key onto two *different* keys
        while there are free keys, instead of filling #2's second slot first.
-    2. **Least busy today.** Among the equally loaded candidates, prefer the
-       key with the smallest accumulated ``busy_seconds`` (the time its slots
-       were actually held today), inside a ``_USAGE_TOLERANCE_SECONDS``
-       tolerance. Load alone cannot see that one key has already served a
-       three-hour card while another served none — counting hand-outs would
-       not see it either. The tolerance is what keeps the metric from
-       over-fitting: two keys within a minute of each other are *equally*
-       busy, and the ring should keep turning instead of alternating on noise.
+    2. **Least burned today.** Among the equally loaded candidates, prefer the
+       key that actually carried the fewest tokens in the last 24 h
+       (``tokens`` from the usage ledger, ЛЕТОВО-БАЛАНС 4/5: busy seconds are
+       blind to token intensity). When the ledger is not attributing
+       (``tokens`` absent or all zero) the metric falls back to the smallest
+       accumulated ``busy_seconds`` inside a ``_USAGE_TOLERANCE_SECONDS``
+       tolerance — the pre-token rule, byte for byte. The tolerance is what
+       keeps the busy-time metric from over-fitting: two keys within a minute
+       of each other are *equally* busy, and the ring should keep turning
+       instead of alternating on noise.
     3. **Round-robin.** Among the survivors, prefer the first key *after*
        ``last_key_id`` in ascending id order, wrapping at the end — the same
        cursor as before, so a pool with no history still rotates exactly as it
@@ -597,7 +600,11 @@ def _pick_key(
     """
     least = min(len(occupied.get(kid) or []) for kid in free)
     candidates = [kid for kid in free if len(occupied.get(kid) or []) == least]
-    if usage:
+    tok = {kid: int(tokens.get(kid, 0) or 0) for kid in candidates} if tokens else {}
+    if tok and any(tok.values()):
+        cheapest = min(tok.values())
+        candidates = [kid for kid in candidates if tok[kid] == cheapest]
+    elif usage:
         today = _usage.usage_today(None)
         busy = {kid: _usage.lookup(usage, kid, today) for kid in candidates}
         cheapest = min(busy.values())
@@ -1176,11 +1183,13 @@ def reserve_for_card(
                 f"quarantine with `hermes kanban keypool clear`."
             )
 
-        # Rotation, not ``free[0]``: least-loaded key wins, round-robin breaks
-        # ties (see :func:`_pick_key`). The cursor is the last key actually
-        # handed out and it is persisted in this same state file, so a
-        # restarted process keeps turning the same ring.
-        key_id = _pick_key(free, occupied, state.get("rr_cursor"), state.get("usage"))
+        # Rotation, not ``free[0]``: least-loaded key wins, the least-burned
+        # key breaks ties (ledger tokens, else busy seconds), round-robin
+        # breaks ties under that (see :func:`_pick_key`). The cursor is the
+        # last key actually handed out and it is persisted in this same state
+        # file, so a restarted process keeps turning the same ring.
+        key_id = _pick_key(free, occupied, state.get("rr_cursor"), state.get("usage"),
+                           tokens=_usage.card_token_loads(cfg))
         expires_at = int(now + ttl)
         entry = reservations.get(str(key_id))
         if not isinstance(entry, dict):

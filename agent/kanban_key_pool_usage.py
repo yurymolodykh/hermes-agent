@@ -20,6 +20,7 @@ reservation machinery beyond a plain state dict.
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime
 from datetime import timedelta
@@ -27,6 +28,8 @@ from datetime import timezone
 from typing import Any
 from typing import Dict
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 #: Moscow is UTC+3 with no DST, so a fixed offset is exact rather than a
 #: shortcut. A host-local date would make the bucket boundary depend on where
@@ -37,6 +40,33 @@ USAGE_TZ = timezone(timedelta(hours=3))
 #: loaded, so the round-robin keeps turning instead of alternating on rounding
 #: noise between reservations that were seconds apart.
 USAGE_TOLERANCE_SECONDS = 60.0
+
+
+def card_token_loads(cfg: Any) -> Optional[Dict[int, int]]:
+    """Daily tokens per key from the usage ledger, or ``None`` when unmeasurable.
+
+    ЛЕТОВО-БАЛАНС 4/5: the card picker prefers the key that actually carried
+    the fewest tokens today over the key that merely held slots longest —
+    busy seconds are blind to token intensity (one cached 200k-token turn
+    outweighs an hour of small calls; the 25.12 snapshot showed a ~19x
+    per-card spread at equal busy time).
+
+    Ledger source only (``bindings=None``): card keys have no durable
+    session→key binding (a reservation dies with its run), so when the ledger
+    is not yet attributing (gateway predating the key_id columns, legacy
+    store) the honest answer is ``None`` and the caller keeps the busy-time
+    rule. A wrong token number must never beat a true busy-time number.
+    """
+    try:
+        from agent.kanban_key_pool_tokens import token_load
+
+        loads = token_load(cfg, None, key_ids=tuple(cfg.card_key_ids))
+    except Exception:  # pragma: no cover — picking degrades to busy time, never breaks
+        logger.debug("card token load unavailable; picking by busy seconds", exc_info=True)
+        return None
+    if loads is None:
+        return None
+    return {int(kid): int(tokens) for kid, tokens in loads.key_tokens.items()}
 
 
 def usage_today(now: Optional[float] = None) -> str:
