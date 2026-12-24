@@ -3699,6 +3699,26 @@ class EmptyCompletionError(ValueError):
         )
 
 
+class DeclaredOutputMissingError(ValueError):
+    """``complete_task`` refused: the card body declares ``ВЫХОД: /abs/path``
+    and that file exists on disk, but the completion did not carry it in
+    ``metadata["artifacts"]`` — the declared deliverable would be lost silently
+    (t_7a38d454: the completed event had no artifacts while the verdict file
+    sat on disk). A ``ValueError`` so tool error handlers treat it as
+    recoverable: the worker retries with ``kanban_complete(artifacts=[...])``.
+    """
+
+    def __init__(self, missing: list[str]):
+        self.missing = list(missing)
+        super().__init__(
+            "Объявленный ВЫХОД не передан в артефактах завершения: "
+            + ", ".join(missing)
+            + "; вызовите kanban_complete(artifacts=["
+            + ", ".join(json.dumps(p, ensure_ascii=False) for p in missing)
+            + "])"
+        )
+
+
 class ArtifactPreservationError(RuntimeError):
     """Raised when a declared scratch deliverable cannot be preserved."""
 
@@ -3787,7 +3807,11 @@ def complete_task(
     Completions from non-review statuses need evidence: a stripped ``result``
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    auditable event. Approving a card out of ``review`` stays exempt. When the
+    body declares ``ВЫХОД: /abs/path`` and that file exists on disk, dropping
+    it from ``metadata["artifacts"]`` raises :class:`DeclaredOutputMissingError`
+    (see :func:`_gate_declared_output`); ``force=True`` and soft-finish closes
+    are exempt.
     """
     now = int(time.time())
     from hermes_cli.kanban_md_enforcement import check_completion, MarkdownEnforcementError
@@ -3826,6 +3850,7 @@ def complete_task(
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
+    _gate_declared_output(conn, task_id, metadata, force=force)
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
@@ -4154,6 +4179,79 @@ def _gate_empty_completion(
             },
         )
     raise EmptyCompletionError(task_id)
+
+
+def _declared_output_paths(body: Optional[str]) -> list[str]:
+    """Absolute paths the card body declares as ``ВЫХОД:``/``OUTPUT:`` output.
+
+    Same line regex as the card-form gate (``card_form_gate._OUTPUT_LINE``);
+    each line splits on ``|``/``,``, and the first absolute-looking token of
+    each part is taken — so prose after the path ("``ВЫХОД: /tmp/report.md —
+    итог``") doesn't poison it, and a prose-only line ("``ВЫХОД: вердикт в
+    итоговом сообщении``") declares nothing.
+    """
+    from hermes_cli.card_form_gate import _OUTPUT_LINE
+    paths: list[str] = []
+    for match in _OUTPUT_LINE.finditer(body or ""):
+        for part in re.split(r"[|,]", match.group(1)):
+            for token in part.split():
+                candidate = token.strip().strip("`*\"'()[]{}«»").rstrip(".,;:!?")
+                if candidate.startswith("/") and candidate not in paths:
+                    paths.append(candidate)
+                    break
+    return paths
+
+
+def _gate_declared_output(
+    conn: sqlite3.Connection,
+    task_id: str,
+    metadata: Optional[dict],
+    *,
+    force: bool = False,
+) -> None:
+    """Refuse a completion that drops the file the card body declared as output.
+
+    A ``ВЫХОД: /abs/path`` line in the body is a deliverable promise; closing
+    without carrying that path in ``metadata["artifacts"]`` loses the
+    deliverable silently (t_7a38d454: the completed event had no artifacts
+    while the verdict file sat on disk). Only absolute paths that exist on
+    disk are gated — a prose ВЫХОД line, a relative path, or a never-written
+    file leave the completion untouched (no file, no gate). Forced closes are
+    exempt: a soft finish (``soft_finish_forced``/``forced_close_reason`` in
+    metadata) and an operator ``force=True`` have no worker left to fix the
+    call, and blocking them would jam the board.
+    """
+    if force:
+        return
+    if isinstance(metadata, dict) and (
+        metadata.get("soft_finish_forced") or metadata.get("forced_close_reason")
+    ):
+        return
+    row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    declared = _declared_output_paths(row["body"] if row is not None else None)
+    if not declared:
+        return
+    delivered: set[str] = set()
+    if isinstance(metadata, dict):
+        raw_artifacts = metadata.get("artifacts")
+        if isinstance(raw_artifacts, (list, tuple)):
+            for item in raw_artifacts:
+                if isinstance(item, str) and item.strip():
+                    delivered.add(os.path.realpath(os.path.expanduser(item.strip())))
+    missing: list[str] = []
+    for path in declared:
+        if not os.path.exists(path):
+            continue  # no file — no gate
+        if os.path.realpath(path) in delivered:
+            continue
+        missing.append(path)
+    if not missing:
+        return
+    with write_txn(conn):
+        _append_event(
+            conn, task_id, "completion_blocked_declared_output", {"missing": missing},
+        )
+    raise DeclaredOutputMissingError(missing)
 
 
 def _stage_completion_artifacts(
