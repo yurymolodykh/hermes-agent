@@ -11,15 +11,19 @@ that keeps the prompt cache intact:
   cached prefix away and re-bills the whole context as ``input``. So the first
   resolution pins a key to ``session_id`` and every later resolution returns
   the same one — no rotation inside a session, ever.
-* **The pin is chosen by load.** The pin goes to the key with the least
-  accumulated ``weight`` of the sessions already bound to it; ties break by a
-  persisted round-robin cursor. ``weight`` is a per-resolution counter — a
-  cheap proxy for volume that must not read ``state.db`` on the hot path.
+* **The pin is chosen by load.** Load is the daily token burn per key from
+  the usage journal (:mod:`agent.kanban_key_pool_tokens`, TTL-cached so the
+  hot path never re-scans the journal per call); the pin goes to the
+  least-burned key, ties break by a persisted round-robin cursor. The
+  per-resolution ``weight`` counter stays as the tie-breaker between
+  token-equal keys and as the whole metric when the journal cannot answer
+  (no ledger rows yet, unreadable store) — the pre-token behaviour.
 * **Moving a session is the exception.** Only when the imbalance is real
-  (``max - min > skew_ratio * avg``) *and* the move is cache-cheap: the session
-  has been idle longer than ``rebind_idle_seconds`` (its cache is cold anyway)
-  or it has been bound longer than ``rebind_hard_seconds`` (the backstop for a
-  session that never goes quiet).
+  (``max - min > skew_ratio * avg``, measured in daily tokens when the
+  journal answers, in weight otherwise) *and* the move is cache-cheap: the
+  session has been idle longer than ``rebind_idle_seconds`` (its cache is
+  cold anyway) or it has been bound longer than ``rebind_hard_seconds``
+  (the backstop for a session that never goes quiet).
 * **A call with no session rotates the ring.** It has no cache to protect and
   no binding row to balance on, so it takes the next key on the persisted
   ``background_rr_cursor`` ring instead of the least-loaded key: a weight pick
@@ -34,6 +38,7 @@ ratchet and this is a self-contained topic. The facade keeps the public names
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any
@@ -72,6 +77,25 @@ def _as_int(raw: Any) -> Optional[int]:
     try:
         return None if raw is None else int(raw)
     except (TypeError, ValueError):
+        return None
+
+
+def _token_loads(cfg: Any, bindings: dict[str, dict[str, Any]]) -> Any:
+    """Daily per-key token load, or ``None`` when the journal cannot answer.
+
+    Never raises: a missing or broken journal keeps the weight-based
+    behaviour that predates token balancing (ЛЕТОВО-БАЛАНС 3/5). The scan is
+    TTL-cached inside :mod:`agent.kanban_key_pool_tokens`, so this is cheap
+    on every resolution.
+    """
+    try:
+        from agent.kanban_key_pool_tokens import token_load
+
+        return token_load(cfg, bindings)
+    except Exception:  # pragma: no cover - the module itself never raises
+        logging.getLogger(__name__).debug(
+            "background token load failed; balancing by weight", exc_info=True
+        )
         return None
 
 
@@ -126,6 +150,9 @@ def binding_for_session(
         state = kp._read_state(path)
         bindings: Dict[str, Dict[str, Any]] = state.setdefault("background_bindings", {})
         weights = _key_weights(bindings, ids)
+        # Only sessions balance on the journal; an unbound call rotates the
+        # ring and must not pay for a scan it will not use.
+        loads = _token_loads(cfg, bindings) if session is not None else None
 
         chosen: Optional[int] = None
         if session is not None:
@@ -135,7 +162,7 @@ def binding_for_session(
                 # An existing pin is honoured... unless the load got skewed
                 # while this session was cache-cold.
                 chosen = _maybe_rebind(
-                    cfg, state, bindings, weights, session, chosen, stamp
+                    cfg, state, bindings, weights, session, chosen, stamp, loads
                 )
 
         wrote = False
@@ -146,7 +173,7 @@ def binding_for_session(
                 chosen = _rotate_unbound(state, ids)
                 wrote = True
             else:
-                chosen = _pick_least_loaded(state, weights, ids)
+                chosen = _pick_least_loaded(state, weights, ids, loads)
                 bindings[session] = {
                     "key_id": chosen,
                     "assigned_at": stamp,
@@ -238,11 +265,26 @@ def _key_weights(bindings: Dict[str, Dict[str, Any]], ids: List[int]) -> Dict[in
 
 
 def _pick_least_loaded(
-    state: Dict[str, Any], weights: Dict[int, float], ids: List[int]
+    state: Dict[str, Any],
+    weights: Dict[int, float],
+    ids: List[int],
+    loads: Any = None,
 ) -> int:
-    """Least total weight; ties go round-robin after the persisted cursor."""
-    lowest = min(weights.values())
-    tied = [kid for kid in ids if weights[kid] == lowest]
+    """Least daily tokens (fallback: least weight); ties go round-robin.
+
+    Token mode (ЛЕТОВО-БАЛАНС 3/5): the journal says what each key actually
+    carried in the last 24 h, so the fresh pin goes to the least-burned key
+    and ``weight`` only breaks ties between token-equal keys. With no journal
+    data the answer is exactly the pre-token behaviour.
+    """
+    tokens = loads.key_tokens if loads is not None else {}
+    use_tokens = bool(tokens) and any(int(tokens.get(kid, 0)) for kid in ids)
+
+    def rank(kid: int) -> tuple[int, float]:
+        return (int(tokens.get(kid, 0)) if use_tokens else 0, weights[kid])
+
+    lowest = min(rank(kid) for kid in ids)
+    tied = [kid for kid in ids if rank(kid) == lowest]
     if len(tied) == 1:
         return tied[0]
     try:
@@ -270,6 +312,7 @@ def _maybe_rebind(
     session: str,
     current: int,
     now: float,
+    loads: Any = None,
 ) -> int:
     """Move ``session`` off ``current`` when the load is skewed and it is cheap.
 
@@ -277,21 +320,24 @@ def _maybe_rebind(
     justified). One move per resolution at most: a sweep of every session on
     the hot path would turn a chat turn into a state-file rewrite of the whole
     key population.
+
+    With journal data the skew, the hot/cold keys and the price of the move
+    are all measured in daily tokens (``_maybe_rebind_tokens``); without it
+    every quantity stays the pre-token weight.
     """
     ids = list(cfg.background_key_ids)
+    tokens = loads.key_tokens if loads is not None else {}
+    if bool(tokens) and any(int(tokens.get(kid, 0)) for kid in ids):
+        return _maybe_rebind_tokens(
+            cfg, state, bindings, weights, session, current, now, loads, ids
+        )
     spread, _average = skew(bindings, ids)
     if spread <= float(cfg.skew_ratio) * _average:
         return current
     if current != max(ids, key=lambda kid: weights[kid]):
         return current
     entry = bindings.get(session) or {}
-    last_seen = entry.get("last_seen")
-    assigned_at = entry.get("assigned_at")
-    idle_for = (now - float(last_seen)) if last_seen is not None else 0.0
-    bound_for = (now - float(assigned_at)) if assigned_at is not None else 0.0
-    if idle_for <= float(cfg.rebind_idle_seconds) and bound_for <= float(
-        cfg.rebind_hard_seconds
-    ):
+    if not _cache_cold(entry, now, cfg):
         return current
     target = min(ids, key=lambda kid: weights[kid])
     if target == current:
@@ -308,6 +354,64 @@ def _maybe_rebind(
         return current
     # The session's weight travels with it: it measures *this session's* volume,
     # and the account that served it is exactly what the balance is about.
+    entry["key_id"] = target
+    entry["assigned_at"] = now
+    bindings[session] = entry
+    state["background_bindings"] = bindings
+    return target
+
+
+def _cache_cold(entry: dict[str, Any], now: float, cfg: Any) -> bool:
+    """Idle past ``rebind_idle_seconds`` or bound past ``rebind_hard_seconds``."""
+    last_seen = entry.get("last_seen")
+    assigned_at = entry.get("assigned_at")
+    idle_for = (now - float(last_seen)) if last_seen is not None else 0.0
+    bound_for = (now - float(assigned_at)) if assigned_at is not None else 0.0
+    return idle_for > float(cfg.rebind_idle_seconds) or bound_for > float(
+        cfg.rebind_hard_seconds
+    )
+
+
+def _maybe_rebind_tokens(
+    cfg: Any,
+    state: dict[str, Any],
+    bindings: dict[str, dict[str, Any]],
+    weights: dict[int, float],
+    session: str,
+    current: int,
+    now: float,
+    loads: Any,
+    ids: list[int],
+) -> int:
+    """The same gate as the weight path, every quantity in daily tokens.
+
+    Skew, hot key, cold target and the price of the move are measured in the
+    unit the owner wants equalised (tokens), not in resolution counts. A
+    session with no measured tokens in the window is never moved: its hop
+    cannot improve the token spread we balance on, so it would only pay the
+    cache price — the fresh-session picker handles the future instead.
+    """
+    vals = {kid: int(loads.key_tokens.get(kid, 0)) for kid in ids}
+    spread = max(vals.values()) - min(vals.values())
+    if spread <= float(cfg.skew_ratio) * (sum(vals.values()) / len(vals)):
+        return current
+    if current != max(ids, key=lambda kid: (vals[kid], weights[kid])):
+        return current
+    entry = bindings.get(session) or {}
+    if not _cache_cold(entry, now, cfg):
+        return current
+    target = min(ids, key=lambda kid: (vals[kid], weights[kid]))
+    if target == current:
+        return current
+    moved = int((loads.session_tokens or {}).get(session, 0))
+    if moved <= 0:
+        return current
+    moved = min(moved, vals[current])
+    after = dict(vals)
+    after[current] -= moved
+    after[target] += moved
+    if max(after.values()) - min(after.values()) >= spread:
+        return current
     entry["key_id"] = target
     entry["assigned_at"] = now
     bindings[session] = entry
