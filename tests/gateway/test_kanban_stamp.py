@@ -50,6 +50,11 @@ def _schema(conn: sqlite3.Connection) -> None:
             filename TEXT,
             stored_path TEXT
         );
+        CREATE TABLE task_links (
+            parent_id TEXT NOT NULL,
+            child_id TEXT NOT NULL,
+            PRIMARY KEY (parent_id, child_id)
+        );
         """
     )
 
@@ -86,6 +91,10 @@ def _verdict_run(conn, tid, **fields):
         "VALUES (?,?,?,?,?,?)",
         (tid, "09-independent-reviewer", "done", "completed", json.dumps(fields), 1700000100),
     )
+
+
+def _link(conn, parent, child):
+    conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?,?)", (parent, child))
 
 
 def _stamp(conn, tid):
@@ -195,6 +204,64 @@ def test_mission_first_line_counts_verified_among_closed(capsys):
     assert "с приёмкой 1 из 3" in line
     assert "миссия mroot" in line
     assert any(k in line for k in (STAMP_CHECKED, STAMP_NO_VERDICT, STAMP_WORKING))
+
+
+def test_mission_negative_without_successor_stays_not_accepted(capsys):
+    """Отрицательный вердикт без приёмки-наследника: миссия остаётся «НЕ ПРИНЯТО»."""
+    conn = _new()
+    _card(conn, "r1", status="done")
+    _verdict_run(conn, "r1", verdict="revision_required")
+    line = ks.mission_first_line(conn, [{"id": "r1", "status": "done"}], task_id="m1only")
+    print("CASE mission negative-no-successor:\n" + line)
+    assert line.splitlines()[0].startswith(STAMP_WORKING)
+    assert "НЕ ПРИНЯТО" in line
+    assert "есть отрицательный/неоднозначный вердикт" in line
+
+
+def test_mission_negative_cleared_by_closed_positive_child(capsys):
+    """Отрицательный вердикт снят закрытой приёмкой-ребёнком с положительным вердиктом:
+    состояние миссии без «НЕ ПРИНЯТО» (живой случай t_7d868e7a → t_18c88a04)."""
+    conn = _new()
+    _card(conn, "r1", status="done")
+    _verdict_run(conn, "r1", verdict="revision_required")
+    _card(conn, "acc1", status="done")
+    _verdict_run(conn, "acc1", verdict="approved")
+    _link(conn, "r1", "acc1")
+    cards = [{"id": "r1", "status": "done"}, {"id": "acc1", "status": "done"}]
+    line = ks.mission_first_line(conn, cards, task_id="mroot")
+    print("CASE mission negative-cleared-by-child:\n" + line)
+    assert "НЕ ПРИНЯТО" not in line
+    assert "есть отрицательный/неоднозначный вердикт" not in line
+    assert "с приёмкой 1 из 2" in line
+
+
+def test_mission_negative_with_closed_nonpositive_child_stays_not_accepted(capsys):
+    """Наследник закрыт, но без положительного вердикта — возврат НЕ снимается."""
+    conn = _new()
+    _card(conn, "r1", status="done")
+    _verdict_run(conn, "r1", verdict="revision_required")
+    _card(conn, "fix1", status="done")  # дефект устранён, но независимой приёмки нет
+    _link(conn, "r1", "fix1")
+    cards = [{"id": "r1", "status": "done"}, {"id": "fix1", "status": "done"}]
+    line = ks.mission_first_line(conn, cards, task_id="mroot")
+    print("CASE mission negative-child-without-verdict:\n" + line)
+    assert "НЕ ПРИНЯТО" in line
+    assert "есть отрицательный/неоднозначный вердикт" in line
+
+
+def test_mission_negative_with_open_positive_child_stays_not_accepted(capsys):
+    """Положительный вердикт у НЕ закрытой дочерней карточки возврат не снимает."""
+    conn = _new()
+    _card(conn, "r1", status="done")
+    _verdict_run(conn, "r1", verdict="revision_required")
+    _card(conn, "acc1", status="running")
+    _verdict_run(conn, "acc1", verdict="approved")
+    _link(conn, "r1", "acc1")
+    cards = [{"id": "r1", "status": "done"}, {"id": "acc1", "status": "running"}]
+    line = ks.mission_first_line(conn, cards, task_id="mroot")
+    print("CASE mission negative-child-open:\n" + line)
+    assert "НЕ ПРИНЯТО" in line
+    assert "есть отрицательный/неоднозначный вердикт" in line
 
 
 def test_caption_stays_within_telegram_media_limit():

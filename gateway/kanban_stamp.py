@@ -265,6 +265,38 @@ def _verdict_of(conn: sqlite3.Connection, task_id: str) -> tuple[str, dict]:
     return _NONE, {"source": "", "value": ""}
 
 
+def _has_positive_successor(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when a closed child card (``task_links``) carries a positive verdict.
+
+    A returned card whose defect was fixed and re-accepted by a child acceptance card is
+    no longer an open rejection for the mission summary — the child's positive verdict
+    supersedes it. Read-only and conservative: a board without ``task_links``, a missing
+    or still-open child, or an unreadable verdict never clears the rejection.
+    """
+    if not task_id:
+        return False
+    try:
+        rows = conn.execute(
+            "SELECT child_id FROM task_links WHERE parent_id = ?", (task_id,),
+        ).fetchall()
+    except sqlite3.Error:  # health: allow BLE001 -- a board without task_links has no successors
+        return False
+    for row in rows:
+        child = str(row["child_id"] or "")
+        if not child:
+            continue
+        try:
+            st = conn.execute("SELECT status FROM tasks WHERE id = ?", (child,)).fetchone()
+        except sqlite3.Error:  # health: allow BLE001 -- an unreadable child keeps the rejection
+            continue
+        if st is None or str(st["status"] or "").lower() not in _CLOSED_STATUSES:
+            continue
+        level, _ = _verdict_of(conn, child)
+        if level == _POSITIVE:
+            return True
+    return False
+
+
 def _done_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
     """The run that closed the card (status ``done``), else the latest run — the closer."""
     try:
@@ -411,7 +443,9 @@ def mission_first_line(conn: sqlite3.Connection, cards: list, *, task_id: str = 
     single card: a closed card without a positive verdict is never counted toward ``N``.
 
     ``state`` for the mission: any closed card with a negative/ambiguous verdict makes it
-    ``РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО``; only a closed mission whose *every* closed card is
+    ``РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО`` — unless that verdict is superseded by a closed child
+    acceptance card with a positive verdict (the defect was fixed and re-accepted, so the
+    rejection no longer holds); only a closed mission whose *every* closed card is
     positive is ``ИТОГ · ПРОВЕРЕНО``; a closed mission with zero verified closures is
     ``ИТОГ · БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ``; nothing closed is ``РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО``.
     """
@@ -419,11 +453,13 @@ def mission_first_line(conn: sqlite3.Connection, cards: list, *, task_id: str = 
     checked = 0
     has_reject = False
     for c in closed:
-        level, _ = _verdict_of(conn, str(c.get("id") or ""))
+        cid = str(c.get("id") or "")
+        level, _ = _verdict_of(conn, cid)
         if level == _POSITIVE:
             checked += 1
         elif level in (_NEGATIVE, _AMBIGUOUS):
-            has_reject = True
+            if not _has_positive_successor(conn, cid):
+                has_reject = True
     if has_reject:
         state = STAMP_WORKING
         reason = "есть отрицательный/неоднозначный вердикт" + (f" · закрытых карточек {len(closed)}" if closed else "")
