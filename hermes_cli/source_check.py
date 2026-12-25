@@ -583,9 +583,19 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
                 "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 3,
                 "forwardOnly": forward_only}
-    cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
+    # The cache must never materialize the home root: a relative HERMES_HOME resolves (against
+    # the cwd) to a directory that may not exist, and the cache mkdir scattered
+    # <home>/source-checks/ into the process cwd — the same creation ensure_hermes_home refuses
+    # (incident t_9e3f41b3, third writer of the class). A home that exists — including the
+    # documented relative webapp/vault homes — keeps its cache; a home equal to the cwd is
+    # refused the way HERMES_HOME="." is refused there. An explicit cache_path is the caller's
+    # own location and stays writable. The downgrade-hold verdict cache under the same directory
+    # needs no gate: would_refuse only consults it when a ledgered state.db under home exists.
+    cache_file = Path(cache_path) if cache_path is not None else (
+        home / "source-checks" / f"{install_id(root)}.json"
+        if home.is_dir() and home != Path.cwd() else None)
     now = time.time()
-    cached = None if force else _cached_status(cache_file, identity, now)
+    cached = None if force or cache_file is None else _cached_status(cache_file, identity, now)
     if cached is not None:
         cached = {**cached, "dirty": co.dirty, "currentBranch": co.current_branch}
         if cached.get("channel"):
@@ -605,7 +615,8 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         heal = branch_config_path and not branch and configured_branch == selected_branch
         _check_branch(result, co, selected_branch,
                       heal=(branch_config_path, desktop_config) if heal else None)
-    _write_cache(cache_file, identity, now, result)
+    if cache_file is not None:
+        _write_cache(cache_file, identity, now, result)
     if result.get("channel"):
         _hold_refused_release(result, co, home)
     return result

@@ -5,6 +5,7 @@ import subprocess
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -815,3 +816,45 @@ def test_unknown_runtime_verdict_expires_but_definite_verdict_does_not(installat
     clock[0] += 10 * source_check._UPDATE_CHECK_CACHE_SECONDS
     assert check() is not runtime
     assert requests == seen
+
+
+# --- cache writes must never materialize the home root (incident t_9e3f41b3, third writer) ---
+
+def test_cache_never_materializes_a_missing_home(installation, tmp_path):
+    """A check pointed at a home that does not exist yet must not create it: on the boot path
+    a relative HERMES_HOME resolves (against cwd) to exactly such a missing dir, and the
+    cache mkdir scattered ``p/source-checks/`` into the process cwd — the same creation
+    ensure_hermes_home refuses. The check itself still runs and reports."""
+    from hermes_cli.source_check import check_for_updates
+
+    root, _linked, _home, _base, _head, _responses, _requests, _git = installation
+    fresh = tmp_path / "fresh-home"
+    status = check_for_updates(install_root=root, home=fresh)
+    assert status["supported"] is True
+    assert not fresh.exists(), "the passive checker materialized the home root"
+
+
+def test_relative_missing_home_leaves_cwd_untouched(installation, tmp_path, monkeypatch):
+    """The unit-level twin of the boot repro: a relative home resolved against cwd must not
+    gain ``source-checks/`` in cwd when it does not exist yet."""
+    from hermes_cli.source_check import check_for_updates
+
+    root, _linked, _home, _base, _head, _responses, _requests, _git = installation
+    monkeypatch.chdir(tmp_path)
+    status = check_for_updates(install_root=root, home=Path("p"))
+    assert status["supported"] is True
+    assert not (tmp_path / "p").exists(), "relative-home cache write scattered source-checks into cwd"
+
+
+def test_existing_relative_home_keeps_its_cache(installation, tmp_path, monkeypatch):
+    """The webapp/vault contract at this seam: an EXISTING relative home is a real home —
+    the cache belongs there, creation (not relativity) was the damage."""
+    from hermes_cli.source_check import check_for_updates
+
+    root, _linked, _home, _base, _head, _responses, _requests, _git = installation
+    rel = tmp_path / "rel-home"
+    rel.mkdir()
+    monkeypatch.chdir(tmp_path)
+    status = check_for_updates(install_root=root, home=Path("rel-home"))
+    assert status["supported"] is True
+    assert (rel / "source-checks").is_dir(), "existing relative home lost its update cache"

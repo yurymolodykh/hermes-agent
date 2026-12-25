@@ -85,13 +85,11 @@ def test_get_scratch_dir_never_creates_relative_home(tmp_path, monkeypatch):
 
 def test_boot_with_relative_home_creates_no_home_skeleton(tmp_path):
     """End-to-end boot path of the 25.12 incident: ``python -m hermes_cli.main --version``
-    with HERMES_HOME=p in an empty cwd must exit 0 and never materialize the home skeleton
-    or the boot scratch dir — neither the boot hook (hermes_bootstrap → export_scratch_tmp_env
-    → get_scratch_dir) nor ensure_hermes_home may create a home relative to cwd.
-
-    The passive update-check cache (``p/source-checks/``) is a separate writer
-    (hermes_cli/source_check.py ``_write_cache``) outside this guard's scope; the incident
-    damage asserted here is the skeleton/scratch materialization."""
+    with HERMES_HOME=p in an empty cwd must exit 0 and leave the cwd COMPLETELY empty —
+    neither the boot hook (hermes_bootstrap → export_scratch_tmp_env → get_scratch_dir),
+    nor ensure_hermes_home, nor the passive update-check cache writer
+    (hermes_cli/source_check.py ``_write_cache`` → ``p/source-checks/``) may create a home
+    relative to cwd. Every writer of the class is covered: the cwd must hold nothing at all."""
     repo_root = Path(__file__).resolve().parents[2]
     cwd = tmp_path / "work"
     cwd.mkdir()
@@ -104,6 +102,5 @@ def test_boot_with_relative_home_creates_no_home_skeleton(tmp_path):
         cwd=cwd, env=env, capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-    stray = cwd / "p"
-    assert not (stray / "SOUL.md").exists(), "home skeleton materialized relative to cwd"
-    assert not (stray / "cache").exists(), "boot scratch dir materialized relative to cwd"
+    leftovers = sorted(os.listdir(cwd))
+    assert not leftovers, f"boot materialized {leftovers} in cwd (incident t_9e3f41b3 writer class)"
