@@ -579,6 +579,12 @@ def apply_trip(
         # it in place later (``block_task`` #117363). Stamping a kind here would take
         # that decision away from it.
         block_kind = _BLOCK_KIND_BY_REASON.get(plan.reason)
+        # A sticky park (force_trip or a systemic wave) is held for a human until
+        # ``unblock_task``: write the ``blocked`` audit event the operators read
+        # (``last_block_event``) and type the card ``capability``, exactly as the
+        # crash-loop DLQ park does. Without it the park carried only ``gave_up``
+        # and the board saw an untimed, untyped block (t_30f0a1f6).
+        sticky_park = sticky or bool((extra or {}).get("sticky"))
         if block_kind is not None:
             conn.execute(
                 "UPDATE tasks SET status = 'blocked', block_kind = ?, "
@@ -592,12 +598,21 @@ def apply_trip(
         else:
             conn.execute(
                 "UPDATE tasks SET status = 'blocked', "
+                + ("block_kind = COALESCE(block_kind, 'capability'), " if sticky_park else "")
                 + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
                    "worker_started_at = NULL, " if release_claim else "")
                 + "consecutive_failures = ?, last_failure_error = ? "
                 "WHERE id = ? AND status IN ('running', 'ready', 'review')",
                 (failures, error, task_id),
             )
+        if block_kind is None and sticky_park:
+            _kb._append_event(conn, task_id, "blocked", {
+                "kind": "capability",
+                "reason": f"gave_up: {failures} attempt(s), last error: {error[:200]}",
+                "source_status": retry_status,
+                "retry_status": retry_status,
+                "failures": failures,
+            })
         payload = {**base, "error": error, "retry_status": retry_status,
                    "kind": block_kind, "auto_continue_blocked": plan.reason}
         run_id = None
