@@ -1186,6 +1186,14 @@ def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Pa
     """
     base = Path(home) if home is not None else get_hermes_home()
     scratch = base / "cache" / "scratch"
+    if not base.is_absolute():
+        # A relative HERMES_HOME must never materialize anything under cwd (stray-home
+        # incident 25.12): this boot hook runs BEFORE ensure_hermes_home()'s refusal, so
+        # this mkdir was the first write that recreated the very stray home the guard
+        # rejects (p/cache/scratch appeared, is_dir() flipped true, the guard passed).
+        # The path is still returned — callers only format it; tempfile falls back to the
+        # OS default when a relative TMPDIR does not exist.
+        return scratch
     try:
         scratch.mkdir(parents=True, exist_ok=True)
         if sys.platform != "win32":

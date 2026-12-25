@@ -578,7 +578,12 @@ def ensure_hermes_home():
     # nightly-restart fitness gate). An existing relative home stays supported — documented
     # contract: webapp launcher page URI, vault login reader (tests/hermes_cli/
     # test_webapp_private_launch.py); creation is the damage, so the refusal covers it here.
-    if not home.is_absolute() and not home.is_dir():
+    # EXCEPT a relative home that resolves to the cwd itself (HERMES_HOME="."): "existing" there
+    # is just the cwd, and seeding it scatters the full skeleton into whatever tree the process
+    # runs in — the same damage as creating a new one.
+    if not home.is_absolute() and (
+        not home.is_dir() or home.resolve() == Path.cwd().resolve()
+    ):
         raise ValueError(
             f"HERMES_HOME must be an absolute path, got {str(home)!r}; refusing to create the "
             "Hermes home skeleton relative to the current working directory."

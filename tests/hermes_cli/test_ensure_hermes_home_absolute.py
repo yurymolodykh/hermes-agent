@@ -9,12 +9,19 @@ vault login reader) keep their documented contract — creation is the damage, s
 lives at the materialization point.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from hermes_cli.config import ensure_hermes_home
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import (
+    get_scratch_dir,
+    reset_hermes_home_override,
+    set_hermes_home_override,
+)
 
 
 def test_relative_env_home_is_refused_and_never_created(tmp_path, monkeypatch):
@@ -51,3 +58,52 @@ def test_existing_relative_home_still_supported(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", "root")
     ensure_hermes_home()
     assert (tmp_path / "root" / "sessions").is_dir()
+
+
+def test_relative_home_equal_to_cwd_is_refused_and_cwd_untouched(tmp_path, monkeypatch):
+    """``HERMES_HOME="."`` — ``Path('.')`` is relative but ``is_dir()`` is true, so the
+    plain existence check lets it through and the FULL skeleton lands in cwd. The guard
+    must also refuse a relative home that resolves to the cwd itself."""
+    monkeypatch.chdir(tmp_path)
+    before = sorted(os.listdir(tmp_path))  # harness sandbox entries (hermes_test)
+    monkeypatch.setenv("HERMES_HOME", ".")
+    with pytest.raises(ValueError, match="absolute path"):
+        ensure_hermes_home()
+    assert sorted(os.listdir(tmp_path)) == before, "skeleton scattered into cwd via HERMES_HOME=."
+
+
+def test_get_scratch_dir_never_creates_relative_home(tmp_path, monkeypatch):
+    """The boot hook (hermes_bootstrap → export_scratch_tmp_env → get_scratch_dir) runs
+    BEFORE ensure_hermes_home's refusal, so its mkdir was the first write that recreated
+    the stray home the guard then accepted (is_dir() flipped true). get_scratch_dir must
+    return the path for a relative base without creating anything."""
+    monkeypatch.chdir(tmp_path)
+    scratch = get_scratch_dir("p")
+    assert scratch == Path("p") / "cache" / "scratch"
+    assert not (tmp_path / "p").exists(), "boot scratch mkdir created a relative home in cwd"
+
+
+def test_boot_with_relative_home_creates_no_home_skeleton(tmp_path):
+    """End-to-end boot path of the 25.12 incident: ``python -m hermes_cli.main --version``
+    with HERMES_HOME=p in an empty cwd must exit 0 and never materialize the home skeleton
+    or the boot scratch dir — neither the boot hook (hermes_bootstrap → export_scratch_tmp_env
+    → get_scratch_dir) nor ensure_hermes_home may create a home relative to cwd.
+
+    The passive update-check cache (``p/source-checks/``) is a separate writer
+    (hermes_cli/source_check.py ``_write_cache``) outside this guard's scope; the incident
+    damage asserted here is the skeleton/scratch materialization."""
+    repo_root = Path(__file__).resolve().parents[2]
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if k not in {"HERMES_HOME", "HERMES_SCRATCH_DIR", "TMPDIR", "TMP", "TEMP"}}
+    env["HERMES_HOME"] = "p"
+    env["PYTHONPATH"] = str(repo_root)
+    proc = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "--version"],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    stray = cwd / "p"
+    assert not (stray / "SOUL.md").exists(), "home skeleton materialized relative to cwd"
+    assert not (stray / "cache").exists(), "boot scratch dir materialized relative to cwd"
