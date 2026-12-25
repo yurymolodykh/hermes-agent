@@ -169,6 +169,31 @@ def test_dlq_counts_card_runs_around_infrastructure_noise(kanban_home):
         assert kbd.check_crash_loop_dlq(conn, tid) == kbd.CRASH_LOOP_DLQ_RUN_LIMIT
 
 
+def test_dlq_t32a7df41_shape_infra_plus_one_card_run(kanban_home):
+    """The exact t_32a7df41 shape: 7 infrastructure ``spawn_failed`` runs plus
+    one real ``protocol_violation`` must NOT dead-letter the card. The old
+    counter saw 8 wasteful runs (limit 4) and parked a card that had spent one
+    run of its own; only the card outcome counts, so the verdict stays ``None``.
+    """
+    with kbc.connect() as conn:
+        tid = _ready_task(conn)
+        for i in range(7):
+            _add_infra_run(conn, tid, started=i, ended=i + 1)
+        _add_run(conn, tid, "protocol_violation", started=10, ended=11)
+        assert kbd.check_crash_loop_dlq(conn, tid) is None
+
+
+def test_dlq_infrastructure_runs_never_reach_the_cap(kanban_home):
+    """Unbounded host outage: 100 consecutive infrastructure ``spawn_failed``
+    runs must never dead-letter the card — the exemption is absolute, not a
+    higher cap. The card re-spawns as soon as the host condition clears."""
+    with kbc.connect() as conn:
+        tid = _ready_task(conn)
+        for i in range(100):
+            _add_infra_run(conn, tid, started=i, ended=i + 1)
+        assert kbd.check_crash_loop_dlq(conn, tid) is None
+
+
 def _status(conn, tid):
     task = kb.get_task(conn, tid)
     assert task is not None
