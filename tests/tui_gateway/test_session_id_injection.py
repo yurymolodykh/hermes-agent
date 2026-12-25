@@ -9,27 +9,8 @@ fall back to os.environ, every terminal command in a dashboard/TUI/web session
 saw an empty HERMES_SESSION_ID even though agent_init had set it via
 set_current_session_id().
 """
-import pytest
-
-from gateway.session_context import (
-    get_session_env,
-    _VAR_MAP,
-    _UNSET,
-)
+from gateway.session_context import get_session_env
 from tui_gateway import server
-
-
-@pytest.fixture(autouse=True)
-def _reset_contextvars():
-    """Reset all session contextvars to _UNSET between tests.
-
-    In production each asyncio.Task/worker thread gets a fresh context copy
-    where the defaults are _UNSET. In tests functions share one thread
-    context, so a value set by test A would leak into test B without this.
-    """
-    yield
-    for var in _VAR_MAP.values():
-        var.set(_UNSET)
 
 
 class _FakeAgent:
