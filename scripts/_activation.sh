@@ -214,14 +214,25 @@ hermes_stamps_owner_matches() {
 
 # hermes_activation_current REPO: status 0 when the inherited environment
 # matches REPO's current inputs.
+#
+# A LINKED worktree never has an install of its own: its inherited environment
+# is its parent checkout's (:func:`hermes_worktree_env`), so the stamps name
+# the parent and the parent's inputs are the ones that must still match. Without
+# this the sentinel the parent composes read as "not this tree's" and every
+# run_tests.sh re-exec ended in "did not produce a current environment".
 hermes_activation_current() {
-    local repo="$1" sentinel stamps
+    local repo="$1" sentinel stamps owner parent
     [ -n "${__HERMES_ACTIVATED:-}" ] && [ -e "${__HERMES_ACTIVATED}" ] || return 1
     # activate.ps1 records a Windows path; Git Bash accepts it with slashes.
     sentinel="${__HERMES_ACTIVATED//\\//}"
     stamps="${sentinel%/*}/inputs"
-    hermes_stamps_owner_matches "$repo" "$stamps" || return 1
-    hermes_stamps_match "$repo" "$stamps"
+    owner="$repo"
+    if parent="$(hermes_worktree_parent "$repo")"; then
+        owner="$parent"
+        hermes_inputs_identical "$repo" "$parent" || return 1
+    fi
+    hermes_stamps_owner_matches "$owner" "$stamps" || return 1
+    hermes_stamps_match "$owner" "$stamps"
 }
 
 # hermes_own_install_current REPO: status 0 when REPO already has an install of

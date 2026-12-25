@@ -16,7 +16,7 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platforms.base import SendResult
 
-if importlib.util.find_spec("lark_oapi") is None and "lark_oapi" not in sys.modules:
+if "lark_oapi" not in sys.modules and importlib.util.find_spec("lark_oapi") is None:
     _lark = MagicMock()
     for _name in ("lark_oapi", "lark_oapi.api.im.v1", "lark_oapi.event", "lark_oapi.event.callback_type"):
         sys.modules.setdefault(_name, _lark)
