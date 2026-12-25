@@ -5,9 +5,11 @@
 
 ## Ревизия
 - Ветка: `wt/t_340c5615`
-- sha: `6d3dcafbc1a5345d20317445c05abf98e3103bad`
-- `git diff --name-only` (относительно HEAD~1):
+- sha кода: `6d3dcafbc1a5345d20317445c05abf98e3103bad` (правка + тест)
+- верхушка ветки: `0c04575d9b8a4d8dc602c412626ba589105f1dd8` (+ два коммита с этим отчётом)
+- `git diff --name-only d3d8b64e6fa..HEAD`:
 ```
+REPORT-relhome-status.md
 hermes_cli/config.py
 hermes_constants.py
 hermes_logging.py
