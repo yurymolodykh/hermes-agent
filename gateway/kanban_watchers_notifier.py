@@ -1854,7 +1854,13 @@ class _KanbanNotification:
         self._current_status = self._current_card_status()
         self.stale_decision_kinds = self._stale_decision_kinds_for(self._current_status)
         self.wake_kinds = {k for k in self.wake_kinds if k not in self.stale_decision_kinds}
-        self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
+        # ``all()`` over an empty set is True: a batch with no wake kinds (a notify-only
+        # subscription, or a passive channel whose finals never enter ``wake_kinds``) must NOT
+        # inherit "everything here is diagnostic" — that vacuous stamp silenced the unread badge
+        # for mission closures on notify-only desktop subs (finding H-1; owner rule 24.12: the
+        # badge is for a decision or a mission close, and a mission close IS a result).
+        considered = [ev for ev in self.d["events"] if ev.kind in self.wake_kinds]
+        self.wake_diagnostic = bool(considered) and all(diagnostic_event(ev) for ev in considered)
         # The batch's own high-water mark: the same claimed events name the same wake, so a retry
         # after a lost acknowledgement admits nothing new. Each wake group (diagnostic split) has
         # its own event list and therefore its own key.
@@ -2340,7 +2346,11 @@ class _KanbanNotification:
         await persist_kanban_passive_delivery(
             self.runner, text="\n".join(texts),
             session_id=self.passive_session_key,
-            notify_category="diagnostic" if self.wake_diagnostic else "result",
+            # A terminal failure is infrastructure attention by definition (every failed kind is
+            # ``diagnostic_event``) — it never raises the unread badge (owner rule 24.12). Stated
+            # explicitly: ``wake_diagnostic`` no longer vacuously holds when ``wake_kinds`` is
+            # empty, and a failure batch on a passive channel has no wake kinds at all.
+            notify_category="diagnostic",
         )
         for k in sorted(self.passive_failed_kinds):
             record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
@@ -2442,7 +2452,11 @@ class _KanbanNotification:
                     await persist_kanban_passive_delivery(
                         self.runner, text=self._passive_final_text(withhold_artifacts=awaiting),
                         session_id=self.passive_session_key,
-                        notify_category="diagnostic" if self.wake_diagnostic else "result",
+                        # The badge rule reads the delivered event, not ``wake_diagnostic`` (which
+                        # says nothing about finals on a passive channel — they never enter
+                        # ``wake_kinds``): a mission closure is a result — the badge the owner rule
+                        # 24.12 asks for — while a routine card close stays diagnostic.
+                        notify_category="result" if self.mission_root else "diagnostic",
                     )
                     for k in sorted(self.passive_final_kinds):
                         record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,

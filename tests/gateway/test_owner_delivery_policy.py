@@ -1744,3 +1744,113 @@ def test_marker_on_running_card_is_journalled_as_candidate_question(run_tick):
     assert adapter.sent == [], "a marker on a card that awaits nothing stays suppressed"
     rows = run_tick.rows()
     assert [(r["task_id"], r["reason"]) for r in rows] == [(tid, "candidate:question")]
+
+
+# --- unread-badge category on the passive desktop lane (finding H-1, card t_f42434f2) ----
+
+
+def _mission_closure_task(*, platform="local", mode="notify"):
+    """A mission root whose whole component closed; the root's ``completed`` event is journalled.
+
+    The connected component (root + child, both ``done``) is what makes the notifier compute a
+    ``mission_root`` summary: a lone card close is that card's final, not a mission closure.
+    """
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="mission root", assignee="worker")
+        child = kb.create_task(conn, title="mission child", assignee="worker")
+        kb.link_tasks(conn, parent_id=root, child_id=child)
+        conn.execute("UPDATE tasks SET status = 'done' WHERE id IN (?, ?)", (root, child))
+        _sub(root, platform, mode=mode)
+        kb._append_event(conn, root, "completed", {"summary": "Миссия завершена"})
+        return root
+    finally:
+        conn.close()
+
+
+def _capture_passive_rows(monkeypatch):
+    """Capture ``persist_kanban_passive_delivery`` calls (the notifier imports it per call)."""
+    persisted = []
+
+    async def fake_persist(runner, text, session_id, notify_category="result"):
+        persisted.append({"text": text, "session_id": session_id, "category": notify_category})
+
+    monkeypatch.setattr("gateway.wake.persist_kanban_passive_delivery", fake_persist)
+    return persisted
+
+
+def test_mission_closure_on_notify_only_desktop_is_result(run_tick, monkeypatch):
+    """H-1 (owner rule 24.12): «миссия завершена» on a notify-only desktop subscription must
+    raise the unread badge — the passive row carries ``notification_category='result'``.
+
+    Regression: ``wake_diagnostic`` was ``all([]) = True`` for a batch with no wake kinds (a
+    notify-only sub never has any), so the passive mission-closure row was stamped
+    ``diagnostic`` and the badge stayed down.
+    """
+    tid = _mission_closure_task(mode="notify")
+    persisted = _capture_passive_rows(monkeypatch)
+    adapter = RecordingAdapter()
+    adapter.delivers_passively = False
+    run_tick(adapter, _policy(platforms=("telegram", "local")), platform=Platform.LOCAL)
+    assert len(persisted) == 1, "the mission close must land as a passive display row"
+    assert tid in persisted[0]["text"]
+    assert persisted[0]["category"] == "result", (
+        "a mission closure is a result: the badge rule must not depend on wake_diagnostic"
+    )
+
+
+def test_routine_completion_on_notify_wake_desktop_stays_diagnostic(run_tick, monkeypatch):
+    """A lone card close is NOT a mission closure: the passive row stays ``diagnostic`` (no
+    badge) on both subscription modes — the owner rule keeps the badge for decisions and
+    mission closes only."""
+    tid = _completed_task(summary="Карточка готова", platform="local")
+    persisted = _capture_passive_rows(monkeypatch)
+    adapter = RecordingAdapter()
+    adapter.delivers_passively = False
+    run_tick(adapter, _policy(platforms=("telegram", "local")), platform=Platform.LOCAL)
+    assert len(persisted) == 1
+    assert tid in persisted[0]["text"]
+    assert persisted[0]["category"] == "diagnostic", (
+        "a routine card close must not raise the unread badge"
+    )
+
+
+def test_mission_closure_on_notify_wake_wakes_with_result_category(run_tick, monkeypatch):
+    """On notify+wake the mission closure routes through ``mission_terminal`` (a real wake) and
+    that wake carries the ``result`` category — the badge rule holds on both subscription modes."""
+    tid = _mission_closure_task(mode="notify+wake")
+    wakes = []
+
+    async def fake_deliver_wake(adapter, *, text, session_id="", source=None,
+                                notification_category="result", **kw):
+        wakes.append({"text": text, "session_id": session_id, "category": notification_category})
+
+    monkeypatch.setattr("gateway.wake.deliver_wake", fake_deliver_wake)
+    persisted = _capture_passive_rows(monkeypatch)
+    adapter = RecordingAdapter()
+    adapter.delivers_passively = False
+    run_tick(adapter, _policy(platforms=("telegram", "local")), platform=Platform.LOCAL)
+    assert len(wakes) == 1, "a mission closure on notify+wake is a wake, not a passive row"
+    assert tid in wakes[0]["text"]
+    assert wakes[0]["category"] == "result"
+    assert persisted == [], "the mission route never writes a passive final row for its root"
+
+
+def test_terminal_failure_on_notify_only_desktop_stays_diagnostic(run_tick, monkeypatch):
+    """A terminal failure is infrastructure attention: its passive row stays ``diagnostic`` even
+    though a notify-only batch has no wake kinds at all — the category is stated explicitly,
+    never derived from the (now non-vacuous) ``wake_diagnostic``."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="desktop flake", assignee="worker")
+        _sub(tid, "local", mode="notify")
+        kb._append_event(conn, tid, "crashed", {"exit_kind": "exited", "exit_code": 1})
+    finally:
+        conn.close()
+    persisted = _capture_passive_rows(monkeypatch)
+    adapter = RecordingAdapter()
+    adapter.delivers_passively = False
+    run_tick(adapter, _policy(platforms=("telegram", "local")), platform=Platform.LOCAL)
+    assert len(persisted) == 1, "the failure line must be recorded as a passive display row"
+    assert tid in persisted[0]["text"]
+    assert persisted[0]["category"] == "diagnostic", "a failure never raises the unread badge"
