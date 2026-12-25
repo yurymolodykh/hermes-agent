@@ -458,6 +458,65 @@ def test_zero_collected_across_run_fails_and_says_so(tmp_path: Path) -> None:
     assert "NOT a pass" in proc.stdout
 
 
+# ---------------------------------------------------------------------------
+# --collect-only is a first-class mode, not a zero-collected false alarm.
+#
+# pytest prints "N tests collected" where the pass/fail summary line would
+# be. The runner used to parse that as zero collected, so the nothing-ran
+# guard failed every healthy `run_tests.sh <dir> --collect-only` — the exact
+# command a reviewer runs to prove a directory imports cleanly.
+
+
+def test_collect_only_reports_collected_and_exits_zero(tmp_path: Path) -> None:
+    """--collect-only must exit 0 and report the collected count."""
+    probe_dir = _make_probe_dir(tmp_path)
+    proc = _run_runner(probe_dir, "--collect-only")
+    assert proc.returncode == 0, proc.stdout
+    assert "2 tests collected" in proc.stdout
+    assert "NO TESTS RAN" not in proc.stdout
+
+
+def test_collect_only_zero_collected_still_fails(tmp_path: Path) -> None:
+    """The nothing-ran guard survives --collect-only: -k matching nothing fails."""
+    probe_dir = _make_probe_dir(tmp_path)
+    proc = _run_runner(probe_dir, "--collect-only", "-k", "zzz_matches_nothing")
+    assert proc.returncode == 1, proc.stdout
+    assert "NO TESTS RAN" in proc.stdout
+
+
+def test_collect_only_does_not_cache_import_times_as_durations(tmp_path: Path) -> None:
+    """Collection time is not test time: caching it would skew the timeout
+    scaler and LPT slicing for every later real run."""
+    probe_dir = _make_probe_dir(tmp_path)
+    baseline = _run_runner(probe_dir)
+    assert baseline.returncode == 0, baseline.stdout
+    durations = probe_dir.parent / "runner-root" / "test_durations.json"
+    assert durations.exists(), "a normal run must cache durations (test premise)"
+    durations.unlink()
+    proc = _run_runner(probe_dir, "--collect-only")
+    assert proc.returncode == 0, proc.stdout
+    assert not durations.exists(), proc.stdout
+
+
+def test_parse_summary_reads_collect_only_line() -> None:
+    """The summary scraper must recognize pytest's collect-only tail line."""
+    mod = _load_runner("rtp_collect_parse")
+    collect_out = (
+        "tests/gateway/test_probe.py::test_alpha\n"
+        "tests/gateway/test_probe.py::test_beta\n\n"
+        "2 tests collected in 0.42s\n"
+    )
+    assert mod._parse_pytest_summary(collect_out) == {"collected": 2}
+    # A normal run's summary line wins; the "collected N items" header above
+    # it must not leak a collected count into the parsed summary.
+    normal_out = (
+        "collected 2 items\n\n"
+        "tests/gateway/test_probe.py::test_alpha PASSED            [ 50%]\n"
+        "1 passed, 1 skipped in 0.42s\n"
+    )
+    assert mod._parse_pytest_summary(normal_out) == {"passed": 1, "skipped": 1}
+
+
 
 
 def test_fail_on_skip_fails_a_run_with_any_skip_even_beside_an_xfail(tmp_path: Path) -> None:

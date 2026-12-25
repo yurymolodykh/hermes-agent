@@ -746,6 +746,11 @@ def _parse_pytest_summary(output: str) -> dict[str, int]:
         # Also match "N error" (singular — pytest uses this sometimes).
         for m in re.finditer(r"(\d+)\s+error\b", line):
             result.setdefault("errors", result.get("errors", 0) + int(m.group(1)))
+        # ``--collect-only`` ends with ``N tests collected in Xs`` instead of a
+        # pass/fail summary line. Without this the whole run parses as zero
+        # collected and the nothing-ran guard fails a healthy collection.
+        for m in re.finditer(r"(\d+) tests? collected", line):
+            result["collected"] = int(m.group(1))
         if result:
             # Found the counts line — done.
             break
@@ -1479,6 +1484,16 @@ def main() -> int:
     # intuitive (``run_tests.sh tests/foo.py -q -- --tb=long`` → ``-q --tb=long``).
     pytest_passthrough = bare_passthrough + explicit_passthrough
 
+    # ``--collect-only`` never runs tests: pytest prints "N tests collected"
+    # where the pass/fail summary line would be. The summary line and the
+    # nothing-ran guard must read that collected count (parsed into the
+    # summary as "collected"), and import-only subprocess times must not be
+    # cached as test-run durations (they would skew the timeout scaler and
+    # LPT slicing for real runs).
+    collect_only = any(
+        tok in ("--collect-only", "--co", "-co") for tok in pytest_passthrough
+    )
+
     # Parse --slice (or HERMES_TEST_SLICE) early so we can exit on bad input
     # before doing any expensive discovery.
     slice_raw = args.slice or os.environ.get("HERMES_TEST_SLICE")
@@ -1607,7 +1622,8 @@ def main() -> int:
             files_crashed += summary.get("crashed", 0)
             tests_collected += sum(
                 summary.get(k, 0)
-                for k in ("passed", "failed", "skipped", "errors", "xfailed", "xpassed")
+                for k in ("passed", "failed", "skipped", "errors", "xfailed", "xpassed",
+                          "collected")
             )
             file_times.append((fpath, subproc_wall))
             if rc == 0:
@@ -1657,7 +1673,10 @@ def main() -> int:
     print()
     pct = min(100, (tests_done / approx_total_tests * 100)) if approx_total_tests else 0
     notes = _summary_notes(failures, len(files), tests_errored, files_crashed, tests_skipped)
-    print(f"=== Summary: {len(files)} files, {tests_passed} tests passed, {tests_failed} failed{notes} ({pct:.0f}% complete) in {elapsed:.1f}s ({args.jobs} workers) ===")
+    if collect_only:
+        print(f"=== Summary: {len(files)} files, {tests_collected} tests collected{notes} in {elapsed:.1f}s ({args.jobs} workers) ===")
+    else:
+        print(f"=== Summary: {len(files)} files, {tests_passed} tests passed, {tests_failed} failed{notes} ({pct:.0f}% complete) in {elapsed:.1f}s ({args.jobs} workers) ===")
 
     # Host-OS gating note: tests marked for another OS were skipped by the
     # conftest hook, not run. Say so explicitly — a green local run on Linux
@@ -1709,7 +1728,7 @@ def main() -> int:
     clean_times = _clean_pass_durations(
         file_times, failures, _FLAKY_RESULTS,
     )
-    if clean_times:
+    if clean_times and not collect_only:
         _save_durations(clean_times, repo_root)
         print(f"  Durations cached to {_DURATIONS_FILE} ({len(clean_times)} files)")
 
