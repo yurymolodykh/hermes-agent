@@ -156,11 +156,56 @@ _SURFACE_PATH = re.compile(
     r"""[`"']?([~/.]?[^`"'\s,;:()\[\]]*/[^`"'\s,;:()\[\]]{0,140}\.(?:py|sh|md|json|ya?ml|toml|txt|sql|ts|js))[`"']?"""
 )
 # Merging a moving head and re-running a full suite: the work that made the looping
-# card loop, and the one axis an acceptance-item count can never see.
+# card loop, and the one axis an acceptance-item count can never see. Narrowed to the
+# git sense (t_63bfc42c, review round 1 t_63bfc42c): the original pattern matched any
+# «сборка» and any «влит», so «штатная сборка отчёта» and a card merely *describing*
+# an already-merged fix scored as integration work — 10 of the 19 size_gate blocks on
+# 24.12 were that noise.
+# Integration is one of:
+#   * a git action verb — merge (not the read-only `merge-base`/`--commit` probes),
+#     слить/влить/вливать, run_tests / полный прогон тестов (a named full-suite run);
+#   * an assembly/merge noun or verb (сборка, собрать дерево/релиз/ветку, сведение,
+#     слияние, вливание, мердж, смержить, rebase) ONLY while a git-context word sits
+#     within ``_INTEGRATION_WINDOW`` of it.
+# Negated mentions are not work: «не вливать», «не делать rebase», «общее дерево не
+# вливать», «Запрещено: полный прогон сюиты», «pull --rebase» (a pull flag) and the
+# passive «не смержена» all read as False — the card forbids, it does not perform.
+# Past tense «влито/влита/влит/влиты» describes history the card does not perform and
+# never matches; the infinitive «влить» does.
 _INTEGRATION = re.compile(
-    r"(?i)(?:\bmerge\b|\bслияни|\bслить\b|\bвлит|собрать дерево|\bсборк[аиу]|run_tests"
-    r"|полный набор тестов|full test suite)"
+    r"(?i)(?:\bmerge\b(?!\s*(?:-base|commit))"
+    r"|\bслить\b|\bвлить\b|\bвлива(?:ть|ю|ем|ете)\b"
+    r"|run_tests|полный набор тестов|полный прогон тестов|полный прогон сюиты|full test suite)"
 )
+#: Assembly words: integration only next to git context — «сборка отчёта» is not a merge.
+#: `собрать` counts only with an explicit object (дерево/релиз/ветку/сборку): «собрать
+#: доказательства» is not a build. `смержить` is the action; «смержена» is history.
+_INTEGRATION_ASSEMBLY = re.compile(
+    r"(?i)(?:\bсборк\w*|\bсобрать\s+(?:дерев\w*|релиз\w*|ветк\w*|сборк\w*)"
+    r"|\bсвести\b(?!\s+к\b)|\bсведени\w*|\bслияни\w*"
+    r"|\bвливани\w*|\bвлити\w*|\bмердж\w*|\bсмержи(?:ть|л|ла|ли|ло)\b|\brebase\b)"
+)
+#: The git words that make an assembly word mean integration. `merge` keeps the same
+#: lookaheads as ``_INTEGRATION``: `git merge-base --is-ancestor` is a read-only check,
+#: not integration work (t_e844401c carried it in its acceptance criteria). «ветк»
+#: covers ветку/ветки/ветке, «веток» is the genitive plural of «слияние веток».
+_INTEGRATION_CONTEXT = re.compile(
+    r"(?i)(?:ветк|веток|ветв|\bgit\b|\bmain\b|\bmaster\b|feature/|\bwt/|origin/"
+    r"|\bmerge\b(?!\s*(?:-base|commit))|\bмердж|\brebase\b|слияни|\bслить\b|\bвлить\b"
+    r"|влива|влити|\bдерев\w*)"
+)
+#: How close a git-context word must sit to an assembly word, characters per side.
+_INTEGRATION_WINDOW = 60
+#: Negation inside the same sentence before the verb; and the «X — НЕ делать» tail on
+#: the same line. Either one turns the mention into a prohibition, not work.
+_INTEGRATION_NEG_BEFORE = re.compile(
+    r"(?i)(?:(?<![\w])не(?=[\s,])|(?<![\w])ни(?=[\s,])|(?<![\w])без(?=\s)|запрещ\w*|нельзя)"
+)
+_INTEGRATION_NEG_AFTER = re.compile(
+    r"(?i)(?:не\s+(?:делать|выполнять|запускать|нужно|нужен|нужна|требуется|входит|считать|трогать)"
+    r"|запрещ\w*|нельзя)"
+)
+_INTEGRATION_SENTENCE_BREAK = re.compile(r"[.;!?\n]")
 #: Корень, от которого разрешаются относительные пути в теле: платформенный
 #: `~/.hermes` (durable/, hermes-agent/, skills/ лежат под ним), а ``~``/``~user`` —
 #: домашняя папка. Один и тот же файл, названный абсолютным и относительным путём,
@@ -213,9 +258,48 @@ def count_proof_surfaces(body: Optional[str]) -> int:
     return len({_normalize_surface(m.group(1)) for m in _SURFACE_PATH.finditer(_proof_region(body or ""))})
 
 
+def _integration_negated(text: str, match: re.Match) -> bool:
+    """True when the mention is a prohibition, not work.
+
+    «Не вливать отдельным рестартом», «общее дерево не вливать» — the card forbids
+    the merge. Negation is looked for in the same sentence before the verb and, for
+    the «X — НЕ делать» shape, on the rest of the line after it.
+    """
+    seg_start = 0
+    for b in _INTEGRATION_SENTENCE_BREAK.finditer(text, 0, match.start()):
+        seg_start = b.end()
+    if _INTEGRATION_NEG_BEFORE.search(text[seg_start:match.start()]):
+        return True
+    line_end = text.find("\n", match.end())
+    tail = text[match.end(): line_end if line_end != -1 else len(text)]
+    return bool(_INTEGRATION_NEG_AFTER.search(tail[:90]))
+
+
 def has_integration_work(body: Optional[str]) -> bool:
-    """True when the card names a merge, a tree assembly or a full-suite run."""
-    return bool(_INTEGRATION.search(body or ""))
+    """True when the card names a merge, a tree assembly or a full-suite run.
+
+    Git sense only (t_63bfc42c): an assembly word («сборка», «собрать дерево»,
+    «сведение», «слияние», «вливание») counts only while a git-context word sits
+    within ``_INTEGRATION_WINDOW`` characters of it — «штатная сборка отчёта» is not
+    a merge, «слияние веток» is. A negated mention is a prohibition, not work;
+    past-tense «влито» is history; `pull --rebase` is a flag, not a rebase the card
+    performs; `git merge-base` is a read-only probe.
+    """
+    text = body or ""
+    for m in _INTEGRATION.finditer(text):
+        if _integration_negated(text, m):
+            continue
+        return True
+    for m in _INTEGRATION_ASSEMBLY.finditer(text):
+        if _integration_negated(text, m):
+            continue
+        if m.group(0).lower() == "rebase" and text[max(0, m.start() - 2):m.start()].endswith("-"):
+            continue
+        left = text[max(0, m.start() - _INTEGRATION_WINDOW):m.start()]
+        right = text[m.end():m.end() + _INTEGRATION_WINDOW]
+        if _INTEGRATION_CONTEXT.search(left) or _INTEGRATION_CONTEXT.search(right):
+            return True
+    return False
 
 
 def sizing_verdict(estimate: CardSizeEstimate, body: Optional[str]) -> str:

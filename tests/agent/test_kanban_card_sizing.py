@@ -384,3 +384,64 @@ def test_integration_detector_needs_a_word_boundary_not_a_substring():
     assert has_integration_work("слить ветку")
     assert has_integration_work("слить в main")
     assert has_integration_work("слияние ветки")
+
+
+def test_integration_recogniser_is_narrowed_to_the_git_sense():
+    """«сборка»/«влит» outside the git sense produced false trims: 10 of the 19
+    size_gate blocks on 24.12.2026 were cards whose only "integration" was a routine
+    report build or a fix *described* as already merged (t_63bfc42c). Assembly words
+    count only next to git context; past-tense «влито» is history, not work.
+    """
+    from agent.kanban_card_sizing import has_integration_work
+
+    # Not integration: assembly without git context...
+    assert not has_integration_work("штатная сборка отчёта")
+    assert not has_integration_work("пересборка пакета")
+    # ...a fix described as already in main (past tense is not work the card does)...
+    assert not has_integration_work("исправление уже в main 24.12")
+    assert not has_integration_work(
+        "после неё влито исправление редакции (`t_5aa17957` → слияние `t_7cedaadd`, 02.12)"
+    )
+    # ...and the read-only ancestry probe `git merge-base` is not a merge.
+    assert not has_integration_work(
+        "коммиты — предки HEAD (`git merge-base --is-ancestor <sha> HEAD` → YES)"
+    )
+    # Integration: the git verbs and a named full-suite run...
+    assert has_integration_work("свести ветку в main")
+    assert has_integration_work("влить ветку в main")
+    assert has_integration_work("run_tests")
+    # ...and assembly words only because git context sits next to them.
+    assert has_integration_work("сборка ветки перед сведением")
+    assert has_integration_work("сборка дерева перед слиянием")
+
+
+def test_integration_recogniser_ignores_prohibitions_and_keeps_plural_merges():
+    """Review round 1 (t_63bfc42c): a bare infinitive matched prohibitions and non-git
+    «мердж», and the plural «слияние веток» / «вливание ветки» fell out of the context
+    window. Negated mentions are prohibitions, not work; the git nouns keep matching.
+    """
+    from agent.kanban_card_sizing import has_integration_work
+
+    # Prohibitions and flags — the card forbids the action...
+    assert not has_integration_work("Не вливать отдельным рестартом")
+    assert not has_integration_work("общее дерево не вливать")
+    assert not has_integration_work("не делать rebase")
+    assert not has_integration_work("Ветку не сливать: merge — отдельным шагом")
+    assert not has_integration_work("Вливание в общее дерево — НЕ делать")
+    assert not has_integration_work("Запрещено: `pytest`, полный прогон сюиты")
+    # ...`pull --rebase` is a pull flag, «мердж» without git is a record merge...
+    assert not has_integration_work("не делает `pull --rebase`")
+    assert not has_integration_work("Мердж по `telegram_id` и e-mail")
+    # ...and the passive «не смержена» is history.
+    assert not has_integration_work("коммит от ebba557418, не смержена")
+    # Integration: plural/genitive merge nouns and the action still count.
+    assert has_integration_work("Слияние веток скоупа истории и памяти")
+    assert has_integration_work("вливание ветки в main")
+    assert has_integration_work("влить ветку в main")
+    assert has_integration_work("мердж веток в main")
+    assert has_integration_work("rebase на актуальный main")
+    assert has_integration_work("полный прогон тестов")
+    assert has_integration_work("сборка релиза перед слиянием ветки")
+    # «Пересобрать пресс-релиз» is a document build, not a release assembly.
+    assert not has_integration_work("Пересобрать пресс-релиз об итогах конкурса")
+    assert not has_integration_work("Собрать доказательства эффекта")
