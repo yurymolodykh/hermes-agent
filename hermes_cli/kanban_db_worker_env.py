@@ -152,13 +152,19 @@ def ensure_tree_install_state(
     if not shadows:
         return True, ""
 
+    from pm.environments import install_key, install_state_dir, installs_root
+
+    link = install_state_dir(tree)
     try:
         if _committed_or_raise(tree) is not None:
             return True, ""
     except (OSError, RuntimeError) as exc:
-        return False, _unready(tree, f"its dependency record is unusable: {exc}")
-
-    from pm.environments import install_key, install_state_dir, installs_root
+        # Our bridge can point at an install whose record is broken (its facts.json names an
+        # environment that no longer exists — left behind by an older generation). That is a stale
+        # bridge, not a verdict on the tree: fall through to the relink below. Only a REAL
+        # directory that cannot resolve an environment is the operator's condition.
+        if not link.is_symlink():
+            return False, _unready(tree, f"its dependency record is unusable: {exc}")
 
     running = Path(source_root).resolve() if source_root else _running_root()
     source_tree = _dependency_source_root(running)

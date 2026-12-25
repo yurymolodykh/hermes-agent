@@ -259,6 +259,86 @@ def test_stale_link_to_another_install_is_relinked_to_the_runner(kanban_home):
     assert not list(link.parent.glob("*.relink"))
 
 
+def test_bridge_to_a_broken_record_is_relinked_to_the_runner(kanban_home):
+    """A bridge whose facts.json names a vanished environment is stale, not a reason to refuse.
+
+    The record behind an old generation's install can be unreadable as a record: facts.json points
+    at environments/<gen>/venv which no longer exists, so ``committed_venv`` raises. The bridge is
+    OURS and its target is not the runner's state — it must be re-pointed at the runner, not hold
+    the spawn back.
+    """
+    repo = _main_repo(kanban_home.parent)
+    _commit_install(kanban_home, repo)
+    tree = _worktree(repo, "t_broken")
+    stale = kanban_home / "installs" / "0ldgeneration001"
+    missing = stale / "environments" / "gen" / "venv"
+    (stale / "environments").mkdir(parents=True)
+    (stale / "facts.json").write_text(
+        json.dumps({"schema": 1, "packages": {"venv": {"environment": str(missing)}}}), encoding="utf-8",
+    )
+    link = kanban_home / "installs" / pm_env.install_key(tree)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(stale, target_is_directory=True)
+    with pytest.raises(RuntimeError):
+        pm_env.committed_venv(tree)
+
+    assert kbenv.ensure_tree_install_state(tree, source_root=repo) == (True, "")
+    expected = (kanban_home / "installs" / pm_env.install_key(repo)).resolve()
+    assert link.is_symlink() and link.resolve() == expected
+    assert not list(link.parent.glob("*.relink"))
+
+
+def test_real_directory_without_environment_stays_unready(kanban_home):
+    """A real directory under installs/<key> is never replaced: an operator must fix it."""
+    repo = _main_repo(kanban_home.parent)
+    _commit_install(kanban_home, repo)
+    tree = _worktree(repo, "t_realdir")
+    link = kanban_home / "installs" / pm_env.install_key(tree)
+    (link / "environments" / "gen").mkdir(parents=True)
+    (link / "facts.json").write_text(
+        json.dumps({"schema": 1, "packages": {"venv": {"environment": str(link / "environments" / "gen" / "venv")}}}),
+        encoding="utf-8",
+    )
+
+    ready, reason = kbenv.ensure_tree_install_state(tree, source_root=repo)
+    assert ready is False
+    assert kbenv.UNREADY_REASON in reason
+    assert not link.is_symlink(), "a real install directory must not be turned into a symlink"
+
+
+def test_spawn_is_allowed_once_a_broken_bridge_is_relinked(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """The spawn path unblocks itself: a broken bridge is re-pointed and the worker starts."""
+    repo = _main_repo(kanban_home.parent)
+    _source_root(monkeypatch, repo)
+    _commit_install(kanban_home, repo)
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="broken bridge", assignee="alice",
+                             workspace_kind="worktree", workspace_path=str(repo / ".worktrees" / "t_broken_card"))
+        tree = repo / ".worktrees" / "t_broken_card"
+        stale = kanban_home / "installs" / "0ldgeneration002"
+        (stale / "environments").mkdir(parents=True)
+        (stale / "facts.json").write_text(
+            json.dumps({"schema": 1, "packages": {"venv": {"environment": str(stale / "environments" / "gen" / "venv")}}}),
+            encoding="utf-8",
+        )
+        link = kanban_home / "installs" / pm_env.install_key(tree)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(stale, target_is_directory=True)
+
+        spawns: list[str] = []
+        res = kbd.dispatch_once(
+            conn, spawn_fn=lambda task, workspace, board=None: spawns.append(task.id) or 11, max_spawn=None,
+        )
+
+    assert spawns == [tid]
+    assert [s[0] for s in res.spawned] == [tid]
+    assert res.skipped_env_unready == []
+    assert link.resolve() == (kanban_home / "installs" / pm_env.install_key(repo)).resolve()
+
+
 def test_tree_without_a_hermes_checkout_needs_no_bridge(kanban_home, tmp_path):
     """A scratch directory has nothing that shadows our bootstrap, so nothing is linked."""
     plain = tmp_path / "plain"
