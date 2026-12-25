@@ -233,6 +233,16 @@ except AttributeError:
 # env instead of stripping markers.
 os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 
+# A developer's/worker's HTTP proxy must not reach test modules at IMPORT time:
+# urllib builds its default opener (and pm.downloader._OPENER) on first use and copies
+# getproxies() from os.environ into a ProxyHandler; a fixture that deletes the vars
+# later cannot un-bake it, so a test server on 127.0.0.2 is dialed through the proxy
+# and answers "HTTP Error 500: Unable to connect". CI exports no proxy; match it here.
+# Tests that exercise proxy behavior set the vars themselves (monkeypatch / env=).
+for _proxy_var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                   "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+    os.environ.pop(_proxy_var, None)
+
 # Lazy-install kill-switch, set before any test module is imported. The per-test
 # fixture below sets it too, but collection runs first: agent/bedrock_adapter.py
 # calls lazy_deps.ensure() at import time, so collecting a file that imports it

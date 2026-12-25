@@ -161,6 +161,22 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     "HERMES_GATEWAY_SESSION",
     "HERMES_CRON_SESSION",
     "_HERMES_GATEWAY",
+    # A launcher (systemd unit, launchd plist, kanban dispatch worker shell) exports it;
+    # venv_sync._supervised_child() then marks the launch as supervisor-owned, so the
+    # source-update completion tail is skipped instead of run and the owed-repair tests
+    # (tests/pm/test_source_update_launch.py) see "did not raise". CI has no supervisor.
+    "HERMES_SUPERVISED_CHILD",
+    "HERMES_S6_SUPERVISED_CHILD",
+    # A developer/worker shell proxy must not leak into tests: an opener built on import
+    # bakes getproxies() in and test servers on 127.0.0.2 then go through the proxy.
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
     "HERMES_PLATFORM",
     "HERMES_MODEL",
     "HERMES_INFERENCE_MODEL",
