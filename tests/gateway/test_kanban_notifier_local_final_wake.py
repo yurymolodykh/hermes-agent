@@ -426,3 +426,105 @@ def test_decision_wake_text_carries_the_full_question(monkeypatch):
     note.build_wake_text()
     assert "blocked" in note.wake_kinds
     assert _QUESTION in note.synth, "the wake text must carry the whole question"
+
+
+# --- unread badge category of a passive desktop row (t_5b528be2) -------------------------
+#
+# Owner rule 24.12.2026: the unread badge fires for a decision and a mission closure only.
+# A notify-only desktop subscription (delivery_mode='notify', wake_agent=False) routes the
+# mission closure through the passive-display path; before this fix the wake-scoped
+# ``wake_diagnostic`` flag was computed over an EMPTY wake set (all([]) is True) and
+# stamped the row ``diagnostic``, so the mission closure never raised the badge.
+
+
+class _LocalPassiveAdapter:
+    """Desktop chat: push-capable, but ``send()`` is a no-op (no passive delivery).
+
+    Mirrors ``LocalSessionAdapter``: ``send()`` returns None and reaches no viewer, so
+    the final result can only arrive as a passive display row.
+    """
+
+    supports_async_delivery = True
+    delivers_passively = False
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, chat_id, text, metadata=None):
+        self.sent.append({"chat_id": chat_id, "text": text})
+
+
+def _mission_tick(tmp_path, monkeypatch, *, mission: bool, mode: str = "notify"):
+    """One notifier tick over a local subscription; returns the persisted passive rows."""
+    import asyncio
+
+    from gateway.config import Platform
+    from gateway.run import GatewayRunner
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home, raising=False)
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        root = kb.create_task(conn, title="миссия", assignee="worker")
+        if mission:
+            child = kb.create_task(conn, title="дочерняя", assignee="worker")
+            conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)", (root, child))
+        kbn.add_notify_sub(conn, task_id=root, platform="local", chat_id="local-session",
+                           delivery_mode=mode)
+        conn.execute("UPDATE tasks SET origin_platform='local', origin_chat_id='local-session' "
+                     "WHERE id = ?", (root,))
+        conn.commit()
+        assert kb.complete_task(conn, root, summary="итог миссии")
+        if mission:
+            assert kb.complete_task(conn, child, summary="итог дочерней")
+    finally:
+        conn.close()
+
+    persisted = []
+
+    async def fake_persist(runner, text, session_id, notify_category="result"):
+        persisted.append({"text": text, "session_id": session_id, "notify_category": notify_category})
+
+    monkeypatch.setattr("gateway.wake.persist_kanban_passive_delivery", fake_persist)
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner.adapters = {Platform.LOCAL: _LocalPassiveAdapter()}
+    runner._kanban_sub_fail_counts = {}
+    runner._kanban_dispatcher_lock_handle = object()
+
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay):
+        if delay == 5:
+            return
+        runner._running = False
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    asyncio.run(runner._kanban_notifier_watcher(interval=1))
+    asyncio.run(real_sleep(0))
+    return persisted
+
+
+def test_mission_closure_on_notify_only_desktop_stamps_result_category(tmp_path, monkeypatch):
+    """Owner rule 24.12: closing the MISSION raises the unread badge, even on a notify-only
+    desktop subscription (wake_agent False routes it through the passive row)."""
+    persisted = _mission_tick(tmp_path, monkeypatch, mission=True)
+    assert len(persisted) == 1, f"the mission closure must land as one passive row: {persisted}"
+    assert persisted[0]["notify_category"] == "result"
+    assert "итог миссии" in persisted[0]["text"] or "миссия" in persisted[0]["text"]
+
+
+def test_routine_card_closure_on_notify_only_desktop_stays_diagnostic(tmp_path, monkeypatch):
+    """Control: a routine single-card closure keeps the badge silent (diagnostic)."""
+    persisted = _mission_tick(tmp_path, monkeypatch, mission=False)
+    assert len(persisted) == 1, f"the closure must land as one passive row: {persisted}"
+    assert persisted[0]["notify_category"] == "diagnostic"

@@ -1854,7 +1854,11 @@ class _KanbanNotification:
         self._current_status = self._current_card_status()
         self.stale_decision_kinds = self._stale_decision_kinds_for(self._current_status)
         self.wake_kinds = {k for k in self.wake_kinds if k not in self.stale_decision_kinds}
-        self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
+        # Empty wake set is NOT "all diagnostic": with wake_agent False (notify-only) every
+        # wake kind is dropped above, so ``all([])`` is True and would mis-stamp a passive row
+        # (t_5b528be2). A passive row's unread category is decided at its persist calls.
+        considered = [ev for ev in self.d["events"] if ev.kind in self.wake_kinds]
+        self.wake_diagnostic = bool(considered) and all(diagnostic_event(ev) for ev in considered)
         # The batch's own high-water mark: the same claimed events name the same wake, so a retry
         # after a lost acknowledgement admits nothing new. Each wake group (diagnostic split) has
         # its own event list and therefore its own key.
@@ -2340,7 +2344,9 @@ class _KanbanNotification:
         await persist_kanban_passive_delivery(
             self.runner, text="\n".join(texts),
             session_id=self.passive_session_key,
-            notify_category="diagnostic" if self.wake_diagnostic else "result",
+            # A terminal failure is machine flow: per owner rule 24.12 the badge fires for a
+            # decision and a mission closure only (t_5b528be2).
+            notify_category="diagnostic",
         )
         for k in sorted(self.passive_failed_kinds):
             record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
@@ -2442,7 +2448,12 @@ class _KanbanNotification:
                     await persist_kanban_passive_delivery(
                         self.runner, text=self._passive_final_text(withhold_artifacts=awaiting),
                         session_id=self.passive_session_key,
-                        notify_category="diagnostic" if self.wake_diagnostic else "result",
+                        # Owner rule 24.12: the unread badge fires for a mission closure and a
+                        # decision only, never for a routine card closure. A notify-only
+                        # subscription (wake_agent False) routes the mission closure here, so it
+                        # is the mission_root payload — not the wake-scoped diagnostic flag —
+                        # that decides: result for the mission, diagnostic otherwise.
+                        notify_category="result" if self.mission_root else "diagnostic",
                     )
                     for k in sorted(self.passive_final_kinds):
                         record_delivered(task_id=self.task_id, event_kind=k, platform=self.platform_str,
