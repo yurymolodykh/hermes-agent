@@ -162,3 +162,56 @@ def test_compression_tip_visible_reply_unreads_projected_conversation(db):
     rows = db.list_sessions_rich(order_by_last_active=True)
     assert [s["id"] for s in rows] == ["tip"]
     assert rows[0]["unread"] is True
+
+
+# --- a passive Kanban notice raises the unread badge ONLY when the owner has to act
+# (mission closing / question = category ``result``); a routine card closure arrives as
+# ``diagnostic`` and stays a chat line without a badge (owner 24.12: факт изменения
+# статуса карточки — не сигнал, значок только «нужно решение» и «миссия завершена») ---
+
+
+def _kanban_notice(db, sid, *, category="diagnostic", metadata=...):
+    if metadata is ...:
+        metadata = {"notification_category": category, "message_uid": "uid-x"}
+    db.append_message(
+        sid, "user", "карточка t_x закрыта", display_kind="kanban_notice",
+        display_metadata=metadata,
+    )
+
+
+def test_kanban_notice_diagnostic_does_not_make_session_unread(db):
+    _read_exchange(db)
+    _kanban_notice(db, "s1", category="diagnostic")
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_kanban_notice_result_makes_session_unread(db):
+    _read_exchange(db)
+    _kanban_notice(db, "s1", category="result")
+    row = _row(db, "s1")
+    assert row["unread"] is True
+    assert row["last_visible_message_at"] == pytest.approx(time.time(), abs=5)
+    db.set_session_read("s1")
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_kanban_notice_without_display_metadata_does_not_make_session_unread(db):
+    _read_exchange(db)
+    _kanban_notice(db, "s1", metadata=None)
+    _kanban_notice(db, "s1", category="diagnostic", metadata={"other_key": 1})
+    assert _row(db, "s1")["unread"] is False
+
+
+def test_ordinary_message_still_makes_session_unread(db):
+    """The Kanban rule must not narrow the rule for a real human message."""
+    _read_exchange(db)
+    db.append_message("s1", "user", "обычное сообщение человеку")
+    assert _row(db, "s1")["unread"] is True
+
+
+def test_kanban_notice_diagnostic_still_visible_in_transcript(db):
+    """The row stays in the conversation; only the badge rule changed."""
+    _read_exchange(db)
+    _kanban_notice(db, "s1", category="diagnostic")
+    msgs = db.get_messages("s1")
+    assert any(m.get("display_kind") == "kanban_notice" for m in msgs)

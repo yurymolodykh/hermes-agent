@@ -293,6 +293,22 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
 UNREAD_MACHINE_DISPLAY_KINDS_SQL = (
     "'internal_notification', 'process_complete', 'async_delegation_complete', 'hidden'")
 
+# The passive Kanban row (``gateway.wake.KANBAN_PASSIVE_DISPLAY_KIND``) stays PAINTED in the
+# transcript but raises the unread badge only when the owner has to act on it: a mission closing
+# (notification_category ``result``) or a question comment. A routine card closure/failure lands
+# as ``diagnostic`` and must stay silent in the badge — the owner said the status change itself is
+# not a signal, only «нужно решение» / «миссия завершена» are (owner 24.12). Missing/unreadable
+# metadata reads as NULL and stays silent too.
+UNREAD_KANBAN_NOTICE_VISIBLE_SQL = (
+    f"(COALESCE(_vis.display_kind, '') <> 'kanban_notice'"
+    f" OR {_sql_json_extract('_vis.display_metadata', '$.notification_category')} = 'result')")
+
+# A row is visible to the badge when its display kind is not a machinery one AND, for the passive
+# Kanban kind, it carries an actionable category.
+UNREAD_DISPLAY_KIND_GATE_SQL = (
+    f"(COALESCE(_vis.display_kind, '') NOT IN ({UNREAD_MACHINE_DISPLAY_KINDS_SQL})"
+    f" AND {UNREAD_KANBAN_NOTICE_VISIBLE_SQL})")
+
 
 def _sql_session_last_visible_message(session_id_expr: str = "s.id") -> str:
     """Timestamp of the newest row a human would SEE when opening the session, else NULL.
@@ -302,12 +318,15 @@ def _sql_session_last_visible_message(session_id_expr: str = "s.id") -> str:
     carriers and deactivated rows. ``touch_session_activity`` heartbeats and internal
     notifications advance ``last_activity_at`` and raw message time but never this — the unread
     badge is computed from this so a machine line cannot raise it (owner report 23.12: badge
-    with no new message). Backward walk on idx_messages_session_active stops at the first match.
+    with no new message). A ``kanban_notice`` row counts only for a ``result``-category notice
+    (mission closing / owner question); the routine ``diagnostic`` closure stays in the chat but
+    not in the badge (owner 24.12). Backward walk on idx_messages_session_active stops at the
+    first match.
     """
     return (f"(SELECT _vis.timestamp FROM messages _vis INDEXED BY idx_messages_session_active"
             f" WHERE _vis.session_id = {session_id_expr} AND _vis.active = 1"
             f" AND _vis.role IN ('user', 'assistant')"
-            f" AND (_vis.display_kind IS NULL OR _vis.display_kind NOT IN ({UNREAD_MACHINE_DISPLAY_KINDS_SQL}))"
+            f" AND {UNREAD_DISPLAY_KIND_GATE_SQL}"
             f" AND TRIM(COALESCE(_vis.content, '')) <> ''"
             f" AND COALESCE(_vis._compressed_summary, 0) = 0"
             f" AND _vis.timestamp {_SQL_IN_WINDOW}"
