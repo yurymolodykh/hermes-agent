@@ -96,6 +96,12 @@ env -u HERMES_SCRATCH_DIR -u TMPDIR -u TMP -u TEMP HOME=$D/home HERMES_HOME=p \
 4. Логирование: `test_profile_delete_log_handlers.py test_logs.py test_redact_config_bridge.py tests/gateway/test_multiplex_log_routing.py tests/agent/test_setup_logging_profile_scope.py`
    → 25 passed.
 
+### Подтверждение каноническим раннером (`scripts/run_tests.sh`)
+Оба набора из критерия 3 прогнаны также через `scripts/run_tests.sh` с `HERMES_PYTHON`, указывающим
+на venv родительского чекаута (без него playwright не находит тестовый env worktree):
+- набор 1: `=== Summary: 3 files, 37 tests passed, 0 failed (100% complete) in 15.5s ===`
+- набор 2: `=== Summary: 6 files, 203 tests passed, 0 failed, 5 skipped (100% complete) in 17.7s ===`
+
 ## Критерий 4
 `test -f /home/hermes/.hermes/hermes-agent/REPORT-relhome-status.md` — см. раздел «Где лежит этот
 отчёт»: путь в общем дереве закрыт стражем для worktree-карточки; файл положен оркестратору для
