@@ -513,6 +513,49 @@ def _isolate_hermes_home(_hermetic_environment):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_session_context_vars():
+    """Give every test the fresh-context baseline production gives every task.
+
+    Production binds the HERMES_SESSION_* ContextVars per asyncio.Task / worker
+    thread, and each fresh context copy starts _UNSET, so ``get_session_env``
+    falls back to os.environ. pytest runs every test in ONE context, so bindings
+    leak across tests in a process — and ``clear_session_vars`` intentionally
+    leaves ``""`` (not ``_UNSET``) to mask the os.environ fallback, so one test
+    that clears the vars poisons every later test that relies on that fallback.
+    The per-file runner hides this; a shared process (scripts/run_card_tests.sh,
+    raw pytest) does not: kanban-notify origin tests read ``""`` after
+    test_kanban_route_anchor_capture cleared the vars. Snapshot the vars, reset
+    them to _UNSET for the test, restore after so bindings made by outer-scoped
+    fixtures survive between that scope's tests.
+    """
+    from gateway.session_context import (
+        _UNSET,
+        _SESSION_ASYNC_DELIVERY,
+        _SESSION_HISTORY_DELIVERY,
+        _SESSION_TURN_EVENT,
+        _VAR_MAP,
+    )
+
+    saved = {name: var.get() for name, var in _VAR_MAP.items()}
+    saved_extra = (
+        _SESSION_ASYNC_DELIVERY.get(),
+        _SESSION_HISTORY_DELIVERY.get(),
+        _SESSION_TURN_EVENT.get(),
+    )
+    for var in _VAR_MAP.values():
+        var.set(_UNSET)
+    _SESSION_ASYNC_DELIVERY.set(_UNSET)
+    _SESSION_HISTORY_DELIVERY.set(_UNSET)
+    _SESSION_TURN_EVENT.set(None)
+    yield
+    for name, var in _VAR_MAP.items():
+        var.set(saved[name])
+    _SESSION_ASYNC_DELIVERY.set(saved_extra[0])
+    _SESSION_HISTORY_DELIVERY.set(saved_extra[1])
+    _SESSION_TURN_EVENT.set(saved_extra[2])
+
+
+@pytest.fixture(autouse=True)
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
