@@ -1,0 +1,3 @@
+be085003098d5d2017e1b9e830312ef308f785f30bffbcb91c161e0148bdec09  /home/hermes/.hermes/shared-bin/skill-validator/check.py
+d01fd235ef3ec8577456d04a4a420f804c8b5437a8fdd3e779509bc5086034f8  /home/hermes/.hermes/shared-bin/skill-validator/gate.py
+9d5e2a880b968c0ef6c36b177406028391b909a3f82f1f784e92511e3580f336  /home/hermes/.hermes/shared-bin/skill-validator/skill-validator
