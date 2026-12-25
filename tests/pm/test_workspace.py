@@ -399,6 +399,12 @@ def test_staging_root_and_env_are_honored_without_live_mutation(layout, monkeypa
     monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: pytest.fail("PATH discovery"))
     seen = []
     def run(cmd, **kwargs):
+        # The generation stamp (t_99792240) probes git through subprocess.run
+        # before generating the workspace; this source is not a checkout, so
+        # answer the probes as git would ("not a repo") and keep them out of
+        # the uv contract this test pins.
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 1, "", "")
         seen.append((cmd, kwargs))
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(subprocess, "run", run)

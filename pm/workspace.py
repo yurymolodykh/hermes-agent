@@ -197,13 +197,15 @@ def _stamp_generation(source: Path, root: Path) -> None:
 
     Best-effort by design: a source without git (or a git failure) leaves the
     generation unstamped — unknown beats a borrowed identity, and a build never
-    fails over provenance.
+    fails over provenance. A tree whose ``hermes_cli`` lacks ``version_info``
+    (the startup-recovery bootstrap copies only a slice of it, t_84a3ac4b) is
+    the same case: nothing honest to record, not a repair failure.
     """
     try:
         from hermes_cli.version_info import _git_version_info
 
         info = _git_version_info(source)
-    except (OSError, subprocess.SubprocessError):
+    except (ImportError, OSError, subprocess.SubprocessError):
         return
     if info.commit is None:
         return  # source is not a git checkout — nothing honest to record

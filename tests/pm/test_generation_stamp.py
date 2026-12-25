@@ -86,3 +86,20 @@ def test_generation_from_non_git_source_is_not_stamped(tmp_path, source):
     ws._generate_pyproject([], root, source=source, python=Path(sys.executable))
 
     assert not (root / "install-stamp.json").exists()
+
+
+def test_generation_without_version_info_module_is_not_stamped(tmp_path, source, monkeypatch):
+    """A tree whose ``hermes_cli`` lacks ``version_info`` builds unstamped, never fails.
+
+    The startup-recovery bootstrap copies only a slice of hermes_cli, so the
+    stamp's import can be missing at build time (t_84a3ac4b). Provenance is
+    best-effort: a build never fails over it — the generation is left unstamped.
+    """
+    import pm.workspace as ws
+
+    root = tmp_path / "ws-no-version-info"
+    monkeypatch.setitem(sys.modules, "hermes_cli.version_info", None)
+
+    ws._generate_pyproject([], root, source=source, python=Path(sys.executable))
+
+    assert not (root / "install-stamp.json").exists()
