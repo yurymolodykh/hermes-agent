@@ -77,6 +77,23 @@ def _env(tmp_path, monkeypatch):
     kb.init_db()
 
 
+def _bind_origin(conn, tid, chat_id="chat-1", platform="telegram"):
+    """Stamp the card's setting-chat binding (owner rule 14.12.2026, e9f7453950).
+
+    An unbound card has no legitimate recipient at all, so BOTH journal sites
+    (the claim-time gate and the unsubscribed-terminal sweep) record the more
+    fundamental ``no-origin-chat`` before any per-event reason is considered.
+    Tests that exercise the specific reasons below (no-subscription,
+    sub-born-above-event, stale) must therefore bind the card first — the same
+    pattern the sibling notifier fixtures use (test_kanban_notifier.py,
+    test_kanban_wake_acceptance.py).
+    """
+    conn.execute(
+        "UPDATE tasks SET origin_platform = ?, origin_chat_id = ? WHERE id = ?",
+        (platform, chat_id, tid))
+    conn.commit()
+
+
 def test_subscribed_blocked_decision_on_archived_card_is_journaled_stale(tmp_path, monkeypatch):
     """The synthetic criterion: blocked then moved past attention => stale:decision:status=archived.
 
@@ -89,6 +106,7 @@ def test_subscribed_blocked_decision_on_archived_card_is_journaled_stale(tmp_pat
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="approval", assignee="publisher")
+        _bind_origin(conn, tid, "chat-1")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1",
                           delivery_mode="notify+wake")
         kb.block_task(conn, tid, reason="need decision", kind="needs_input")
@@ -125,6 +143,7 @@ def test_unsubscribed_blocked_event_journaled_no_subscription(tmp_path, monkeypa
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="orphan", assignee="worker")
+        _bind_origin(conn, tid, "chat-1")
         kb.block_task(conn, tid, reason="unsubscribed block", kind="needs_input")
         # A second card IS subscribed so the collector's normal (subscribed) path is also live.
         subbed = kb.create_task(conn, title="has sub", assignee="worker")
@@ -149,6 +168,7 @@ def test_unsubscribed_terminal_event_journaled_only_once(tmp_path, monkeypatch):
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="orphan", assignee="worker")
+        _bind_origin(conn, tid, "chat-1")
         kb.complete_task(conn, tid, summary="done without a subscriber")
         subbed = kb.create_task(conn, title="has sub", assignee="worker")
         kbn.add_notify_sub(conn, task_id=subbed, platform="telegram", chat_id="chat-1")
@@ -174,6 +194,7 @@ def test_late_sub_born_above_resolved_block_journaled_with_reason(tmp_path, monk
     try:
         tid = kb.create_task(conn, title="born blocked, late sub", assignee="worker",
                              initial_status="blocked")
+        _bind_origin(conn, tid, "chat-late")
         blocked_ev = conn.execute(
             "SELECT id FROM task_events WHERE task_id=? AND kind='blocked' "
             "ORDER BY id DESC LIMIT 1", (tid,)).fetchone()[0]
@@ -191,4 +212,31 @@ def test_late_sub_born_above_resolved_block_journaled_with_reason(tmp_path, monk
     rows = [l for l in _lines(tmp_path) if l.get("task_id") == tid]
     assert rows, f"the swallowed blocked must leave a suppression row, got {_lines(tmp_path)}"
     assert rows[0]["reason"] == "sub-born-above-event", rows[0]
+    assert rows[0]["event_kind"] == "blocked", rows[0]
+
+
+def test_unbound_unsubscribed_card_journaled_no_origin_chat(tmp_path, monkeypatch):
+    """Owner rule 14.12.2026 precedence (e9f7453950): an unbound card has no
+    legitimate recipient at all, so the unsubscribed-terminal sweep records the
+    more fundamental ``no-origin-chat`` instead of the per-event
+    ``no-subscription`` reason. The bound-card tests above prove the reverse:
+    with a setting-chat binding the specific reason survives.
+    """
+    _env(tmp_path, monkeypatch)
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="unbound orphan", assignee="worker")
+        kb.block_task(conn, tid, reason="unbound block", kind="needs_input")
+        # Keep the board open: the sweep only runs on boards with subscriptions.
+        subbed = kb.create_task(conn, title="has sub", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=subbed, platform="telegram", chat_id="chat-1")
+    finally:
+        conn.close()
+
+    _Collector(_runner(_SendAdapter()), kb, notifier_profile=None,
+               gc_due=True, gc_retention_days=30).collect()
+
+    rows = [l for l in _lines(tmp_path) if l.get("task_id") == tid]
+    assert rows, f"unbound blocked must leave a suppression row, got {_lines(tmp_path)}"
+    assert rows[0]["reason"] == "no-origin-chat", rows[0]
     assert rows[0]["event_kind"] == "blocked", rows[0]
