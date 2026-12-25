@@ -127,3 +127,75 @@ def test_dlq_apply_parks_card_blocked(kanban_home):
         assert kb.get_task(conn, tid).status == "blocked"
         kinds = [e.kind for e in kb.list_events(conn, tid)]
         assert "crash_loop_dlq" in kinds
+
+
+# ---------------------------------------------------------------------------
+# infrastructure refusals never burn the DLQ budget (t_32a7df41)
+# ---------------------------------------------------------------------------
+
+def _add_infra_run(conn, tid, started=0, ended=1):
+    """A ``spawn_failed`` run the host refused before the card ran
+    (``metadata.infrastructure: true``) — nothing about the card was spent."""
+    with kb.write_txn(conn):
+        conn.execute(
+            "INSERT INTO task_runs (task_id, started_at, ended_at, outcome, status, metadata) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (tid, started, ended, "spawn_failed", "spawn_failed", '{"infrastructure": true}'),
+        )
+
+
+def test_dlq_ignores_infrastructure_spawn_failures(kanban_home):
+    """(а) A host-side outage that refuses every spawn must not dead-letter the
+    card: infrastructure runs are exempt from the wasteful-run budget."""
+    with kbc.connect() as conn:
+        tid = _ready_task(conn)
+        for i in range(kbd.CRASH_LOOP_DLQ_RUN_LIMIT + 3):
+            _add_infra_run(conn, tid, started=i, ended=i + 1)
+        assert kbd.check_crash_loop_dlq(conn, tid) is None
+
+
+def test_dlq_counts_card_runs_around_infrastructure_noise(kanban_home):
+    """(б) Infrastructure refusals are skipped, card outcomes still count: the
+    DLQ fires on the 4th CARD run, not on the 4th run overall."""
+    with kbc.connect() as conn:
+        tid = _ready_task(conn)
+        for i in range(3):
+            _add_infra_run(conn, tid, started=i, ended=i + 1)
+        for i in range(kbd.CRASH_LOOP_DLQ_RUN_LIMIT - 1):
+            _add_run(conn, tid, "crashed", started=10 + i, ended=11 + i)
+        assert kbd.check_crash_loop_dlq(conn, tid) is None
+        # The 4th card outcome reaches the cap; the 3 infra runs never counted.
+        _add_run(conn, tid, "crashed", started=99, ended=100)
+        assert kbd.check_crash_loop_dlq(conn, tid) == kbd.CRASH_LOOP_DLQ_RUN_LIMIT
+
+
+def _status(conn, tid):
+    task = kb.get_task(conn, tid)
+    assert task is not None
+    return task.status
+
+
+def test_dlq_block_is_sticky_until_unblock(kanban_home):
+    """(в) The DLQ park holds: ``recompute_ready`` must not promote a dead-lettered
+    card back to ``ready`` (the promote→DLQ spin), and an explicit unblock
+    releases it."""
+    with kbc.connect() as conn:
+        tid = _ready_task(conn)
+        for i in range(kbd.CRASH_LOOP_DLQ_RUN_LIMIT):
+            _add_run(conn, tid, "crashed", started=i, ended=i + 1)
+        with kb.write_txn(conn):
+            kbd._apply_crash_loop_dlq(conn, tid, kbd.CRASH_LOOP_DLQ_RUN_LIMIT)
+        assert _status(conn, tid) == "blocked"
+        # The park wrote the sticky ``blocked`` event the promotion readers trust.
+        blocked_events = [
+            e for e in kb.list_events(conn, tid) if e.kind == "blocked"
+        ]
+        assert blocked_events, "DLQ park must write a sticky blocked event"
+        # recompute_ready must leave the dead-lettered card blocked.
+        kb.recompute_ready(conn)
+        assert _status(conn, tid) == "blocked"
+        # An explicit unblock releases the sticky park.
+        assert kb.unblock_task(conn, tid) is True
+        assert _status(conn, tid) == "ready"
+        kb.recompute_ready(conn)
+        assert _status(conn, tid) == "ready"

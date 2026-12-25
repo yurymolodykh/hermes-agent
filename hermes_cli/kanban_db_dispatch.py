@@ -2625,16 +2625,20 @@ def check_crash_loop_dlq(
         return None
     limit = _crash_loop_run_limit_setting()
     placeholders = ", ".join("?" for _ in _CRASH_LOOP_DLQ_OUTCOMES)
-    count = conn.execute(
-        "SELECT COUNT(*) FROM task_runs "
+    rows = conn.execute(
+        "SELECT metadata FROM task_runs "
         "WHERE task_id = ? AND outcome IS NOT NULL "
         f"AND outcome IN ({placeholders}) "
         "AND (ended_at IS NULL OR ended_at >= ("
         "   SELECT COALESCE(MAX(ended_at), 0) FROM task_runs "
         "   WHERE task_id = ? AND outcome = 'completed'))",
         (task_id, *_CRASH_LOOP_DLQ_OUTCOMES, task_id),
-    ).fetchone()
-    n = int(count[0]) if count is not None else 0
+    ).fetchall()
+    # A host-side spawn refusal (``infrastructure: true``) spent nothing on the
+    # card itself — the same exemption ``same_cause_guard`` already applies — so
+    # it must never burn the DLQ budget either (t_32a7df41: 7 infra refusals
+    # dead-lettered a card that had never failed on its own).
+    n = sum(1 for r in rows if not _run_is_infrastructure(r[0]))
     if n < limit:
         return None
     return n
@@ -2649,13 +2653,27 @@ def _apply_crash_loop_dlq(conn: sqlite3.Connection, task_id: str, count: int) ->
     the dead-letter so ``hermes kanban tail`` shows why it stopped. ``block_kind``
     is ``capability`` — not a provider/auth failure but a persistent loop that
     needs eyes. A body edit, comment or unblock clears it like any block.
+
+    The park also writes a ``blocked`` event: ``recompute_ready`` only skips a
+    ``blocked`` card when ``_has_sticky_block`` sees a ``blocked``/``unblocked``
+    event pair, and without one the card was promoted back to ``ready`` on the
+    next tick and dead-lettered again — a promote→DLQ spin (t_32a7df41: 46 pairs
+    in 48 minutes). The event makes the park hold until an explicit
+    ``unblock_task`` writes the ``unblocked`` event.
     """
-    conn.execute(
+    parked = conn.execute(
         "UPDATE tasks SET status = 'blocked', block_kind = 'capability', "
         "current_run_id = NULL "
         "WHERE id = ? AND status = 'ready'",
         (task_id,),
-    )
+    ).rowcount
+    if parked:
+        _kb._append_event(conn, task_id, "blocked", {
+            "kind": "capability",
+            "reason": "crash_loop_dlq",
+            "source_status": "ready",
+            "wasteful_runs": count,
+        })
     _kb._append_event(conn, task_id, "crash_loop_dlq", {
         "wasteful_runs": count,
         "limit": CRASH_LOOP_DLQ_RUN_LIMIT,
