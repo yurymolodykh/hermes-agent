@@ -102,6 +102,14 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     """The root that holds *env_path*: the native home, a custom root, or *env_path* itself."""
     if env_path is None:
         return native_home
+    if not env_path.is_absolute() and relative_home_refused(env_path):
+        # A relative HERMES_HOME that must not be materialized has no root of its own: machine-scope
+        # state hanging off the root (``installs/`` dependency generations, bootstrap records — written
+        # during hermes_bootstrap BEFORE ensure_hermes_home's refusal) would otherwise be created
+        # under cwd and flip is_dir() true, letting the guard pass (stray-home incident 25.12,
+        # t_340c5615). The native machine root serves it instead; the home itself stays relative, so
+        # the guard still refuses its skeleton. An EXISTING relative home keeps its own root.
+        return native_home
     try:
         env_path.resolve().relative_to(native_home.resolve())  # under ~/.hermes (normal or profile mode)
     except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
@@ -454,9 +462,16 @@ def _root_memo_key(home: str | Path | None) -> tuple:
     env_home = explicit if explicit is not None else os.environ.get("HERMES_HOME", "").strip()
     if env_home and ("$" in env_home or "%" in env_home):
         env_home = str(_expand_hermes_home(env_home))
+    # A relative home's root now depends on the cwd (whether the dir exists there, and whether it
+    # IS the cwd), so the cwd joins the key for that rare case only — os.getcwd() never runs for
+    # an absolute home.
+    relative_cwd = ""
+    if env_home and not os.path.isabs(env_home):
+        with contextlib.suppress(OSError):  # a deleted cwd must not crash a root lookup
+            relative_cwd = os.getcwd()
     return (explicit, env_home, os.environ.get("HOME"), os.environ.get("LOCALAPPDATA"),
             os.environ.get("HERMES_DATA_DIR_SUFFIX"), sys.platform,
-            _get_platform_default_hermes_home, _expand_hermes_home)
+            _get_platform_default_hermes_home, _expand_hermes_home, relative_cwd)
 
 
 def _default_hermes_root_entry(home: str | Path | None) -> tuple[Path, str]:
@@ -666,6 +681,25 @@ def assert_named_profile_home_live(path: str | Path) -> None:
             f"Named profile home does not exist: {home}. "
             "Create the profile explicitly before using it."
         )
+
+
+def relative_home_refused(home: str | Path) -> bool:
+    """True when *home* is relative and must NOT be materialized.
+
+    A relative HERMES_HOME must never be CREATED: the skeleton would land under whatever cwd
+    the process happens to have (stray-home incident 25.12). An existing relative home stays
+    supported (webapp launcher URI, vault login reader) — creation is the damage — EXCEPT a
+    relative home resolving to the cwd itself (HERMES_HOME="."): "existing" there is just the
+    cwd and seeding it scatters the skeleton into whatever tree the process runs in.
+
+    Shared by ``ensure_hermes_home()`` (refuses) and every pre-guard writer such as
+    ``hermes_logging.setup_logging()`` (skips its mkdir so is_dir() never flips true and the
+    guard keeps refusing; t_340c5615 / C7 of t_57621b5d).
+    """
+    path = Path(home)
+    return not path.is_absolute() and (
+        not path.is_dir() or path.resolve() == Path.cwd().resolve()
+    )
 
 
 def mkdir_under_hermes_home(path: str | Path) -> Path:
