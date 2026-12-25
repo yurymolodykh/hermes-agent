@@ -19,6 +19,25 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 
 
+def _bind_origin(conn, task_id):
+    """Simulate a card created from a chat: the setting-chat binding IS the
+    delivery address (owner rule 14.12.2026, e9f74539501). The creation flow
+    stamps it from the session context; tests stamp it from the card's own
+    subscription. Without it the claim gate journals every event
+    ``no-origin-chat`` and nothing is delivered."""
+    row = conn.execute(
+        "SELECT platform, chat_id, thread_id FROM kanban_notify_subs "
+        "WHERE task_id = ? ORDER BY created_at ASC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    conn.execute(
+        "UPDATE tasks SET origin_platform = ?, origin_chat_id = ?, origin_thread_id = ? "
+        "WHERE id = ?",
+        (row["platform"], row["chat_id"], row["thread_id"] or "", task_id),
+    )
+    conn.commit()
+
+
 class RecordingAdapter:
     """Push-capable adapter (no supports_async_delivery attr => push)."""
 
@@ -81,6 +100,7 @@ def _make_completed_task(delivery_mode):
             chat_type="dm",
             delivery_mode=delivery_mode,
         )
+        _bind_origin(conn, tid)
         kb.complete_task(conn, tid, summary="done")
         return tid
     finally:
