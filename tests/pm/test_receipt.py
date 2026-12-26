@@ -284,3 +284,69 @@ def test_last_for_update_returns_a_copy(homed):
     snap = receipt.last_for_update(my_id)
     snap["outcome"] = "tampered"
     assert receipt.last_for_update(my_id)["outcome"] == "ok"
+
+
+def test_refused_relative_home_receipts_served_by_native_root(tmp_path, monkeypatch):
+    """C7 (t_c6796221): the bootstrap sync writes its receipt BEFORE
+    ``ensure_hermes_home``'s relative-home guard runs, so ``_write_rotated``'s
+    mkdir of ``<relative-home>/logs/update_receipts`` used to materialize the
+    refused home in cwd, flip ``is_dir()`` true and let the full skeleton
+    through the guard. A refused relative home is served by the native root
+    (the ``_hermes_root_of`` rule) and the cwd stays completely empty."""
+    from pathlib import Path
+
+    native = tmp_path / "nativehome"
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", str(native))
+    monkeypatch.setattr(Path, "home", lambda: native)
+    monkeypatch.setenv("HERMES_HOME", "p")
+
+    token = receipt.begin("sync")
+    receipt.record_step("dependency-sync", True)
+    path = receipt.finalize("ok", token=token)
+
+    assert path is not None and path.is_file()
+    assert path.parent == native / ".hermes" / "logs" / "update_receipts"
+    assert not (cwd / "p").exists(), "receipt writer materialized the refused relative home"
+    assert list(cwd.iterdir()) == [], "receipt writer leaked state into cwd"
+    assert receipt.latest() is not None, "reader must see the redirected receipt"
+
+
+def test_dot_home_receipts_served_by_native_root(tmp_path, monkeypatch):
+    """``HERMES_HOME=.`` is refused even though it exists (it IS the cwd); the
+    receipt must not scatter ``logs/update_receipts`` into cwd."""
+    from pathlib import Path
+
+    native = tmp_path / "nativehome"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(native))
+    monkeypatch.setattr(Path, "home", lambda: native)
+    monkeypatch.setenv("HERMES_HOME", ".")
+
+    token = receipt.begin("sync")
+    path = receipt.finalize("ok", token=token)
+
+    assert path is not None and path.parent == native / ".hermes" / "logs" / "update_receipts"
+    assert not (tmp_path / "logs").exists(), "receipt writer leaked logs/ into cwd"
+
+
+def test_existing_relative_home_keeps_its_own_receipt_dir(tmp_path, monkeypatch):
+    """An EXISTING relative home stays supported (webapp launcher / vault
+    reader contract): its receipts keep landing under that home, not the
+    native root — only the refused case is redirected."""
+    from pathlib import Path
+
+    native = tmp_path / "nativehome"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(native))
+    monkeypatch.setattr(Path, "home", lambda: native)
+    (tmp_path / "root").mkdir()
+    monkeypatch.setenv("HERMES_HOME", "root")
+
+    token = receipt.begin("sync")
+    path = receipt.finalize("ok", token=token)
+
+    assert path is not None
+    assert path.resolve().parent == tmp_path / "root" / "logs" / "update_receipts"
