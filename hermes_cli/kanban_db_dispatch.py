@@ -3595,6 +3595,122 @@ def _tick_spawn_budget(
     return True, spawn_budget
 
 
+# Dependency-ahead boost (owner directive 26.12.2026): a card that opens a chain of
+# waiting dependents is handed out before independent cards of the same priority class,
+# so a chain starts in the first ticks instead of after every independent card. The boost
+# is computed per tick from the live ``task_links`` graph and never written to the DB —
+# ``tasks.priority`` stays the class value and the boost fades as descendants complete.
+# Config keys (``kanban:`` in config_defaults.py): dependency_boost_enabled /
+# _step / _max / _boundaries; a broken or missing config falls back to the defaults below
+# (the rule must not switch itself off silently).
+_DEPENDENCY_BOOST_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "step": 50,
+    "max": 300,
+    "boundaries": [100, 300, 600, 900],
+}
+
+
+def _dependency_boost_config() -> dict[str, Any]:
+    """Read the ``kanban.dependency_boost_*`` knobs, defaults on any config failure."""
+    cfg = dict(_DEPENDENCY_BOOST_DEFAULTS)
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly() or {}).get("kanban") or {}
+    except (Exception, SystemExit):
+        # ConfigBackendUnavailable is a SystemExit; a tick must never die on config.
+        return cfg
+    if not isinstance(raw, dict):
+        return cfg
+    if raw.get("dependency_boost_enabled") is not None:
+        cfg["enabled"] = bool(raw["dependency_boost_enabled"])
+    for key, name in (("dependency_boost_step", "step"), ("dependency_boost_max", "max")):
+        val = raw.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            cfg[name] = val
+    bounds = raw.get("dependency_boost_boundaries")
+    if (isinstance(bounds, (list, tuple)) and bounds
+            and all(isinstance(b, int) and not isinstance(b, bool) for b in bounds)):
+        cfg["boundaries"] = sorted(bounds)
+    return cfg
+
+
+def _dependency_boost_value(priority: int, descendants: int, cfg: Mapping[str, Any]) -> int:
+    """Boost for one card: ``min(step*N, max, ceiling-priority)``, 0 for parked/leaf cards.
+
+    ``ceiling`` is the boundary band above ``priority`` minus 1 (so a boost never crosses a
+    priority class); above the top boundary it is ``priority + max``. Negative priorities
+    (parked / deferred cards) are never raised.
+    """
+    if priority < 0 or descendants <= 0:
+        return 0
+    step = int(cfg["step"])
+    cap = int(cfg["max"])
+    next_boundary = next((b for b in sorted(cfg["boundaries"]) if b > priority), None)
+    ceiling = (next_boundary - 1) if next_boundary is not None else priority + cap
+    return max(0, min(step * descendants, cap, ceiling - priority))
+
+
+def _open_descendant_counts(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, int]:
+    """Distinct transitive ``task_links`` descendants per card, open statuses only.
+
+    Iterative walk with a visited set (a cycle in ``task_links`` cannot hang it) and a
+    per-call memo (one lane tick computes each requested id once). A card never counts
+    itself, even inside a cycle.
+    """
+    children: dict[str, set[str]] = {}
+    for link in conn.execute("SELECT parent_id, child_id FROM task_links"):
+        children.setdefault(link["parent_id"], set()).add(link["child_id"])
+    open_ids = {
+        row["id"] for row in conn.execute(
+            "SELECT id FROM tasks WHERE status NOT IN ('done','archived')")
+    }
+    memo: dict[str, int] = {}
+
+    def count(start: str) -> int:
+        if start in memo:
+            return memo[start]
+        seen: set[str] = set()
+        stack = list(children.get(start, ()))
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(children.get(node, ()))
+        seen.discard(start)
+        memo[start] = len(seen & open_ids)
+        return memo[start]
+
+    return {tid: count(tid) for tid in task_ids}
+
+
+def _apply_dependency_boost(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row],
+) -> list[sqlite3.Row]:
+    """Re-order lane rows by ``priority + boost`` descending; ties keep SQL order.
+
+    The SQL order (``priority DESC, created_at ASC``) is the tie-break: the sort is stable,
+    so equal effective priorities keep their original relative order. ``tasks.priority``
+    is never written — this only changes the hand-out order of the current tick.
+    """
+    if not rows:
+        return rows
+    cfg = _dependency_boost_config()
+    if not cfg["enabled"]:
+        return rows
+    counts = _open_descendant_counts(conn, [row["id"] for row in rows])
+
+    def _sort_key(indexed_row: tuple[int, sqlite3.Row]) -> tuple[int, int]:
+        idx, row = indexed_row
+        priority = row["priority"] if row["priority"] is not None else 0
+        effective = priority + _dependency_boost_value(
+            priority, counts.get(row["id"], 0), cfg)
+        return (-effective, idx)
+
+    return [row for _, row in sorted(enumerate(rows), key=_sort_key)]
+
+
 def _lane_rows(conn: sqlite3.Connection, status: str, *, now: Optional[int] = None) -> list[sqlite3.Row]:
     """Unclaimed rows of one lane in dispatch order.
 
@@ -3602,16 +3718,22 @@ def _lane_rows(conn: sqlite3.Connection, status: str, *, now: Optional[int] = No
     set by :func:`_defer_for_worktree_capacity`) is skipped: a saturated
     ``max_live_worktrees`` ceiling must not re-claim the same cards on every tick
     (anti-flood backpressure). ``now`` is injectable for tests.
+
+    Base order is ``priority DESC, created_at ASC``; the dependency-ahead boost
+    (:func:`_apply_dependency_boost`) then floats chain-opening cards up within their
+    priority band without touching ``tasks.priority``.
     """
     if now is None:
         now = int(time.time())
-    return conn.execute(
-        "SELECT id, assignee, created_by, provider_override, model_override, worktree_wait_until FROM tasks "
+    rows = conn.execute(
+        "SELECT id, assignee, created_by, provider_override, model_override, worktree_wait_until, "
+        f"priority FROM tasks "
         f"WHERE status = '{status}' AND claim_lock IS NULL "
         "AND (worktree_wait_until IS NULL OR worktree_wait_until <= ?) "
         "ORDER BY priority DESC, created_at ASC",
         (now,),
     ).fetchall()
+    return _apply_dependency_boost(conn, rows)
 
 
 def _refuse_anonymous_card(

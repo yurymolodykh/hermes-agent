@@ -2014,6 +2014,17 @@ DEFAULT_CONFIG = {
         # before a new one is created, so this stays a disk bound, never a queue blocker. Raise it
         # when many long-running cards legitimately need simultaneous copies.
         "max_live_worktrees": 6,
+        # Dependency-ahead boost (owner directive 26.12.2026): a card that opens a chain of
+        # waiting dependents is handed out ahead of independent cards of the same priority
+        # class. effective = priority + min(step*N, max, ceiling-priority), where N is the
+        # number of distinct transitive task_links descendants in open statuses and ceiling
+        # is the next boundary below, so a boost never crosses a priority class. The boost
+        # is recomputed every dispatch tick from the live graph and never written to the DB.
+        # ``false`` restores the exact pre-boost order (priority DESC, created_at ASC).
+        "dependency_boost_enabled": True,
+        "dependency_boost_step": 50,
+        "dependency_boost_max": 300,
+        "dependency_boost_boundaries": [100, 300, 600, 900],
         # Free-disk floor (bytes) below which a new card worktree is deferred with a clear *disk*
         # message instead of a generic refusal (same ``worktree_ceiling_wait`` wait semantics; disk
         # frees up when running cards finish). 0 disables the disk check. Default 20 GiB.
