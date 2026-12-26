@@ -104,3 +104,45 @@ def test_boot_with_relative_home_creates_no_home_skeleton(tmp_path):
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     leftovers = sorted(os.listdir(cwd))
     assert not leftovers, f"boot materialized {leftovers} in cwd (incident t_9e3f41b3 writer class)"
+
+
+def _run_status_in_empty_cwd(tmp_path, hermes_home):
+    """Run ``python -m hermes_cli.main status`` in an empty cwd with the given HERMES_HOME."""
+    repo_root = Path(__file__).resolve().parents[2]
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if k not in {"HERMES_HOME", "HERMES_SCRATCH_DIR", "TMPDIR", "TMP", "TEMP"}}
+    env["HERMES_HOME"] = hermes_home
+    env["PYTHONPATH"] = str(repo_root)
+    proc = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "status"],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=180,
+    )
+    return proc, sorted(os.listdir(cwd))
+
+
+def test_status_with_relative_home_creates_nothing_in_cwd(tmp_path):
+    """``hermes status`` path: setup_logging() runs at module import BEFORE ensure_hermes_home's
+    refusal and used to mkdir ``p/logs`` — is_dir() flipped true, the guard passed and the full
+    skeleton landed in cwd. The whole CLI entry must leave the cwd empty (either a refusal with
+    rc != 0 or a clean exit), never a directory."""
+    proc, leftovers = _run_status_in_empty_cwd(tmp_path, "p")
+    assert not leftovers, (
+        f"hermes status materialized {leftovers} in cwd (setup_logging pre-guard writer class): "
+        f"rc={proc.returncode} stdout={proc.stdout[-500:]!r} stderr={proc.stderr[-500:]!r}"
+    )
+    if proc.returncode != 0:
+        assert "HERMES_HOME must be an absolute path" in proc.stderr
+
+
+def test_status_with_dot_home_creates_nothing_in_cwd(tmp_path):
+    """``HERMES_HOME=.``: the guard refuses, but setup_logging ran first and left ``logs/``
+    (agent.log, errors.log) in cwd. The refusal must leave the cwd untouched."""
+    proc, leftovers = _run_status_in_empty_cwd(tmp_path, ".")
+    assert not leftovers, (
+        f"hermes status with HERMES_HOME=. left {leftovers} in cwd: "
+        f"rc={proc.returncode} stdout={proc.stdout[-500:]!r} stderr={proc.stderr[-500:]!r}"
+    )
+    if proc.returncode != 0:
+        assert "HERMES_HOME must be an absolute path" in proc.stderr

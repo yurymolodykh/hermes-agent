@@ -572,18 +572,14 @@ def ensure_hermes_home():
     Memoized per home path: this runs on EVERY ``load_config()`` and the ~14 mkdir/chmod syscalls
     made repeated loads the dominant cost of hot read paths."""
     home = get_hermes_home()
-    # A relative HERMES_HOME/override must never be CREATED: the skeleton would land under
-    # whatever cwd the process happens to have (stray-home incident 25.12: HERMES_HOME="p" with
-    # cwd=platform tree created an untracked Hermes-home inside the git checkout and failed the
-    # nightly-restart fitness gate). An existing relative home stays supported — documented
-    # contract: webapp launcher page URI, vault login reader (tests/hermes_cli/
-    # test_webapp_private_launch.py); creation is the damage, so the refusal covers it here.
-    # EXCEPT a relative home that resolves to the cwd itself (HERMES_HOME="."): "existing" there
-    # is just the cwd, and seeding it scatters the full skeleton into whatever tree the process
-    # runs in — the same damage as creating a new one.
-    if not home.is_absolute() and (
-        not home.is_dir() or home.resolve() == Path.cwd().resolve()
-    ):
+    # A relative HERMES_HOME/override must never be CREATED (stray-home incident 25.12: HERMES_HOME="p"
+    # with cwd=platform tree created an untracked Hermes-home inside the git checkout and failed the
+    # nightly-restart fitness gate). An existing relative home stays supported — documented contract:
+    # webapp launcher page URI, vault login reader (tests/hermes_cli/test_webapp_private_launch.py).
+    # The predicate is shared with pre-guard writers (hermes_logging.setup_logging skips its mkdir),
+    # so is_dir() can never flip true before this guard runs.
+    from hermes_constants import relative_home_refused
+    if relative_home_refused(home):
         raise ValueError(
             f"HERMES_HOME must be an absolute path, got {str(home)!r}; refusing to create the "
             "Hermes home skeleton relative to the current working directory."

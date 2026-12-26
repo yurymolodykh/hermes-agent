@@ -22,6 +22,7 @@ from typing import Optional, Sequence
 
 from hermes_constants import (
     get_config_path, get_hermes_home, mkdir_under_hermes_home, named_profile_is_deleted,
+    relative_home_refused,
 )
 
 # setup_logging() is idempotent: a second call is a no-op unless ``force=True``.
@@ -372,6 +373,13 @@ def setup_logging(
     global _logging_initialized
     global _fallback_warned
     home = hermes_home or get_hermes_home()
+    if relative_home_refused(home):
+        # Pre-guard writer: ensure_hermes_home runs AFTER this module-level call in
+        # hermes_cli/main.py, so this mkdir used to materialize <relative-home>/logs and flip
+        # is_dir() true, letting the guard pass and the full skeleton land in cwd. Skip the file
+        # logging entirely (console logging still works) — the CLI's own guard then refuses.
+        _line_buffer_piped_stdout()
+        return home / "logs"
     log_dir = mkdir_under_hermes_home(home / "logs")
 
     # Stdout is block-buffered when piped (no TTY); line-buffer it so a
