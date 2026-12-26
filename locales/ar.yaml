@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head} تجاوزت {span} فأُوقفت{reason}؛ ستُعاد المحاولة تلقائيًا."
       blocked: "⏸ {head} محظورة{reason}"
       crashed: "✖ {head} — توقّف عاملها بشكل غير متوقّع{reason}؛ ستُعاد المحاولة تلقائيًا."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} تعليق{author}:{preview}"
       comment_author: " بواسطة @{value}"
       comment_body: " {value}"

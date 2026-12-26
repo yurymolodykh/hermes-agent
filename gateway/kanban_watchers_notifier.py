@@ -108,7 +108,7 @@ def _pin_first():
 # ``commented`` is here so a handoff note written after a card closed still reaches the
 # subscribed chat — deliberately absent from ``_WAKE_KINDS``: a comment is information for
 # the human, it must never start a worker turn (that is the OPS-16 bug this guards).
-TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested", "commented")
+TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested", "commented", "claim_loop_detected")
 # Kinds that hand a decision back to the origin, which must take a turn.
 # status/archived/unblocked are bookkeeping.
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
@@ -1358,6 +1358,14 @@ def _fmt_crashed(ev, n) -> tuple:
              reason=_failure_reason_suffix(ev)), None, None
 
 
+def _fmt_claim_loop_detected(ev, n) -> tuple:
+    # One visible line per refusal series (t_32a7df41): the card has been refused on start
+    # ``count`` times for the same cause and never ran. A visible ping, never a session wake.
+    return t("gateway.kanban.ping.claim_loop", head=n.head,
+             count=int(_payload(ev, "count") or 0),
+             reason=str(_payload(ev, "reason") or "")), None, None
+
+
 # archived / unblocked are claimed (so the cursor advances past them) but
 # intentionally silent (no formatter), and excluded from _WAKE_KINDS so they
 # never wake the creator.
@@ -1371,6 +1379,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "review_requested": _fmt_review_requested,
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
+    "claim_loop_detected": _fmt_claim_loop_detected,
     "commented": _fmt_commented,
 }
 

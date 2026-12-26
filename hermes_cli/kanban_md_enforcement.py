@@ -39,7 +39,7 @@ def _read_attachment(row) -> str | None:
     if not row:
         return None
     try:
-        return Path(row["stored_path"]).read_text(encoding="utf-8")
+        return Path(row["stored_path"]).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         return None
 

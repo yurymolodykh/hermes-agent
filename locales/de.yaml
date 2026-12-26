@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head} hat {span} überschritten und wurde gestoppt{reason}; es wird automatisch erneut versucht."
       blocked: "⏸ {head} blockiert{reason}"
       crashed: "✖ {head} — der Worker wurde unerwartet beendet{reason}; es wird automatisch erneut versucht."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} Kommentar{author}:{preview}"
       comment_author: " von @{value}"
       comment_body: " {value}"

@@ -134,3 +134,23 @@ def check_card_source(body: Optional[str]) -> Verdict:
     if reasons:
         return Verdict(blocked=True, checkable=True, reason="; ".join(reasons))
     return Verdict(checkable=True)
+
+
+def enforce_card_source(body: Optional[str], *, triage: bool = False) -> None:
+    """Жёсткий гейт источника на пути ``create_task`` (единая точка для CLI, tool, dashboard).
+
+    Рабочая карточка со ссылкой на запрещающий старт источник гарантированно уходит в
+    блок-петлю; ``--force-form``/``allow_duplicate_title`` его не обходят. ``triage=True``
+    исключён: тело там не пишется. Закрывающая сверка допустима (см. ``check_card_source``).
+    """
+    if triage or not body or not body.strip():
+        return
+    verdict = check_card_source(body)
+    if verdict.blocked:
+        raise ValueError(
+            "kanban: рабочая карточка не создана — источник запрещает старт "
+            f"({verdict.reason}). Рабочий запуск по негодному входу уйдёт в "
+            "блок-петлю: сузь до выполнимой поставки, дождись снятия "
+            "needs_source либо оформи закрывающей сверкой (тело начинается с "
+            "«## Закрывающая сверка»)."
+        )

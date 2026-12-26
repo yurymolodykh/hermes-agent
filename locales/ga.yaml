@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ Rith {head} thar {span} agus stopadh é{reason}; bainfear triail eile as go huathoibríoch."
       blocked: "⏸ {head} blocáilte{reason}"
       crashed: "✖ {head} — stop a oibrí go tobann{reason}; bainfear triail eile as go huathoibríoch."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} trácht{author}:{preview}"
       comment_author: " le @{value}"
       comment_body: " {value}"

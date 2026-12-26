@@ -442,6 +442,10 @@ def classify_kanban_event(
             # including one with no kind at all — waits for a human. That is a decision.
             return "decision", "blocked:untyped"
         return None, f"service:blocked:{block_kind}"
+    if kind == "claim_loop_detected":
+        # Repeated start refusals for one cause (t_32a7df41): a terminal failure outcome —
+        # the card never ran and will not run until the cause is fixed.
+        return "failed", "failed:claim_loop_detected"
     if kind == "block_loop_detected":
         if block_kind == "needs_input":
             return "decision", "block_loop_detected:needs_input"
