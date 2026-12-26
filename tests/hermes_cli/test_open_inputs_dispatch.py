@@ -169,6 +169,19 @@ def test_closed_sections_are_not_open_inputs():
         assert kboi.extract_open_inputs(body) is None, body
 
 
+def test_a_closed_marker_closes_the_section_even_with_text_after_it():
+    """«ОТКРЫТЫЕ ВХОДЫ: нет» followed by other card text (priority class, a «Затравка»
+    block) is still a CLOSED section: the value is the first non-empty line, not the
+    whole rest of the section until the next heading."""
+    inline = "## Цель\nX\n\nОТКРЫТЫЕ ВХОДЫ: нет\nПРИОРИТЕТ-КЛАСС: платформа\n"
+    below = "## Цель\nX\n\nОТКРЫТЫЕ ВХОДЫ:\nнет\n\nЗатравка из БЗ: текст\n"
+    assert kboi.extract_open_inputs(inline) is None, inline
+    assert kboi.extract_open_inputs(below) is None, below
+    open_one = "ОТКРЫТЫЕ ВХОДЫ: нужен ответ владельца по X\n"
+    assert kboi.extract_open_inputs(open_one) == "нужен ответ владельца по X"
+    assert kboi.extract_open_inputs(CLEAN_BODY) is None
+
+
 def test_open_sections_are_returned_verbatim():
     got = kboi.extract_open_inputs(OPEN_BODY)
     assert got is not None and "нужен доступ к базе заказчика" in got

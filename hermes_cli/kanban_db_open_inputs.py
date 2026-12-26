@@ -68,8 +68,18 @@ def extract_open_inputs(body: Optional[str]) -> Optional[str]:
                 break
             content.append(nxt)
         text = "\n".join(content).strip()
-        probe = _BULLET.sub("", text).strip()
-        if probe and probe.lower().rstrip(".:;") not in _EMPTY_VALUES:
+        # The section's *value* is its first non-empty line (the same-line tail after
+        # the marker, else the first non-empty line under it). A value of «нет» closes
+        # the section on its own: text that follows it until the next heading is the
+        # card's own continuation (e.g. «ПРИОРИТЕТ-КЛАСС: …» or a «Затравка» block),
+        # not part of the owner-inputs answer.
+        value = ""
+        for part in content:
+            cleaned = _BULLET.sub("", part).strip()
+            if cleaned:
+                value = cleaned
+                break
+        if value and value.lower().rstrip(".:;") not in _EMPTY_VALUES:
             return text
     return None
 
