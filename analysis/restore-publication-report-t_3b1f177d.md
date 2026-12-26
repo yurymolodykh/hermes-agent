@@ -1,6 +1,6 @@
 # Восстановление публикации четырёх спецификаций и проверка живого дерева
 
-**По состоянию на:** 27.12.2026, 00:47 МСК. Срез: живое дерево `/home/hermes/.hermes/hermes-agent`, ветка `main`, HEAD `d6a4c5cadbfc6407768476ad5858bedf65598beb`.
+**По состоянию на:** 27.12.2026, 00:49 МСК. Срез: живое дерево `/home/hermes/.hermes/hermes-agent`, ветка `main`. Спецификации проверены на HEAD `d6a4c5cadbf`; сам отчёт добавлен отдельным коммитом после (его sha в теле не приводится — ссылка на самого себя недействительна).
 **Карточка:** t_3b1f177d (assignee `15-sre-qa`). **Режим:** восстановление публикации без изменения содержания; шлюз не перезапускался.
 
 ---
@@ -87,12 +87,12 @@ YES d6a4c5cadbf
 
 ```
 $ git rev-parse HEAD
-d6a4c5cadbfc6407768476ad5858bedf65598beb
+bdd160517224ca23079632e5a121ecb426397834
 $ git ls-remote origin refs/heads/main
-d6a4c5cadbfc6407768476ad5858bedf65598beb	refs/heads/main
+bdd160517224ca23079632e5a121ecb426397834	refs/heads/main
 ```
 
-Локальная и удалённая верхушки совпадают. Коммиты ушли на `origin` в составе штатного прогона эксплуатационного слоя (`ops-card-merge` для карточки `t_0a66aaa9` в 00:44:49 МСК, расписка `state/card-publish/t_0a66aaa9.json`: `target_tip_before=d6a4c5cadbf`, `published=true, verified=true`) — отдельного второго канала публикации не заводил.
+Локальная и удалённая верхушки совпадают. Коммиты `1fbd4c9b24e` и `d6a4c5cadbf` ушли на `origin` в составе штатного прогона эксплуатационного слоя (`ops-card-merge` для карточки `t_0a66aaa9` в 00:44:49 МСК, расписка `state/card-publish/t_0a66aaa9.json`: `target_tip_before=d6a4c5cadbf`, `published=true, verified=true`); коммит отчёта `bdd16051722` опубликован штатным `git push origin main` в 00:48 (readback: `refs/heads/main = bdd160517224ca23079632e5a121ecb426397834`). Отдельного второго канала публикации не заводил.
 
 ---
 
