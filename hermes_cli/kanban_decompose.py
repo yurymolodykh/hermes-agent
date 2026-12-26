@@ -271,13 +271,26 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
     return children, ""
 
 
-def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str) -> DecomposeOutcome:
+def _brief_gate_refusal(root_body: Optional[str], children: list[dict],
+                        root_title: Optional[str] = None) -> Optional[str]:
+    """Причина отказа гейта брифа/карты покрытия или None (Т-1, Г-3, Г-6)."""
+    from hermes_cli.card_brief_gate import check_mission_brief
+    verdict = check_mission_brief(root_body, children_count=len(children), title=root_title)
+    return verdict.reason if verdict.blocked else None
+
+
+def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str,
+                  root_body: Optional[str] = None,
+                  root_title: Optional[str] = None) -> DecomposeOutcome:
     raw_tasks = parsed.get("tasks") or []
     if not isinstance(raw_tasks, list) or not raw_tasks:
         return DecomposeOutcome(task_id, False, "decomposer returned fanout=true with empty tasks list")
     children, reason = _clean_children(task_id, raw_tasks, routing)
     if reason:
         return DecomposeOutcome(task_id, False, reason)
+    brief_refusal = _brief_gate_refusal(root_body, children, root_title)
+    if brief_refusal:
+        return DecomposeOutcome(task_id, False, brief_refusal)
     try:
         with kbc.connect_closing() as conn:
             child_ids = decompose_triage_task(
@@ -312,6 +325,11 @@ def decompose_task(
     task, reason = _load_triage_task(task_id)
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
+    # Ранний отказ гейта брифа (Т-1): сложность видна уже по заголовку/направлениям
+    # заказа — не тратим вызов aux-LLM на карточку, которую всё равно нельзя делить.
+    early = _brief_gate_refusal(task.body, [], task.title)
+    if early:
+        return DecomposeOutcome(task_id, False, early)
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
@@ -333,7 +351,8 @@ def decompose_task(
     audit_author = author or _profile_author()
     if not parsed.get("fanout"):
         return _apply_single(task, parsed, routing, audit_author)
-    return _apply_fanout(task_id, parsed, routing, audit_author)
+    return _apply_fanout(task_id, parsed, routing, audit_author, root_body=task.body,
+                         root_title=task.title)
 
 
 _FAILURE_SYSTEM_PROMPT = """You are the Kanban decomposer for the Hermes Agent board.
@@ -486,6 +505,9 @@ def decompose_failed_card(
     task, reason = _load_failed_task(task_id)
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
+    early = _brief_gate_refusal(task.body, [], task.title)
+    if early:
+        return DecomposeOutcome(task_id, False, early)
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
@@ -515,6 +537,9 @@ def decompose_failed_card(
         return DecomposeOutcome(task_id, False, reason)
     if not children:
         return DecomposeOutcome(task_id, False, "decomposer returned no children")
+    brief_refusal = _brief_gate_refusal(task.body, children, task.title)
+    if brief_refusal:
+        return DecomposeOutcome(task_id, False, brief_refusal)
 
     # Children must know where the previous attempt's work lives: a fresh worker
     # otherwise restarts from zero and burns the same budget again.
