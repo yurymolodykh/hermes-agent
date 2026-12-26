@@ -279,6 +279,20 @@ def fuse_seconds(model: Optional[str]) -> Optional[int]:
     return int(DEFAULT_MAX_RUNTIME_SECONDS * multiplier)
 
 
+def fused_default_wall(model: Optional[str]) -> int:
+    """Стенка по умолчанию с множителем ``time_multiplier`` для запаянной модели.
+
+    Одна точка для tool/CLI/дашборда (create_task): плохая таблица пинов не мешает
+    постановке карточки — возвращается обычный дефолт.
+    """
+    from hermes_cli.kanban_db import DEFAULT_MAX_RUNTIME_SECONDS
+
+    try:
+        return fuse_seconds(model) or DEFAULT_MAX_RUNTIME_SECONDS
+    except Exception:  # health: allow BLE001 -- a bad pin table must not block filing
+        return DEFAULT_MAX_RUNTIME_SECONDS
+
+
 def lifted_run_budget(base: Any, model: Optional[str]) -> Optional[float]:
     """``base`` seconds times the multiplier for ``model``; None when there is nothing to lift.
 
