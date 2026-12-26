@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head}: перевищено {span}, роботу зупинено{reason}; спробу буде повторено автоматично."
       blocked: "⏸ {head} заблоковано{reason}"
       crashed: "✖ {head} — воркер несподівано зупинився{reason}; спробу буде повторено автоматично."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} коментар{author}:{preview}"
       comment_author: " від @{value}"
       comment_body: " {value}"

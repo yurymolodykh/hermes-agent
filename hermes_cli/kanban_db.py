@@ -1633,25 +1633,15 @@ def create_task(
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
 
-    # Жёсткий гейт источника (01-orchestrator, 20.12.2026). Рабочая карточка,
-    # ссылающаяся на источник, запрещающий старт (manifest: needs_source /
-    # start_allowed=false / release_allowed=false), гарантированно уходит в
-    # блок-петлю. Блокируем в единой точке create_task — для всех поверхностей
-    # (CLI, tool kanban_create, dashboard) и необязаемо ни --force-form, ни
-    # allow_duplicate_title. Закрывающая сверка (## Закрывающая сверка) допустима.
-    if body and body.strip() and not triage:
-        from hermes_cli.card_source_gate import check_card_source
+    # Жёсткий гейт источника (01-orchestrator, 20.12.2026) — детали в card_source_gate.
+    from hermes_cli.card_source_gate import enforce_card_source
 
-        _src = check_card_source(body)
-        if _src.blocked:
-            raise ValueError(
-                "kanban: рабочая карточка не создана — источник запрещает старт "
-                f"({_src.reason}). Рабочий запуск по негодному входу уйдёт в "
-                "блок-петлю: сузь до выполнимой поставки, дождись снятия "
-                "needs_source либо оформи закрывающей сверкой (тело начинается с "
-                "«## Закрывающая сверка»)."
-            )
+    enforce_card_source(body, triage=triage)
 
+    # ГАРАНТ claim-rejected (t_32a7df41): карточка в ветке миссии без ключа требования не создаётся.
+    from hermes_cli.kanban_md_enforcement import check_creation
+
+    check_creation(conn, parents, idempotency_key, triage=triage)
 
     # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
     # race may insert twice, the next lookup stabilises on the newest.
@@ -3128,6 +3118,9 @@ def claim_task(
     except MarkdownEnforcementError as exc:
         with write_txn(conn):
             _append_event(conn, task_id, "claim_rejected", {"reason": str(exc)})
+            from hermes_cli.kanban_claim_signal import signal_repeated_claim_rejections
+
+            signal_repeated_claim_rejections(conn, task_id, str(exc))
         return None
     with write_txn(conn):
         # Single enforcement point: never ready -> running with an undone
@@ -3227,6 +3220,9 @@ def claim_review_task(
     except MarkdownEnforcementError as exc:
         with write_txn(conn):
             _append_event(conn, task_id, "claim_rejected", {"reason": str(exc)})
+            from hermes_cli.kanban_claim_signal import signal_repeated_claim_rejections
+
+            signal_repeated_claim_rejections(conn, task_id, str(exc))
         return None
     with write_txn(conn):
         if not _parents_satisfied(conn, task_id):

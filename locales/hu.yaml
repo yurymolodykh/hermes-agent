@@ -267,6 +267,7 @@ gateway:
       timed_out: "⏱ {head} túllépte {span}, ezért leállítottuk{reason}; automatikusan újrapróbáljuk."
       blocked: "⏸ {head} blokkolva{reason}"
       crashed: "✖ {head} — a feldolgozója váratlanul leállt{reason}; automatikusan újrapróbáljuk."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} komment{author}:{preview}"
       comment_author: " @{value}-tól"
       comment_body: " {value}"

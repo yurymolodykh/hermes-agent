@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head}이(가) {span}을(를) 넘겨 중지됐어요{reason}. 자동으로 다시 시도할게요."
       blocked: "⏸ {head} 차단됨{reason}"
       crashed: "✖ {head} — 워커가 예기치 않게 중지됐어요{reason}. 자동으로 다시 시도할게요."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} 댓글{author}:{preview}"
       comment_author: " (@{value})"
       comment_body: " {value}"

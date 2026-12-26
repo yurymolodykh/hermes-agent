@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head} 超过{span}已被停止{reason}；将自动重试。"
       blocked: "⏸ {head} 已阻塞{reason}"
       crashed: "✖ {head}——其工作进程意外停止{reason}；将自动重试。"
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} 评论{author}：{preview}"
       comment_author: "（@{value}）"
       comment_body: " {value}"

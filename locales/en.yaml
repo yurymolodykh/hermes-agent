@@ -267,6 +267,7 @@ gateway:
       timed_out: "⏱ {head} — NOT DONE: it ran past {span} and was stopped{reason}; the card is back in the queue and the dispatcher will retry it automatically."
       blocked: "⏸ {head} blocked{reason}"
       crashed: "✖ {head} — NOT DONE: its worker stopped unexpectedly{reason}; the card is back in the queue and the dispatcher will retry it automatically."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} comment{author}:{preview}"
       comment_author: " by @{value}"
       comment_body: " {value}"

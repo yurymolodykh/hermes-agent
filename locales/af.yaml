@@ -264,6 +264,7 @@ gateway:
       timed_out: "⏱ {head} het {span} oorskry en is gestop{reason}; dit sal outomaties herprobeer word."
       blocked: "⏸ {head} geblokkeer{reason}"
       crashed: "✖ {head} — sy werker het onverwags gestop{reason}; dit sal outomaties herprobeer word."
+      claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
       commented: "💬 {head} kommentaar{author}:{preview}"
       comment_author: " deur @{value}"
       comment_body: " {value}"
