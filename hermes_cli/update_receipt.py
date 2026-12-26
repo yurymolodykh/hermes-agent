@@ -241,9 +241,16 @@ def _receipt_dirs() -> list[Path]:
     writes its sync receipts to ``get_hermes_home()`` and receipts from before the root move live
     there too, so readers take both and writers mirror ``latest.json`` into it (``hermes -p <name>
     pm status`` reads only that one)."""
-    from hermes_constants import get_hermes_home
+    from hermes_constants import get_hermes_home, relative_home_refused
 
-    root, profile = _receipt_dir(), get_hermes_home() / "logs" / "update_receipts"
+    root = _receipt_dir()
+    home = get_hermes_home()
+    if relative_home_refused(home):
+        # Same C7 rule as pm.receipt._receipt_dir (t_c6796221): the update boundary opens
+        # the receipt before any config guard runs, so the profile mirror must not
+        # materialize a refused relative home in cwd — the native root serves it.
+        return [root]
+    profile = home / "logs" / "update_receipts"
     return [root] if profile.resolve() == root.resolve() else [root, profile]
 
 

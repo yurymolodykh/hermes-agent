@@ -572,3 +572,23 @@ class TestPreUpdateBackupStep:
         empty = self._record(monkeypatch, args=args, snapshot_id=None, updates_cfg=updates_cfg)
         assert empty["skips"] == []
         assert [step["ok"] for step in empty["steps"]] == [False]
+
+
+def test_receipt_dirs_refused_relative_home_serves_native_root(tmp_path, monkeypatch):
+    """C7 (t_c6796221): the update boundary opens the receipt before any config guard, so a
+    refused relative HERMES_HOME must not be materialized by the profile mirror dir — the
+    native root serves it, and cwd stays clean."""
+    from pathlib import Path
+
+    native = tmp_path / "nativehome"
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", str(native))
+    monkeypatch.setattr(Path, "home", lambda: native)
+    monkeypatch.setenv("HERMES_HOME", "p")
+
+    dirs = ur._receipt_dirs()
+
+    assert dirs == [native / ".hermes" / "logs" / "update_receipts"]
+    assert not (cwd / "p").exists()
