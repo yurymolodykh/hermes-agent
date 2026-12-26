@@ -1,6 +1,7 @@
 """Machine gate for the post-2026-12-20 work/plan/evidence contract."""
 from __future__ import annotations
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +56,17 @@ def _manifest_for_root(conn, root_id: str) -> dict[str, Any] | None:
         return {}
     return value if isinstance(value, dict) else {}
 
-def _mission_context(conn, task_id: str) -> list[tuple[str, dict[str, Any]]]:
-    """Find every readable mission manifest attached to an ancestor."""
+def _mission_context(conn, task_id, start_ids=None) -> list[tuple[str, dict[str, Any]]]:
+    """Find every readable mission manifest attached to ``start_ids`` (default:
+    the parents of ``task_id``) or any of their ancestors."""
+    if start_ids is None:
+        seeds = [row[0] for row in conn.execute(
+            "SELECT parent_id FROM task_links WHERE child_id=? ORDER BY parent_id", (task_id,)
+        ).fetchall()]
+    else:
+        seeds = [s for s in start_ids if s]
     found: list[tuple[str, dict[str, Any]]] = []
-    stack = [row[0] for row in conn.execute(
-        "SELECT parent_id FROM task_links WHERE child_id=? ORDER BY parent_id", (task_id,)
-    ).fetchall()]
+    stack = list(seeds)
     seen: set[str] = set()
     while stack:
         current = stack.pop()
@@ -83,6 +89,14 @@ def _key(row) -> str | None:
     value = row["idempotency_key"]
     return value.strip() if isinstance(value, str) and value.strip() else None
 
+def _requirement_lists(manifests) -> list[list]:
+    out = []
+    for _, manifest in manifests:
+        entries = manifest.get("requirements", manifest.get("items", []))
+        if isinstance(entries, list) and entries:
+            out.append(entries)
+    return out
+
 def check_start(conn, task_id: str) -> None:
     if not _required(conn, task_id):
         return
@@ -91,12 +105,7 @@ def check_start(conn, task_id: str) -> None:
         return
     task = conn.execute("SELECT idempotency_key FROM tasks WHERE id=?", (task_id,)).fetchone()
     key = _key(task)
-    valid = []
-    for _, manifest in manifests:
-        entries = manifest.get("requirements", manifest.get("items", []))
-        if not isinstance(entries, list) or not entries:
-            continue
-        valid.append(entries)
+    valid = _requirement_lists(manifests)
     if not valid:
         raise MarkdownEnforcementError("md_enforcement_missing_plan")
     if not key:
@@ -114,3 +123,36 @@ def check_completion(conn, task_id: str) -> None:
     row = _attachment(conn, task_id, ("phase-fact.md",))
     if not _read_attachment(row):
         raise MarkdownEnforcementError("md_enforcement_missing_phase_fact")
+
+def check_creation(conn, parents, idempotency_key, *, triage: bool = False, now: int | None = None) -> None:
+    """Refuse a mission-branch card born without a requirement key (t_32a7df41).
+
+    Mirrors exactly the ``md_enforcement_missing_key`` leg of :func:`check_start`, moved to
+    the moment of creation: such a card could never be claimed (725 silent
+    ``claim_rejected`` over 43 h for t_6710f2cf) and nobody learns why until the live board is
+    mined. Only an ABSENT/BLANK key is refused here — an unknown key
+    (``md_enforcement_uncovered_key``) is still judged at claim time, where a manifest
+    revision that lands after creation may cover it. ``triage=True`` is exempt: the body is
+    deliberately unwritten there and the specifier fills in the key together with the body.
+    """
+    if triage:
+        return
+    key = idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None
+    if key:
+        return
+    parents = tuple(p for p in parents if p)
+    if not parents:
+        return
+    stamp = int(time.time()) if now is None else int(now)
+    if stamp < ENFORCEMENT_EPOCH:
+        return
+    manifests = _mission_context(conn, None, start_ids=parents)
+    if not _requirement_lists(manifests):
+        return
+    ids = ", ".join(root for root, _ in manifests)
+    raise ValueError(
+        f"kanban: карточка в ветке миссии {ids} без ключа требования — укажите ключ "
+        "(idempotency_key), зарегистрируйте требование в mission-manifest.json или "
+        "поставьте карточку в triage (triage=True), где ключ проставляет спецификатор. "
+        "Без ключа сверка плана отклонит старт (md_enforcement_missing_key)."
+    )
