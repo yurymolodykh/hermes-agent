@@ -219,6 +219,11 @@ _SPECS = [
         _arg("--provider", dest="provider_override",
              help="Provider the --model belongs to (passed as --provider <name> to "
                   "the worker). Requires --model."),
+        _arg("--reasoning", dest="reasoning_effort",
+             help="Явный уровень размышления карточки (none|minimal|low|medium|high|xhigh|max|ultra). "
+                  "Обычно не задаётся: класс карточки в теле («КЛАСС-КАРТОЧКИ: <класс>», матрица "
+                  "analysis/reasoning-pin-matrix.md §3) сам ставит минимально достаточный уровень; "
+                  "явное значение сильнее пина по классу."),
         _arg("--completion-contract", metavar="CONTRACT",
              help="local-only (default), OWNER/REPO for publication, or exact GitHub PR URL; required CI gates done."),
         _arg("--goal", action="store_true", dest="goal_mode",

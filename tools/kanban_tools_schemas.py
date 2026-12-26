@@ -547,6 +547,13 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "the profile's provider and will fail if it belongs "
                 "to a different one. Requires 'model'."
         )),
+        "reasoning_effort": _prop("string", (
+                "Явный уровень размышления карточки (none|minimal|low|medium|high|xhigh|max|ultra). "
+                "Обычно не задаётся: класс карточки в теле («КЛАСС-КАРТОЧКИ: <класс>», матрица "
+                "analysis/reasoning-pin-matrix.md) сам ставит минимально достаточный уровень. "
+                "Явное значение сильнее пина по классу; без класса и без значения остаётся NULL "
+                "(уровень профиля)."
+        )),
     },
     ["title", "assignee"],
 )

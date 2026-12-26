@@ -256,6 +256,16 @@ def _insert_decomposed_child(
         if child.get("reasoning_effort") is not None
         else root_row["reasoning_effort"]
     )
+    # Класс ребёнка в его теле (матрица §3, Т-9) — тот же пин, что в create_task:
+    # явное значение ребёнка сильнее класса, класс сильнее унаследованного от корня.
+    from hermes_cli.card_reasoning_pin import apply_reasoning_pin
+
+    explicit_child = normalize_reasoning_effort(child.get("reasoning_effort"))
+    pinned_effort, _child_class = apply_reasoning_pin(
+        body if isinstance(body, str) else None, explicit_child,
+    )
+    if pinned_effort is not None:
+        reasoning_effort = pinned_effort
     # Model and provider move as one pair: a child's bare model must not pick up
     # the root's provider (and vice versa) — that is the mismatch the override
     # exists to prevent.
