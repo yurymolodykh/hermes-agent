@@ -6,7 +6,8 @@
 ## Ревизия
 - Ветка: `wt/t_340c5615`
 - sha кода: `6d3dcafbc1a5345d20317445c05abf98e3103bad` (правка + тест)
-- верхушка ветки: `0c04575d9b8a4d8dc602c412626ba589105f1dd8` (+ два коммита с этим отчётом)
+- верхушка ветки: `955b5d94607e38d8e54440827243b8ccffb5fb2a` (4 коммита от базы `d3d8b64e6fa`:
+  код+тест, отчёт, два уточнения отчёта; перепроверка 26.12.2026)
 - `git diff --name-only d3d8b64e6fa..HEAD`:
 ```
 REPORT-relhome-status.md
@@ -19,13 +20,13 @@ tests/hermes_cli/test_ensure_hermes_home_absolute.py
 
 ## Где лежит этот отчёт (важно)
 Карточка живёт в worktree, а страж деревьев (`card-tree-guard`, режим enforce) запрещает запись в
-общее дерево `/home/hermes/.hermes/hermes-agent` вне своего worktree: попытка `write_file` в
-`/home/hermes/.hermes/hermes-agent/REPORT-relhome-status.md` заблокирована (вердикт block, журнал
-`/home/hermes/.hermes/logs/card-tree-guard.log`). Поэтому отчёт создан в трёх местах, доступных
-карточке:
-1. `/home/hermes/.hermes/hermes-agent/.worktrees/t_340c5615/REPORT-relhome-status.md` (своё дерево; путь в `.gitignore` — в коммит не входит);
+общее дерево `/home/hermes/.hermes/hermes-agent` вне своего worktree: попытка `write_file`/`cp` в
+`/home/hermes/.hermes/hermes-agent/REPORT-relhome-status.md` заблокирована (перепроверено 26.12.2026,
+вердикт block, журнал `/home/hermes/.hermes/logs/card-tree-guard.log`; тот же запрет — на `cp` из
+своего дерева в общее). Поэтому отчёт лежит в трёх местах, доступных карточке:
+1. `/home/hermes/.hermes/hermes-agent/.worktrees/t_340c5615/REPORT-relhome-status.md` — в своём дереве, ЗАКОММИЧЕН в ветке (коммит `872b660d40e` + два уточнения);
 2. `/home/hermes/.hermes/profiles/03-software-engineer/durable/t_340c5615-evidence/REPORT-relhome-status.md` (durable-копия);
-3. артефакт карточки (канбан-вложение).
+3. артефакт карточки (канбан-вложение через `kanban_complete(artifacts=...)`).
 Критерий 4 карточки (`test -f /home/hermes/.hermes/hermes-agent/REPORT-relhome-status.md`) в этом
 worktree-режиме выполняется оркестратором при слиянии (копия файла на корень общего дерева рядом с
 остальными `REPORT-*.md`). Это ограничение среды, не кода.
@@ -103,6 +104,19 @@ env -u HERMES_SCRATCH_DIR -u TMPDIR -u TMP -u TEMP HOME=$D/home HERMES_HOME=p \
 на venv родительского чекаута (без него playwright не находит тестовый env worktree):
 - набор 1: `=== Summary: 3 files, 37 tests passed, 0 failed (100% complete) in 15.5s ===`
 - набор 2: `=== Summary: 6 files, 203 tests passed, 0 failed, 5 skipped (100% complete) in 17.7s ===`
+
+### Перепроверка 26.12.2026 (ветка `955b5d94607e38d8e54440827243b8ccffb5fb2a`, чистое дерево)
+То же подтверждено заново после разблокировки карточки:
+- критерий 1 (проба `bash probe_relhome.sh`, venv-head чекаута, `PYTHONPATH` = дерево карточки,
+  HOME — пустой tmp, cwd — пустой tmp): `HERMES_HOME=p status` → rc=1, `ls -A: []`,
+  `ValueError: HERMES_HOME must be an absolute path, got 'p'; refusing to create the Hermes home
+  skeleton relative to the current working directory.`; `HERMES_HOME=. status` → rc=1, `ls -A: []`,
+  то же ValueError с `got '.'`;
+- критерий 2: `HERMES_HOME=p --version` → rc=0, `ls -A: []`;
+- критерий 3, набор 1 через `scripts/run_tests.sh ... -q`: rc=0,
+  `=== Summary: 3 files, 37 tests passed, 0 failed (100% complete) in 10.1s (8 workers) ===`;
+- критерий 3, набор 2: rc=0,
+  `=== Summary: 6 files, 203 tests passed, 0 failed, 5 skipped (100% complete) in 12.1s (8 workers) ===`;
 
 ## Критерий 4
 `test -f /home/hermes/.hermes/hermes-agent/REPORT-relhome-status.md` — см. раздел «Где лежит этот
