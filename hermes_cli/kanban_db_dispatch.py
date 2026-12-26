@@ -3595,11 +3595,14 @@ def _tick_spawn_budget(
     return True, spawn_budget
 
 
-# Dependency-ahead boost (owner directive 26.12.2026): a card that opens a chain of
-# waiting dependents is handed out before independent cards of the same priority class,
-# so a chain starts in the first ticks instead of after every independent card. The boost
-# is computed per tick from the live ``task_links`` graph and never written to the DB —
-# ``tasks.priority`` stays the class value and the boost fades as descendants complete.
+# Dependency-ahead boost (owner directive 26.12.2026, v2 26.12.2026): a card that opens a
+# chain of waiting dependents is handed out before independent cards of the same priority
+# class, so a chain starts in the first ticks instead of after every independent card. The
+# boost grows with L — the length of the longest open descendant chain — so a wide fan-out
+# or a shared child no longer inflates the parents' priority the way the raw descendant
+# count did. The boost is computed per tick from the live ``task_links`` graph and never
+# written to the DB — ``tasks.priority`` stays the class value and the boost fades as
+# descendants complete.
 # Config keys (``kanban:`` in config_defaults.py): dependency_boost_enabled /
 # _step / _max / _boundaries; a broken or missing config falls back to the defaults below
 # (the rule must not switch itself off silently).
@@ -3635,28 +3638,34 @@ def _dependency_boost_config() -> dict[str, Any]:
     return cfg
 
 
-def _dependency_boost_value(priority: int, descendants: int, cfg: Mapping[str, Any]) -> int:
-    """Boost for one card: ``min(step*N, max, ceiling-priority)``, 0 for parked/leaf cards.
+def _dependency_boost_value(priority: int, chain_depth: int, cfg: Mapping[str, Any]) -> int:
+    """Boost for one card: ``min(step*L, max, ceiling-priority)``, 0 for parked/leaf cards.
 
-    ``ceiling`` is the boundary band above ``priority`` minus 1 (so a boost never crosses a
-    priority class); above the top boundary it is ``priority + max``. Negative priorities
-    (parked / deferred cards) are never raised.
+    ``L`` (``chain_depth``) is the length of the longest open descendant chain under the
+    card (see :func:`_open_chain_depths`). ``ceiling`` is the boundary band above
+    ``priority`` minus 1 (so a boost never crosses a priority class); above the top
+    boundary it is ``priority + max``. Negative priorities (parked / deferred cards) are
+    never raised.
     """
-    if priority < 0 or descendants <= 0:
+    if priority < 0 or chain_depth <= 0:
         return 0
     step = int(cfg["step"])
     cap = int(cfg["max"])
     next_boundary = next((b for b in sorted(cfg["boundaries"]) if b > priority), None)
     ceiling = (next_boundary - 1) if next_boundary is not None else priority + cap
-    return max(0, min(step * descendants, cap, ceiling - priority))
+    return max(0, min(step * chain_depth, cap, ceiling - priority))
 
 
-def _open_descendant_counts(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, int]:
-    """Distinct transitive ``task_links`` descendants per card, open statuses only.
+def _open_chain_depths(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, int]:
+    """Length of the longest open ``task_links`` chain below each card.
 
-    Iterative walk with a visited set (a cycle in ``task_links`` cannot hang it) and a
-    per-call memo (one lane tick computes each requested id once). A card never counts
-    itself, even inside a cycle.
+    ``height(x) = 1 + max(height(e))`` over the open children ``e`` of ``x`` that are not
+    already on the current path; the depth of a card is ``height(card) - 1``, so a card
+    with no open children has depth 0 and a closed child cuts its branch (a closed card
+    never extends the chain). A vertex already on the current path is skipped, so a cycle
+    in ``task_links`` cannot loop the walk and a card never counts itself. Heights of
+    acyclic subtrees are memoized per call (one lane tick computes each id once); nodes
+    whose walk touched a back edge are recomputed per path instead of cached.
     """
     children: dict[str, set[str]] = {}
     for link in conn.execute("SELECT parent_id, child_id FROM task_links"):
@@ -3667,22 +3676,28 @@ def _open_descendant_counts(conn: sqlite3.Connection, task_ids: list[str]) -> di
     }
     memo: dict[str, int] = {}
 
-    def count(start: str) -> int:
-        if start in memo:
-            return memo[start]
-        seen: set[str] = set()
-        stack = list(children.get(start, ()))
-        while stack:
-            node = stack.pop()
-            if node in seen:
+    def height(node: str, path: frozenset[str]) -> tuple[int, bool]:
+        """Return ``(height, tainted)``; tainted = the walk hit a vertex on the path."""
+        if node in memo:
+            return memo[node], False
+        best = 0
+        tainted = False
+        for child in children.get(node, ()):
+            if child not in open_ids:
                 continue
-            seen.add(node)
-            stack.extend(children.get(node, ()))
-        seen.discard(start)
-        memo[start] = len(seen & open_ids)
-        return memo[start]
+            if child in path:
+                tainted = True
+                continue
+            child_height, child_tainted = height(child, path | {node})
+            if child_height > best:
+                best = child_height
+            tainted = tainted or child_tainted
+        node_height = 1 + best
+        if not tainted:
+            memo[node] = node_height
+        return node_height, tainted
 
-    return {tid: count(tid) for tid in task_ids}
+    return {tid: height(tid, frozenset({tid}))[0] - 1 for tid in task_ids}
 
 
 def _apply_dependency_boost(
@@ -3699,13 +3714,13 @@ def _apply_dependency_boost(
     cfg = _dependency_boost_config()
     if not cfg["enabled"]:
         return rows
-    counts = _open_descendant_counts(conn, [row["id"] for row in rows])
+    depths = _open_chain_depths(conn, [row["id"] for row in rows])
 
     def _sort_key(indexed_row: tuple[int, sqlite3.Row]) -> tuple[int, int]:
         idx, row = indexed_row
         priority = row["priority"] if row["priority"] is not None else 0
         effective = priority + _dependency_boost_value(
-            priority, counts.get(row["id"], 0), cfg)
+            priority, depths.get(row["id"], 0), cfg)
         return (-effective, idx)
 
     return [row for _, row in sorted(enumerate(rows), key=_sort_key)]
@@ -3720,8 +3735,8 @@ def _lane_rows(conn: sqlite3.Connection, status: str, *, now: Optional[int] = No
     (anti-flood backpressure). ``now`` is injectable for tests.
 
     Base order is ``priority DESC, created_at ASC``; the dependency-ahead boost
-    (:func:`_apply_dependency_boost`) then floats chain-opening cards up within their
-    priority band without touching ``tasks.priority``.
+    (:func:`_apply_dependency_boost`) then floats cards that open long open chains up
+    within their priority band without touching ``tasks.priority``.
     """
     if now is None:
         now = int(time.time())

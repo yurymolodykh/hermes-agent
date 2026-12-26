@@ -2014,12 +2014,13 @@ DEFAULT_CONFIG = {
         # before a new one is created, so this stays a disk bound, never a queue blocker. Raise it
         # when many long-running cards legitimately need simultaneous copies.
         "max_live_worktrees": 6,
-        # Dependency-ahead boost (owner directive 26.12.2026): a card that opens a chain of
+        # Dependency-ahead boost (owner directive 26.12.2026, v2): a card that opens a chain of
         # waiting dependents is handed out ahead of independent cards of the same priority
-        # class. effective = priority + min(step*N, max, ceiling-priority), where N is the
-        # number of distinct transitive task_links descendants in open statuses and ceiling
-        # is the next boundary below, so a boost never crosses a priority class. The boost
-        # is recomputed every dispatch tick from the live graph and never written to the DB.
+        # class. effective = priority + min(step*L, max, ceiling-priority), where L is the
+        # length of the longest task_links descendant chain in open statuses (a closed card
+        # cuts the chain; a wide fan-out counts as 1) and ceiling is the next boundary below,
+        # so a boost never crosses a priority class. The boost is recomputed every dispatch
+        # tick from the live graph and never written to the DB.
         # ``false`` restores the exact pre-boost order (priority DESC, created_at ASC).
         "dependency_boost_enabled": True,
         "dependency_boost_step": 50,
