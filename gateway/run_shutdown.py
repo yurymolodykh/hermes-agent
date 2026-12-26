@@ -29,7 +29,7 @@ from gateway.restart import (
 from gateway.run_common import _UNSET
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units
-from gateway.run_shutdown_kanban_gate import GatewayKanbanRunningGateMixin
+from gateway.run_shutdown_kanban_gate import GatewayKanbanRunningGateMixin, shutdown_watchdog_exit_code
 from gateway.run_shutdown_restart_launch import GatewayRestartLaunchMixin, _WINDOWS_RESTART_WATCHER  # noqa: F401 -- re-exported: tests and launchers import it from this facade
 from gateway.run_shutdown_session_end import GatewaySessionEndMixin
 from gateway.shutdown_watchdog import arm_shutdown_watchdog, resolve_shutdown_watchdog_delay
@@ -2134,7 +2134,7 @@ class GatewayShutdownMixin(GatewayRestartLaunchMixin, GatewayKanbanRunningGateMi
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             arm_shutdown_watchdog(
                 _effective_watchdog_leash(self), done_event=_watchdog_done,
-                snapshot_fn=lambda: GatewayRunner._shutdown_watchdog_snapshot(self, ctx), exit_code=1,
+                snapshot_fn=lambda: GatewayRunner._shutdown_watchdog_snapshot(self, ctx), exit_code=shutdown_watchdog_exit_code(self),
             )
         _gate_engaged = False
         try:

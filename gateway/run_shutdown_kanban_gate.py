@@ -413,6 +413,37 @@ def _drain_budget_s(runner: Any) -> float:
         return 0.0
 
 
+def _gate_leash_reserve_s(runner: Any) -> float:
+    """Seconds the gate must leave under the watchdog: the FULL drain budget plus the tail.
+
+    26.12.2026: the clamp reserved only ``_GATE_TAIL_RESERVE_S`` (10s) under a 180s watchdog
+    (= drain 60 + gate 60 + grace 60) and let the gate wait 170s; the drain then got 10s of its
+    60, the watchdog fired at 180s mid-drain and ``os._exit(1)``'d a PLANNED stop. The gate and
+    the drain share one leash, so the gate volume left for the drain must be the drain's own
+    budget (``_drain_budget_s``), not a 10s guess — plus the tail reserve for teardown.
+    """
+    return _drain_budget_s(runner) + _GATE_TAIL_RESERVE_S
+
+
+def shutdown_watchdog_exit_code(runner: Any) -> int:
+    """Exit code the shutdown watchdog uses if teardown wedges past its leash.
+
+    A planned stop (in-band restart request, external drain marker) exits cleanly on its ordinary
+    path, so the watchdog backstop must not turn the same stop into a failure ``1`` just because it
+    fired first: on 26.12.2026 the drain ran out of leash at 180s under a 60s nightly gate cap, the
+    watchdog ``os._exit(1)``'d a PLANNED stop, systemd booked ``status=1/FAILURE`` and the restart
+    was counted as a crash. An UNPLANNED stop keeps ``1`` so the service manager revives the gateway.
+    """
+    planned = getattr(runner, "_planned_activation", None)
+    if callable(planned):
+        try:
+            if planned():
+                return 0
+        except Exception as exc:  # health: allow BLE001 -- an unreadable marker keeps the failure verdict
+            logger.debug("planned-activation check failed (%r); watchdog keeps exit code 1", exc)
+    return 1
+
+
 class GatewayKanbanRunningGateMixin:
     """The kanban running-gate phase of ``_stop_impl`` (see the module docstring)."""
 
@@ -606,14 +637,15 @@ class GatewayKanbanRunningGateMixin:
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
 
-            leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
+            leash = _effective_watchdog_leash(self) - elapsed - _gate_leash_reserve_s(self)
         except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the configured ceiling
             leash = None
         if leash is not None and leash < ceiling:
             ceiling = max(0.0, leash)
             logger.warning(
                 "kanban gate: ceiling clamped to %.0fs (configured kanban.restart_gate_timeout=%.0fs) "
-                "so the gate cannot outlive the shutdown watchdog", ceiling, configured,
+                "so the gate cannot outlive the shutdown watchdog (reserving the %.0fs drain budget "
+                "plus %.0fs tail)", ceiling, configured, _drain_budget_s(self), _GATE_TAIL_RESERVE_S,
             )
         envelope = _systemd_stop_envelope_s()
         if envelope is not None and envelope - elapsed - _GATE_TAIL_RESERVE_S < ceiling:
@@ -681,7 +713,7 @@ class GatewayKanbanRunningGateMixin:
         try:
             from gateway.run_shutdown import _effective_watchdog_leash
 
-            leash = _effective_watchdog_leash(self) - elapsed - _GATE_TAIL_RESERVE_S
+            leash = _effective_watchdog_leash(self) - elapsed - _gate_leash_reserve_s(self)
             budget = max(budget, min(leftover, leash))
         except Exception:  # health: allow BLE001 -- an unmeasurable leash keeps the gate remainder
             budget = max(budget, leftover)
