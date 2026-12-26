@@ -279,6 +279,14 @@ def _brief_gate_refusal(root_body: Optional[str], children: list[dict],
     return verdict.reason if verdict.blocked else None
 
 
+def _synthesis_gate_refusal(root_body: Optional[str], children: list[dict],
+                            root_title: Optional[str] = None) -> Optional[str]:
+    """Причина отказа гейта синтеза или None (Т-4: без синтеза производство не стартует)."""
+    from hermes_cli.card_synthesis_gate import check_recon_synthesis
+    verdict = check_recon_synthesis(root_body, children_count=len(children), title=root_title)
+    return verdict.reason if verdict.blocked else None
+
+
 def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str,
                   root_body: Optional[str] = None,
                   root_title: Optional[str] = None) -> DecomposeOutcome:
@@ -291,6 +299,9 @@ def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str,
     brief_refusal = _brief_gate_refusal(root_body, children, root_title)
     if brief_refusal:
         return DecomposeOutcome(task_id, False, brief_refusal)
+    synthesis_refusal = _synthesis_gate_refusal(root_body, children, root_title)
+    if synthesis_refusal:
+        return DecomposeOutcome(task_id, False, synthesis_refusal)
     try:
         with kbc.connect_closing() as conn:
             child_ids = decompose_triage_task(
@@ -328,6 +339,10 @@ def decompose_task(
     # Ранний отказ гейта брифа (Т-1): сложность видна уже по заголовку/направлениям
     # заказа — не тратим вызов aux-LLM на карточку, которую всё равно нельзя делить.
     early = _brief_gate_refusal(task.body, [], task.title)
+    if early:
+        return DecomposeOutcome(task_id, False, early)
+    # Тот же ранний выход для гейта синтеза (Т-4): без синтеза производство не стартует.
+    early = _synthesis_gate_refusal(task.body, [], task.title)
     if early:
         return DecomposeOutcome(task_id, False, early)
 
@@ -508,6 +523,9 @@ def decompose_failed_card(
     early = _brief_gate_refusal(task.body, [], task.title)
     if early:
         return DecomposeOutcome(task_id, False, early)
+    early = _synthesis_gate_refusal(task.body, [], task.title)
+    if early:
+        return DecomposeOutcome(task_id, False, early)
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
@@ -540,6 +558,9 @@ def decompose_failed_card(
     brief_refusal = _brief_gate_refusal(task.body, children, task.title)
     if brief_refusal:
         return DecomposeOutcome(task_id, False, brief_refusal)
+    synthesis_refusal = _synthesis_gate_refusal(task.body, children, task.title)
+    if synthesis_refusal:
+        return DecomposeOutcome(task_id, False, synthesis_refusal)
 
     # Children must know where the previous attempt's work lives: a fresh worker
     # otherwise restarts from zero and burns the same budget again.
