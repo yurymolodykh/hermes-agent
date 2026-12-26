@@ -120,8 +120,21 @@ def _environment_root(name: str, root: Path | None) -> Path:
         raise ValueError("environment name must be a simple package name")
     if root is not None:
         return Path(root).absolute()
-    from hermes_constants import get_hermes_home
-    return get_hermes_home() / "environments" / name
+    from hermes_constants import (
+        get_default_hermes_root,
+        get_hermes_home,
+        relative_home_refused,
+    )
+
+    home = get_hermes_home()
+    if relative_home_refused(home):
+        # Same C7 rule as pm.receipt._receipt_dir (t_c6796221): the
+        # ``hermes pm`` dispatch runs before any ensure_hermes_home guard, so
+        # ensure_environment's mkdir must not materialize a refused relative
+        # home in cwd either — machine-scope state is served by the native
+        # root (the _hermes_root_of rule).
+        return get_default_hermes_root() / "environments" / name
+    return home / "environments" / name
 
 
 def _python(environment: Path) -> Path:

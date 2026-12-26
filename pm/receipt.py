@@ -123,10 +123,26 @@ def _utc_now_iso() -> str:
 
 def _receipt_dir() -> Path:
     """The receipts dir — a pure path computation, NO mkdir side
-    effect: readers (latest()) must not create state."""
-    from hermes_constants import get_hermes_home
+    effect: readers (latest()) must not create state.
 
-    return get_hermes_home() / "logs" / "update_receipts"
+    A refused relative HERMES_HOME is served by the native machine root —
+    the same rule ``_hermes_root_of`` applies to machine-scope bootstrap
+    state — because this is a PRE-GUARD writer: ``_write_rotated``'s mkdir
+    here ran during the bootstrap sync, before ``ensure_hermes_home``'s
+    refusal, and creating ``<relative>/logs/update_receipts`` flipped
+    ``is_dir()`` true so the guard passed and the whole skeleton landed in
+    cwd (C7, t_c6796221). An existing relative home keeps its own dir
+    (supported semantics: webapp launcher, vault reader)."""
+    from hermes_constants import (
+        get_default_hermes_root,
+        get_hermes_home,
+        relative_home_refused,
+    )
+
+    home = get_hermes_home()
+    if relative_home_refused(home):
+        return get_default_hermes_root() / "logs" / "update_receipts"
+    return home / "logs" / "update_receipts"
 
 
 def begin(kind: str) -> contextvars.Token:
