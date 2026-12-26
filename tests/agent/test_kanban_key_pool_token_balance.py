@@ -413,3 +413,48 @@ class TestAcceptanceSimulation:
         monkeypatch.setattr(bg, "_token_loads", lambda cfg, bindings: None)
         final = _run_waves(pool, kp.load_config(), waves=40, demand=20_000_000)
         assert max(final.values()) / min(final.values()) > 1.25
+
+
+class TestEnvRefreshDoesNotStompPoolKey:
+    """ЛЕТОВО-БАЛАНС 6/7/8 (t_a7626c3a): the per-turn `.env` credential refresh
+    runs at every conversation turn and adopted the shared env key — which IS
+    pool key #1 — on a background session bound to key 6/7/8, so the ledger
+    showed key_id=1 for sessions whose background binding was 7. The pool key
+    is a rotation source, like the credential pool: the refresh must leave it
+    alone when the env key differs."""
+
+    def _make_agent(self, api_key: str):
+        from unittest.mock import MagicMock
+
+        from run_agent import AIAgent
+
+        agent = object.__new__(AIAgent)
+        agent.provider = "custom"
+        agent.requested_provider = "letovo"
+        agent.api_mode = "chat_completions"
+        agent.base_url = BASE_URL
+        agent.api_key = api_key
+        agent._client_kwargs = {"base_url": BASE_URL, "api_key": api_key}
+        agent._fallback_activated = False
+        agent._replace_primary_openai_client = MagicMock(return_value=True)
+        agent._reapply_route_client_config = MagicMock()
+        return agent
+
+    def test_background_pool_key_survives_env_refresh(self, pool):
+        write_pool(pool)
+        agent = self._make_agent("KEY_BG_7")
+        # .env resolves to the shared env key, which is pool key #1.
+        agent._resolve_env_credentials = lambda: ("KEY_BG_1", BASE_URL, BASE_URL)
+
+        assert agent._try_refresh_env_client_credentials() is False
+        assert agent.api_key == "KEY_BG_7"
+        assert agent._client_kwargs["api_key"] == "KEY_BG_7"
+        agent._replace_primary_openai_client.assert_not_called()
+
+    def test_env_edit_on_non_pool_key_is_still_adopted(self, pool):
+        write_pool(pool)
+        agent = self._make_agent("sk-not-a-pool-key")
+        agent._resolve_env_credentials = lambda: ("sk-fresh", BASE_URL, BASE_URL)
+
+        assert agent._try_refresh_env_client_credentials() is True
+        assert agent.api_key == "sk-fresh"

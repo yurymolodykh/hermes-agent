@@ -745,6 +745,19 @@ class ClientLifecycleMixin:
     def _should_adopt_env_credentials(self, api_key: str, base_url: str, default_base: str) -> bool:
         """Adopt only env *edits* (resolved value changed since last look), never drift from ``self.*``:
         pool rotation/failover and a config ``model.base_url`` legitimately move the session."""
+        # A kanban key-pool key is the same kind of rotation as the credential pool: the
+        # shared .env key IS pool key #1, so adopting it on the turn boundary stomps a
+        # background session's pooled key (key 6/7/8) back onto #1 — the skew this pool
+        # exists to remove (t_a7626c3a). The pool owns the credential on its endpoint.
+        try:
+            from agent.kanban_key_pool_ledger import is_pool_secret
+
+            if api_key != getattr(self, "api_key", None) and is_pool_secret(
+                getattr(self, "api_key", None), getattr(self, "base_url", None)
+            ):
+                return False
+        except Exception:
+            logger.debug("kanban key-pool guard in env credential refresh failed", exc_info=True)
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key

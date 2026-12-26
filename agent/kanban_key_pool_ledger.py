@@ -54,3 +54,14 @@ def usage_key_audit(api_key: Optional[str], base_url: Optional[str]) -> Optional
     except Exception:  # pragma: no cover — the ledger must never break a usage write
         logger.debug("usage_key_audit failed; leaving usage unattributed", exc_info=True)
         return None
+
+
+def is_pool_secret(api_key: Optional[str], base_url: Optional[str]) -> bool:
+    """True when ``api_key`` is a kanban key-pool key for the pool endpoint.
+
+    Used by the per-turn env-credential refresh: a session on a pool key must
+    not be stomped back onto the shared ``.env`` key (pool key #1) — the pool
+    is a rotation source like the credential pool (t_a7626c3a).
+    """
+    audit = usage_key_audit(api_key, base_url)
+    return bool(audit and audit[0] and audit[0] > 0)
