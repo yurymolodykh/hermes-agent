@@ -68,6 +68,27 @@ def _incident(conn, task_id: str, *, starts: int = 3, budget: int = 2, returns: 
     conn.commit()
 
 
+def _last_routed_at(conn, task_id: str) -> int:
+    """Unix time of the card's latest ``routed_to_analysis`` event (0 when none)."""
+    row = conn.execute(
+        "SELECT MAX(created_at) AS at FROM task_events WHERE task_id = ? "
+        "AND kind = 'routed_to_analysis'",
+        (task_id,),
+    ).fetchone()
+    return int((row["at"] if row else 0) or 0)
+
+
+def _fresh_run(conn, task_id: str, *, after: int, outcome: str = "completed") -> None:
+    """Write one non-technical executor run strictly after the last routing event."""
+    started = int(after) + 1
+    conn.execute(
+        "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at)"
+        " VALUES (?, ?, 'done', ?, ?, ?)",
+        (task_id, "03-software-engineer", outcome, started, started + 60),
+    )
+    conn.commit()
+
+
 def _events(conn, task_id: str, kind: str) -> list:
     return conn.execute(
         "SELECT payload FROM task_events WHERE task_id = ? AND kind = ?", (task_id, kind)
@@ -157,6 +178,8 @@ def test_the_third_trip_lands_in_triage(kanban_home: Path) -> None:
         assert kb.get_task(conn, tid).status == "ready"
         assert kbl.lifetime_stats(conn, tid)["analysis_rounds"] == 1
 
+        # A fresh round needs fresh evidence: one new executor run after the routing.
+        _fresh_run(conn, tid, after=_last_routed_at(conn, tid))
         second = kbl.escalate_if_stuck(conn, tid)
         assert second is not None and second.kind == "analysis", "round 2 is still automated"
         assert kb.claim_task(conn, second.analysis_card)
@@ -591,3 +614,66 @@ def test_the_gate_reads_its_four_knobs_from_the_kanban_section(
         assert kb.complete_task(conn, first.analysis_card, summary="разбор 1")
         second = mod.escalate_if_stuck(conn, tid)
         assert second is not None and second.kind == "triage", "max_rounds=1 spends on round 2"
+
+
+def test_closing_the_analysis_without_a_new_run_creates_no_duplicate_razbor(
+    kanban_home: Path,
+) -> None:
+    """Incident replay ``t_b7c09bc2``: the anchor did not move when the разбор closed.
+
+    After the analysis card closes the stuck card is promoted back to ``ready`` with the
+    SAME counters and the SAME runs. The gate must not open a second разбор on that
+    unchanged evidence; it waits for at least one non-technical executor run, and only
+    that new evidence earns the next round (up to ``analysis_max_rounds`` → triage).
+    """
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="t_b7c09bc2 replay", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        _incident(conn, tid)
+
+        first = kbl.escalate_if_stuck(conn, tid)
+        assert first is not None and first.kind == "analysis" and first.analysis_card
+        assert kb.claim_task(conn, first.analysis_card)
+        assert kb.complete_task(conn, first.analysis_card, summary="РАЗБОР: без изменения")
+        assert kb.get_task(conn, tid).status == "ready"
+
+        # 0 new runs since the routing: same evidence → no duplicate разбор card.
+        stats = kbl.lifetime_stats(conn, tid)
+        assert stats["analysis_rounds"] == 1
+        routed_at = _last_routed_at(conn, tid)
+        assert kbl.lifetime_stats(conn, tid)["runs_after_analysis"] == 0
+        again = kbl.escalate_if_stuck(conn, tid)
+        assert again is None, "closing the разбор with no new run must not create a duplicate"
+        assert len(_events(conn, tid, "routed_to_analysis")) == 1
+        assert kb.get_task(conn, tid).status == "ready", "the card stays in the lane"
+        skipped = _events(conn, tid, "analysis_skipped")
+        assert json.loads(skipped[-1]["payload"])["skip"] == "no_new_run"
+        assert len(kb.parent_ids(conn, tid)) == 1
+
+        # A technical failure (infra death) after the routing is not new evidence either.
+        _fresh_run(conn, tid, after=routed_at, outcome="rate_limited")
+        assert kbl.lifetime_stats(conn, tid)["runs_after_analysis"] == 0
+        assert kbl.escalate_if_stuck(conn, tid) is None
+        assert len(_events(conn, tid, "routed_to_analysis")) == 1
+
+        # One real executor run after the routing → the next round is possible.
+        _fresh_run(conn, tid, after=routed_at)
+        assert kbl.lifetime_stats(conn, tid)["runs_after_analysis"] == 1
+        second = kbl.escalate_if_stuck(conn, tid)
+        assert second is not None and second.kind == "analysis" and second.analysis_card
+        assert len(_events(conn, tid, "routed_to_analysis")) == 2
+        assert kbl.lifetime_stats(conn, tid)["analysis_rounds"] == 2
+
+        # The budget is spent: after max_rounds the next trip is triage, not a разбор.
+        assert kb.claim_task(conn, second.analysis_card)
+        assert kb.complete_task(conn, second.analysis_card, summary="РАЗБОР: без изменения")
+        _fresh_run(conn, tid, after=_last_routed_at(conn, tid))
+        assert kbl.lifetime_stats(conn, tid)["analysis_rounds"] >= kbl.ANALYSIS_MAX_ROUNDS
+        third = kbl.escalate_if_stuck(conn, tid)
+        assert third is not None and third.kind == "triage"
+        assert third.analysis_card is None
+        assert kb.get_task(conn, tid).status == "triage"

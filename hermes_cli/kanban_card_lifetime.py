@@ -218,11 +218,27 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # Analysis rounds are counted from the event log, not from runs: a round happens
     # without any run of the stuck card (that is the whole point of it).
     rounds = conn.execute(
-        "SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? "
+        "SELECT COUNT(*) AS n, MAX(created_at) AS last_at FROM task_events WHERE task_id = ? "
         "AND kind = 'routed_to_analysis' AND created_at >= ?",
         (task_id, anchor),
     ).fetchone()
     stats["analysis_rounds"] = int(rounds["n"] if rounds else 0)
+    routed_at = int((rounds["last_at"] if rounds else 0) or 0)
+    stats["analysis_routed_at"] = routed_at
+    # Did the executor actually work on the card again after the last разбор was routed?
+    # Closing the analysis card promotes the stuck card back to ``ready``; the runs since
+    # the anchor are the SAME evidence the last round was spent on, so routing again on it
+    # would be a duplicate разбор (t_b7c09bc2: routed @1798253536, analysis closed, routed
+    # again @1798254467 with 0 new runs). The same non-technical predicate as the ``runs``
+    # axis: host deferrals and infra deaths are not work on the card.
+    fresh = conn.execute(
+        "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ? AND started_at > ? "
+        "AND NOT (outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
+        "OR COALESCE(json_extract(metadata, '$.infrastructure'), 0) = 1) "
+        "AND started_at >= ?",
+        (task_id, routed_at, anchor),
+    ).fetchone()
+    stats["runs_after_analysis"] = int(fresh["n"] if fresh else 0)
     return stats
 
 
@@ -360,9 +376,11 @@ def _note_skipped(
 ) -> None:
     """Record why the gate declined to create a разбор, without touching the card's lane.
 
-    ``skip`` is one of ``"analysis_card"`` (глубина 1) or ``"provider_refusal"``. The card
-    stays in its lane (back to the queue) and the attempt counters are untouched; the event
-    is the journal AC1 reads to see *which* of the skip reasons applied.
+    ``skip`` is one of ``"analysis_card"`` (глубина 1), ``"provider_refusal"`` or
+    ``"no_new_run"`` (the previous разбор's evidence has not changed — no executor run
+    since the last ``routed_to_analysis``). The card stays in its lane (back to the queue)
+    and the attempt counters are untouched; the event is the journal AC1 reads to see
+    *which* of the skip reasons applied.
     """
     from hermes_cli.kanban_db import _append_event
 
@@ -604,6 +622,17 @@ def escalate_if_stuck(
         rounds = int(stats.get("analysis_rounds") or 0)
         if rounds >= settings.max_rounds:
             return _send_to_triage(conn, task_id, stats, reason, rounds, author)
+
+        # No evidence has changed since the last разбор: closing the analysis card
+        # promotes the stuck card back to ``ready`` without a single new run, and the
+        # gate would fire again on the same counters, burning a round on a duplicate
+        # разбор (t_b7c09bc2: routed @1798253536, analysis closed, routed again
+        # @1798254467 with 0 new runs). A fresh analysis round needs at least one
+        # non-technical executor run after the previous ``routed_to_analysis``; the card
+        # is then spawned normally and its next attempt is what the gate measures.
+        if int(stats.get("analysis_routed_at") or 0) > 0 and int(stats.get("runs_after_analysis") or 0) == 0:
+            _note_skipped(conn, task_id, "no_new_run", author, reason)
+            return None
 
         from hermes_cli.kanban_db import write_txn
 
