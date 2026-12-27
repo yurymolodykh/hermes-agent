@@ -126,6 +126,7 @@
 | RECON | `SATURATED`/`BUDGET`/`TIMEBOX` + карта пробелов (Т-3) | SYNTHESIZED | отчёт разведки с 5 полями |
 | RECON | непроверенная категория или открытый конфликт | RECON (повтор) | гейт не пройден |
 | SYNTHESIZED | решение по каждому пробелу, нет нового противоречия | DECOMPOSED | матрица покрытия (Т-5) |
+| (ручной путь) | постановка сложной миссии/ребёнка через `kanban-place.py` (и `kanban-cut.py` → `kanban-place.py`) | отказ rc=6 до создания | те же `check_mission_brief`/`check_recon_synthesis`: `mission_gate_refusals`, `kanban-place.py`; простое тело проходит |
 | SYNTHESIZED | новое существенное противоречие | RECON (возврат) | гейт синтеза |
 | DECOMPOSED | дети поставлены и связаны `parents` | IN_PRODUCTION | preflight графа: веер ≤3 |
 | IN_PRODUCTION | дети `done`, артефакты на месте | TECH_ACCEPTED | техническая таблица §11.1 |
@@ -171,6 +172,8 @@
 | Г-11 техническая приёмка | таблица §10.1 | все строки PASS |
 | Г-12 содержательная приёмка | таблица §10.2 + `VERDICT-*.md` | все строки PASS, sha256 редакции зафиксирован |
 | Г-13 форма — обход виден | `select kind, payload from task_events where kind='form_gate_overridden'` | 0 для новых карточек без причины |
+| Г-14 гейты на ручном пути постановки (t_098ea737) | `python3 ~/.hermes/profiles/01-orchestrator/scripts/kanban-place.py "<title>" <body> --assignee P --dry-run`; код — `mission_gate_refusals` в `kanban-place.py` (вызов перед аудитом связей); тест `scripts/tests/test_kanban_place_mission_gates.py` | сложная миссия без брифа/карты покрытия/«Синтеза» (или ребёнок под такое родителя: живых детей + 1 ≥ 3) → rc=6 с причиной; простая → rc=0; `grep -n "card_brief_gate\|card_synthesis_gate" hermes_cli/kanban_decompose.py` → ≥1 |
+| Г-5а насыщение — машинная проверка | `python3 -m hermes_cli.saturation_check research/<slug>/` (`hermes_cli/saturation_check.py:462`) | ручной CLI (rc=0 «СООТВЕТСТВУЕТ (0 нарушений)» / rc=2 «НЕ СООТВЕТСТВУЕТ»); в коде диспетчера/приёмки вызовов нет — см. `analysis/saturation-protocol-spec.md:222-226,261` |
 
 ## 8. Направления заказа: проблема → изменение → проверка
 
