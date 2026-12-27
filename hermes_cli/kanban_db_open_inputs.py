@@ -41,6 +41,27 @@ _EMPTY_VALUES = {"", "нет", "none", "no", "n/a", "н/д", "-", "—", "–"}
 _NEGATION_PREFIXES = ("не блокируют", "не требует", "не ожидается", "входов нет",
                       "нет открытых входов")
 
+# A value whose first word is «нет»/«no»/«none» and whose next non-space character
+# is a delimiter (end of value, `.`, `(`, `,`, `:`, `—`, `-`, `;`) is also CLOSED:
+# «нет. Перенос коммита…» and «нет (санкция владельца получена)» are the owner
+# closing the section with an explanation. Measured 27.12.2026: t_2e3641a6 /
+# t_6d1aeb43 were held in ready on these forms until the bodies were rewritten by
+# hand. A bare space after the word does NOT close — «нет санкции владельца» names
+# what is missing and must keep waiting.
+_NEGATION_WORDS = ("нет", "no", "none")
+_NEGATION_DELIMS = ".(,:;—–-"
+
+
+def _bare_negation(v: str) -> bool:
+    """True when ``v`` (already lowercased) opens with a standalone «нет»/«no»/«none»."""
+    for word in _NEGATION_WORDS:
+        if not v.startswith(word):
+            continue
+        rest = v[len(word):].lstrip()
+        if not rest or rest[0] in _NEGATION_DELIMS:
+            return True
+    return False
+
 _LEADING_MD = " \t#*>-–—"
 _TAIL_PUNCT = " \t:*«»\"'`"
 _BULLET = re.compile(r"^[\s\-*•\d.)\]]+", re.MULTILINE)
@@ -89,7 +110,8 @@ def extract_open_inputs(body: Optional[str]) -> Optional[str]:
                 value = cleaned
                 break
         v = value.lower().rstrip(".:;")
-        if value and v not in _EMPTY_VALUES and not v.startswith(_NEGATION_PREFIXES):
+        if (value and v not in _EMPTY_VALUES and not v.startswith(_NEGATION_PREFIXES)
+                and not _bare_negation(v)):
             return text
     return None
 

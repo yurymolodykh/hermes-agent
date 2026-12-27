@@ -49,6 +49,17 @@ NEGBLOCK_AA5E5502_BODY = (
     "исход).\n\n"
     "## Замысел и границы\n- Жанр: аналитический отчёт (диагностика), read-only.\n"
 )
+# Real bodies held by the gate on 27.12.2026 (t_2e3641a6 / t_6d1aeb43): «нет» with an
+# explanation after it is still the owner closing the section, but the gate only knew
+# the exact «нет» and held both cards in ready until the bodies were rewritten by hand.
+NET_DOT_BODY = (
+    "ОТКРЫТЫЕ ВХОДЫ: нет. Перенос коммита в живое дерево выполняет оркестратор.\n\n"
+    "## Замысел и границы\n- Жанр: правка кода платформы.\n"
+)
+NET_PAREN_BODY = (
+    "ОТКРЫТЫЕ ВХОДЫ: нет (санкция владельца получена)\n\n"
+    "## Замысел и границы\n- Жанр: правка кода платформы.\n"
+)
 
 
 @pytest.fixture
@@ -223,6 +234,31 @@ def test_explicit_negation_phrases_close_the_section():
         assert kboi.extract_open_inputs(body) is None, body
         upper = f"ОТКРЫТЫЕ ВХОДЫ: {phrase.capitalize()} — все данные в теле карточки.\n"
         assert kboi.extract_open_inputs(upper) is None, upper
+
+
+def test_net_word_with_an_explanation_closes_the_section():
+    """The 27.12.2026 class (t_2e3641a6 / t_6d1aeb43): «нет» as a standalone word —
+    followed by a delimiter (`.`, `(`, `,`, `:`, `—`, `-`, `;`) or end of value —
+    closes the section even when an explanation follows."""
+    for body in ("ОТКРЫТЫЕ ВХОДЫ: нет. текст\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: нет (скобка)\n",
+                 "## ОТКРЫТЫЕ ВХОДЫ\nнет\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: нет, всё прочитано\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: нет — данные в теле\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: нет; всё на месте\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: none (owner approved)\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: No.\n",
+                 NET_DOT_BODY, NET_PAREN_BODY):
+        assert kboi.extract_open_inputs(body) is None, body
+
+
+def test_net_followed_by_a_noun_stays_an_open_input():
+    """«нет санкции владельца» names what is missing — a space after «нет» does
+    NOT close the section; only a delimiter does."""
+    for body in ("ОТКРЫТЫЕ ВХОДЫ: нет санкции владельца\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: нет запрос данных от заказчика\n",
+                 "ОТКРЫТЫЕ ВХОДЫ: явная санкция владельца\n"):
+        assert kboi.extract_open_inputs(body) is not None, body
 
 
 def test_a_real_owner_question_still_opens_the_section():
