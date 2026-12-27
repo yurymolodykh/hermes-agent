@@ -357,7 +357,8 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
     server._broadcast_watched_changes(now=10.0)
     events.clear()
 
-    # A second write lands inside the 2s floor: no broadcast yet…
+    # A second write lands inside the 2 s check interval (and floor): no recompute, no
+    # broadcast yet…
     time.sleep(0.02)
     _write_session_change(home / "state.db", "second")
     server._broadcast_watched_changes(now=11.0)

@@ -207,7 +207,7 @@ _sessions_db_sig_cache: dict[str, tuple[int, tuple | None]] = {}
 
 # path -> (connection, (st_dev, st_ino)). ONE read-only connection per store, opened on first
 # sighting and reused for the life of the process. A WAL-mode ``mode=ro`` open/close emits
-# CLOSE_WRITE on state.db-wal AND on state.db-shm (measured), so re-opening on every 0.5 s pass
+# CLOSE_WRITE on state.db-wal AND on state.db-shm (measured), so re-opening on every watch pass
 # is the churn this watcher must not cause; a connection held open emits nothing between
 # queries. An idle (no open transaction) reader does NOT pin the WAL — a TRUNCATE checkpoint
 # from the writer still resets it — and the file identity is re-checked before every use so a
@@ -448,13 +448,19 @@ def _skills_sig():
 
 
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
-# keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
+# keeps pricier probes (pet resolves the sheet off disk; sessions re-digests every served
+# state.db) off the fast tick. cron/jobs.json
 # moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
 # persists platform connect/disconnect/health (the Messaging page's status signal).
 _CHANGE_WATCHES: dict[str, tuple[float, Any, Any]] = {
     "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
     "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
-    "sessions.changed": (0.5, _sessions_sig, dict),
+    # 2.0 s, not 0.5: a full sessions digest re-reads every served state.db (~14.8 MiB rchar
+    # across 49 profiles while writers keep data_version moving — disk-gateway-attribution
+    # 2026.12.26 §3), and the 2 s broadcast floor below already coalesced broadcasts to one
+    # per 2 s, so the extra 0.5 s passes only bought read load, never an earlier event.
+    # Detection latency is now ≤2 s instead of ≤0.5 s; delivery is unchanged.
+    "sessions.changed": (2.0, _sessions_sig, dict),
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).

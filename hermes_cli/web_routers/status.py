@@ -72,11 +72,14 @@ _HEALTHY_PLATFORM_STATES = {"connected", "running", "ok"}
 #: How often the active-session gauge actually re-queries state.db. The count is a machine-level
 #: readiness figure (an integer, never a row) and is already documented as "bounded by the TTL
 #: alone" — it is NOT part of the liveness digest that must flip on the next poll. It is therefore
-#: served from a short TTL memo across collections, so the SQLite ``COUNT`` subquery (a py-spy
+#: served from a TTL memo across collections, so the SQLite ``COUNT`` subquery (a py-spy
 #: hotspot: ``SessionDB._read_one`` at ~8 % of gateway CPU at 8 rps) runs once per this window
 #: instead of once per snapshot collection. The memo is keyed by the resolved store path so a
 #: ``?profile=`` switcher never reads another profile's cached count.
-_STATUS_ACTIVE_SESSIONS_CACHE_TTL = 5.0
+#: 30 s, not 5: each cache miss re-runs the COUNT over every served store (52–128 KiB rchar per
+#: profile, disk-gateway-attribution 2026.12.26 §3 mechanism 2); the gauge is a readiness figure,
+#: so staleness is bounded by this TTL and a 30 s-old busy/idle reading is still honest.
+_STATUS_ACTIVE_SESSIONS_CACHE_TTL = 30.0
 _STATUS_ACTIVE_SESSIONS_CACHE: dict = {}
 _STATUS_ACTIVE_SESSIONS_CLOCK = time.monotonic
 
