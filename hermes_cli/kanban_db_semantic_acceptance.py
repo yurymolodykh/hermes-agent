@@ -119,7 +119,7 @@ def _apply_semantic_acceptance_gate(
         _append_event(conn, task_id, "semantic_acceptance", {
             "outcome": parsed.outcome,
             "sha256": parsed.sha256,
-            "subject": parsed.subject or declared_subject,
+            "subject": declared_subject or parsed.subject,
             "acceptor": _canonical_assignee(parsed.acceptor),
             "author": parsed.author,
             "blockers": parsed.blockers,

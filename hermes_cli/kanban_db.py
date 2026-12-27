@@ -3830,15 +3830,17 @@ def complete_task(
     # of ``done``; ambiguity never blocks, it only warns. Returns a bool when it
     # settled the card itself (routed to rework), None to continue the normal
     # completion path.
-    handled = _apply_review_verdict_gate(
+    # Semantic-acceptance route (`СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА` card) goes FIRST: the
+    # review-verdict gate below would route a review-claimed rejection straight
+    # to rework without recording the `semantic_acceptance` event. Only a card
+    # with the marker is touched; a RETURNED/STALE verdict never becomes `done`.
+    handled = _apply_semantic_acceptance_gate(
         conn, task_id, verdict=verdict, summary=summary, result=result,
         metadata=metadata, expected_run_id=expected_run_id,
     )
     if handled is not None:
         return handled
-    # Semantic-acceptance route (`СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА` card): only that card
-    # is touched; a RETURNED/STALE verdict is settled here, never `done`.
-    handled = _apply_semantic_acceptance_gate(
+    handled = _apply_review_verdict_gate(
         conn, task_id, verdict=verdict, summary=summary, result=result,
         metadata=metadata, expected_run_id=expected_run_id,
     )

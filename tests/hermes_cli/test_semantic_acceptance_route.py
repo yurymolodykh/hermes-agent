@@ -232,6 +232,71 @@ def test_board_accepted_verdict_closes_card(kanban_home, tmp_path):
         conn.close()
 
 
+def test_board_review_claimed_return_records_semantic_event_and_returns_to_implementer(
+    kanban_home, tmp_path
+):
+    """Review-claimed приёмка: событие `semantic_acceptance` пишется ДО review-гейта,
+    а возврат идёт исполнителю (`changes_requested`), а не теряется в review-гейте."""
+    conn = kbc.connect()
+    try:
+        subject = tmp_path / "delivery.md"
+        subject.write_text("редакция 1\n", encoding="utf-8")
+        sha = hashlib.sha256(subject.read_bytes()).hexdigest()
+        body = (
+            MARKER.replace("<предмет>", str(subject))
+            + f"ПРЕДМЕТ: {subject}\n\n## Что сделать\nСодержательная приёмка поставки.\n"
+        )
+        tid = kb.create_task(conn, title="приёмка из review", assignee="03-software-engineer",
+                             body=body)
+        claim = kb.claim_task(conn, tid, claimer="03-software-engineer:test")
+        assert kb.request_review(conn, tid, summary="на приёмку",
+                                 metadata={"artifacts": [str(subject)]},
+                                 reviewer="09-independent-reviewer",
+                                 expected_run_id=claim.current_run_id)
+        review_run = kb.claim_review_task(conn, tid, claimer="09-independent-reviewer:test")
+        assert review_run is not None
+        vf = _verdict_file(tmp_path, _verdict(sha, req_status="не выполнено", c1="дефект",
+                                              defects=True, итог="не принято", quotes="1 из 1"))
+        ok = kb.complete_task(conn, tid, summary="вердикт во вложении",
+                              metadata={"artifacts": [str(vf)]},
+                              expected_run_id=review_run.current_run_id)
+        assert ok is True
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == "ready"
+        assert task.assignee == "03-software-engineer"
+        kinds = [r["kind"] for r in conn.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+        assert "semantic_acceptance" in kinds
+        assert kinds.index("semantic_acceptance") < kinds.index("changes_requested")
+    finally:
+        conn.close()
+
+
+def test_declared_subject_wins_over_verdict_header_for_staleness(kanban_home, tmp_path):
+    """Предмет проверки — путь из тела карточки; шапка вердикта с чужим путём не спасает."""
+    conn = kbc.connect()
+    try:
+        subject = tmp_path / "delivery.md"
+        subject.write_text("редакция 1\n", encoding="utf-8")
+        sha = hashlib.sha256(subject.read_bytes()).hexdigest()
+        tid, run_id = _semantic_card(conn, subject, sha)
+        # Файл изменился после выпуска вердикта; в шапке вердикта — чужой путь.
+        subject.write_text("редакция 2\n", encoding="utf-8")
+        text = _verdict(sha).replace("/abs/delivery.md", "/abs/other.md")
+        vf = _verdict_file(tmp_path, text)
+        assert kb.complete_task(conn, tid, summary="принято",
+                                metadata={"artifacts": [str(vf)]}, expected_run_id=run_id) is True
+        row = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'semantic_acceptance' "
+            "ORDER BY id DESC LIMIT 1", (tid,),
+        ).fetchone()
+        assert sa.OUTCOME_STALE in row["payload"]
+        assert str(subject) in row["payload"]
+    finally:
+        conn.close()
+
+
 def test_board_plain_card_is_untouched_by_semantic_route(kanban_home):
     """Карточка без маркера приёмки идёт обычным путём."""
     conn = kbc.connect()
