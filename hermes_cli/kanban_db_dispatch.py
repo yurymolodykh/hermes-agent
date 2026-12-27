@@ -3666,6 +3666,9 @@ def _open_chain_depths(conn: sqlite3.Connection, task_ids: list[str]) -> dict[st
     in ``task_links`` cannot loop the walk and a card never counts itself. Heights of
     acyclic subtrees are memoized per call (one lane tick computes each id once); nodes
     whose walk touched a back edge are recomputed per path instead of cached.
+
+    The walk is an explicit-stack post-order DFS, not Python recursion: an open chain of
+    any length (1000+ cards) cannot raise ``RecursionError`` inside a dispatcher tick.
     """
     children: dict[str, set[str]] = {}
     for link in conn.execute("SELECT parent_id, child_id FROM task_links"):
@@ -3676,28 +3679,56 @@ def _open_chain_depths(conn: sqlite3.Connection, task_ids: list[str]) -> dict[st
     }
     memo: dict[str, int] = {}
 
-    def height(node: str, path: frozenset[str]) -> tuple[int, bool]:
-        """Return ``(height, tainted)``; tainted = the walk hit a vertex on the path."""
-        if node in memo:
-            return memo[node], False
-        best = 0
-        tainted = False
-        for child in children.get(node, ()):
-            if child not in open_ids:
-                continue
-            if child in path:
-                tainted = True
-                continue
-            child_height, child_tainted = height(child, path | {node})
-            if child_height > best:
-                best = child_height
-            tainted = tainted or child_tainted
-        node_height = 1 + best
-        if not tainted:
-            memo[node] = node_height
-        return node_height, tainted
+    def height(root: str) -> int:
+        """Iterative post-order DFS with exactly the semantics of the recursive walk.
 
-    return {tid: height(tid, frozenset({tid}))[0] - 1 for tid in task_ids}
+        A frame is ``[node, pending children iterator, best child height, tainted]``;
+        ``tainted`` marks a walk that hit a vertex already on the current path (a back
+        edge), which blocks memoizing that node's height. ``path`` counts mirror the
+        recursive ``path`` argument exactly: the root plus every ancestor whose descent
+        is still open — a node enters the path when the walk descends out of it and
+        leaves again when that child frame pops, so (as with the per-call frozensets of
+        the recursive walk) a node is not on its own children's path.
+        """
+        if root in memo:
+            return memo[root]
+        path: dict[str, int] = {root: 1}
+        stack: list[list] = [[root, iter(children.get(root, ())), 0, False]]
+        root_height = 0
+        while stack:
+            frame = stack[-1]
+            descended = False
+            for child in frame[1]:
+                if child not in open_ids:
+                    continue
+                if path.get(child, 0):
+                    frame[3] = True
+                    continue
+                if child in memo:
+                    if memo[child] > frame[2]:
+                        frame[2] = memo[child]
+                    continue
+                path[frame[0]] = path.get(frame[0], 0) + 1
+                stack.append([child, iter(children.get(child, ())), 0, False])
+                descended = True
+                break
+            if descended:
+                continue
+            stack.pop()
+            node_height = 1 + frame[2]
+            if not frame[3]:
+                memo[frame[0]] = node_height
+            if stack:
+                parent = stack[-1]
+                path[parent[0]] -= 1
+                if node_height > parent[2]:
+                    parent[2] = node_height
+                parent[3] = parent[3] or frame[3]
+            else:
+                root_height = node_height
+        return root_height
+
+    return {tid: height(tid) - 1 for tid in task_ids}
 
 
 def _apply_dependency_boost(

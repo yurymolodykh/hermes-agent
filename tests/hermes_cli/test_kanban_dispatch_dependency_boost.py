@@ -15,6 +15,8 @@ verification value table, which must match the formula exactly.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from hermes_cli import kanban_db as kb
@@ -275,3 +277,20 @@ def test_closed_card_cuts_the_chain(conn):
     _set_status(conn, b, "done")
     # B is closed → the A→B→C branch is cut; only the open D branch remains → L(A)=1.
     assert _depths(conn, [a, b, c, d]) == {a: 1, b: 1, c: 0, d: 0}
+
+
+# --- (о) a 1500-card open chain resolves without RecursionError (finding Н-1) ---------------
+
+def test_deep_chain_1500_does_not_hit_recursion_limit(conn):
+    """The height walk is iterative: a chain far past the recursion limit resolves.
+
+    Regression for review finding Н-1 (dispatch-dependency-boost-v2): the recursive
+    walk raised ``RecursionError`` inside a dispatcher tick at ~1200 open cards, so
+    the lane stopped being served. The explicit-stack walk must return L=1499 with
+    the interpreter recursion limit untouched — the test never calls
+    ``sys.setrecursionlimit``.
+    """
+    assert sys.getrecursionlimit() < 1500  # default limit — below the chain length
+    head = _card(conn, title="deep-head", priority=300, created_at=1000)
+    _chain(conn, title="deep", priority=300, head=head, length=1499)  # 1500 cards total
+    assert _depths(conn, [head]) == {head: 1499}
