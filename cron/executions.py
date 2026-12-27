@@ -107,9 +107,9 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         and conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     ):
         conn.execute("PRAGMA synchronous=NORMAL")
-    # State-DB WAL sizing (same 4000-page default as state.db): checkpoints the WAL into the main
+    # State-DB WAL sizing (same 8000-page default as state.db): checkpoints the WAL into the main
     # file less often, reducing -shm/-wal/main-file churn on a store opened per ledger op.
-    conn.execute("PRAGMA wal_autocheckpoint=4000")
+    conn.execute("PRAGMA wal_autocheckpoint=8000")
     conn.execute(
         f"""CREATE TABLE IF NOT EXISTS executions (
              id TEXT PRIMARY KEY,

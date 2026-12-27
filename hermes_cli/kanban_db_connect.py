@@ -674,7 +674,7 @@ def _open_configured(path: Path, under_lock) -> tuple[sqlite3.Connection, Any]:
             apply_wal_with_fallback(conn, db_label=f"kanban.db ({path.name})")
             # Reuse the state-DB durability rule: on WAL this defaults to
             # synchronous=NORMAL (non-Darwin) and wal_autocheckpoint from
-            # database.wal_autocheckpoint (default 4000 pages), so a busy board
+            # database.wal_autocheckpoint (default 8000 pages), so a busy board
             # stops fsyncing per commit and stops re-checkpointing the same WAL
             # pages every ~100 pages. The owner has accepted power-loss loss of
             # the last few committed seconds for WAL stores; the board follows.

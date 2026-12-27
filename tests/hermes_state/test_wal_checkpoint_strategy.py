@@ -230,12 +230,12 @@ class TestCheckpointFrequency:
         )
 
     def test_default_cadence_anchored_to_wal_autocheckpoint(self, db):
-        """With the default database.wal_autocheckpoint (4000) the manual PASSIVE checkpoint
+        """With the default database.wal_autocheckpoint (8000) the manual PASSIVE checkpoint
         does NOT fire at the old 50-write floor: it defers to SQLite's own auto-checkpoint so the
         WAL is not re-checkpointed at every 50 writes (the write-amplification fix)."""
         db._checkpoint_cadence_writes_cache = None  # force resolution from config
         cadence = db._checkpoint_cadence_writes()
-        # Default config carries wal_autocheckpoint=4000 (see config_defaults), so the effective
+        # Default config carries wal_autocheckpoint=8000 (see config_defaults), so the effective
         # cadence rows far above the old fixed floor of 50.
-        assert cadence >= 4000
+        assert cadence >= 8000
         assert cadence > db._CHECKPOINT_EVERY_N_WRITES

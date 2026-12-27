@@ -516,7 +516,7 @@ class SessionDB(
     # PASSIVE WAL checkpoint floor (in successful writes): the per-write health checkpoint
     # never runs MORE often than this even when config disables SQLite's auto-checkpoint
     # (database.wal_autocheckpoint=0). The EFFECTIVE cadence is raised to the configured
-    # wal_autocheckpoint page threshold (default 4000, see _checkpoint_cadence_writes), so
+    # wal_autocheckpoint page threshold (default 8000, see _checkpoint_cadence_writes), so
     # the manual PASSIVE checkpoint coincides with SQLite's own auto-checkpoint instead of
     # re-writing the accumulated WAL into state.db every few minutes of load — the dominant
     # state.db write-amplification driver (state-store io-audit; config_defaults.py note).
@@ -1519,7 +1519,7 @@ class SessionDB(
         """Effective manual-PASSIVE-checkpoint cadence in successful writes.
 
         Anchors the periodic PASSIVE checkpoint to the configured ``database.wal_autocheckpoint``
-        page threshold (default 4000, mirroring ``config_defaults``): SQLite auto-checkpoints at that
+        page threshold (default 8000, mirroring ``config_defaults``): SQLite auto-checkpoints at that
         threshold anyway, so a manual checkpoint at the same cadence adds no extra WAL→state.db
         rewrite (the dominant state.db write-amplification cost on a busy gateway). Floored at
         ``_CHECKPOINT_EVERY_N_WRITES`` so a ``wal_autocheckpoint=0`` (disabled) setup still keeps a
@@ -1533,7 +1533,7 @@ class SessionDB(
         try:
             from hermes_cli.config import cfg_get, load_config_readonly  # local: avoid a circular import
             raw = cfg_get(load_config_readonly(), "database", "wal_autocheckpoint", default=None)
-            pages = int(str(raw).strip()) if raw is not None else 4000
+            pages = int(str(raw).strip()) if raw is not None else 8000
             if pages > 0:
                 cadence = max(pages, self._CHECKPOINT_EVERY_N_WRITES)
         except Exception:

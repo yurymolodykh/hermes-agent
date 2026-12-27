@@ -137,14 +137,14 @@ def test_foreign_process_cannot_start_or_finish_execution(monkeypatch, tmp_path)
 
 def test_ledger_connection_uses_state_db_wal_settings(monkeypatch, tmp_path):
     """The executions ledger must match the state-DB write-reduction settings: WAL with
-    synchronous=NORMAL (no fsync-per-commit) and a 4000-page autocheckpoint, so a busy store
+    synchronous=NORMAL (no fsync-per-commit) and a 8000-page autocheckpoint, so a busy store
     stops churning -shm/-wal on every commit (the old synchronous=FULL cost this card removed).
     """
     executions = _point_ledger(monkeypatch, tmp_path)
     conn = executions._connect()
     try:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 4000
+        assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 8000
         if sys.platform != "darwin":
             assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
     finally:

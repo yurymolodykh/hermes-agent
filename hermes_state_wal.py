@@ -28,13 +28,15 @@ logger = logging.getLogger("hermes_state")
 # "not authorized": some FUSE mounts block the WAL pragma outright.
 _WAL_INCOMPAT_MARKERS = ("locking protocol", "not authorized", "disk i/o error")
 # SQLite's default journal_size_limit is -1 (unlimited); see _apply_wal_size_limit.
-# 16 MiB: upper bound for the state.db WAL. The WAL is rewritten wholesale at checkpoints,
-# so a 64 MiB ceiling means up to 64 MiB rewritten per checkpoint per profile on a host whose
-# gateway holds every profile's WAL open. Lowering to 16 MiB caps that rewrite and bounds the
-# disk overhead of the write-ahead log (io-audit 2026-12-06: 470 GB/day, ~49-day wear forecast).
-# wal_autocheckpoint stays at the 1000-page (~4 MiB) default, which checkpoints well under this
-# ceiling; the limit is the hard cap when busy readers hold the WAL open past an autocheckpoint.
-_WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024  # 16 MiB
+# 32 MiB: upper bound for the state.db WAL. The WAL is rewritten wholesale at checkpoints,
+# so a higher ceiling means more rewritten per checkpoint per profile on a host whose gateway
+# holds every profile's WAL open; this bound caps that rewrite and bounds the disk overhead of
+# the write-ahead log (io-audit 2026-12-06: 470 GB/day, ~49-day wear forecast). Raised from
+# 16 MiB in lockstep with wal_autocheckpoint 4000 -> 8000 pages (~31.25 MiB): at 8000 pages an
+# autocheckpoint lands just under this cap, so the WAL is not trimmed back to a smaller ceiling
+# mid-cadence (disk-gateway-attribution 2026-12-26 §4 lever 2). The limit is the hard cap when
+# busy readers hold the WAL open past an autocheckpoint.
+_WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024  # 32 MiB
 
 # Once-per-process-per-db_label dedup sets (kanban_db.connect() runs on every kanban operation, so an undeduped
 # line would repeat per connection). Tests clear these via ``hermes_state_wal.<name>``.

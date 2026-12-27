@@ -41,13 +41,14 @@ DEFAULT_CONFIG = {
     "database": {
         "journal_mode": "wal",
         # WAL sizing pragmas (ints). None = SQLite defaults (no limit). wal_autocheckpoint is
-        # raised from SQLite's 1000 pages (~4 MiB) to 4000 (~16 MiB): a busy state.db checkpoints
-        # so often at 1000 that it re-writes the same WAL pages repeatedly (the dominant storage
-        # write-amplification cost on the session store). 4000 still bounds the WAL well under
-        # the 16 MiB journal cap and well under the explicit passive checkpoint cadence; the
-        # hermes-wal-truncate timer and _try_wal_checkpoint bound it further. Explicit
-        # database.wal_autocheckpoint in user config always wins over this default.
-        "wal_autocheckpoint": 4000,
+        # raised from SQLite's 1000 pages (~4 MiB) to 8000 (~31.25 MiB): a busy state.db checkpoints
+        # so often at the low threshold that it re-writes the same WAL pages repeatedly (the
+        # dominant storage write-amplification cost on the session store; disk-gateway-attribution
+        # 2026-12-26 measured checkpoint backfill at 27-41 % of gateway writes at the previous 4000).
+        # 8000 still bounds the WAL just under the 32 MiB journal cap and well under the explicit
+        # passive checkpoint cadence; the hermes-wal-truncate timer and _try_wal_checkpoint bound it
+        # further. Explicit database.wal_autocheckpoint in user config always wins over this default.
+        "wal_autocheckpoint": 8000,
         "journal_size_limit": None,
     },
     # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
