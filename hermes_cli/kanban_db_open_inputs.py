@@ -32,6 +32,15 @@ OPEN_INPUT_MARKERS = ("ОТКРЫТЫЕ ВХОДЫ", "ОТКРЫТЫЕ ВОПР�
 # is missing", not an open input.
 _EMPTY_VALUES = {"", "нет", "none", "no", "n/a", "н/д", "-", "—", "–"}
 
+# A value that *begins* with one of these explicit negations (case-insensitive) is
+# also a CLOSED section: «ОТКРЫТЫЕ ВХОДЫ: не блокируют (…)» states there is nothing
+# to wait for. Measured 27.12.2026: cards t_fc51afcb/t_aa5e5502 were held 14 minutes
+# on this form (events 364283/364284) until the orchestrator rewrote the bodies by
+# hand. Only these fixed phrases close the section — a stray «не» inside arbitrary
+# owner text never does.
+_NEGATION_PREFIXES = ("не блокируют", "не требует", "не ожидается", "входов нет",
+                      "нет открытых входов")
+
 _LEADING_MD = " \t#*>-–—"
 _TAIL_PUNCT = " \t:*«»\"'`"
 _BULLET = re.compile(r"^[\s\-*•\d.)\]]+", re.MULTILINE)
@@ -79,7 +88,8 @@ def extract_open_inputs(body: Optional[str]) -> Optional[str]:
             if cleaned:
                 value = cleaned
                 break
-        if value and value.lower().rstrip(".:;") not in _EMPTY_VALUES:
+        v = value.lower().rstrip(".:;")
+        if value and v not in _EMPTY_VALUES and not v.startswith(_NEGATION_PREFIXES):
             return text
     return None
 

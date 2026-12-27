@@ -34,6 +34,21 @@ INLINE_BODY = "## Цель\nY\n\nОТКРЫТЫЕ ВОПРОСЫ ВЛАДЕЛЬ�
 CLEAN_BODY = "## Цель\nСобрать документ.\n\n## Факты\nВсё на месте.\n"
 EMPTY_MARKER_BODY = "## Цель\nX\n\n## ОТКРЫТЫЕ ВХОДЫ\nнет\n\n## Что сделать\nСобрать.\n"
 PROSE_BODY = "## Цель\nКарточка упоминает «ОТКРЫТЫЕ ВХОДЫ» в прозе — это не раздел.\n"
+# Real bodies held by the gate on 27.12.2026 (t_fc51afcb / t_aa5e5502, events
+# 364283/364284): «не блокируют …» says nothing blocks the card, but the gate only
+# knew the exact «нет» and held both cards ready for 14 minutes.
+NEGBLOCK_FC51AFCB_BODY = (
+    "ОТКРЫТЫЕ ВХОДЫ: не блокируют (все данные читаются от пользователя hermes). "
+    "Если понадобится root-атрибуция — зафиксировать в отчёте строкой «нужен "
+    "root-доступ», не жать на sudo.\n\n"
+    "## Замысел и границы\n- Жанр: аналитический отчёт (диагностика), read-only.\n"
+)
+NEGBLOCK_AA5E5502_BODY = (
+    "ОТКРЫТЫЕ ВХОДЫ: не блокируют. Если журнал упавшего юнита 25.12 не сохранился — "
+    "записать «причина не установлена» с перечнем недостающих данных (допустимый "
+    "исход).\n\n"
+    "## Замысел и границы\n- Жанр: аналитический отчёт (диагностика), read-only.\n"
+)
 
 
 @pytest.fixture
@@ -146,6 +161,16 @@ def test_an_empty_marker_is_not_an_open_input(board, all_assignees_spawnable):
     assert _events(conn, tid, "open_inputs_wait") == []
 
 
+def test_a_negated_section_does_not_hold_the_card(board, all_assignees_spawnable):
+    """The 27.12.2026 class: «ОТКРЫТЫЕ ВХОДЫ: не блокируют …» is the owner saying
+    nothing blocks the card — the card claims and spawns, no wait event."""
+    conn, _ = board
+    tid = _ready(conn, title="не блокируют", body=NEGBLOCK_FC51AFCB_BODY)
+    _res, spawned = _tick(conn)
+    assert [a[0].id for a in spawned] == [tid]
+    assert _events(conn, tid, "open_inputs_wait") == []
+
+
 def test_a_prose_mention_of_the_marker_does_not_gate(board, all_assignees_spawnable):
     """A card ABOUT the open-inputs rule quotes the marker mid-sentence; a mention is
     not a section — gating it would lock the fixer out of its own card."""
@@ -180,6 +205,34 @@ def test_a_closed_marker_closes_the_section_even_with_text_after_it():
     open_one = "ОТКРЫТЫЕ ВХОДЫ: нужен ответ владельца по X\n"
     assert kboi.extract_open_inputs(open_one) == "нужен ответ владельца по X"
     assert kboi.extract_open_inputs(CLEAN_BODY) is None
+
+
+def test_negated_sections_from_the_27_12_measurement_are_closed():
+    """The two real bodies the gate held on 27.12.2026 (t_fc51afcb / t_aa5e5502,
+    events 364283/364284): «не блокируют …» closes the section — extract returns None."""
+    assert kboi.extract_open_inputs(NEGBLOCK_FC51AFCB_BODY) is None
+    assert kboi.extract_open_inputs(NEGBLOCK_AA5E5502_BODY) is None
+
+
+def test_explicit_negation_phrases_close_the_section():
+    """Each fixed negation closes the section, in any case; the text after the
+    negation is the card's own continuation, not an owner input."""
+    for phrase in ("не блокируют", "не требует", "не ожидается", "входов нет",
+                   "нет открытых входов"):
+        body = f"ОТКРЫТЫЕ ВХОДЫ: {phrase} — все данные в теле карточки.\n"
+        assert kboi.extract_open_inputs(body) is None, body
+        upper = f"ОТКРЫТЫЕ ВХОДЫ: {phrase.capitalize()} — все данные в теле карточки.\n"
+        assert kboi.extract_open_inputs(upper) is None, upper
+
+
+def test_a_real_owner_question_still_opens_the_section():
+    """Regression: the negation prefixes must not swallow a real question — only the
+    fixed phrases close, a «не» in arbitrary text never does."""
+    body = "ОТКРЫТЫЕ ВХОДЫ: нужна дата запуска\n"
+    assert kboi.extract_open_inputs(body) == "нужна дата запуска"
+    near_miss = "ОТКРЫТЫЕ ВХОДЫ: не блокирует запуск, но нужен доступ к базе\n"
+    assert kboi.extract_open_inputs(near_miss) == \
+        "не блокирует запуск, но нужен доступ к базе"
 
 
 def test_open_sections_are_returned_verbatim():
