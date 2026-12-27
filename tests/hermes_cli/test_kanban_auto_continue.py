@@ -432,6 +432,98 @@ def test_plan_modes_are_pure_and_ordered(conn, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 6b. a semantic-acceptance card splits on the FIRST burn, not the second
+# ---------------------------------------------------------------------------
+
+ACCEPTANCE_BODY = "СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА\nПРЕДМЕТ: /tmp/subject\n"
+
+
+def test_acceptance_card_splits_on_first_burn_plain_card_continues(conn, monkeypatch):
+    """Marker card: first budget burn queues the split; a plain card still continues.
+
+    The measured waste (27.12.2026): ten 09-independent-reviewer runs closed
+    ``Iteration budget exhausted (275/275)`` in a day, then the same over-sized
+    acceptance got a second full ~87-minute run before anything was subdivided.
+    A card that declares ``СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА`` has already stated the work
+    is bigger than one run, so the first burn goes straight to the split.
+    """
+    _settings(monkeypatch, max_splits=2)
+    acc = _new_card(conn, title="acceptance job", body=ACCEPTANCE_BODY)
+    plain = _new_card(conn, title="plain job", body="КЛАСС-КАРТОЧКИ: implementation")
+
+    _burn_attempt(conn, acc, attempt=1)   # counter reaches the limit
+    _burn_attempt(conn, acc, attempt=2)   # the trip itself: first burn
+
+    state = kac.read_state(conn, acc)
+    assert state.split_pending is True, "the first burn must queue the split"
+    assert state.continuations == 0, "no free continuation was spent"
+    assert _task(conn, acc)["status"] == "ready"
+    acc_kinds = _events(conn, acc)
+    assert "auto_split_queued" in acc_kinds
+    assert "auto_continued" not in acc_kinds
+    assert _payload(conn, acc, "auto_split_queued")["reason"] == "acceptance_first_burn"
+
+    _burn_attempt(conn, plain, attempt=1)
+    _burn_attempt(conn, plain, attempt=2)
+    plain_kinds = _events(conn, plain)
+    assert "auto_continued" in plain_kinds, "a plain card keeps its free continuation"
+    assert "auto_split_queued" not in plain_kinds
+    assert kac.read_state(conn, plain).split_pending is False
+
+
+def test_acceptance_first_burn_split_produces_children(conn, monkeypatch):
+    """The queued split is performed by the tick like any other: children + links."""
+    _settings(monkeypatch, max_splits=2)
+    tid = _new_card(conn, title="acceptance job", body=ACCEPTANCE_BODY)
+    _burn_attempt(conn, tid, attempt=1)
+    _burn_attempt(conn, tid, attempt=2)
+    assert kac.read_state(conn, tid).split_pending is True
+
+    split, failed = kac.run_split_phase(
+        conn, decompose_fn=_stub_split(conn, parent_id=tid, generation=1))
+    assert split == [tid] and failed == []
+    assert len(kb.child_ids(conn, tid)) == 2
+    assert _payload(conn, tid, "auto_split")["generation"] == 1
+    assert _task(conn, tid)["status"] == "todo", "the root waits for its children"
+
+
+def test_acceptance_card_without_split_budget_blocks_exhausted(conn, monkeypatch):
+    """No split budget left: the acceptance card blocks typed, never loops."""
+    _settings(monkeypatch, max_splits=0)
+    tid = _new_card(conn, title="acceptance job", body=ACCEPTANCE_BODY)
+    _burn_attempt(conn, tid, attempt=1)
+    tripped = _burn_attempt(conn, tid, attempt=2)
+
+    assert tripped is True
+    row = _task(conn, tid)
+    assert row["status"] == "blocked" and row["block_kind"] == "needs_input"
+    blocked = [e.payload or {} for e in kb.list_events(conn, tid) if e.kind == "blocked"]
+    assert blocked[-1]["reason"] == kac.EXHAUSTED_REASON
+
+
+def test_plan_acceptance_flag_first_burn_splits_pure(conn):
+    """The decision table with the flag: split on burn 0, non-eligible still blocks."""
+    settings = kac.AutoContinueSettings(enabled=True, max_splits=2)
+    base: dict = dict(outcome="timed_out", extra=None, failures=2, effective_limit=2,
+                      limit_source="dispatcher", semantic_acceptance=True)
+
+    plan = kac.plan_after_failure(**base, generation=0, continuations=0, settings=settings)
+    assert plan.mode == "split" and plan.reason == "acceptance_first_burn"
+    # Non-eligible causes are untouched: transport/quota still blocks.
+    assert kac.plan_after_failure(
+        **{**base, "outcome": "rate_limited"}, generation=0, continuations=0, settings=settings,
+    ).mode == "block"
+    # The split budget still bounds it: no generations left -> exhausted block.
+    spent = kac.plan_after_failure(**base, generation=2, continuations=0, settings=settings)
+    assert spent.mode == "block" and spent.reason == kac.EXHAUSTED_REASON
+    # Automation off beats the marker.
+    off = kac.AutoContinueSettings(enabled=False, max_splits=2)
+    assert kac.plan_after_failure(
+        **base, generation=0, continuations=0, settings=off,
+    ).reason == "auto_continue_disabled"
+
+
+# ---------------------------------------------------------------------------
 # 7. a review run that fails deterministically must not respawn forever
 # ---------------------------------------------------------------------------
 

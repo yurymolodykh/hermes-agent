@@ -8,7 +8,11 @@ still owed, it just did not fit in one worker's run. This module turns that trip
 into forward motion:
 
 * generation 0, no continuation yet -> back to ``ready`` and continue
-  (event ``auto_continued``);
+  (event ``auto_continued``); the exception is a semantic-acceptance card
+  (body line ``СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА``, see ``semantic_acceptance``): its work
+  is objectively bigger than one worker run by declaration, so its FIRST burn
+  queues the split straight away (reason ``acceptance_first_burn``) instead of
+  burning a second full slot on the same card;
 * a second trip in the same generation -> split into child cards through the
   existing decomposer (event ``auto_split`` with the child ids);
 * ``kanban.auto_continue_max_splits`` generations used up -> ``blocked`` with
@@ -270,8 +274,15 @@ def plan_after_failure(
     split_failures: int = 0,
     split_failure_class: str = "",
     settings: Optional[AutoContinueSettings] = None,
+    semantic_acceptance: bool = False,
 ) -> FailurePlan:
-    """Decide block / continue / split for a tripped card (pure, no I/O)."""
+    """Decide block / continue / split for a tripped card (pure, no I/O).
+
+    ``semantic_acceptance`` marks a card whose body declares itself a
+    semantic-acceptance card (``semantic_acceptance.is_semantic_card``): such a
+    card skips its free first continuation and splits on the first burn —
+    a second full run of the same over-sized acceptance is a wasted slot.
+    """
     settings = settings or resolve_settings()
     if not settings.enabled:
         return FailurePlan("block", "auto_continue_disabled")
@@ -292,10 +303,12 @@ def plan_after_failure(
         "generation": generation,
         "max_splits": settings.max_splits,
     }
-    if continuations == 0:
+    if continuations == 0 and not semantic_acceptance:
         # First burn of this generation: the card gets its own extra run before
         # anything is subdivided. ``consecutive_failures`` stays at the limit, so
-        # the NEXT burn lands in the branches below.
+        # the NEXT burn lands in the branches below. A semantic-acceptance card
+        # skips this free run: its body already declares the work too big for
+        # one worker, so the second full slot is spent on the split instead.
         return FailurePlan(
             "continue",
             "counter_exhausted",
@@ -327,6 +340,12 @@ def plan_after_failure(
                 # scope is OUR defect and must not read as a provider refusal.
                 "decomposer_failure_class": split_failure_class,
             },
+        )
+    if continuations == 0:
+        # First burn of a semantic-acceptance card: split now (event
+        # ``auto_split_queued``), do not spend a second full run on the same card.
+        return FailurePlan(
+            "split", "acceptance_first_burn", {**base, "acceptance_first_burn": True},
         )
     # A continuation burned in this generation: the work is objectively bigger
     # than one worker's run, so subdivide it.
@@ -430,6 +449,12 @@ def plan_for_trip(
         # neither continuing nor splitting can substitute for it.
         return FailurePlan("block", "force_trip")
     state = read_state(conn, task_id)
+    # A card whose body declares ``СОДЕРЖАТЕЛЬНАЯ-ПРИЁМКА`` is objectively bigger
+    # than one worker run by declaration: its first burn splits instead of
+    # buying a second full slot (see the module docstring).
+    from hermes_cli.semantic_acceptance import is_semantic_card
+    row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    semantic = is_semantic_card(row["body"] if row is not None else None)
     plan = plan_after_failure(
         outcome=outcome,
         extra=extra,
@@ -440,6 +465,7 @@ def plan_for_trip(
         continuations=state.continuations,
         split_failures=state.split_failures,
         split_failure_class=state.split_failure_class,
+        semantic_acceptance=semantic,
     )
     if plan.mode == "split" and retry_status != "ready":
         # A review run failed: the work product exists and only its verdict is
