@@ -1,0 +1,44 @@
+--- a/card-sanity.py
++++ b/card-sanity.py
+@@ -373,7 +373,12 @@
+     # 2d. источник, на который ссылается тело, не должен запрещать старт
+     # (manifest аудит-плана с release_allowed=false / state=needs_source / start_allowed=false):
+     # рабочая карточка на таком входе гарантированно уходит в блок-петлю «нужен человек».
++    # Блокирует только фактически прочитанный манифест с запрещённым состоянием старта
++    # (t_91ccb0f1): текстовое упоминание диагностического статуса в разделе «Ограничения»
++    # («при недоступности источника зафиксировать диагностический статус needs_source») —
++    # инструкция воркеру, а не незакрытый вход; раньше оно блокировало рабочую карточку.
+     seen_manifests = []
++    manifest_forbids_start = False
+     for m in PATH_RE.finditer(body):
+         p = m.group(1).rstrip(".,;:)}")
+         if not p.endswith("manifest.json") or not os.path.isfile(os.path.expanduser(p)):
+@@ -393,6 +398,7 @@
+             states = [(k, v.get("state"), v.get("start_allowed")) for k, v in proj.items() if isinstance(v, dict)]
+         blocked_items = [k for k, st, sa in states if st == "needs_source" or sa is False]
+         if blocked_items or (isinstance(man, dict) and man.get("release_allowed") is False and not states):
++            manifest_forbids_start = True
+             detail = ("release_allowed=false" if isinstance(man, dict) and man.get("release_allowed") is False else "")
+             if blocked_items:
+                 detail = f"{len(blocked_items)} из {len(states)} пунктов: state=needs_source/start_allowed=false (напр. {', '.join(blocked_items[:4])})"
+@@ -403,10 +409,16 @@
+                     f"источник {p} не разрешает старт ({detail}) — рабочая карточка на таком входе "
+                     "уйдёт в блок-петлю; ставить только закрывающей сверкой или ждать снятия needs_source"
+                 )
+-    if not closing and re.search(r"needs_source|start_allowed\s*[=:]\s*false", body):
+-        blocked.append(
+-            "тело ссылается на незакрытый вход (needs_source / start_allowed=false): "
+-            "рабочая карточка на нём уйдёт в блок-петлю; сузить до выполнимой поставки или оформить закрывающей сверкой"
++    # Текстовое упоминание статуса — предупреждение, не блокировка (t_91ccb0f1): блокирует
++    # только прочитанный выше манифест. Формулировка намеренно не содержит «needs_source»
++    # и «не разрешает старт» — по этим подстрокам kanban-place.py классифицирует отказ,
++    # и предупреждение не должно превращать отказ другого гейта в source-отказ.
++    if (not closing and not manifest_forbids_start
++            and re.search(r"needs_source|start_allowed\s*[=:]\s*false", body)):
++        warned.append(
++            "в теле упомянут диагностический статус источника с запретом старта: это не блокировка — "
++            "блокирует только фактически прочитанный манифест с запрещённым состоянием старта; "
++            "если источник действительно закрыт — дождись снятия статуса или оформи закрывающей сверкой"
+         )
+ 
+     # 3. наблюдаемость критериев: для карточки внешнего текста — блокировка с 24.12.2026

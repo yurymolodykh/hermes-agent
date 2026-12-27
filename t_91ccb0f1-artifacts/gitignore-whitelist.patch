@@ -1,0 +1,10 @@
+diff --git a/.gitignore b/.gitignore
+index 09a8443..2b8f214 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,4 +7,5 @@
+ !card-body-template.md
+ !tests/
+ !tests/test_card_sanity_warnings.py
++!tests/test_card_sanity_source_gate.py
+ !tests/test_kanban_place_mission_gates.py
