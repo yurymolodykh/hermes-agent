@@ -33,7 +33,7 @@
 | «reasoning_effort самостоятельно не поднимается» | `routing-triggers/SKILL.md:93` |
 | Гейт формы тела карточки и его коды | `shared-skills/operations/kanban-card-creation/SKILL.md:86-110`; `hermes_cli/card_form_gate.py:40` (VERDICTS), `:42` (BLOCKING = {2,3}) |
 | Порог формы зашит в диспетчер (`todo → ready`) | `kanban-card-creation/SKILL.md:121-123`; `hermes_cli/kanban_db_sizing.py:216` (`promotion_refusal`), `:39` (`GATE_SINCE`); пороги `agent/kanban_card_sizing.py:305-324` |
-| Матрица покрытия и «исследование ≠ производство» | `kanban-card-creation/SKILL.md:406`, `:385` |
+| Матрица покрытия и «исследование ≠ производство» | `kanban-card-creation/SKILL.md:430-433` («Исследование и производство — разные карточки»), `:451` («Матрица покрытия при делении и проверка критериев до записи») |
 | Фазы Ф0–Ф7 и гейты G0–G6 РГЗ | `shared-skills/operations/rgz-giant-tasks/SKILL.md:52` |
 | Протокол поиска до насыщения (остановка 4 запроса, SATURATED/BUDGET/TIMEBOX, time-box) | `rgz-giant-tasks/SKILL.md:663` |
 | «Локов нет (И9)» в РГЗ; сильная/слабая модель по фазам | `rgz-giant-tasks/SKILL.md:661` |
@@ -46,12 +46,12 @@
 | Маршрут воркера: `model`/`provider`/`reasoning` из карточки поверх профиля | `gateway/session_kanban.py:74-81` |
 | Наследование пинов детьми при декомпозиции | `hermes_cli/kanban_db_graph.py:130-137`, `:254-257`, `:265-271` |
 | Выбор провайдера: `choose()`, пин не переносится очередью | `hermes_cli/kanban_db_provider_slots.py:464-494`, `:25` |
-| Модельный лок карточек по умолчанию ВЫКЛЮЧЕН (решение владельца 04.12.2026) | `agent/immutable_route_plugin.py:91`, `:133-139` |
-| Защита от «qwen4 на letovo» при постановке | `/home/hermes/.hermes/profiles/01-orchestrator/scripts/kanban-place.py:163-170` (`qwen4-guard`) |
-| Бюджет прогона карточки: `max(12600, est_min*3*60)` | `kanban-place.py:198`; расхождение с SOUL — `durable/orchestration-audit-20261226.md:32-33` |
+| Модельный лок карточек по умолчанию ВЫКЛЮЧЕН (решение владельца 04.12.2026) | `agent/immutable_route_plugin.py:91`, `:133-139` — файл на диске вне git (`.git/info/exclude:11`), по редакции не проверяется; sha256 `d801cd439904c659516107f55789bd91d5bf6f88e8ae5e7dcdccc8c2573e3691` |
+| Защита от «qwen4 на letovo» при постановке | `/home/hermes/.hermes/profiles/01-orchestrator/scripts/kanban-place.py:228-235` (`qwen4-guard`) |
+| Бюджет прогона карточки: `max(12600, est_min*3*60)` | `kanban-place.py:263`; расхождение с SOUL — `durable/orchestration-audit-20261226.md:32-33` |
 | Базовый effort карточек `low`, `max` базовым не используется | `durable/benchmarks/qwen4-letovo-20261222/playbook-qwen4-usage.md:84`; `durable/model-tiers-and-planfact-20261223.md:47-48` |
 | Колонки доски | `hermes_cli/kanban_workflow.py:114-142` (`triage,todo,scheduled,ready,running,blocked,review,done`) |
-| Флаги `kanban create` | `hermes_cli/kanban_parser.py:215` (`--model`), `:219` (`--provider`), `:232` (`--initial-status`); флага `--reasoning` нет (подтверждено: `rg reasoning hermes_cli/kanban_parser.py` — 0 строк; `playbook-qwen4-usage.md:77`) |
+| Флаги `kanban create` | `hermes_cli/kanban_parser.py:215` (`--model`), `:219` (`--provider`), `:237` (`--initial-status`), `:222` (`--reasoning`) |
 | Срез доски: `reasoning_effort` задан у 23 карточек из 4097 (`low` 9, `high` 8, `medium` 4, `max` 2) | запрос к `/home/hermes/.hermes/kanban.db`, `select reasoning_effort, count(*) from tasks group by 1` |
 | Срез доски: `model_override='qwen4-35b-a3b'` — 85 карточек на `letovo-qwen4`, 39 на `letovo` | запрос к `kanban.db` того же среза |
 
@@ -152,7 +152,7 @@
 - **С `reasoning_overrides` профиля.** Профиль 01 уже имеет `qwen4-35b-a3b: high`, `deepseek-v4-flash: low`, `halogen-qwen3.8-flash-next: low` (`config.yaml:38-41`). Пин карточки (`tasks.reasoning_effort`) сильнее профиля: он передаётся воркеру как `--reasoning <level>` (`kanban_db.py:1085-1089`, `gateway/session_kanban.py:74-81`). `NULL` = уровень профиля.
 - **С наследованием при декомпозиции.** Дети наследуют `model_override`/`provider_override`/`reasoning_effort` родителя, пока у ребёнка не указано своё (`kanban_db_graph.py:130-137`, `:254-271`) — поэтому пины корневой карточки должны быть минимальными (не «постоянный max»), иначе клонятся вниз.
 - **С выключенным модельным локом.** `card_route_pinning_enabled()` по умолчанию `False` (`agent/immutable_route_plugin.py:91,133-139`): маршрут карточек свободный, пин провайдера не замораживает доску. Спецификация не возвращает модельный лок.
-- **С CLI и инструментами.** У `kanban create` нет `--reasoning` (`kanban_parser.py`, нет строки с reasoning); уровень ставится через `kanban_db.set_reasoning_effort` (API/дашборд, `plugins/kanban/dashboard/plugin_api.py:799-800`) — действующий рабочий приём: создать карточку, поставить поле, затем `unblock` (`playbook-qwen4-usage.md:77`, `references/bulk-reasoning-effort-setting.md`). Внедрение «пинов» (t_5cd9f62c) должно сохранить этот путь.
+- **С CLI и инструментами.** У `kanban create` есть `--reasoning` (`hermes_cli/kanban_parser.py:222`, коммит `a368977aad6` 27.12 00:08); `kanban_db.set_reasoning_effort` (API/дашборд, `plugins/kanban/dashboard/plugin_api.py:799-800`) остаётся для смены уровня на лету (`playbook-qwen4-usage.md:77`, `references/bulk-reasoning-effort-setting.md`). Внедрение «пинов» (t_5cd9f62c) должно сохранить этот путь.
 - **С `hermes kanban list --json`**: `_TASK_DICT_FIELDS` не содержит `reasoning_effort` (`hermes_cli/kanban_output.py:16-22`) — readback только запросом к БД.
 
 ## 7. Измеримые гейты
@@ -165,14 +165,14 @@
 | Г-4 порядок источников | `rg -n 'локальная база' <body>` | ≥1 строка у поисковой карточки |
 | Г-5 насыщение | отчёт разведки | причина ∈ {SATURATED, BUDGET, TIMEBOX} и 5 полей (FOUND/категории/конфликты/отрицательный поиск/пробелы) |
 | Г-6 матрица покрытия | таблица в теле | строк «нет» — 0; сумма квот = цель родителя |
-| Г-7 веер детей | preflight графа | живых детей ≤3 на родителя |
+| Г-7 веер детей (отчёт preflight, не блок) | `python3 /home/hermes/.hermes/shared-skills/operations/kanban-graph-authoring/scripts/graph_preflight.py` — проверка E (`:154-164`); скрипт всегда `return 0` (`:432`), находка E — только печать; приёмка: строк `t_` в блоке E (между `E.` и `F.`) = 0 | живых детей ≤3 на родителя |
 | Г-8 сводка миссии | наличие терминального узла | при ≥3 карточках — есть |
-| Г-9 пин effort | `select reasoning_effort from tasks where id=?` | значение из §8, не NULL у сложных; `max` — только с причиной |
+| Г-9 пин effort | `select reasoning_effort from tasks where id=?` | значение из §8, не NULL у карточек, созданных после `a368977aad6` (27.12 00:08); для более старых — допустимо NULL или ручной пин; `max` — только с причиной |
 | Г-10 модель/провайдер не пинятся | `select model_override, provider_override` | NULL у карточек этой миссии (кроме простой ветки Qwen4) |
-| Г-11 техническая приёмка | таблица §10.1 | все строки PASS |
-| Г-12 содержательная приёмка | таблица §10.2 + `VERDICT-*.md` | все строки PASS, sha256 редакции зафиксирован |
+| Г-11 техническая приёмка | таблица §11.1 | все строки PASS |
+| Г-12 содержательная приёмка | таблица §11.2 + `VERDICT-*.md` | все строки PASS, sha256 редакции зафиксирован |
 | Г-13 форма — обход виден | `select kind, payload from task_events where kind='form_gate_overridden'` | 0 для новых карточек без причины |
-| Г-14 гейты на ручном пути постановки (t_098ea737) | `python3 ~/.hermes/profiles/01-orchestrator/scripts/kanban-place.py "<title>" <body> --assignee P --dry-run`; код — `mission_gate_refusals` в `kanban-place.py` (вызов перед аудитом связей); тест `scripts/tests/test_kanban_place_mission_gates.py` | сложная миссия без брифа/карты покрытия/«Синтеза» (или ребёнок под такое родителя: живых детей + 1 ≥ 3) → rc=6 с причиной; простая → rc=0; `grep -n "card_brief_gate\|card_synthesis_gate" hermes_cli/kanban_decompose.py` → ≥1 |
+| Г-14 гейты на ручном пути постановки (t_098ea737) | `python3 ~/.hermes/profiles/01-orchestrator/scripts/kanban-place.py "<title>" <body> --assignee P --dry-run`; код — `mission_gate_refusals` в `kanban-place.py` (вызов перед аудитом связей); тест `/home/hermes/.hermes/profiles/01-orchestrator/scripts/tests/test_kanban_place_mission_gates.py` | сложная миссия без брифа/карты покрытия/«Синтеза» (или ребёнок под такое родителя: живых детей + 1 ≥ 3) → rc=6 с причиной; простая → rc=0; `grep -n "card_brief_gate\|card_synthesis_gate" hermes_cli/kanban_decompose.py` → ≥1 |
 | Г-5а насыщение — машинная проверка | `python3 -m hermes_cli.saturation_check research/<slug>/` (`hermes_cli/saturation_check.py:462`) | ручной CLI (rc=0 «СООТВЕТСТВУЕТ (0 нарушений)» / rc=2 «НЕ СООТВЕТСТВУЕТ»); в коде диспетчера/приёмки вызовов нет — см. `analysis/saturation-protocol-spec.md:222-226,261` |
 
 ## 8. Направления заказа: проблема → изменение → проверка
@@ -184,7 +184,7 @@
 | 3 | Поиск не закрывается или закрывается без отчёта (категории, алиасы, конфликты, отрицательный результат) | Т-3: закрытие только по SATURATED/BUDGET/TIMEBOX, отчёт с 5 полями | отчёт разведки: причина закрытия + 5 полей; повтор без новой категории помечен «новизна отсутствует» |
 | 4 | Синтез смешан с разведкой; производство стартует по неполным выводам | Т-4: отдельный шаг синтеза с решением по каждому пробелу и допуском к производству | карточка синтеза есть; при новом противоречии — возврат к разведке (гейт Г-5/Г-6) |
 | 5 | Декомпозиция теряет пункты и кандидатов заказа; веер детей дробит «по равным кускам» | Т-5: матрица покрытия и веер ≤3, остальное цепочкой | `task_links` + таблица покрытия: строк «нет» — 0; preflight: детей ≤3 |
-| 6 | Приёмка смешивает машинную и смысловую проверки; смысловые разрывы проходят | Т-6/Т-7: два разных вердикта, три исхода, заморозка редакции | таблицы §10, `VERDICT-*.md` с sha256; вердикт «не доказано» запрещён |
+| 6 | Приёмка смешивает машинную и смысловую проверки; смысловые разрывы проходят | Т-6/Т-7: два разных вердикта, три исхода, заморозка редакции | таблицы §11.1–11.2, `VERDICT-*.md` с sha256; вердикт «не доказано» запрещён |
 | 7 | Критерии приёмки оценочные, круги переделок | Т-8: критерий = действие → наблюдение; реестр в теле | `rg -n 'действие .* наблюдение'` в критериях; оценочных слов нет |
 | 8 | `reasoning_effort` не управляется по типу карточки; «постоянный max» не нужен и дорог | Т-9 + §9: матрица пинов, `max` не базовый, пин карточки сильнее профиля | `select reasoning_effort` по типам карточек; `max` — только с причиной; базовый остаётся `low` |
 | 9 | Явные пины `model`/`provider` в этой миссии не ставятся; при этом простые задачи нужно уводить на дешёвый Qwen4 | Т-10 + §9: `model_override`/`provider_override` = NULL, маршрут профиля; простая ветка Qwen4 — отдельной миссией с `qwen4-guard` | readback: `model_override NULL, provider_override NULL`; qwen4-карточки имеют `provider=letovo-qwen4` |
@@ -198,7 +198,7 @@
 = NULL); работает маршрут профиля (`provider_order: letovo → halogen`, покрытие слотами
 день 2 / ночь 4 у `letovo`, 4 у `halogen` — `config.yaml:290-310`). Единственное исключение —
 простая ветка Qwen4: пин модели `qwen4-35b-a3b` с провайдером `letovo-qwen4`
-(вне таблицы слотов; см. `qwen4-guard`, `kanban-place.py:163-170`; на доске 85 карточек
+(вне таблицы слотов; см. `qwen4-guard`, `kanban-place.py:228-235`; на доске 85 карточек
 уже идут с `provider_override='letovo-qwen4'`).
 
 | Роль карточки | `reasoning_effort` | provider | model | Основание |
