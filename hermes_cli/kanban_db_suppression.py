@@ -26,6 +26,7 @@ class _TickResult(Protocol):
     budget_hold: Optional[str]
     load_deferred: Optional[str]
     paused: Optional[str]
+    open_inputs_wait: list
 
 
 def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
@@ -71,6 +72,13 @@ def describe_suppression(results: Iterable[Optional[_TickResult]]) -> str:
         paused = getattr(res, "paused", None)
         if paused:  # a deliberate hold, never a stall
             counts[f"paused:{paused}"] = counts.get(f"paused:{paused}", 0) + 1
+        open_inputs = getattr(res, "open_inputs_wait", None) or []
+        if open_inputs:
+            # A card waiting for the owner to answer «ОТКРЫТЫЕ ВХОДЫ» is a
+            # deliberate hold, not a profile-health stall. Unnamed it read as
+            # a bare zero-spawn "stuck" (28.12: three cards held ~2.5 h by a
+            # stale in-memory open-inputs gate, warning carried no detail).
+            counts["open_inputs_wait"] = counts.get("open_inputs_wait", 0) + len(open_inputs)
         deferred_by_load = getattr(res, "load_deferred", None)
         if deferred_by_load:  # the HOST is saturated: name the measured value
             load_hold = deferred_by_load

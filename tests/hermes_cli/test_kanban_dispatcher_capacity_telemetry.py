@@ -108,3 +108,20 @@ def test_cap_hold_does_not_mask_an_operator_actionable_hold():
 def test_suppression_line_names_the_profile_cap():
     res = DispatchResult(skipped_per_profile_capped=[("t_a", "02-hermes-platform", 3)])
     assert "per_profile_capped=1" in describe_suppression([res])
+
+
+def test_suppression_line_names_the_open_inputs_hold():
+    """A card waiting on «ОТКРЫТЫЕ ВХОДЫ» must be named in the stuck warning.
+
+    Live 28.12: the gateway held three ready cards ~2.5 h in ``open_inputs_wait``
+    (a stale in-memory gate version) while the CLI dry-run called them
+    spawnable; the "dispatcher stuck … check profile health" warning carried
+    no "Last tick held back" detail because ``describe_suppression`` never read
+    the field. The hold is deliberate (the owner answers, the next tick spawns),
+    so it is named like ``paused`` — and it is NOT capacity, so it must not
+    classify as saturation either.
+    """
+    res = DispatchResult(open_inputs_wait=["t_a", "t_b", "t_c"])
+    line = describe_suppression([res])
+    assert "open_inputs_wait=3" in line
+    assert capacity_bound([res]) is False
