@@ -65,7 +65,9 @@ def test_matrix_levels_are_minimal_and_not_max():
     assert CLASS_EFFORTS["synthesis"] == "high"
     assert CLASS_EFFORTS["acceptance"] == "high"
     assert CLASS_EFFORTS["orchestrator"] == "high"
+    assert CLASS_EFFORTS["tech"] == "low"  # решение владельца 27.12.2026: техработам нельзя none
     assert "max" not in set(CLASS_EFFORTS.values()), "max не базовый уровень ни для одного класса"
+    assert "none" not in set(CLASS_EFFORTS.values()), "none не базовый уровень ни для одного класса"
 
 
 def test_apply_pin_simple_and_synthesis():
