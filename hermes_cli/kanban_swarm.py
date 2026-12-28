@@ -58,6 +58,25 @@ def _require_text(value: str, field_name: str) -> str:
     return text
 
 
+def _route_worker_spec(spec: SwarmWorkerSpec) -> tuple[str, str, Optional[str], Optional[str]]:
+    """Короткий маршрут простых задач для пользовательского worker-spec (карточка t_dd016a65).
+
+    Применяется ТОЛЬКО при ``accepted`` и ровно одной карточке решения: нарезка
+    воркера на несколько карточек сломала бы топологию графа (verifier ждёт
+    фиксированный список ``worker_ids``). Служебные узлы (root/verifier/
+    synthesizer) создаются зашитыми телами и сюда не попадают. Возвращает
+    ``(title, body, model_override, provider_override)``; без маршрута —
+    исходный spec и ``None``-пины.
+    """
+    from hermes_cli import simple_route as _simple_route
+
+    decision = _simple_route.decide_simple_route(spec.title, spec.body)
+    if decision.accepted and len(decision.cards) == 1:
+        card = decision.cards[0]
+        return card.title, card.body, card.model_override, card.provider_override
+    return spec.title, spec.body or "", None, None
+
+
 def _swarm_context(root_id: str, goal: str) -> str:
     return (
         f"\n\n## Swarm protocol\n- Swarm root / shared blackboard: `{root_id}`.\n- Read "
@@ -181,7 +200,7 @@ def _create_swarm_uncommitted(
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
 
-    common = dict(
+    common: dict[str, Any] = dict(
         created_by=created_by, tenant=tenant,
         workspace_kind=workspace_kind, workspace_path=workspace_path,
     )
@@ -209,20 +228,24 @@ def _create_swarm_uncommitted(
             return SwarmCreated(root, worker_ids, str(verifier_id), str(synthesizer_id))
 
     context_suffix = _swarm_context(root, goal)
-    worker_ids = [
-        kb.create_task(
-            conn,
-            title=spec.title,
-            body=(spec.body or "") + context_suffix,
-            assignee=spec.profile,
-            parents=[root],
-            priority=spec.priority or priority,
-            skills=spec.skills or None,
-            max_runtime_seconds=spec.max_runtime_seconds,
-            **common,
+    worker_ids = []
+    for spec in worker_specs:
+        title, body, model_override, provider_override = _route_worker_spec(spec)
+        worker_ids.append(
+            kb.create_task(
+                conn,
+                title=title,
+                body=body + context_suffix,
+                assignee=spec.profile,
+                parents=[root],
+                priority=spec.priority or priority,
+                skills=spec.skills or None,
+                max_runtime_seconds=spec.max_runtime_seconds,
+                model_override=model_override,
+                provider_override=provider_override,
+                **common,
+            )
         )
-        for spec in worker_specs
-    ]
     verifier = kb.create_task(
         conn,
         title=verifier_title,
