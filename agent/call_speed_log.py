@@ -238,7 +238,8 @@ def log_call(
 ) -> None:
     """Fold one call into the pending block; emit a row every ``_sample_every()`` calls.
 
-    Never raises. With ``HERMES_CALL_SPEED_SAMPLE=1`` every call is its own row.
+    Never raises. Setting the module constant ``DEFAULT_SAMPLE = 1`` makes every
+    call its own row (it is a constant, not an env var; tests reload the module).
     """
     global _pending
     try:
