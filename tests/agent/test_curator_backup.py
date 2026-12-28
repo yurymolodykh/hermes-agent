@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import os
 import sys
@@ -498,6 +499,37 @@ def test_rollback_leaves_shared_corpora_untouched(backup_env):
     assert ok, msg
     assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
     assert corpus_file.read_bytes() == b"grew after snapshot"
+
+
+def test_rollback_ignores_shared_corpora_in_pre_fix_snapshot(backup_env):
+    """A snapshot taken before the exclusion still carries `_*_shared` corpora. Restoring it must not
+    extract those members: the live corpus is the only copy that matters — stale bytes must not overwrite
+    it and files deleted since then must not be resurrected. Skills are still restored."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="live v2")
+    live = skills / "_techcontest_shared" / "knowledge_base" / "live_new.bin"
+    live.parent.mkdir(parents=True)
+    live.write_bytes(b"NEW-LIVE")
+
+    snap_dir = skills / ".curator_backups" / "2026-12-27T14-59-02Z"
+    snap_dir.mkdir(parents=True)
+    with tarfile.open(snap_dir / "skills.tar.gz", "w:gz") as tf:
+        for name, data in (
+            ("demo/SKILL.md", b"---\nname: demo\ndescription: t\nversion: 1.0\n---\n\nv1\n"),
+            ("_techcontest_shared/knowledge_base/stale.bin", b"STALE-2026-12-27"),
+            ("_techcontest_shared/knowledge_base/old_only.bin", b"OLD-ONLY"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+
+    ok, msg, _ = cb.rollback(snap_dir.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert live.read_bytes() == b"NEW-LIVE"
+    assert not (live.parent / "stale.bin").exists()
+    assert not (live.parent / "old_only.bin").exists()
 
 
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):

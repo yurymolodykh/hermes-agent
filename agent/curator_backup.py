@@ -463,13 +463,20 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
     try:
         with tarfile.open(archive, "r:gz") as tf:
             # Reject absolute paths and ".." defensively; Python 3.12+ also gets filter='data', older interpreters fall back unfiltered.
+            # Pre-fix snapshots still carry `_*_shared` corpora: those are live state, never rewound — drop such members
+            # before extracting, or an old snapshot overwrites the live corpus with stale bytes and resurrects deleted files.
+            members = []
             for member in tf.getmembers():
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                parts = Path(member.name).parts
+                if member.name.startswith("/") or ".." in parts:
                     raise tarfile.TarError(f"refusing to extract unsafe path: {member.name!r}")
+                if parts and _SHARED_CORPUS_RE.match(parts[0]):
+                    continue
+                members.append(member)
             try:
-                tf.extractall(str(skills), filter="data")  # type: ignore[call-arg]
+                tf.extractall(str(skills), members=members, filter="data")  # type: ignore[call-arg]
             except TypeError:
-                tf.extractall(str(skills))  # Python < 3.12 — no filter kwarg
+                tf.extractall(str(skills), members=members)  # Python < 3.12 — no filter kwarg
     except (OSError, tarfile.TarError) as e:
         # A partial extract can leave entries the original tree never had; drop those first or the "restored" tree is skills + a slice of snapshot.
         # Excluded top-level entries (service dirs, `_*_shared` corpora) were never staged — they are live state, never extract debris.
