@@ -1,0 +1,11 @@
+name: upgreat-memory
+version: "0.2.7"
+description: "Local governed memory with provenance, review states and Russian semantic recall."
+author: "Up Great / local Hermes development"
+kind: standalone
+platforms:
+  - windows
+python_dependencies:
+  - "onnxruntime>=1.20,<2"
+  - "tokenizers>=0.20,<1"
+  - "numpy>=1.26,<3"

@@ -1,0 +1,98 @@
+Протокол приёмки t_762921f1 — 2026-12-28 16:10:34 
+
+## 1. PRAGMA user_version прод-БД и integrity
+user_version=6
+integrity_check=ok
+journal_mode=wal
+memory_items=632
+last_recalled_at_not_null=436
+audit_log=7974
+audit_rollup=0
+
+## 2. _SCHEMA_VERSION всех 40 копий store.py
+copies_total=40
+_SCHEMA_VERSION=6: 40 copies
+all_equal_user_version=True
+
+## 3. Синхронизация копий (check)
+$ cd /tmp && HERMES_HOME=/home/hermes/.hermes python3 /home/hermes/.hermes/profiles/02-hermes-platform/scripts/sync_upgreat_memory_plugin.py check
+[rc=0]
+check: 39 copies; CONVERGED - no changes needed
+
+## 4. memory_operator list-review на прод-БД (новый процесс)
+$ cd /tmp && python3 /home/hermes/.hermes/profiles/01-orchestrator/plugins/upgreat-memory/memory_operator.py --db /home/hermes/.hermes/profiles/01-orchestrator/upgreat-memory/memory.db list-review --scope global
+[rc=0]
+[]
+
+## 5. Ночной дедуп на прод-БД (dry-run, цель по умолчанию)
+$ cd /tmp && python3 /home/hermes/hermes-upgreat/scripts/upgreat_memory_dedup.py --db /home/hermes/.hermes/profiles/01-orchestrator/upgreat-memory/memory.db
+[rc=0]
+{
+  "mode": "dry-run",
+  "merged_groups": 0,
+  "total_records": 555,
+  "threshold": 0.8,
+  "max_miss": 0.15,
+  "apply_enabled": false,
+  "candidates": []
+}
+
+## 6. Проверка кандидата на копии прод-БД (verify_candidate.py)
+$ cd /home/hermes/.hermes/hermes-agent/.worktrees/t_762921f1 && python3 verify_candidate.py
+[rc=0]
+A before: {"user_version": 6, "integrity": "ok", "items": 632, "recalled_nonnull": 436, "audit_log": 7974}
+A status rc: 0 {"db": "/home/hermes/.hermes/hermes-agent/.worktrees/t_762921f1/verify_candidate/A/memory.db", "integrity": "ok", "counts": {"confirmed": 555, "expired": 1, "invalidated": 25, "rejected": 1, "superseded": 50}, "schema_version": 6, "wal": {"size_bytes": 4152, "journal_size_limit": 33554432, "checkpoint_passive": {"mode": "PASSIVE", "busy": 0, "log_frames": 1, "checkpointed_frames": 1, "wal_bytes_be
+A list-review rc: 0 []
+A wal-truncate rc: 0 {"mode": "TRUNCATE", "busy": 0, "log_frames": 0, "checkpointed_frames": 0, "wal_bytes_before": 4152, "wal_bytes_after": 0}
+A dedup rc: 0 {
+  "mode": "dry-run",
+  "merged_groups": 0,
+  "total_records": 555,
+  "threshold": 0.8,
+  "max_miss": 0.15,
+  "apply_enabled": false,
+  "candidates": []
+}
+B before: {"user_version": 6, "integrity": "ok", "items": 632, "recalled_nonnull": 436, "audit_log": 7974}
+B list-review rc: 0 []
+B dedup rc: 0 {
+  "mode": "dry-run",
+  "merged_groups": 0,
+  "total_records": 555,
+  "threshold": 0.8,
+  "max_miss": 0.15,
+  "apply_enabled": false,
+  "candidates": []
+}
+C schema: 6 module: /home/hermes/.hermes/hermes-agent/.worktrees/t_762921f1/candidate/upgreat-memory/store.py
+C before: {'user_version': 6, 'integrity': 'ok', 'items': 632, 'recalled_nonnull': 436, 'audit_log': 7974}
+C after add: {'user_version': 6, 'integrity': 'ok', 'items': 633, 'recalled_nonnull': 436, 'audit_log': 7975}
+C last_recalled_at: ('2026-12-28T13:10:37.360542+00:00',) recent events: [('recalled',), ('created',), ('recalled',), ('recalled',), ('recalled',)] audit_log: 7976
+FAILS: none
+
+## 7. sha256 опубликованных файлов канона
+$ sha256sum /home/hermes/.hermes/plugins/upgreat-memory/store.py /home/hermes/.hermes/plugins/upgreat-memory/provider.py /home/hermes/.hermes/plugins/upgreat-memory/retrieval.py /home/hermes/.hermes/plugins/upgreat-memory/memory_operator.py /home/hermes/.hermes/plugins/upgreat-memory/plugin.yaml /home/hermes/.hermes/plugins/upgreat-memory/RELEASE-MANIFEST.json
+[rc=0]
+77b00311fd1df2bebcf5c10ecc989587f0b929c88e4595e13e988e20b293c339  /home/hermes/.hermes/plugins/upgreat-memory/store.py
+6e451eab437d95e64f65304e8a4b6d20b031eb3c0477b1a77e891d7f4cf62eee  /home/hermes/.hermes/plugins/upgreat-memory/provider.py
+d69d3dcd2ed16a91fb2d287d9a3af92360a1ce1975cc8f3e7027f4c4504f13eb  /home/hermes/.hermes/plugins/upgreat-memory/retrieval.py
+99a76b05246aa62c745db80bdf523635794e54005b709beb9edcf47da8615124  /home/hermes/.hermes/plugins/upgreat-memory/memory_operator.py
+55090d1995ac369019a0dc3ab189b72faace67fed85630a56155cfd541c2b573  /home/hermes/.hermes/plugins/upgreat-memory/plugin.yaml
+4ecc0a4089748d8d8e7896f18ec6d9961fdaa50dcf0cff40ed9ead9e880fbf07  /home/hermes/.hermes/plugins/upgreat-memory/RELEASE-MANIFEST.json
+
+## 8. Бэкап перед публикацией
+$ ls -1 /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/ | tail -5
+[rc=0]
+pre-publish-20261228-154908
+snapshot-20261228
+
+$ cat /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/SHA256SUMS
+[rc=0]
+dd720e5cb41e42a45aec59495c68e68cba71dbaf88b09db01f9b6cf1709cd169  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/memory_operator.py
+aa1fb35b8c2e77060ba1d05e00c5467ee04f036693d608fc9c9e1265592ef4e6  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/plugin.yaml
+a10aab976707f87907b7445a3b06a730057f8ba519c3741ca7a041c8befa802c  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/provider.py
+4694b65eee1a531b8d559fd9bf244b2e4243c3d23ab88f30cf1e9cdd3aa5fc7e  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/RELEASE-MANIFEST.json
+384423084c63a4a20e8217db774b2d3db3b254609724906f2a96aa67e82bca23  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/retrieval.py
+979365b40b4bd28ab51112e1cc517711a70d6d903d89d043ecf0615f47c94987  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/canon/store.py
+36ec0c16ec1eed088a6ed512267fc08bc9e99b76891fcaec9ec3a59e8f6721bb  /home/hermes/.hermes/durable/rgz/memory-upgrade/incident-t_762921f1/pre-publish-20261228-154908/prod/memory.db
+
