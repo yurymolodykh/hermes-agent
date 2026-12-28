@@ -23,8 +23,8 @@ The second line says why: closure time, who closed, the verdict link (comment id
 
 Source of truth for the verdict, read never guessed, in this order: (1) structured
 fields of the latest run's ``task_runs.metadata`` (``verdict``, ``review_verdict``,
-``review_outcome``); (2) a ``VERDICT-*`` attachment; (3) ``classify_review_verdict()``
-for textual verdicts.
+``review_outcome``, ``verdict_status``); (2) a ``VERDICT-*`` attachment;
+(3) ``classify_review_verdict()`` for textual verdicts.
 
 The hard rule dominates everything: an absent proof of verification is NEVER
 ``ПРОВЕРЕНО``. An unrecognised verdict is ``ИТОГ · БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ``; an
@@ -202,7 +202,9 @@ def _latest_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]
 
 
 def _structured_verdict(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
-    """The first present of ``verdict``/``review_verdict``/``review_outcome`` on the latest run."""
+    """The first present of ``verdict``/``review_verdict``/``review_outcome``/``verdict_status``
+    on the latest run. ``verdict_status`` is the key acceptance cards write (with a
+    ``verdict_file`` path next to it); it is classified by the same ``_classify_structured``."""
     run = _latest_run(conn, task_id)
     if run is None:
         return None
@@ -212,7 +214,7 @@ def _structured_verdict(conn: sqlite3.Connection, task_id: str) -> Optional[str]
         md = {}
     if not isinstance(md, dict):
         md = {}
-    for key in ("verdict", "review_verdict", "review_outcome"):
+    for key in ("verdict", "review_verdict", "review_outcome", "verdict_status"):
         val = md.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -448,6 +450,12 @@ def mission_first_line(conn: sqlite3.Connection, cards: list, *, task_id: str = 
     rejection no longer holds); only a closed mission whose *every* closed card is
     positive is ``ИТОГ · ПРОВЕРЕНО``; a closed mission with zero verified closures is
     ``ИТОГ · БЕЗ НЕЗАВИСИМОЙ ПРИЁМКИ``; nothing closed is ``РАБОЧАЯ ВЕРСИЯ · НЕ ПРИНЯТО``.
+
+    A closed card without its own verdict counts as accepted when a closed child card
+    (``task_links``) carries a positive verdict — the child acceptance card IS the proof
+    of acceptance for its parent (the wave's closing card accepts every parent card).
+    The hard rule is unchanged: no positive verdict anywhere — neither the card's own nor
+    a closed child's — is never counted as accepted.
     """
     closed = [c for c in cards if str(c.get("status") or "").lower() in _CLOSED_STATUSES]
     checked = 0
@@ -460,6 +468,10 @@ def mission_first_line(conn: sqlite3.Connection, cards: list, *, task_id: str = 
         elif level in (_NEGATIVE, _AMBIGUOUS):
             if not _has_positive_successor(conn, cid):
                 has_reject = True
+        elif _has_positive_successor(conn, cid):
+            # Своего вердикта нет — но закрытая дочерняя карточка-приёмка с
+            # положительным вердиктом и есть доказательство приёмки этой карточки.
+            checked += 1
     if has_reject:
         state = STAMP_WORKING
         reason = "есть отрицательный/неоднозначный вердикт" + (f" · закрытых карточек {len(closed)}" if closed else "")

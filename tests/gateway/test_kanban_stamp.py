@@ -264,6 +264,89 @@ def test_mission_negative_with_open_positive_child_stays_not_accepted(capsys):
     assert "есть отрицательный/неоднозначный вердикт" in line
 
 
+# --- verdict_status key + acceptance via child card (находка волны 2, t_adb76cc1) ---
+
+def test_verdict_status_key_is_recognised_positive(capsys):
+    """metadata ``verdict_status: approved_with_limitations`` (ключ карточки-приёмки)
+    — распознаётся как положительный вердикт (живой случай: task_runs id 31610)."""
+    conn = _new()
+    _card(conn, "vs1", status="done")
+    _verdict_run(conn, "vs1", verdict_status="approved_with_limitations",
+                 verdict_file="/tmp/VERDICT-vs1.md")
+    cs = _stamp(conn, "vs1")
+    cap = ks.stamp_text("vs1", conn=conn, title="Приёмка")
+    print("CASE verdict_status-positive caption:\n" + cap)
+    assert cs["verdict_level"] == ks._POSITIVE
+    assert cs["state"] == STAMP_CHECKED
+
+
+def test_verdict_status_negative_stays_negative(capsys):
+    """Отрицательный вердикт в ключе ``verdict_status`` остаётся отрицательным —
+    ключ сам по себе не делает вердикт положительным."""
+    conn = _new()
+    _card(conn, "vs2", status="done")
+    _verdict_run(conn, "vs2", verdict_status="revision_required")
+    cs = _stamp(conn, "vs2")
+    cap = ks.stamp_text("vs2", conn=conn, title="Возврат")
+    print("CASE verdict_status-negative caption:\n" + cap)
+    assert cs["verdict_level"] == ks._NEGATIVE
+    assert cs["state"] == STAMP_WORKING
+    assert STAMP_CHECKED not in cap
+
+
+def test_mission_acceptance_child_card_counts_parents(capsys):
+    """Фикстура «6 карточек + закрытая карточка-приёмка с положительным вердиктом»
+    (живая топология миссии t_adb76cc1): с приёмкой 7 из 7 — приёмка через дочернюю
+    карточку-приёмку идёт в счёт."""
+    conn = _new()
+    for i in range(1, 7):
+        _card(conn, f"w{i}", status="done")  # свои вердикты отсутствуют
+    _card(conn, "acc", status="done")
+    _verdict_run(conn, "acc", verdict_status="approved_with_limitations")
+    for i in range(1, 7):
+        _link(conn, f"w{i}", "acc")
+    cards = [{"id": f"w{i}", "status": "done"} for i in range(1, 7)]
+    cards.append({"id": "acc", "status": "done"})
+    line = ks.mission_first_line(conn, cards, task_id="mroot")
+    print("CASE mission acceptance-child 7-of-7:\n" + line)
+    assert "с приёмкой 7 из 7" in line
+    assert line.splitlines()[0].startswith(STAMP_CHECKED)
+
+
+def test_mission_no_verdict_without_child_is_not_counted(capsys):
+    """Закрытая карточка без своего вердикта и без приёмки-ребёнка НЕ считается
+    принятой — правило «нет доказательства приёмки — никогда ПРОВЕРЕНО» сохранено."""
+    conn = _new()
+    _card(conn, "nv1", status="done")
+    line = ks.mission_first_line(conn, [{"id": "nv1", "status": "done"}], task_id="m1")
+    print("CASE mission no-verdict-no-child:\n" + line)
+    assert "с приёмкой 0 из 1" in line
+    assert line.splitlines()[0].startswith(STAMP_NO_VERDICT)
+
+
+def test_mission_child_open_or_negative_is_not_counted(capsys):
+    """Дочерняя приёмка даёт зачёт только закрытая и с положительным вердиктом:
+    ребёнок не закрыт или вердикт отрицательный — карточка не считается принятой."""
+    # Ребёнок открыт (running) с положительным вердиктом — не зачёт.
+    conn = _new()
+    _card(conn, "w1", status="done")
+    _card(conn, "acc_open", status="running")
+    _verdict_run(conn, "acc_open", verdict_status="approved")
+    _link(conn, "w1", "acc_open")
+    line_open = ks.mission_first_line(conn, [{"id": "w1", "status": "done"}], task_id="mo")
+    print("CASE mission child-open:\n" + line_open)
+    assert "с приёмкой 0 из 1" in line_open
+    # Ребёнок закрыт, но вердикт отрицательный — не зачёт.
+    conn2 = _new()
+    _card(conn2, "w1", status="done")
+    _card(conn2, "acc_neg", status="done")
+    _verdict_run(conn2, "acc_neg", verdict_status="revision_required")
+    _link(conn2, "w1", "acc_neg")
+    line_neg = ks.mission_first_line(conn2, [{"id": "w1", "status": "done"}], task_id="mn")
+    print("CASE mission child-negative:\n" + line_neg)
+    assert "с приёмкой 0 из 1" in line_neg
+
+
 def test_caption_stays_within_telegram_media_limit():
     """The two-line caption never approaches Telegram's 1024-char media caption limit."""
     conn = _new()
