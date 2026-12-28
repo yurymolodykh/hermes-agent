@@ -235,3 +235,19 @@ export function segmentTranscriptDirectives(text: string): TranscriptParagraphSe
 
   return out
 }
+
+/**
+ * Whether the text carries an artifact directive worth the markdown pipeline:
+ * a `::preview{…}` directive (the `preview` transcript directive) or a `MEDIA:`
+ * tag. Used for passive kanban notices, which ride role='user' but carry
+ * gateway-authored artifact directives.
+ */
+export function hasArtifactDirective(text: string): boolean {
+  if (/MEDIA:/.test(text)) {
+    return true
+  }
+
+  const segments = segmentTranscriptDirectives(text)
+
+  return Boolean(segments?.some(segment => segment.kind === 'directive' && segment.directive.name === 'preview'))
+}

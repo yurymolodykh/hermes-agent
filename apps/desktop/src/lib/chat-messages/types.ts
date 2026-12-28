@@ -88,6 +88,12 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** A passive kanban completion notice persisted by the gateway as
+   *  `display_kind=kanban_notice` (gateway/wake.py::persist_kanban_passive_delivery).
+   *  It rides role='user' but is not a human prompt: when its text carries an
+   *  artifact directive (`::preview{file="…"}` / `MEDIA:`) the renderer routes
+   *  it through the assistant markdown pipeline so the artifact card mounts. */
+  kanbanNotice?: boolean
 }
 
 export type GatewayEventPayload = {

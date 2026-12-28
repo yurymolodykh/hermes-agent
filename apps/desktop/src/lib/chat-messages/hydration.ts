@@ -192,6 +192,9 @@ const NOTICE_DISPLAY_KINDS = [
 // arrives as a single `user` row carrying the user's original message plus a
 // notice in display_metadata.content_refused (CONTENT_REFUSED_METADATA_KEY).
 const CONTENT_REFUSED_DISPLAY_KIND = 'content_refused'
+// gateway/wake.py::KANBAN_PASSIVE_DISPLAY_KIND — the passive final row a single
+// kanban card delivers to the desktop chat (artifact directives ride in its text).
+const KANBAN_NOTICE_DISPLAY_KIND = 'kanban_notice'
 
 function isMachineNotice(displayKind: SessionMessage['display_kind']): boolean {
   return displayKind !== undefined && (NOTICE_DISPLAY_KINDS as readonly string[]).includes(displayKind)
@@ -710,6 +713,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
+      ...(message.display_kind === KANBAN_NOTICE_DISPLAY_KIND ? { kanbanNotice: true } : {}),
       ...contentRefused
     })
 

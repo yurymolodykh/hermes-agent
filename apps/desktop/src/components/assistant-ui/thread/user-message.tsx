@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import {
   messageAttachmentRefs,
@@ -26,6 +27,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
 import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
+import { hasArtifactDirective } from '@/lib/transcript-directives'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
@@ -488,6 +490,13 @@ export const UserMessage: FC<{
     return messageAttachmentRefs(custom.attachmentRefs)
   })
 
+  // A passive kanban completion row (`display_kind=kanban_notice`) is not a
+  // human prompt: its text carries artifact directives (::preview{…}/MEDIA:)
+  // the minimal user-bubble renderer would show as raw text. Only when a
+  // directive is present do we route it through the assistant markdown
+  // pipeline so the artifact card mounts; directive-free rows stay the bubble.
+  const isKanbanNotice = useAuiState(s => Boolean((s.message.metadata?.custom as { kanbanNotice?: unknown } | undefined)?.kanbanNotice))
+
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'user')
 
@@ -528,6 +537,25 @@ export const UserMessage: FC<{
         data-slot="aui_user-message-root"
       >
         <AgentMessageNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  // A passive kanban completion notice carrying artifact directives
+  // (`::preview{file="…"}` / `MEDIA:`) — render through the assistant markdown
+  // pipeline so the preview card mounts instead of raw directive text. A
+  // directive-free notice keeps the plain bubble below, unchanged.
+  if (isKanbanNotice && hasArtifactDirective(messageText)) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
+        data-role="user"
+        data-slot="aui_kanban-notice"
+      >
+        <div className="max-w-full min-w-0 rounded-xl border border-(--ui-stroke-tertiary) px-3 py-2 text-[0.8125rem]">
+          <MessageTextContent text={messageText} />
+        </div>
+        <MessageTimelineTimestamp className="self-start pr-1.5" />
       </MessagePrimitive.Root>
     )
   }
