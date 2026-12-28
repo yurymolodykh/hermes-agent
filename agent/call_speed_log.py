@@ -1,10 +1,19 @@
-"""Per-call speed journal: one JSONL line per model response, numbers only.
+"""Per-call speed journal: aggregated JSONL rows, numbers only.
 
 Why: ``state.db`` keeps no worker-session rows and ``agent.log`` lacks per-call
-spend, so "does a run slow down after the first hour" was unverifiable. This
-module writes one line per completed model call:
+spend, so "does a run slow down after the first hour" was unverifiable. A row
+per completed model call (t_e4effed2):
 
     {ts, session_id, iteration, out_tokens, latency_s, ctx_tokens, ...}
+
+However the per-call row is ~290 B and one worker makes hundreds of calls an
+hour — the journal was ~360 MiB/h, 14 % of gateway writes. So calls are folded
+into ONE summary row per ``_sample_every()`` calls (default 20): the row keeps
+the call shape (ts, session_id, iteration, out_tokens=sum, latency_s=sum,
+ctx_tokens=max, cache_read=sum, task_id, run_age_s) plus ``calls``,
+``iter_from``, ``iter_to``. Per-call granularity is restored with
+``HERMES_CALL_SPEED_SAMPLE=1``. The remainder of an unfinished block is
+flushed when the session/task changes, on ``flush_pending()`` and at exit.
 
 so a report can plot out_tokens/latency against run age (``run_age_s`` is joined
 from ``kanban.db:task_runs.started_at``; the join result is cached per process).
@@ -19,11 +28,13 @@ Contract:
     one starts; ``keep`` newest generations are retained, the rest unlinked.
 
 Overrides (tests / live demonstration): ``HERMES_CALL_SPEED_LOG`` (path),
-``HERMES_CALL_SPEED_MAX_BYTES``, ``HERMES_CALL_SPEED_KEEP``.
+``HERMES_CALL_SPEED_MAX_BYTES``, ``HERMES_CALL_SPEED_KEEP``,
+``HERMES_CALL_SPEED_SAMPLE`` (calls per summary row, 1 = per call).
 """
 
 from __future__ import annotations
 
+import atexit
 import gzip
 import json
 import os
@@ -36,6 +47,7 @@ from typing import Any, Optional
 DEFAULT_PATH = Path("/home/hermes/.hermes/logs/worker-call-speed.jsonl")
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # same limit as the jsonl-log rotation class
 DEFAULT_KEEP = 2
+DEFAULT_SAMPLE = 20  # calls folded into one summary row
 _CHECK_EVERY = 64
 
 _lock = threading.Lock()
@@ -43,6 +55,7 @@ _fd: Optional[int] = None
 _fd_path: Optional[str] = None
 _writes_since_check = 0
 _run_ages: dict[str, tuple[float, Optional[float]]] = {}
+_pending: Optional[dict] = None  # current block of folded calls
 
 
 def _journal_path() -> Path:
@@ -62,6 +75,14 @@ def _keep() -> int:
         return max(1, int(os.environ.get("HERMES_CALL_SPEED_KEEP", DEFAULT_KEEP)))
     except (TypeError, ValueError):
         return DEFAULT_KEEP
+
+
+def _sample_every() -> int:
+    """Calls folded into one summary row; 1 restores the per-call line."""
+    try:
+        return max(1, int(os.environ.get("HERMES_CALL_SPEED_SAMPLE", DEFAULT_SAMPLE)))
+    except (TypeError, ValueError):
+        return DEFAULT_SAMPLE
 
 
 def _task_started_at(task_id: str) -> Optional[float]:
@@ -146,46 +167,112 @@ def _close_fd() -> None:
     _writes_since_check = 0
 
 
+def _write_line(row: dict) -> None:
+    """Append one JSONL row on the open fd; caller holds ``_lock``."""
+    global _fd, _fd_path, _writes_since_check
+    line = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    path = _journal_path()
+    if _fd is None or _fd_path != str(path):
+        _close_fd()
+        _fd = _open_fd(path)
+        _fd_path = str(path)
+    os.write(_fd, line)
+    _writes_since_check += 1
+    if _writes_since_check >= _CHECK_EVERY:
+        _writes_since_check = 0
+        try:
+            if rotate_if_needed(path) is not None:
+                _close_fd()  # reopen the truncated inode on next write
+        except OSError:
+            pass
+
+
+def _row_from_pending(pend: dict) -> dict:
+    row = {
+        "ts": round(pend["start"], 3),
+        "session_id": pend["session_id"],
+        "iteration": pend["iter_from"],
+        "out_tokens": pend["out_tokens"],
+        "latency_s": round(pend["latency_s"], 3),
+        "ctx_tokens": pend["ctx_tokens"],
+        "cache_read": pend["cache_read"],
+        "model": pend["model"],
+        "provider": pend["provider"],
+        "task_id": pend["task_id"],
+        "run_age_s": pend["max_run_age_s"],
+        "calls": pend["calls"],
+    }
+    if pend["calls"] > 1 or pend["iter_to"] != pend["iter_from"]:
+        row["iter_from"] = pend["iter_from"]
+        row["iter_to"] = pend["iter_to"]
+    return row
+
+
+def _flush_pending_locked() -> None:
+    """Emit the folded block as one summary row (caller holds ``_lock``)."""
+    global _pending
+    if not _pending:
+        return
+    row = _row_from_pending(_pending)
+    _pending = None
+    _write_line(row)
+
+
+def flush_pending() -> None:
+    """Write the accumulated block now (fail-open); called at exit and on task switch."""
+    try:
+        with _lock:
+            _flush_pending_locked()
+    except Exception:
+        pass
+
+
+atexit.register(flush_pending)
+
+
 def log_call(
     *, session_id: str, iteration: int, out_tokens: int, latency_s: float,
     ctx_tokens: int, model: str = "", provider: str = "", task_id: str = "",
     cache_read_tokens: int = 0, ts: Optional[float] = None,
 ) -> None:
-    """Append one call line. Never raises. Extra keys are numbers/ids only."""
-    global _fd, _fd_path, _writes_since_check
+    """Fold one call into the pending block; emit a row every ``_sample_every()`` calls.
+
+    Never raises. With ``HERMES_CALL_SPEED_SAMPLE=1`` every call is its own row.
+    """
+    global _pending
     try:
         now = time.time() if ts is None else float(ts)
         task = task_id or os.environ.get("HERMES_KANBAN_TASK", "")
         started = _task_started_at(task) if task else None
-        row = {
-            "ts": round(now, 3),
-            "session_id": session_id or "",
-            "iteration": int(iteration),
-            "out_tokens": int(out_tokens),
-            "latency_s": round(float(latency_s), 3),
-            "ctx_tokens": int(ctx_tokens),
-            "cache_read": int(cache_read_tokens),
-            "model": model or "",
-            "provider": provider or "",
-            "task_id": task,
-            "run_age_s": round(now - started, 1) if started else None,
-        }
-        line = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        path = _journal_path()
+        step = _sample_every()
         with _lock:
-            if _fd is None or _fd_path != str(path):
-                _close_fd()
-                _fd = _open_fd(path)
-                _fd_path = str(path)
-            os.write(_fd, line)
-            _writes_since_check += 1
-            if _writes_since_check >= _CHECK_EVERY:
-                _writes_since_check = 0
-                try:
-                    if rotate_if_needed(path) is not None:
-                        _close_fd()  # reopen the truncated inode on next write
-                except OSError:
-                    pass
+            pend = _pending
+            if pend and (pend["session_id"] != (session_id or "") or pend["task_id"] != task):
+                _flush_pending_locked()  # session/task switched: close the old block
+                pend = None
+            if pend is None:
+                pend = {
+                    "start": now, "iter_from": int(iteration), "iter_to": int(iteration),
+                    "calls": 0, "out_tokens": 0, "latency_s": 0.0,
+                    "ctx_tokens": 0, "cache_read": 0, "max_run_age_s": None,
+                    "session_id": session_id or "", "model": model or "",
+                    "provider": provider or "", "task_id": task,
+                }
+                _pending = pend
+            pend["calls"] += 1
+            pend["iter_to"] = max(pend["iter_to"], int(iteration))
+            pend["out_tokens"] += int(out_tokens)
+            pend["latency_s"] += float(latency_s)
+            pend["ctx_tokens"] = max(pend["ctx_tokens"], int(ctx_tokens))
+            pend["cache_read"] += int(cache_read_tokens)
+            if started:
+                age = round(now - started, 1)
+                prev = pend["max_run_age_s"]
+                pend["max_run_age_s"] = age if prev is None else max(prev, age)
+            if pend["calls"] >= step:
+                row = _row_from_pending(pend)
+                _pending = None
+                _write_line(row)
     except Exception:
         # Fail-open is the contract: a journal fault must never break a model call.
         pass

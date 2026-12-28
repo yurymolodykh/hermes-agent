@@ -15,6 +15,7 @@ def _fresh(monkeypatch, tmp_path, env=None):
     import agent.call_speed_log as csl
 
     csl._close_fd()
+    csl._pending = None
     return importlib.reload(csl)
 
 
@@ -24,7 +25,8 @@ def _lines(path: Path) -> list[dict]:
 
 def test_log_call_writes_numbers_only(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
-    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal})
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
+                                         "HERMES_CALL_SPEED_SAMPLE": "1"})
     csl.log_call(session_id="s-1", iteration=3, out_tokens=120, latency_s=2.5,
                  ctx_tokens=40000, model="m", provider="p", task_id="t_none")
     rows = _lines(journal)
@@ -35,7 +37,8 @@ def test_log_call_writes_numbers_only(monkeypatch, tmp_path):
     assert row["out_tokens"] == 120 and row["ctx_tokens"] == 40000
     assert row["iteration"] == 3 and row["latency_s"] == 2.5
     assert set(row) <= {"ts", "session_id", "iteration", "out_tokens", "latency_s",
-                        "ctx_tokens", "cache_read", "model", "provider", "task_id", "run_age_s"}
+                        "ctx_tokens", "cache_read", "model", "provider", "task_id", "run_age_s",
+                        "calls", "iter_from", "iter_to"}
 
 
 def test_log_call_never_raises_when_path_unwritable(monkeypatch, tmp_path):
@@ -49,6 +52,7 @@ def test_rotation_rolls_generation_and_keeps_two(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
     csl = _fresh(monkeypatch, tmp_path, {
         "HERMES_CALL_SPEED_LOG": journal,
+        "HERMES_CALL_SPEED_SAMPLE": "1",
         "HERMES_CALL_SPEED_MAX_BYTES": "2000",
         "HERMES_CALL_SPEED_KEEP": "2",
     })
@@ -71,7 +75,8 @@ def test_rotation_rolls_generation_and_keeps_two(monkeypatch, tmp_path):
 
 def test_turn_usage_records_one_line_per_call(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
-    _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal})
+    _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
+                                   "HERMES_CALL_SPEED_SAMPLE": "1"})
     import agent.turn_usage as tu
 
     tu = importlib.reload(tu)
@@ -108,3 +113,43 @@ def test_turn_usage_records_one_line_per_call(monkeypatch, tmp_path):
     assert rows[0]["ctx_tokens"] == 5000 and rows[0]["latency_s"] == 1.5
     assert rows[1]["iteration"] == 2 and rows[1]["out_tokens"] == 0
     assert rows[1]["latency_s"] == 0.7
+
+
+def test_50_calls_fold_into_sampled_rows_under_10_percent(monkeypatch, tmp_path):
+    """t_e4effed2: 50 вызовов укладываются в ≤10 % объёма прежней построчной записи."""
+    journal = tmp_path / "speed.jsonl"
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
+                                         "HERMES_CALL_SPEED_SAMPLE": "1"})
+    for i in range(1, 51):
+        csl.log_call(session_id="s-1", iteration=i, out_tokens=100 + i, latency_s=1.0,
+                     ctx_tokens=40000, model="m", provider="p", task_id="t_x",
+                     cache_read_tokens=30000)
+    # baseline: per-call rows from the old code path (sample=1 writes every call)
+    baseline = journal.stat().st_size
+    assert baseline > 0
+    journal.unlink()
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
+                                         "HERMES_CALL_SPEED_SAMPLE": "20"})
+    for i in range(1, 51):
+        csl.log_call(session_id="s-1", iteration=i, out_tokens=100 + i, latency_s=1.0,
+                     ctx_tokens=40000, model="m", provider="p", task_id="t_x",
+                     cache_read_tokens=30000)
+    csl.flush_pending()
+    after = journal.stat().st_size
+    rows = _lines(journal)
+    assert len(rows) == 3  # 50 // 20 = 2 полных блока + хвост 10
+    assert sum(r["calls"] for r in rows) == 50
+    assert sum(r["out_tokens"] for r in rows) == sum(100 + i for i in range(1, 51))
+    assert after <= baseline * 0.10, (after, baseline)
+    assert rows[0]["calls"] == 20 and rows[0]["iter_from"] == 1 and rows[0]["iter_to"] == 20
+    assert rows[-1]["calls"] == 10 and rows[-1]["iter_to"] == 50
+
+
+def test_pending_block_flushes_on_session_switch(monkeypatch, tmp_path):
+    journal = tmp_path / "speed.jsonl"
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal})
+    csl.log_call(session_id="s-1", iteration=1, out_tokens=5, latency_s=0.5, ctx_tokens=10)
+    assert not journal.exists()
+    csl.log_call(session_id="s-2", iteration=1, out_tokens=7, latency_s=0.5, ctx_tokens=10)
+    rows = _lines(journal)
+    assert len(rows) == 1 and rows[0]["session_id"] == "s-1" and rows[0]["calls"] == 1
