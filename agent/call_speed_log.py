@@ -8,12 +8,12 @@ per completed model call (t_e4effed2):
 
 However the per-call row is ~290 B and one worker makes hundreds of calls an
 hour — the journal was ~360 MiB/h, 14 % of gateway writes. So calls are folded
-into ONE summary row per ``_sample_every()`` calls (default 20): the row keeps
+into ONE summary row per ``DEFAULT_SAMPLE`` calls (20): the row keeps
 the call shape (ts, session_id, iteration, out_tokens=sum, latency_s=sum,
 ctx_tokens=max, cache_read=sum, task_id, run_age_s) plus ``calls``,
-``iter_from``, ``iter_to``. Per-call granularity is restored with
-``HERMES_CALL_SPEED_SAMPLE=1``. The remainder of an unfinished block is
-flushed when the session/task changes, on ``flush_pending()`` and at exit.
+``iter_from``, ``iter_to``. Per-call granularity is restored by setting
+``DEFAULT_SAMPLE = 1`` (tests reload the module). The remainder of an unfinished
+block is flushed when the session/task changes, on ``flush_pending()`` and at exit.
 
 so a report can plot out_tokens/latency against run age (``run_age_s`` is joined
 from ``kanban.db:task_runs.started_at``; the join result is cached per process).
@@ -28,8 +28,8 @@ Contract:
     one starts; ``keep`` newest generations are retained, the rest unlinked.
 
 Overrides (tests / live demonstration): ``HERMES_CALL_SPEED_LOG`` (path),
-``HERMES_CALL_SPEED_MAX_BYTES``, ``HERMES_CALL_SPEED_KEEP``,
-``HERMES_CALL_SPEED_SAMPLE`` (calls per summary row, 1 = per call).
+``HERMES_CALL_SPEED_MAX_BYTES``, ``HERMES_CALL_SPEED_KEEP``; per-call rows:
+``DEFAULT_SAMPLE = 1``.
 """
 
 from __future__ import annotations
@@ -78,11 +78,12 @@ def _keep() -> int:
 
 
 def _sample_every() -> int:
-    """Calls folded into one summary row; 1 restores the per-call line."""
-    try:
-        return max(1, int(os.environ.get("HERMES_CALL_SPEED_SAMPLE", DEFAULT_SAMPLE)))
-    except (TypeError, ValueError):
-        return DEFAULT_SAMPLE
+    """Calls folded into one summary row; 1 restores the per-call line.
+
+    Module constant (not an env var): behaviour settings live in config, and the
+    test seam is ``csl.DEFAULT_SAMPLE`` after reload.
+    """
+    return max(1, int(DEFAULT_SAMPLE))
 
 
 def _task_started_at(task_id: str) -> Optional[float]:
@@ -223,8 +224,8 @@ def flush_pending() -> None:
     try:
         with _lock:
             _flush_pending_locked()
-    except Exception:
-        pass
+    except OSError:
+        return  # fail-open: an unwritable journal must not break exit or a model call
 
 
 atexit.register(flush_pending)

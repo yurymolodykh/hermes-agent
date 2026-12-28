@@ -9,14 +9,17 @@ from types import SimpleNamespace as NS
 import pytest
 
 
-def _fresh(monkeypatch, tmp_path, env=None):
+def _fresh(monkeypatch, tmp_path, env=None, sample=None):
     for key, val in (env or {}).items():
         monkeypatch.setenv(key, str(val))
     import agent.call_speed_log as csl
 
     csl._close_fd()
     csl._pending = None
-    return importlib.reload(csl)
+    csl = importlib.reload(csl)
+    if sample is not None:
+        setattr(csl, "DEFAULT_SAMPLE", sample)  # module constant, не env (HX002)
+    return csl
 
 
 def _lines(path: Path) -> list[dict]:
@@ -25,8 +28,7 @@ def _lines(path: Path) -> list[dict]:
 
 def test_log_call_writes_numbers_only(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
-    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
-                                         "HERMES_CALL_SPEED_SAMPLE": "1"})
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal}, sample=1)
     csl.log_call(session_id="s-1", iteration=3, out_tokens=120, latency_s=2.5,
                  ctx_tokens=40000, model="m", provider="p", task_id="t_none")
     rows = _lines(journal)
@@ -52,10 +54,9 @@ def test_rotation_rolls_generation_and_keeps_two(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
     csl = _fresh(monkeypatch, tmp_path, {
         "HERMES_CALL_SPEED_LOG": journal,
-        "HERMES_CALL_SPEED_SAMPLE": "1",
         "HERMES_CALL_SPEED_MAX_BYTES": "2000",
         "HERMES_CALL_SPEED_KEEP": "2",
-    })
+    }, sample=1)
     log = csl._journal_path()
     for i in range(200):
         csl.log_call(session_id="s", iteration=i, out_tokens=i, latency_s=0.1, ctx_tokens=100)
@@ -75,8 +76,7 @@ def test_rotation_rolls_generation_and_keeps_two(monkeypatch, tmp_path):
 
 def test_turn_usage_records_one_line_per_call(monkeypatch, tmp_path):
     journal = tmp_path / "speed.jsonl"
-    _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
-                                   "HERMES_CALL_SPEED_SAMPLE": "1"})
+    _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal}, sample=1)
     import agent.turn_usage as tu
 
     tu = importlib.reload(tu)
@@ -118,8 +118,7 @@ def test_turn_usage_records_one_line_per_call(monkeypatch, tmp_path):
 def test_50_calls_fold_into_sampled_rows_under_10_percent(monkeypatch, tmp_path):
     """t_e4effed2: 50 вызовов укладываются в ≤10 % объёма прежней построчной записи."""
     journal = tmp_path / "speed.jsonl"
-    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
-                                         "HERMES_CALL_SPEED_SAMPLE": "1"})
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal}, sample=1)
     for i in range(1, 51):
         csl.log_call(session_id="s-1", iteration=i, out_tokens=100 + i, latency_s=1.0,
                      ctx_tokens=40000, model="m", provider="p", task_id="t_x",
@@ -128,8 +127,7 @@ def test_50_calls_fold_into_sampled_rows_under_10_percent(monkeypatch, tmp_path)
     baseline = journal.stat().st_size
     assert baseline > 0
     journal.unlink()
-    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal,
-                                         "HERMES_CALL_SPEED_SAMPLE": "20"})
+    csl = _fresh(monkeypatch, tmp_path, {"HERMES_CALL_SPEED_LOG": journal}, sample=20)
     for i in range(1, 51):
         csl.log_call(session_id="s-1", iteration=i, out_tokens=100 + i, latency_s=1.0,
                      ctx_tokens=40000, model="m", provider="p", task_id="t_x",
