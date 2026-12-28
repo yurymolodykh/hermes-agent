@@ -2016,3 +2016,36 @@ def real_bash() -> str:
             if candidate.exists():
                 return str(candidate)
     return found or "bash"
+
+
+def pytest_report_header(config):
+    """Print the simple-route classifier table when that suite is selected.
+
+    Card t_029a07a8: the acceptance run
+    ``python -m pytest tests -k simple_route_classifier`` must show the
+    positive examples of every declared class and the rejection reasons
+    in its output. Guarded by the -k keyword so every other run is
+    unaffected (returns None immediately).
+    """
+    keyword = config.getoption("keyword", default=None) or ""
+    if "simple_route_classifier" not in keyword:
+        return None
+    from simple_route_classifier import classify
+    from tests.test_simple_route_classifier import (
+        NEGATIVE_EXAMPLES,
+        POSITIVE_EXAMPLES,
+    )
+
+    lines = ["simple_route_classifier: classification table"]
+    for _expected_cls, example in POSITIVE_EXAMPLES:
+        result = classify(example)
+        lines.append(
+            f"  POSITIVE [{result.cls}] {example!r} -> accepted={result.accepted}"
+        )
+    for _expected_reason, example in NEGATIVE_EXAMPLES:
+        result = classify(example)
+        shown = example if len(example) <= 60 else example[:57] + "..."
+        lines.append(
+            f"  NEGATIVE [{result.reason}] {shown!r} -> accepted={result.accepted}"
+        )
+    return lines
