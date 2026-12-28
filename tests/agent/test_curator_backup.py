@@ -456,6 +456,50 @@ def test_rollback_recovers_cleanly_from_a_partial_extract(backup_env, monkeypatc
     assert "current only" in (skills / "beta" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def test_snapshot_excludes_shared_corpora(backup_env):
+    """Shared RAG corpora (`_*_shared`) are knowledge bases rebuilt from their own source, not skills:
+    they must never enter the snapshot (2026-12-28: they inflated the nightly tarball to 2.6 GiB).
+    A snapshot of `demo/SKILL.md` + `_techcontest_shared/knowledge_base/x.bin` contains only the skill."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="demo body")
+    corpus = skills / "_techcontest_shared" / "knowledge_base"
+    corpus.mkdir(parents=True)
+    (corpus / "x.bin").write_bytes(b"x" * 4096)
+    archeo = skills / "_archeo_shared" / "knowledge_base"
+    archeo.mkdir(parents=True)
+    (archeo / "y.bin").write_bytes(b"y" * 4096)
+
+    snap_dir = cb.snapshot_skills(reason="test-exclude-corpora")
+    assert snap_dir is not None
+    with tarfile.open(snap_dir / "skills.tar.gz", "r:gz") as tf:
+        members = tf.getnames()
+    assert "demo/SKILL.md" in members
+    assert not any(Path(n).parts[0].startswith("_") and Path(n).parts[0].endswith("_shared")
+                   for n in members), members
+
+
+def test_rollback_leaves_shared_corpora_untouched(backup_env):
+    """Rollback must not stage, rewind, or delete a `_*_shared` corpus: the live tree is its only copy
+    that matters, and it grew after the snapshot — a rollback must leave that growth in place."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    corpus_file = skills / "_techcontest_shared" / "knowledge_base" / "x.bin"
+    corpus_file.parent.mkdir(parents=True)
+    corpus_file.write_bytes(b"live")
+
+    snap = cb.snapshot_skills(reason="snap-v1")
+    assert snap is not None
+    _write_skill(skills, "demo", body="v2")
+    corpus_file.write_bytes(b"grew after snapshot")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert corpus_file.read_bytes() == b"grew after snapshot"
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]
