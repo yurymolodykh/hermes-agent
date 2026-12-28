@@ -551,6 +551,28 @@ def test_rollback_restores_plain_file_named_shared_corpus(backup_env):
     assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def test_rollback_restores_symlink_named_shared_corpus(backup_env):
+    """A top-level SYMLINK with a `_*_shared` name is not a corpus directory either: the snapshot keeps it
+    and rollback must bring the link back (same extract predicate as `_is_excluded_top_level`)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "demo" / "target.txt").write_text("link target", encoding="utf-8")
+    (skills / "_foo_shared").symlink_to("demo/target.txt")
+
+    snap = cb.snapshot_skills(reason="snap-symlink")
+    assert snap is not None
+    assert os.path.islink(skills / "_foo_shared")
+    os.unlink(skills / "_foo_shared")
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert os.path.islink(skills / "_foo_shared")
+    assert os.readlink(skills / "_foo_shared") == "demo/target.txt"
+    assert (skills / "_foo_shared").read_text(encoding="utf-8") == "link target"
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]
