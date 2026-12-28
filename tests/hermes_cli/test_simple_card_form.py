@@ -92,6 +92,33 @@ def test_inline_field_form_parses():
     assert all(parsed[name] for name in SIMPLE_FORM_FIELDS)
 
 
+def test_input_with_headings_keeps_vhod_nonempty_and_gate_passes():
+    """Регресс Д-1 (t_11e80dfd): вход с ## подзаголовками не пустит «Вход» в ноль.
+
+    Границей секции был «любой заголовок»: секция «## Вход» обрезалась на первом
+    подзаголовке внутри значения, поле становилось пустым и гейт отклонял
+    создание карточки. Граница — заголовок следующего поля формы, произвольный
+    ``##`` внутри значения остаётся частью значения.
+    """
+    body = render_simple_card_body(
+        goal="Суммаризировать заметку",
+        input_text="## Введение\nСклад принял 40 коробок.\n\n## Детали\nОтгружено 12 коробок.",
+        result="краткое резюме исходного текста",
+        locator="output/summarization.txt",
+        criterion="`test -s output/summarization.txt` → rc=0 и резюме короче исходника",
+    )
+    parsed = parse_simple_card_form(body)
+    assert parsed["Вход"], "«Вход» не должен пустеть из-за ## внутри значения"
+    assert "Склад принял 40 коробок." in parsed["Вход"]
+    assert "Отгружено 12 коробок." in parsed["Вход"]
+    r = check_simple_card_form("Суммаризировать заметку", body)
+    assert r["verdict"] == "PASS", r["text"]
+    # подзаголовки входа не «съедают» остальные поля формы
+    assert (parsed["Результат"] or "").startswith("краткое резюме")
+    assert parsed["Локатор"] == "output/summarization.txt"
+    assert "rc=0" in (parsed["Критерий"] or "")
+
+
 # ---------------------------------------------------------------------------
 # Гейт формы
 # ---------------------------------------------------------------------------

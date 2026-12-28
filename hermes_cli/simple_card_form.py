@@ -49,8 +49,15 @@ DEFAULT_MAX_INPUT_CHARS = 2000
 #: Потолок числа проверок приёмки на одну карточку: выше — режем.
 DEFAULT_MAX_CHECKS = 4
 
-#: Заголовок любого уровня — граница секции поля.
-_ANY_HEADING_RE = re.compile(r"^\s*#{1,6}\s+\S", re.MULTILINE)
+#: Граница секции поля — заголовок СЛЕДУЮЩЕГО поля формы (любой уровень).
+#: Произвольный заголовок внутри значения (``##`` из пользовательского входа) —
+#: часть значения, а не граница: иначе вход с ## подзаголовками обрезался до
+#: пустого «Входа» и гейт отклонял создание карточки (Д-1, карточка t_11e80dfd).
+_FIELD_HEADINGS_RE = re.compile(
+    r"^\s*#{1,6}\s*\**\s*(?:" + "|".join(re.escape(n) for n in SIMPLE_FORM_FIELDS)
+    + r")\s*\**\s*:?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 #: Наблюдаемый критерий: команда в backticks, «→»/«->», «rc=» или путь с расширением.
 _OBSERVABLE_RE = re.compile(
@@ -129,7 +136,7 @@ def parse_simple_card_form(body: str) -> dict[str, Optional[str]]:
         head = _field_heading_re(name).search(body)
         if head:
             rest = body[head.end():]
-            nxt = _ANY_HEADING_RE.search(rest)
+            nxt = _FIELD_HEADINGS_RE.search(rest)
             section = rest[: nxt.start()] if nxt else rest
             value = section.strip()
         else:
