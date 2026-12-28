@@ -1,0 +1,65 @@
+--- a/kanban_auto_unblock.py
++++ b/kanban_auto_unblock.py
+@@ -138,17 +138,32 @@
+ def is_no_input_comment(author, body) -> bool:
+     """True для комментария НЕ-владельца, который сам говорит об отсутствии входа."""
+     au = (author or "").strip().lower()
+-    if au == "owner" or "owner" in au or "владелец" in au or au in ("user", "human"):
++    if is_owner_comment(author):
+         return False
+     norm = (body or "").replace("`", "").lower().replace("ё", "е")
+     return any(p in norm for p in NO_INPUT_PREFIXES)
+ 
+ 
+-def has_new_input_since(conn, task_id: str, since_ts):
++def is_owner_comment(author) -> bool:
++    """True для автора-владельца (источник санкции); оркестратор сюда не входит."""
++    au = (author or "").strip().lower()
++    return au in ("owner", "user", "human") or "owner" in au or "владелец" in au
++
++
++# needs_input-блок (t_0b656a7a, 28.12.2026): служебный комментарий оркестратора
++# «Карточка переведена в blocked(needs_input)…», оставленный сразу после блока,
++# засчитывался новым входом → ложный unblock t_7884d671 без санкции владельца.
++# Для needs_input вкладом считается только комментарий владельца; для прочих
++# видов блоков комментарий оркестратора — по-прежнему вклад.
++OWNER_ONLY_COMMENT_KINDS = ("needs_input",)
++
++
++def has_new_input_since(conn, task_id: str, since_ts, block_kind=None):
+     """(есть ли новый вклад после since_ts, [доказательства])."""
+     if not since_ts:
+         return False, []
+     since = float(since_ts)
++    owner_only = (block_kind or "").strip() in OWNER_ONLY_COMMENT_KINDS
+     ev = []
+     for row in conn.execute(
+             "SELECT author, body, created_at FROM task_comments "
+@@ -159,6 +174,8 @@
+             continue
+         if is_no_input_comment(row["author"], row["body"]):
+             continue
++        if owner_only and not is_owner_comment(row["author"]):
++            continue
+         if au in INPUT_COMMENT_AUTHORS or "владелец" in au or "owner" in au:
+             ev.append(f"комментарий {row['author']} @{int(row['created_at'])}")
+     marks = ",".join("?" for _ in INPUT_EVENT_KINDS)
+@@ -878,7 +895,7 @@
+             return {**base, "action": "skip", "category": "dependency_auto",
+                     "reason": "ожидание родителя (kind=dependency) — возобновится само, "
+                               "человек не нужен"}
+-        fresh, ev = has_new_input_since(conn, task_id, block_at)
++        fresh, ev = has_new_input_since(conn, task_id, block_at, block_kind=kind)
+         if not fresh:
+             note = ("Ждёт нового входа: с момента блокировки "
+                     f"({fmt_ts(block_at) if block_at else '—'}) не было ни комментария "
+@@ -1028,7 +1045,8 @@
+         if worker_alive(conn, task_id, now):
+             return {**base, "action": "skip", "category": "owner_triage_worker_alive",
+                     "reason": "воркер/claim ещё жив — повторим на следующем тике"}
+-        fresh, ev = has_new_input_since(conn, task_id, ev_at)
++        fresh, ev = has_new_input_since(conn, task_id, ev_at,
++                                        block_kind=kind or loop_kind)
+         if not fresh:
+             note = ("Ждёт нового входа: с момента разбора "
+                     f"({fmt_ts(ev_at) if ev_at else '—'}) не было ни комментария "
