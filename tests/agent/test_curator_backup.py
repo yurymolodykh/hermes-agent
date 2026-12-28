@@ -573,6 +573,48 @@ def test_rollback_restores_symlink_named_shared_corpus(backup_env):
     assert (skills / "_foo_shared").read_text(encoding="utf-8") == "link target"
 
 
+@pytest.mark.parametrize("order", ["link_first", "target_first"])
+def test_rollback_preserves_symlink_to_dir_named_shared_corpus(backup_env, monkeypatch, order):
+    """Д-4: a top-level symlink TO A DIRECTORY named `_*_shared` is not a corpus directory.
+    `Path.is_dir()` follows symlinks, so when `iterdir` visits the link's target first the
+    target is staged away and the link stops looking like a directory — rollback used to
+    leave it staged and lose it. Both traversal orders must keep the link."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "kb").mkdir()
+    (skills / "kb" / "data.bin").write_bytes(b"LIVE")
+    (skills / "_archeo_shared").symlink_to("kb")
+
+    real_iterdir = Path.iterdir
+
+    def ordered_iterdir(self):
+        items = list(real_iterdir(self))
+        if self == skills:
+            link = [p for p in items if p.name == "_archeo_shared"]
+            rest = sorted((p for p in items if p.name != "_archeo_shared"), key=lambda p: p.name)
+            items = link + rest if order == "link_first" else rest + link
+        return iter(items)
+
+    monkeypatch.setattr(Path, "iterdir", ordered_iterdir)
+
+    snap = cb.snapshot_skills(reason="snap-symlink-dir")
+    assert snap is not None
+    with tarfile.open(snap / "skills.tar.gz") as tf:
+        link_members = [m for m in tf.getmembers() if m.name == "_archeo_shared"]
+    assert len(link_members) == 1 and link_members[0].issym()
+    assert link_members[0].linkname == "kb"
+
+    os.unlink(skills / "_archeo_shared")
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert os.path.islink(skills / "_archeo_shared")
+    assert os.readlink(skills / "_archeo_shared") == "kb"
+    assert (skills / "_archeo_shared" / "data.bin").read_bytes() == b"LIVE"
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]

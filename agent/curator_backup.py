@@ -52,7 +52,7 @@ _SHARED_CORPUS_RE = re.compile(r"^_.+_shared$")
 def _is_excluded_top_level(entry: Path) -> bool:
     """Top-level ``skills/`` entry kept entirely out of snapshots and untouched by rollback: the service
     entries in ``_EXCLUDE_TOP_LEVEL`` plus shared knowledge-corpus directories matching ``_*_shared``."""
-    return entry.name in _EXCLUDE_TOP_LEVEL or (entry.is_dir() and bool(_SHARED_CORPUS_RE.match(entry.name)))
+    return entry.name in _EXCLUDE_TOP_LEVEL or (entry.is_dir() and not entry.is_symlink() and bool(_SHARED_CORPUS_RE.match(entry.name)))
 
 
 def _excluded_member(ti: tarfile.TarInfo) -> bool:
