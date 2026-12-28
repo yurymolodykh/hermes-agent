@@ -532,6 +532,25 @@ def test_rollback_ignores_shared_corpora_in_pre_fix_snapshot(backup_env):
     assert not (live.parent / "old_only.bin").exists()
 
 
+def test_rollback_restores_plain_file_named_shared_corpus(backup_env):
+    """Only `_*_shared` DIRECTORIES are corpora. A plain top-level file with such a name is skill content:
+    it goes into the snapshot and rollback must bring it back (the extract filter must not drop it)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "_foo_shared").write_text("plain file, not a corpus", encoding="utf-8")
+
+    snap = cb.snapshot_skills(reason="snap-file")
+    assert snap is not None
+    (skills / "_foo_shared").write_text("changed live", encoding="utf-8")
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert (skills / "_foo_shared").read_text(encoding="utf-8") == "plain file, not a corpus"
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]

@@ -470,7 +470,9 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
                 parts = Path(member.name).parts
                 if member.name.startswith("/") or ".." in parts:
                     raise tarfile.TarError(f"refusing to extract unsafe path: {member.name!r}")
-                if parts and _SHARED_CORPUS_RE.match(parts[0]):
+                # Same predicate as `_is_excluded_top_level`: only a corpus DIRECTORY (or anything inside it) is
+                # skipped — a plain top-level file that happens to be named `_*_shared` is skill content.
+                if parts and _SHARED_CORPUS_RE.match(parts[0]) and (member.isdir() or len(parts) > 1):
                     continue
                 members.append(member)
             try:
