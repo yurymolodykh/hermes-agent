@@ -254,6 +254,92 @@ def check_swarm_entry() -> None:
         _check(ok, f"свим: топология {edge} сохранена")
 
 
+def check_dashboard_entry() -> None:
+    """Точка входа 5 — дашборд-API ``POST /api/plugins/kanban/tasks`` (t_98c4b560).
+
+    Шов тот же, что у CLI: простой вход → спецформа + пин Qwen 4 и блок ``simple_route``;
+    составной вход → первичная + остальные карточки (``created_ids``); сложный вход —
+    без override; POST без авторизации на смонтированном дашборде → 401.
+    """
+    print("\n== Точка входа 5: дашборд-API POST /api/plugins/kanban/tasks ==")
+    import importlib.util
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    plugin_file = _ROOT / "plugins" / "kanban" / "dashboard" / "plugin_api.py"
+    spec = importlib.util.spec_from_file_location("probe_kanban_dashboard_plugin_api", plugin_file)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    app = FastAPI()
+    app.include_router(mod.router, prefix="/api/plugins/kanban")
+    client = TestClient(app)
+    url = "/api/plugins/kanban/tasks"
+
+    # Простой вход: спецформа + пины Qwen 4 и блок simple_route в ответе.
+    r = client.post(url, json={"title": SIMPLE_TITLE, "body": SIMPLE_BODY})
+    _check(r.status_code == 200, f"дашборд: простой вход принят (HTTP {r.status_code})")
+    data = r.json() if r.status_code == 200 else {}
+    route = data.get("simple_route") or {}
+    task_id = (data.get("task") or {}).get("id")
+    _check(bool(task_id), f"дашборд: карточка создана ({task_id})")
+    if task_id:
+        _report_card(task_id, _row(task_id), expect_routed=True)
+        _check(route.get("class") == "translation",
+               "дашборд: простой вход помечен simple_route class=translation")
+        _check(route.get("created_ids") == [task_id],
+               f"дашборд: created_ids перечисляет первичную карточку ({route.get('created_ids')})")
+
+    # Составной вход: первичная + остальные карточки нарезки.
+    compound_body = ("Переведи договор с английского на русский\n"
+                     "Извлеки поля ФИО и номер паспорта из документа")
+    r = client.post(url, json={"title": "Подготовить документы", "body": compound_body})
+    _check(r.status_code == 200, f"дашборд: составной вход принят (HTTP {r.status_code})")
+    data = r.json() if r.status_code == 200 else {}
+    route = data.get("simple_route") or {}
+    created_ids = route.get("created_ids") or []
+    _check(len(created_ids) > 1, f"дашборд: составной вход нарезан ({created_ids})")
+    _check(route.get("split") is True, "дашборд: составной вход помечен split=true")
+    if created_ids:
+        _check(created_ids[0] == (data.get("task") or {}).get("id"),
+               "дашборд: task ответа — первичная карточка нарезки")
+        _report_card("compound-primary", _row(created_ids[0]), expect_routed=True)
+        for extra_id in created_ids[1:]:
+            _report_card(f"compound-extra:{extra_id}", _row(extra_id), expect_routed=True)
+
+    # Сложный вход: обычная карточка без override и без блока simple_route.
+    r = client.post(url, json={"title": COMPLEX_TITLE, "body": COMPLEX_BODY})
+    _check(r.status_code == 200, f"дашборд: сложный вход принят (HTTP {r.status_code})")
+    data = r.json() if r.status_code == 200 else {}
+    task_id = (data.get("task") or {}).get("id")
+    _check("simple_route" not in data, "дашборд: сложный вход не помечен simple_route")
+    if task_id:
+        _report_card(task_id, _row(task_id), expect_routed=False)
+
+    # Авторизация дашборда не ослаблена: POST без сессии на смонтированном API → 401.
+    from hermes_cli import web_server
+
+    prev_required = getattr(web_server.app.state, "auth_required", None)
+    prev_host = getattr(web_server.app.state, "bound_host", None)
+    web_server.app.state.auth_required = False
+    web_server.app.state.bound_host = None
+    try:
+        anon = TestClient(web_server.app)
+        anon_r = anon.post(url, json={"title": SIMPLE_TITLE, "body": SIMPLE_BODY})
+        _check(anon_r.status_code == 401,
+               f"дашборд: POST без авторизации → 401 (получено {anon_r.status_code})")
+    finally:
+        for name, prev in (("auth_required", prev_required), ("bound_host", prev_host)):
+            if prev is None:
+                if hasattr(web_server.app.state, name):
+                    delattr(web_server.app.state, name)
+            else:
+                setattr(web_server.app.state, name, prev)
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="simple-route-probe-")
     # Доску пиним во временный каталог ДО импорта kanban_db (правило проб).
@@ -271,6 +357,7 @@ def main() -> int:
         check_cli_entry()
         check_decompose_entry()
         check_swarm_entry()
+        check_dashboard_entry()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if _failures:

@@ -13,11 +13,10 @@ import asyncio
 import importlib
 import json
 import logging
-import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -44,6 +43,21 @@ from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_pa
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _load_sibling(name: str):
+    """Import a sibling module by file path — the dashboard mounts this file with
+    ``spec_from_file_location`` (not as a package), so a relative import is unavailable."""
+    import importlib.util
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"hermes_dashboard_plugin_kanban_{name}", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_simple_route = _load_sibling("plugin_api_simple_route")
 
 _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
 
@@ -524,6 +538,7 @@ class CreateTaskBody(BaseModel):
     # Access preflight (t_c03cde04, п. 4): explicit object registry of the card; None =
     # no declared materials (the legacy, `not_applicable` path).
     access_objects: Optional[list[dict[str, Any]]] = None
+    force_form: bool = False  # обход гейта спецформы простого маршрута (событие form_gate_overridden)
 
 
 def _subscribe_customer(conn: sqlite3.Connection, task_id: str, created_by: str) -> None:
@@ -553,38 +568,50 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # with multi-user identity on, the request's verified subject; otherwise the legacy
         # literal, so turning the flag off restores the old row byte for byte.
         created_by = kanban_customer.creator_label(kanban_customer.LEGACY_DASHBOARD_LABEL, request)
+        # Короткий маршрут простых задач (t_98c4b560): тот же шов, что в CLI
+        # (hermes_cli/kanban.py:_cmd_create). Непринятый вход — None, поведение прежнее.
+        payload_data = payload.model_dump(exclude={"force_form"})
+        route = _simple_route.prepare(payload_data, force_form=payload.force_form)
+        if route is not None:
+            payload_data = _simple_route.primary_kwargs(route, payload_data)
         # Access preflight (t_c03cde04, п. 8): the confirmed request identity is the ONLY
         # place an initiator attestation comes from; absent a verified subject it stays
         # None and a card that declares materials is refused (fail closed).
-        attestation_subject = None
-        boundary_cm = None
+        boundary = None
         try:
             from hermes_cli import kanban_access_preflight as _kap
             if _kap.enabled():
                 from hermes_acl_scope import request_identity_subject
-                attestation_subject = (request_identity_subject(request) or "").strip() or None
-                if attestation_subject:
+                if subject := (request_identity_subject(request) or "").strip():
                     # п. 8/14: bind the verified request subject — the attestation writer
-                    # accepts only a subject bound by this confirmed-request context.
-                    boundary_cm = _kap.request_boundary(attestation_subject)
+                    # accepts only a subject bound by this confirmed-request context. One
+                    # request may create several cards (simple-route split), and the boundary
+                    # is a generator CM (single use), so call it per creation.
+                    boundary = partial(_kap.request_boundary, subject)
         except Exception:
             log.warning("kanban dashboard: access preflight identity probe failed", exc_info=True)
-        if boundary_cm is not None:
-            with boundary_cm:
-                task_id = kanban_db.create_task(
-                    conn, created_by=created_by, board=board,
-                    **payload.model_dump(),
-                )
-        else:
-            task_id = kanban_db.create_task(
-                conn, created_by=created_by, board=board,
-                **payload.model_dump(),
-            )
-        _subscribe_customer(conn, task_id, created_by)
+
+        def _create(**kwargs) -> str:
+            with boundary() if boundary else nullcontext():
+                return kanban_db.create_task(conn, created_by=created_by, board=board, **kwargs)
+
+        task_id = _create(**payload_data)
+        extra_ids: list[str] = []
+        if route is not None:
+            if route["form_gate"]["blocked"]:
+                with kanban_db.write_txn(conn):
+                    kanban_db._append_event(conn, task_id, "form_gate_overridden",
+                                            _simple_route.override_event(route))
+            extra_ids = [_create(**kwargs) for kwargs in _simple_route.remaining_kwargs(
+                route, payload.model_dump(exclude={"force_form"}))]
+        for _tid in [task_id, *extra_ids]:
+            _subscribe_customer(conn, _tid, created_by)
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
             task, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)
         ) if task else None}
+        if route is not None:
+            body["simple_route"] = _simple_route.route_summary(route, task_id, extra_ids)
         # Dispatcher-presence warning so the UI can banner a ready+assigned task that would
         # otherwise sit idle (no gateway / dispatch_in_gateway=false); triage/todo are expected
         # to wait, unassigned tasks can't dispatch anyway. Probe the request's active home: the
@@ -1283,17 +1310,7 @@ def reassign_task_endpoint(
 
 
 # Estimate: rough token/complexity read via the auxiliary model. NOT a dollar cost.
-_ESTIMATE_SYSTEM_PROMPT = (
-    "You estimate how much work an autonomous coding agent will spend on a "
-    "kanban task. Given the task title and description, respond with STRICT "
-    "JSON only (no prose, no code fence):\n"
-    '{"est_tokens": <integer total tokens across the whole run>, '
-    '"complexity": "S"|"M"|"L", '
-    '"rationale": "<one short sentence>"}\n'
-    "Base the token figure on a realistic multi-turn agent run (reading files, "
-    "tool calls, edits, retries) — not a single reply. S≈small/localized, "
-    "M≈multi-file, L≈broad or ambiguous. Be honest that this is a rough guess.")
-
+# The prompt and the parsing live in plugin_api_estimate.py (FILE_LINES ratchet on this file).
 
 class EstimateBody(BaseModel):
     title: str = ""
@@ -1317,59 +1334,7 @@ def estimate_task_endpoint(task_id: str, request: Request, board: Optional[str] 
     return _run_estimate(task.title, task.body, task_id=task_id)
 
 
-def _cap(s: Optional[str], n: int) -> str:
-    s = (s or "").strip()
-    return s if len(s) <= n else s[:n] + "…"
-
-
-def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) -> dict:
-    """Never raises — config/parse/API errors become ``{"ok": False, "reason"}`` so the UI renders them inline."""
-    if not (title or "").strip():
-        return {"ok": False, "reason": "a title is required to estimate"}
-    try:
-        from agent.auxiliary_client import call_llm
-    except Exception:
-        return {"ok": False, "reason": "auxiliary client unavailable"}
-    user_msg = f"Title: {_cap(title, 400)}\n\nDescription:\n{_cap(body, 4000) or '(none)'}"
-    # Headless like specify/decompose's _call_aux: without a bound affinity scope the relay-affinity
-    # headers are omitted and the OpenCode Go relay answers 400 MissingSessionID (#112043). The
-    # create dialog has no task yet, so it shares one stable key.
-    from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
-    affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id or 'estimate'}")
-    try:
-        resp = call_llm(
-            task="kanban_estimator",
-            messages=[{"role": "system", "content": _ESTIMATE_SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
-            temperature=0.0, max_tokens=300, timeout=60)
-    except Exception as exc:
-        return {"ok": False, "reason": f"LLM error: {type(exc).__name__}"}
-    finally:
-        if affinity_token is not None:
-            reset_affinity_scope(affinity_token)
-    try:
-        raw = (resp.choices[0].message.content or "").strip()
-        model = getattr(resp, "model", None)
-    except Exception:
-        raw, model = "", None
-
-    # Same tolerant JSON-blob extraction the specifier uses.
-    try:
-        m = None if raw.lstrip().startswith("{") else re.search(r"\{.*\}", raw, re.DOTALL)
-        obj = json.loads(m.group(0) if m else raw)
-        parsed = obj if isinstance(obj, dict) else None
-    except Exception:
-        parsed = None
-    if not parsed:
-        return {"ok": False, "reason": "could not parse an estimate from the model"}
-    try:
-        est_tokens = int(parsed.get("est_tokens") or 0)
-    except (TypeError, ValueError):
-        est_tokens = 0
-    complexity = str(parsed.get("complexity") or "").strip().upper()
-    return {
-        "ok": True, "est_tokens": est_tokens, "complexity": complexity if complexity in {"S", "M", "L"} else None,
-        "rationale": str(parsed.get("rationale") or "").strip() or None, "model": model}
-
+_run_estimate = _load_sibling("plugin_api_estimate").run_estimate
 
 # --- Plugin config ----------------------------------------------------------
 
