@@ -2026,9 +2026,15 @@ def pytest_report_header(config):
     positive examples of every declared class and the rejection reasons
     in its output. Guarded by the -k keyword so every other run is
     unaffected (returns None immediately).
+
+    Card t_95ce53e4: the guard widened to any ``simple_route``/``atomic_route``
+    selection — the integration acceptance run
+    ``python -m pytest tests -k 'simple_route or atomic_route'`` must show the
+    same table. ``simple_route_classifier`` contains ``simple_route``, so the
+    original behaviour is preserved.
     """
     keyword = config.getoption("keyword", default=None) or ""
-    if "simple_route_classifier" not in keyword:
+    if "simple_route" not in keyword and "atomic_route" not in keyword:
         return None
     from simple_route_classifier import classify
     from tests.test_simple_route_classifier import (

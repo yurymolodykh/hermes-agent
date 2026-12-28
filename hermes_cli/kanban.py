@@ -517,15 +517,49 @@ def _cmd_create(args: argparse.Namespace) -> int:
         except OSError as exc:
             return _err(f"kanban: --body-file: {exc}", 2)
 
+    # Короткий маршрут простых задач (карточка t_95ce53e4): простая атомарная
+    # задача автоматически классифицируется, создаётся по специальной форме с
+    # пином Qwen 4 (составной вход автоматически режется на независимые
+    # результаты); сложные/неоднозначные остаются на обычной декомпозиции.
+    from hermes_cli import simple_route as _simple_route
+    _route = _simple_route.decide_simple_route(
+        args.title, body if isinstance(body, str) else None,
+        explicit_model=getattr(args, "model_override", None),
+        explicit_provider=getattr(args, "provider_override", None),
+    )
+    _route_cards = list(_route.cards) if _route.accepted else []
+    title = args.title
+    model_override = getattr(args, "model_override", None)
+    provider_override = getattr(args, "provider_override", None)
+    if _route_cards:
+        _primary = _route_cards[0]
+        title = _primary.title
+        body = _primary.body
+        model_override = _primary.model_override
+        provider_override = _primary.provider_override
     # Форма карточки — тот же порог card-fit.py, но в самом пути постановки
     # (решение владельца 05.12.2026); обход — --force-form.
     from hermes_cli.card_form_gate import check_card_form, rejection_message
-    form_gate = (check_card_form(args.title, body, args.assignee)
-                 if (body or "").strip() and not getattr(args, "triage", False) else
-                 {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
     force_form = bool(getattr(args, "force_form", False))
-    if form_gate.get("blocked") and not force_form:
-        return _err(rejection_message(form_gate, tool="hermes kanban create"), 3)
+    if _route_cards:
+        # Гейт специальной формы заменяет общий порог card-fit: форма по
+        # построению гарантирует один результат с наблюдаемым критерием.
+        from hermes_cli.simple_card_form import (
+            check_simple_card_form, simple_form_rejection_message,
+        )
+        _simple_gate = check_simple_card_form(title, body)
+        form_gate = ({"rc": 1, "verdict": "FAIL", "blocked": True,
+                      "text": _simple_gate.get("text") or "", "warning": ""}
+                     if _simple_gate.get("blocked") else
+                     {"rc": 0, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+        if form_gate.get("blocked") and not force_form:
+            return _err(simple_form_rejection_message(_simple_gate), 3)
+    else:
+        form_gate = (check_card_form(args.title, body, args.assignee)
+                     if (body or "").strip() and not getattr(args, "triage", False) else
+                     {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+        if form_gate.get("blocked") and not force_form:
+            return _err(rejection_message(form_gate, tool="hermes kanban create"), 3)
     if form_gate.get("verdict") == "TRIM":
         print("⚠  kanban: карточка крупнее одного прогона — замечание порога формы:", file=sys.stderr)
         print(form_gate.get("text") or "", file=sys.stderr)
@@ -555,15 +589,15 @@ def _cmd_create(args: argparse.Namespace) -> int:
                     "use 1 to trip on the first failure.", 2)
     with kbc.connect_closing() as conn:
         task_id = kb.create_task(
-            conn, title=args.title, body=body, assignee=args.assignee,
+            conn, title=title, body=body, assignee=args.assignee,
             created_by=args.created_by or _profile_author(),
             workspace_kind=ws_kind, workspace_path=ws_path, branch_name=branch_name,
             project_id=getattr(args, "project", None), tenant=args.tenant, priority=args.priority,
             parents=tuple(args.parent or ()), triage=bool(getattr(args, "triage", False)),
             idempotency_key=getattr(args, "idempotency_key", None),
             max_runtime_seconds=max_runtime, skills=getattr(args, "skills", None) or None,
-            max_retries=max_retries, model_override=getattr(args, "model_override", None),
-            provider_override=getattr(args, "provider_override", None),
+            max_retries=max_retries, model_override=model_override,
+            provider_override=provider_override,
             reasoning_effort=getattr(args, "reasoning_effort", None),
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
@@ -589,6 +623,34 @@ def _cmd_create(args: argparse.Namespace) -> int:
                     {"verdict": form_gate.get("verdict"),
                      "note": (form_gate.get("text") or "")[:1000]},
                 )
+        _split_ids: list[str] = []
+        if len(_route_cards) > 1:
+            # Автоматическая нарезка: остальные карточки составного входа — те же
+            # параметры, каждая со своей специальной формой; idempotency_key не
+            # наследуется (ключ принадлежит запросу, а не карточке нарезки).
+            for _card in _route_cards[1:]:
+                _split_ids.append(kb.create_task(
+                    conn, title=_card.title, body=_card.body, assignee=args.assignee,
+                    created_by=args.created_by or _profile_author(),
+                    workspace_kind=ws_kind, workspace_path=ws_path, branch_name=branch_name,
+                    project_id=getattr(args, "project", None), tenant=args.tenant,
+                    priority=args.priority, parents=tuple(args.parent or ()),
+                    triage=bool(getattr(args, "triage", False)), idempotency_key=None,
+                    max_runtime_seconds=max_runtime,
+                    skills=getattr(args, "skills", None) or None, max_retries=max_retries,
+                    model_override=_card.model_override,
+                    provider_override=_card.provider_override,
+                    reasoning_effort=getattr(args, "reasoning_effort", None),
+                    goal_mode=bool(getattr(args, "goal_mode", False)),
+                    goal_max_turns=getattr(args, "goal_max_turns", None),
+                    completion_contract=getattr(args, "completion_contract", None),
+                    initial_status=getattr(args, "initial_status", "running"),
+                    creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
+                                     if is_dispatcher_owned_worker_context() else None),
+                    origin=(_explicit_notify_origin(args)
+                            or (None if is_dispatcher_owned_worker_context()
+                                else kb.resolve_origin_from_session_env())),
+                ))
         task = kb.get_task(conn, task_id)
         # Subscribe the chat that asked for this work (CLI, inherited session
         # context, or a worker's origin chat) so failures never land silently.
@@ -620,9 +682,16 @@ def _cmd_create(args: argparse.Namespace) -> int:
         elif not getattr(args, "no_notify", False):
             payload["notify_target"] = None
             payload["notify_address_missing"] = True
+        if _route.accepted:
+            payload["simple_route"] = {"class": _route.cls, "split": _route.split,
+                                       "created_ids": [task_id, *_split_ids]}
         _print_json(payload)
     else:
         print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})")
+        if _route.accepted:
+            print(f"Короткий маршрут: класс={_route.cls}"
+                  + (f", нарезка на {len(_route_cards)} карточек: "
+                     f"{', '.join([task_id, *_split_ids])}" if _split_ids else ""))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
         # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
         if task.status == "ready" and task.assignee:

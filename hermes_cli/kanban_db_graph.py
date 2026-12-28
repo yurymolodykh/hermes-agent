@@ -235,6 +235,25 @@ def _insert_decomposed_child(
         child_ws_path = None
     new_id = _new_task_id()
     body = child.get("body")
+    # Короткий маршрут простых задач (карточка t_95ce53e4): простой ребёнок
+    # декомпозиции создаётся по специальной форме с пином Qwen 4. Многорезультатные
+    # дети остаются на обычной декомпозиции (allow_split=False): граф уже есть
+    # нарезка, а перенарезка внутри транзакции сдвинула бы индексы parents.
+    # Явный пин ребёнка сильнее маршрута; маршрут сильнее унаследованного от корня.
+    from hermes_cli import simple_route as _simple_route
+    _child_route = _simple_route.decide_simple_route(
+        child["title"], body if isinstance(body, str) else None,
+        explicit_model=child.get("model_override"),
+        explicit_provider=child.get("provider_override"),
+        allow_split=False,
+    )
+    _routed_card = (_child_route.cards[0]
+                    if _child_route.accepted and _child_route.cards else None)
+    if _routed_card is not None:
+        body = _routed_card.body
+        child_title = _routed_card.title
+    else:
+        child_title = child["title"].strip()
 
     # Per-child wins over the root's pins. ``in child`` (not ``.get(...) is
     # not None``) keeps an explicit `priority: 0` and an explicit `skills: []`
@@ -273,6 +292,12 @@ def _insert_decomposed_child(
         model_override, provider_override = _validate_model_override(
             child.get("model_override"), child.get("provider_override"),
         )
+    elif _routed_card is not None:
+        # Короткий маршрут: простой ребёнок работает на Qwen 4 (пин маршрута);
+        # он сильнее унаследованного от корня, но уступает явному пину ребёнка.
+        model_override, provider_override = (
+            _routed_card.model_override, _routed_card.provider_override,
+        )
     else:
         model_override = root_row["model_override"]
         provider_override = root_row["provider_override"]
@@ -287,7 +312,7 @@ def _insert_decomposed_child(
         " origin_session_id) "
         "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            new_id, child["title"].strip(), body if isinstance(body, str) else None,
+            new_id, child_title, body if isinstance(body, str) else None,
             _canonical_assignee(child.get("assignee")), child_ws_kind, child_ws_path,
             root_row["tenant"], priority,
             json.dumps(skills_list) if skills_list is not None else None,

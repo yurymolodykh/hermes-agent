@@ -1242,21 +1242,53 @@ def _handle_create(args: dict, **kw) -> str:
     body = _text_or_path_opt(args, "body")
     if body is not None:
         body = _redact(body)
+    # Короткий маршрут простых задач (карточка t_95ce53e4): простая атомарная
+    # задача автоматически классифицируется, создаётся по специальной форме с
+    # пином Qwen 4 (составной вход автоматически режется на независимые
+    # результаты); сложные, неоднозначные и сверх бюджета остаются на обычной
+    # декомпозиции (accepted=False — решение не принимается здесь).
+    from hermes_cli import simple_route as _simple_route
+    _route = _simple_route.decide_simple_route(
+        str(title), body if isinstance(body, str) else None,
+        explicit_model=model_override, explicit_provider=provider_override,
+    )
+    _route_cards = list(_route.cards) if _route.accepted else []
+    if _route_cards:
+        _primary = _route_cards[0]
+        title = _primary.title
+        body = _primary.body
+        model_override = _primary.model_override
+        provider_override = _primary.provider_override
     # Форма карточки — тот же порог, что в card-fit.py, но в самом пути постановки
     # (решение владельца 05.12.2026). До этого правило срабатывало только у того, кто
     # помнил про CLI-скрипт: карточки без раздела приёмки и с телом «на несколько
     # поставок» проходили на доску и висели в очереди. SPLIT/NO_AC отклоняют создание,
     # TRIM возвращает замечание, обход — force_form=True с событием на карточке.
     from hermes_cli.card_form_gate import check_card_form, rejection_message
-    # Проверяем только содержательное тело: пустое тело — это «тело не задано»
-    # (отдельный, уже существующий случай: пробная карточка, карточка-маркер), а карточка
-    # в triage сознательно ставится с недописанным телом — его доводит профиль-спецификатор.
-    form_gate = (check_card_form(str(title), body, str(assignee))
-                 if (body or "").strip() and not triage else
-                 {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
     force_form = _parse_bool_arg(args, "force_form")
-    if form_gate.get("blocked") and not force_form:
-        raise _Reject(rejection_message(form_gate, tool="kanban_create"))
+    if _route_cards:
+        # Гейт специальной формы заменяет общий порог card-fit: форма по построению
+        # гарантирует один результат с наблюдаемым критерием, а card-fit требует
+        # разделов, которых в форме нет (вердикт NO_AC проверен эмпирически).
+        from hermes_cli.simple_card_form import (
+            check_simple_card_form, simple_form_rejection_message,
+        )
+        _simple_gate = check_simple_card_form(str(title), body)
+        form_gate = ({"rc": 1, "verdict": "FAIL", "blocked": True,
+                      "text": _simple_gate.get("text") or "", "warning": ""}
+                     if _simple_gate.get("blocked") else
+                     {"rc": 0, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+        if form_gate.get("blocked") and not force_form:
+            raise _Reject(simple_form_rejection_message(_simple_gate))
+    else:
+        # Проверяем только содержательное тело: пустое тело — это «тело не задано»
+        # (отдельный, уже существующий случай: пробная карточка, карточка-маркер), а карточка
+        # в triage сознательно ставится с недописанным телом — его доводит профиль-спецификатор.
+        form_gate = (check_card_form(str(title), body, str(assignee))
+                     if (body or "").strip() and not triage else
+                     {"rc": None, "verdict": "PASS", "blocked": False, "text": "", "warning": ""})
+        if form_gate.get("blocked") and not force_form:
+            raise _Reject(rejection_message(form_gate, tool="kanban_create"))
     sizing_note, estimated_minutes = _card_sizing(
         str(assignee), body, requested_wall,
     )
@@ -1349,7 +1381,35 @@ def _handle_create(args: dict, **kw) -> str:
         # Close the setting-chat binding: the deferred route (this surface owns
         # the chat) is finalized only now, after the subscription landed.
         kb.finalize_origin(conn, new_tid)
+        _split_ids: list[str] = []
+        if len(_route_cards) > 1:
+            # Автоматическая нарезка: остальные карточки составного входа — те же
+            # параметры, каждая со своей специальной формой. idempotency_key не
+            # наследуется: иначе вторая карточка вернула бы id первой (идемпотентный
+            # ключ принадлежит запросу, а не каждой карточке нарезки).
+            for _card in _route_cards[1:]:
+                _split_ids.append(kb.create_task(
+                    conn, title=_card.title, body=_card.body, assignee=str(assignee),
+                    parents=tuple(parents or ()),
+                    tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
+                    priority=_opt_int(args.get("priority"), 0),
+                    workspace_kind=workspace_kind, workspace_path=workspace_path,
+                    project_id=project_id, board=args.get("board"),
+                    project_source_task_id=project_source_task_id, triage=triage,
+                    creator_task_id=self_tid,
+                    origin=(None if self_tid else kb.resolve_origin_from_session_env()),
+                    idempotency_key=None, max_runtime_seconds=requested_wall,
+                    skills=skills, reasoning_effort=args.get("reasoning_effort"),
+                    model_override=_card.model_override,
+                    provider_override=_card.provider_override,
+                    goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
+                    completion_contract=args.get("completion_contract"),
+                    initial_status=str(args.get("initial_status") or "running"),
+                    created_by=_persisted_identity(), session_id=session_id))
         return _ok(task_id=new_tid, **landed, **gate,
+                   **({"simple_route": {"class": _route.cls, "split": _route.split,
+                                        "created_ids": [new_tid, *_split_ids]}}
+                      if _route.accepted else {}),
                    **({"card_form": form_note} if form_note else {}),
                    # Смысловые предупреждения общего гейта (серия «Нарезка задач»):
                    # совет на любом вердикте, создание не прерывают.
