@@ -64,6 +64,21 @@ def _is_excluded_top_level(entry: Path) -> bool:
     return entry.is_dir() and bool(_SHARED_CORPUS_RE.match(entry.name))
 
 
+def _link_escapes_skills(member: tarfile.TarInfo, skills: Path) -> bool:
+    """True when a link member points at an absolute path or resolves outside ``skills/``.
+
+    ``extractall(filter="data")`` rejects any such link (``AbsoluteLinkError`` /
+    ``LinkOutsideDestinationError``) and aborts the whole rollback — one stray link in a snapshot
+    would make ``rollback()`` fail forever. The check mirrors the data filter's link rules: the
+    target resolves relative to the directory holding the link (from ``skills/`` for hard links)."""
+    if os.path.isabs(member.linkname):
+        return True
+    root = os.path.realpath(str(skills))
+    base = root if member.islnk() else os.path.join(root, os.path.dirname(member.name.rstrip("/")))
+    target = os.path.realpath(os.path.join(base, member.linkname))
+    return os.path.commonpath([target, root]) != root
+
+
 def _excluded_member(ti: tarfile.TarInfo) -> bool:
     """Skip excluded names anywhere in the path, plus regeneratable DIRECTORIES (venv, node_modules,
     caches — a 1.3 GB torch venv inside one skill made every snapshot 349 MB, #107539). Directory
@@ -482,6 +497,11 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
                 # Same predicate as `_is_excluded_top_level`: only a corpus DIRECTORY (or anything inside it) is
                 # skipped — a plain top-level file that happens to be named `_*_shared` is skill content.
                 if parts and _SHARED_CORPUS_RE.match(parts[0]) and (member.isdir() or len(parts) > 1):
+                    continue
+                # A symlink with an absolute or escaping target is refused by filter="data" and would
+                # abort the whole rollback; skip it like the other excluded members instead.
+                if (member.issym() or member.islnk()) and _link_escapes_skills(member, skills):
+                    logger.info("Curator rollback: skipping escaping link %s -> %s", member.name, member.linkname)
                     continue
                 members.append(member)
             try:

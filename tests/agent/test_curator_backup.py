@@ -661,6 +661,46 @@ def test_rollback_symlink_to_dir_named_shared_corpus_target_classes(backup_env, 
             assert not [m for m in tf.getmembers() if m.name == "_archeo_shared"]
 
 
+@pytest.mark.parametrize("case", ["chain_rel", "chain_abs", "nested_abs"])
+def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, case):
+    """Остаточный класс замечания 2 приёмки Д-4: симлинк с абсолютной/выходящей целью вне `filter="data"`-отказа.
+
+    `filter="data"` отвергает ЛЮБОЙ абсолютный/выходящий симлинк (не только top-level `_*_shared`), и
+    `extractall` падал с `ok=False` на трёх классах: 2-хоповая относительная цепочка `_archeo_shared -> kb`,
+    `kb -> ../elsewhere/corpus`; `_archeo_shared -> link_out` с абсолютной целью звена; вложенный
+    `demo/_sub_shared -> abs`. Фильтр извлечения исключает такой член (как другие исключённые), поэтому
+    `rollback()` обязан вернуть ok=True, откатить demo к v1 и не тронуть внешний каталог."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    ext = backup_env["home"] / "elsewhere" / "corpus"
+    ext.mkdir(parents=True)
+    (ext / "data.bin").write_bytes(b"OUTSIDE")
+
+    if case == "chain_rel":
+        (skills / "kb").symlink_to("../elsewhere/corpus")
+        (skills / "_archeo_shared").symlink_to("kb")
+    elif case == "chain_abs":
+        (skills / "link_out").symlink_to(ext)
+        (skills / "_archeo_shared").symlink_to("link_out")
+    else:
+        (skills / "demo" / "_sub_shared").symlink_to(ext)
+
+    snap = cb.snapshot_skills(reason=f"snap-{case}")
+    assert snap is not None
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert (ext / "data.bin").read_bytes() == b"OUTSIDE", "внешний каталог вне skills/ не тронут"
+    if case == "nested_abs":
+        assert not os.path.lexists(skills / "demo" / "_sub_shared")
+    else:
+        assert os.path.islink(skills / "_archeo_shared")
+        assert os.readlink(skills / "_archeo_shared") == ("kb" if case == "chain_rel" else "link_out")
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]
