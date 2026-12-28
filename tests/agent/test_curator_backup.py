@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import os
 import sys
@@ -454,6 +455,122 @@ def test_rollback_recovers_cleanly_from_a_partial_extract(backup_env, monkeypatc
     assert present == ["alpha", "beta"], f"tree not restored: {present}"
     assert "current copy" in (skills / "alpha" / "SKILL.md").read_text(encoding="utf-8")
     assert "current only" in (skills / "beta" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_snapshot_excludes_shared_corpora(backup_env):
+    """Shared RAG corpora (`_*_shared`) are knowledge bases rebuilt from their own source, not skills:
+    they must never enter the snapshot (2026-12-28: they inflated the nightly tarball to 2.6 GiB).
+    A snapshot of `demo/SKILL.md` + `_techcontest_shared/knowledge_base/x.bin` contains only the skill."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="demo body")
+    corpus = skills / "_techcontest_shared" / "knowledge_base"
+    corpus.mkdir(parents=True)
+    (corpus / "x.bin").write_bytes(b"x" * 4096)
+    archeo = skills / "_archeo_shared" / "knowledge_base"
+    archeo.mkdir(parents=True)
+    (archeo / "y.bin").write_bytes(b"y" * 4096)
+
+    snap_dir = cb.snapshot_skills(reason="test-exclude-corpora")
+    assert snap_dir is not None
+    with tarfile.open(snap_dir / "skills.tar.gz", "r:gz") as tf:
+        members = tf.getnames()
+    assert "demo/SKILL.md" in members
+    assert not any(Path(n).parts[0].startswith("_") and Path(n).parts[0].endswith("_shared")
+                   for n in members), members
+
+
+def test_rollback_leaves_shared_corpora_untouched(backup_env):
+    """Rollback must not stage, rewind, or delete a `_*_shared` corpus: the live tree is its only copy
+    that matters, and it grew after the snapshot — a rollback must leave that growth in place."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    corpus_file = skills / "_techcontest_shared" / "knowledge_base" / "x.bin"
+    corpus_file.parent.mkdir(parents=True)
+    corpus_file.write_bytes(b"live")
+
+    snap = cb.snapshot_skills(reason="snap-v1")
+    assert snap is not None
+    _write_skill(skills, "demo", body="v2")
+    corpus_file.write_bytes(b"grew after snapshot")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert corpus_file.read_bytes() == b"grew after snapshot"
+
+
+def test_rollback_ignores_shared_corpora_in_pre_fix_snapshot(backup_env):
+    """A snapshot taken before the exclusion still carries `_*_shared` corpora. Restoring it must not
+    extract those members: the live corpus is the only copy that matters — stale bytes must not overwrite
+    it and files deleted since then must not be resurrected. Skills are still restored."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="live v2")
+    live = skills / "_techcontest_shared" / "knowledge_base" / "live_new.bin"
+    live.parent.mkdir(parents=True)
+    live.write_bytes(b"NEW-LIVE")
+
+    snap_dir = skills / ".curator_backups" / "2026-12-27T14-59-02Z"
+    snap_dir.mkdir(parents=True)
+    with tarfile.open(snap_dir / "skills.tar.gz", "w:gz") as tf:
+        for name, data in (
+            ("demo/SKILL.md", b"---\nname: demo\ndescription: t\nversion: 1.0\n---\n\nv1\n"),
+            ("_techcontest_shared/knowledge_base/stale.bin", b"STALE-2026-12-27"),
+            ("_techcontest_shared/knowledge_base/old_only.bin", b"OLD-ONLY"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+
+    ok, msg, _ = cb.rollback(snap_dir.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert live.read_bytes() == b"NEW-LIVE"
+    assert not (live.parent / "stale.bin").exists()
+    assert not (live.parent / "old_only.bin").exists()
+
+
+def test_rollback_restores_plain_file_named_shared_corpus(backup_env):
+    """Only `_*_shared` DIRECTORIES are corpora. A plain top-level file with such a name is skill content:
+    it goes into the snapshot and rollback must bring it back (the extract filter must not drop it)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "_foo_shared").write_text("plain file, not a corpus", encoding="utf-8")
+
+    snap = cb.snapshot_skills(reason="snap-file")
+    assert snap is not None
+    (skills / "_foo_shared").write_text("changed live", encoding="utf-8")
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert (skills / "_foo_shared").read_text(encoding="utf-8") == "plain file, not a corpus"
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_rollback_restores_symlink_named_shared_corpus(backup_env):
+    """A top-level SYMLINK with a `_*_shared` name is not a corpus directory either: the snapshot keeps it
+    and rollback must bring the link back (same extract predicate as `_is_excluded_top_level`)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "demo" / "target.txt").write_text("link target", encoding="utf-8")
+    (skills / "_foo_shared").symlink_to("demo/target.txt")
+
+    snap = cb.snapshot_skills(reason="snap-symlink")
+    assert snap is not None
+    assert os.path.islink(skills / "_foo_shared")
+    os.unlink(skills / "_foo_shared")
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert os.path.islink(skills / "_foo_shared")
+    assert os.readlink(skills / "_foo_shared") == "demo/target.txt"
+    assert (skills / "_foo_shared").read_text(encoding="utf-8") == "link target"
 
 
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):

@@ -1,6 +1,7 @@
 """Curator snapshot + rollback. Before any mutating curator pass, ``~/.hermes/skills/`` is tar.gz'd under
 ``~/.hermes/skills/.curator_backups/<utc-iso>/`` with a ``manifest.json``. Rollback first snapshots the CURRENT tree (so it is
-itself undoable), then extracts the chosen snapshot into place. Excluded: ``.curator_backups/``, ``.hub/`` (hub-managed), ``.git/``.
+itself undoable), then extracts the chosen snapshot into place. Excluded: ``.curator_backups/``, ``.hub/`` (hub-managed), ``.git/``,
+and top-level ``_*_shared/`` knowledge corpora (rebuilt from their own source; tarring them ballooned the nightly snapshot to GiB).
 Included: skill dirs, ``.usage.json``, ``.archive/``, ``.curator_state`` (so rollback also restores last-run-at and the curator
 doesn't re-fire), ``.bundled_manifest``, ``.curator_suppressed``. Each snapshot also copies ``~/.hermes/cron/jobs.json`` as
 ``cron-jobs.json``: the consolidation pass rewrites cron ``skills``/``skill`` references in place, so rollback restores those two
@@ -39,6 +40,19 @@ DEFAULT_KEEP = 2
 # ledger made every snapshot 820MB — and every archive step gunzips the newest snapshot in full, so a pass that pruned 57
 # skills held the CLI prompt for 6 minutes).
 _EXCLUDE_TOP_LEVEL = {".curator_backups", ".hub", ".locks", ".git", ".archive", ".curator_ledger.jsonl"}
+
+# Shared RAG knowledge corpora (``_archeo_shared``, ``_techcontest_shared``, …) live under ~/.hermes/skills but are not
+# skills: they are rebuilt from their own source, so a skills snapshot never protects them — it only inflates every
+# nightly snapshot (measured 2026-12-28: 2.6 GiB tarball, 24,985 files from _techcontest_shared/knowledge_base alone,
+# vs ~0.2 GiB of actual skills). Top-level ``_*_shared`` DIRECTORIES are excluded the same way as ``.git``/``.hub``:
+# never tarred, never staged or rewound by rollback (the live corpus is the only copy that matters and it stays put).
+_SHARED_CORPUS_RE = re.compile(r"^_.+_shared$")
+
+
+def _is_excluded_top_level(entry: Path) -> bool:
+    """Top-level ``skills/`` entry kept entirely out of snapshots and untouched by rollback: the service
+    entries in ``_EXCLUDE_TOP_LEVEL`` plus shared knowledge-corpus directories matching ``_*_shared``."""
+    return entry.name in _EXCLUDE_TOP_LEVEL or (entry.is_dir() and bool(_SHARED_CORPUS_RE.match(entry.name)))
 
 
 def _excluded_member(ti: tarfile.TarInfo) -> bool:
@@ -174,7 +188,7 @@ def snapshot_skills(reason: str = "manual", *, protect_ids: Optional[set[str]] =
     try:
         with tarfile.open(archive, "w:gz", compresslevel=6) as tf:
             for entry in sorted(skills.iterdir()):
-                if entry.name not in _EXCLUDE_TOP_LEVEL:
+                if not _is_excluded_top_level(entry):
                     # arcname relative to skills/ so extraction drops back in cleanly; the filter excludes nested paths too.
                     tf.add(str(entry), arcname=entry.name, recursive=True,
                            filter=lambda ti: None if _excluded_member(ti) else ti)
@@ -436,7 +450,7 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
     moved: list[tuple[Path, Path]] = []
     try:
         for entry in list(skills.iterdir()):
-            if entry.name not in _EXCLUDE_TOP_LEVEL:
+            if not _is_excluded_top_level(entry):
                 shutil.move(str(entry), str(staged / entry.name))
                 moved.append((entry, staged / entry.name))
     except OSError as e:
@@ -449,17 +463,27 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
     try:
         with tarfile.open(archive, "r:gz") as tf:
             # Reject absolute paths and ".." defensively; Python 3.12+ also gets filter='data', older interpreters fall back unfiltered.
+            # Pre-fix snapshots still carry `_*_shared` corpora: those are live state, never rewound — drop such members
+            # before extracting, or an old snapshot overwrites the live corpus with stale bytes and resurrects deleted files.
+            members = []
             for member in tf.getmembers():
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                parts = Path(member.name).parts
+                if member.name.startswith("/") or ".." in parts:
                     raise tarfile.TarError(f"refusing to extract unsafe path: {member.name!r}")
+                # Same predicate as `_is_excluded_top_level`: only a corpus DIRECTORY (or anything inside it) is
+                # skipped — a plain top-level file that happens to be named `_*_shared` is skill content.
+                if parts and _SHARED_CORPUS_RE.match(parts[0]) and (member.isdir() or len(parts) > 1):
+                    continue
+                members.append(member)
             try:
-                tf.extractall(str(skills), filter="data")  # type: ignore[call-arg]
+                tf.extractall(str(skills), members=members, filter="data")  # type: ignore[call-arg]
             except TypeError:
-                tf.extractall(str(skills))  # Python < 3.12 — no filter kwarg
+                tf.extractall(str(skills), members=members)  # Python < 3.12 — no filter kwarg
     except (OSError, tarfile.TarError) as e:
         # A partial extract can leave entries the original tree never had; drop those first or the "restored" tree is skills + a slice of snapshot.
-        keep = _EXCLUDE_TOP_LEVEL | {orig.name for orig, _ in moved}
-        for entry in [e for e in skills.iterdir() if e.name not in keep]:
+        # Excluded top-level entries (service dirs, `_*_shared` corpora) were never staged — they are live state, never extract debris.
+        moved_names = {orig.name for orig, _ in moved}
+        for entry in [e for e in skills.iterdir() if e.name not in moved_names and not _is_excluded_top_level(e)]:
             with contextlib.suppress(OSError):
                 _remove_entry(entry)
         unrestored = _unstage(moved)
