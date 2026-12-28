@@ -1,6 +1,6 @@
 # REPORT-orchestration-depth-fix4 — правки Д-1, Д-2, Н-1, Н-2, Н-3 вердикта содержательной приёмки rev5 (t_35a9a2f3)
 
-**По состоянию на:** 28.12.2026, 08:25 МСК (срез: рабочее дерево карточки t_74accbd8 `/home/hermes/.hermes/hermes-agent/.worktrees/t_74accbd8`, ветка `wt/t_74accbd8`, база `045a4b66d2b` = main).
+**По состоянию на:** 28.12.2026, 08:42 МСК (срез: рабочее дерево карточки t_74accbd8 `/home/hermes/.hermes/hermes-agent/.worktrees/t_74accbd8`, ветка `wt/t_74accbd8`, база `045a4b66d2b` = main).
 **Карточка:** t_74accbd8, профиль 03-software-engineer. **Отчёт:** `REPORT-orchestration-depth-fix4.md`.
 
 **Предмет:** `analysis/orchestration-depth-spec.md`.
@@ -171,12 +171,12 @@ rc=0
 sparse-checkout отказывал в индексации пути). Так же отчёт и лежит в main по предыдущей доработке
 (`REPORT-orchestration-depth-fix3.md`, коммит `ba86b585919` есть в main, хотя правило `.gitignore`
 его тоже покрывает). После второго коммита ветка снова влита в main тем же `ops-card-merge.py` (см.
-§5, main на `30ed45f6263`); `git status --porcelain` в общем дереве → только `?? .hrpath` (не карточки).
+§5). После него ветка влита ещё раз — коммитом с этой правкой текста отчёта (верхушка ветки `wt/t_74accbd8` = верхушка main); `git status --porcelain` в общем дереве → только `?? .hrpath` (не карточки).
 
 ## 5. Итог
 
 - Пять неблокирующих замечаний rev5 сняты одной правкой на каждое: Д-1 (строка 191), Д-2 (примечание в 168), Н-1 (Г-3, 166), Н-2 (Г-15, 178), Н-3 (52).
-- Новая редакция: sha256 `f621ff3a25e65800af686cd6bcce6a3a4dab7a12803d06ce63fa2bcd5ffd8c2f`, 54 342 Б, 292 строки, коммит `0b56f367f6e` в ветке `wt/t_74accbd8` (база main `045a4b66d2b`), `5 insertions(+), 5 deletions(-)`, изменён только `analysis/orchestration-depth-spec.md`. Ветка влита в main и опубликована (`ops-card-merge.py --task t_74accbd8`: `verified: true`, `published: true`; main на `30ed45f6263` после второго коммита с отчётом).
+- Новая редакция: sha256 `f621ff3a25e65800af686cd6bcce6a3a4dab7a12803d06ce63fa2bcd5ffd8c2f`, 54 342 Б, 292 строки, коммит `0b56f367f6e` в ветке `wt/t_74accbd8` (база main `045a4b66d2b`), `5 insertions(+), 5 deletions(-)`, изменён только `analysis/orchestration-depth-spec.md`. Ветка влита в main и опубликована (`ops-card-merge.py --task t_74accbd8`: `verified: true`, `published: true`); коммиты карточки в main: `0b56f367f6e` (правки спеки), `30ed45f6263` (отчёт), затем коммит с этой сверкой текста — верхушка ветки и main совпадают (`git log --oneline -1 wt/t_74accbd8`).
 - Следующий шаг: узкая перепроверка 09-independent-reviewer только этих пяти строк по новому sha256 `f621ff3a…` (редакция уже в main).
 
 пропущено: правка трёх смежных носителей «5 полей» (`analysis/saturation-protocol-spec.md:39`, `analysis/semantic-acceptance-spec.md:48`, `hermes_cli/card_synthesis_gate.py:12`) — по замыслу карточки выбран вариант «примечание в строке 168» (одна правка вместо трёх чужих файлов и правки кода), они остаются на «5 полей». риск: смежные документы дают расхождение порога «5 vs 6 полей» до момента, пока их не обновят по примечанию в строке 168; отчёт добавлен в git через `git add --sparse -f` вопреки `.gitignore:382` — по образцу `REPORT-orchestration-depth-fix3.md`, правило репозитория о служебных REPORT-* не менялось.
