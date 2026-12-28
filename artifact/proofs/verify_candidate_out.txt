@@ -1,0 +1,29 @@
+A before: {"user_version": 6, "integrity": "ok", "items": 632, "recalled_nonnull": 436, "audit_log": 7974}
+A status rc: 0 {"db": "/home/hermes/.hermes/hermes-agent/.worktrees/t_762921f1/verify_candidate/A/memory.db", "integrity": "ok", "counts": {"confirmed": 555, "expired": 1, "invalidated": 25, "rejected": 1, "superseded": 50}, "schema_version": 6, "wal": {"size_bytes": 4152, "journal_size_limit": 33554432, "checkpoint_passive": {"mode": "PASSIVE", "busy": 0, "log_frames": 1, "checkpointed_frames": 1, "wal_bytes_be
+A list-review rc: 0 []
+A wal-truncate rc: 0 {"mode": "TRUNCATE", "busy": 0, "log_frames": 0, "checkpointed_frames": 0, "wal_bytes_before": 4152, "wal_bytes_after": 0}
+A dedup rc: 0 {
+  "mode": "dry-run",
+  "merged_groups": 0,
+  "total_records": 555,
+  "threshold": 0.8,
+  "max_miss": 0.15,
+  "apply_enabled": false,
+  "candidates": []
+}
+B before: {"user_version": 6, "integrity": "ok", "items": 632, "recalled_nonnull": 436, "audit_log": 7974}
+B list-review rc: 0 []
+B dedup rc: 0 {
+  "mode": "dry-run",
+  "merged_groups": 0,
+  "total_records": 555,
+  "threshold": 0.8,
+  "max_miss": 0.15,
+  "apply_enabled": false,
+  "candidates": []
+}
+C schema: 6 module: /home/hermes/.hermes/hermes-agent/.worktrees/t_762921f1/candidate/upgreat-memory/store.py
+C before: {'user_version': 6, 'integrity': 'ok', 'items': 632, 'recalled_nonnull': 436, 'audit_log': 7974}
+C after add: {'user_version': 6, 'integrity': 'ok', 'items': 633, 'recalled_nonnull': 436, 'audit_log': 7975}
+C last_recalled_at: ('2026-12-28T12:41:34.036516+00:00',) recent events: [('recalled',), ('created',), ('recalled',), ('recalled',), ('recalled',)] audit_log: 7976
+FAILS: none
