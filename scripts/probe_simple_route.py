@@ -90,9 +90,9 @@ def _report_card(label: str, row: dict, *, expect_routed: bool) -> None:
             _check(all(fields.get(name) for name in FORM_FIELDS),
                    f"{label}: все пять полей формы заполнены")
     else:
-        _check(model is None, f"{label}: сложный запрос без model_override")
-        _check(provider is None, f"{label}: сложный запрос без provider_override")
-        _check(not has_form, f"{label}: сложный запрос без специальной формы")
+        _check(model is None, f"{label}: без model_override")
+        _check(provider is None, f"{label}: без provider_override")
+        _check(not has_form, f"{label}: без специальной формы")
 
 
 def check_tool_entry() -> None:
@@ -193,6 +193,67 @@ def check_decompose_entry() -> None:
     _report_card(child_ids[1], _row(child_ids[1]), expect_routed=False)
 
 
+def check_swarm_entry() -> None:
+    """Точка входа 4 — свим: пользовательские worker-spec, служебные узлы вне маршрута.
+
+    Карточка t_dd016a65: маршрут применяется к каждому worker-spec только при
+    ``accepted`` и ровно одной карточке решения; root/verifier/synthesizer —
+    зашитые служебные тела, они остаются без пинов и без специальной формы.
+    """
+    print("\n== Точка входа 4: kanban swarm (пользовательские worker-spec) ==")
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm
+
+    compound_body = (
+        "Переведи договор с английского на русский\n"
+        "Извлеки поля ФИО и номер паспорта из документа"
+    )
+    # Свои title/body, отличные от карточек точек входа 1–3: create_task дедуплицирует
+    # живой заголовок и вернул бы чужую карточку (тогда worker[0] был бы не ребёнком root).
+    swarm_simple_title = "Перевести письмо клиенту"
+    swarm_simple_body = "Переведи это письмо клиенту с английского на русский"
+    with kbc.connect() as conn:
+        created = create_swarm(
+            conn,
+            goal="Map the target market and produce a decision memo.",
+            workers=[
+                SwarmWorkerSpec(profile="translator", title=swarm_simple_title,
+                                body=swarm_simple_body),
+                SwarmWorkerSpec(profile="extractor", title="Подготовить документы",
+                                body=compound_body),
+            ],
+            verifier_assignee="reviewer",
+            synthesizer_assignee="writer",
+            created_by="probe-simple-route",
+        )
+    _check(len(created.worker_ids) == 2,
+           f"свим: 2 воркера без нарезки ({created.worker_ids})")
+    if len(created.worker_ids) != 2:
+        return
+    _report_card("worker-simple", _row(created.worker_ids[0]), expect_routed=True)
+    _report_card("worker-compound", _row(created.worker_ids[1]), expect_routed=False)
+    for label, task_id in (("root", created.root_id),
+                           ("verifier", created.verifier_id),
+                           ("synthesizer", created.synthesizer_id)):
+        _report_card(label, _row(task_id), expect_routed=False)
+
+    conn = kbc.connect()
+    try:
+        edges = {
+            "root→worker[0]": kb.parent_ids(conn, created.worker_ids[0]) == [created.root_id],
+            "root→worker[1]": kb.parent_ids(conn, created.worker_ids[1]) == [created.root_id],
+            "workers→verifier": set(kb.parent_ids(conn, created.verifier_id))
+                                == set(created.worker_ids),
+            "verifier→synthesizer": kb.parent_ids(conn, created.synthesizer_id)
+                                    == [created.verifier_id],
+        }
+    finally:
+        conn.close()
+    for edge, ok in edges.items():
+        _check(ok, f"свим: топология {edge} сохранена")
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="simple-route-probe-")
     # Доску пиним во временный каталог ДО импорта kanban_db (правило проб).
@@ -209,6 +270,7 @@ def main() -> int:
         check_tool_entry()
         check_cli_entry()
         check_decompose_entry()
+        check_swarm_entry()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if _failures:
