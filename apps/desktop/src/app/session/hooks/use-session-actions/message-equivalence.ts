@@ -39,6 +39,10 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // Passive kanban completion notice — switches the row from the plain user
+  // bubble to the markdown pipeline (artifact preview card), so a flip must
+  // repaint.
+  'kanbanNotice',
   'hidden',
   'branchGroupId',
   'interim',
@@ -162,7 +166,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // flipping it must repaint (e.g. a previewed final settling onto a sealed
 // interim bubble restores the bar); `queuedTurnStarted` must reach the view's
 // copy because resume seeds session state from it.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted'] as const
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'kanbanNotice'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
