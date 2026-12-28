@@ -615,6 +615,52 @@ def test_rollback_preserves_symlink_to_dir_named_shared_corpus(backup_env, monke
     assert (skills / "_archeo_shared" / "data.bin").read_bytes() == b"LIVE"
 
 
+@pytest.mark.parametrize("case", ["rel_in", "abs_in", "abs_out", "rel_out"])
+def test_rollback_symlink_to_dir_named_shared_corpus_target_classes(backup_env, case):
+    """Д-4 доработка (находка 1): классы целей симлинка `_*_shared`-на-каталог.
+
+    `filter="data"` отвергает симлинк с абсолютной или выходящей за `skills/` целью, поэтому такой
+    симлинк не должен попадать в снимок (исключён, как на базе 308ecfd106d); относительная
+    внутри-`skills` цель — контент и переживает откат. Для всех 4 классов rollback() обязан
+    пройти ok=True, вернуть demo к v1 и оставить ссылку с целью целыми."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="v1")
+    (skills / "kb").mkdir()
+    (skills / "kb" / "data.bin").write_bytes(b"LIVE")
+    if case in ("rel_in", "abs_in"):
+        target_dir = skills / "kb"
+        target = "kb" if case == "rel_in" else str(target_dir)
+    else:
+        target_dir = backup_env["home"] / "elsewhere" / "corpus"
+        target_dir.mkdir(parents=True)
+        (target_dir / "data.bin").write_bytes(b"OUTSIDE")
+        target = str(target_dir) if case == "abs_out" else "../elsewhere/corpus"
+    (skills / "_archeo_shared").symlink_to(target)
+
+    snap = cb.snapshot_skills(reason="snap-target-class")
+    assert snap is not None
+    # The link must survive rollback whether or not it was snapshotted; make the live state different
+    # (keep the link: it is live state for excluded targets) so a restored demo is observable.
+    _write_skill(skills, "demo", body="v2")
+
+    ok, msg, _ = cb.rollback(snap.name)
+    assert ok, msg
+    assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert os.path.islink(skills / "_archeo_shared")
+    assert os.readlink(skills / "_archeo_shared") == target
+    assert (skills / "_archeo_shared" / "data.bin").read_bytes() == (
+        b"LIVE" if case in ("rel_in", "abs_in") else b"OUTSIDE"
+    )
+    if case == "rel_in":
+        with tarfile.open(snap / "skills.tar.gz") as tf:
+            link_members = [m for m in tf.getmembers() if m.name == "_archeo_shared"]
+        assert len(link_members) == 1 and link_members[0].issym()
+    else:
+        with tarfile.open(snap / "skills.tar.gz") as tf:
+            assert not [m for m in tf.getmembers() if m.name == "_archeo_shared"]
+
+
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
     """Tar snapshots must exclude .git, .curator_backups, and .hub (top-level and nested)."""
     cb = backup_env["cb"]

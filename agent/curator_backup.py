@@ -51,8 +51,17 @@ _SHARED_CORPUS_RE = re.compile(r"^_.+_shared$")
 
 def _is_excluded_top_level(entry: Path) -> bool:
     """Top-level ``skills/`` entry kept entirely out of snapshots and untouched by rollback: the service
-    entries in ``_EXCLUDE_TOP_LEVEL`` plus shared knowledge-corpus directories matching ``_*_shared``."""
-    return entry.name in _EXCLUDE_TOP_LEVEL or (entry.is_dir() and not entry.is_symlink() and bool(_SHARED_CORPUS_RE.match(entry.name)))
+    entries in ``_EXCLUDE_TOP_LEVEL`` plus shared knowledge-corpus directories matching ``_*_shared``.
+
+    A ``_*_shared`` SYMLINK is only skill content when its target is relative and inside ``skills/``;
+    an absolute or escaping target stays excluded (extraction with ``filter="data"`` rejects such links,
+    so snapshotting them would make ``rollback()`` fail — the corpus on another disk stays untouched)."""
+    if entry.name in _EXCLUDE_TOP_LEVEL:
+        return True
+    if entry.is_symlink() and _SHARED_CORPUS_RE.match(entry.name):
+        target = os.readlink(entry)
+        return os.path.isabs(target) or ".." in Path(target).parts
+    return entry.is_dir() and bool(_SHARED_CORPUS_RE.match(entry.name))
 
 
 def _excluded_member(ti: tarfile.TarInfo) -> bool:
