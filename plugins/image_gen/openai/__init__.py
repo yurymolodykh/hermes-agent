@@ -10,17 +10,83 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
-    StaticImageGenProvider, collect_source_images, error_factory, image_pixel_size, import_openai,
-    load_image_gen_config, materialize_image, normalize_size, openai_importable, prompt_required_error,
+    StaticImageGenProvider, collect_source_images, error_factory, import_openai,
+    load_image_gen_config, materialize_image, openai_importable, prompt_required_error,
     record_token_usage, resolve_static_model, size_for)
 
 logger = logging.getLogger(__name__)
+
+_SIZE_RE = re.compile(r"^\s*(\d{1,6})\s*[x×]\s*(\d{1,6})\s*$")
+
+
+def normalize_size(value: Any) -> Optional[str]:
+    """``"WxH"`` for a declared size string (``1536x1024``, ``1536×1024``), else None.
+
+    A relay or a caller may hand back a size as text; only a well-formed pair of positive
+    integers is accepted so a junk value never becomes the reported frame size.
+    """
+    if not isinstance(value, str):
+        return None
+    m = _SIZE_RE.match(value)
+    if not m:
+        return None
+    width, height = int(m.group(1)), int(m.group(2))
+    return f"{width}x{height}" if width > 0 and height > 0 else None
+
+
+def _webp_pixel_size(raw: bytes) -> Optional[tuple[int, int]]:
+    """``(width, height)`` from a WEBP header (VP8 / VP8L / VP8X chunk), or None."""
+    if len(raw) < 30:
+        return None
+    kind = raw[12:16]
+    if kind == b"VP8X":  # extended: 24-bit canvas size minus one, little-endian
+        width = int.from_bytes(raw[24:27], "little") + 1
+        height = int.from_bytes(raw[27:30], "little") + 1
+        return width, height
+    if kind == b"VP8 ":
+        if raw[23:26] != b"\x9d\x01\x2a":
+            return None
+        width = int.from_bytes(raw[26:28], "little") & 0x3FFF
+        height = int.from_bytes(raw[28:30], "little") & 0x3FFF
+        return width, height
+    if kind == b"VP8L":
+        if len(raw) < 25 or raw[20] != 0x2F:
+            return None
+        bits = int.from_bytes(raw[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    return None
+
+
+def image_pixel_size(raw: bytes) -> Optional[str]:
+    """``"WxH"`` from an image header (PNG / JPEG / WEBP / GIF), or None if unreadable.
+
+    Header-only: no full decode, so it costs nothing to measure a delivered frame. This is the
+    physical truth a provider should report — a relay that silently downgrades the frame would
+    otherwise let the requested size stand in for the one actually saved (#D2). PNG / JPEG ride
+    the published core header reader (``agent.image_eviction_policy.image_dimensions_from_bytes``).
+    """
+    if not raw:
+        return None
+    dims: Optional[tuple[int, int]] = None
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        dims = _webp_pixel_size(raw)
+    elif len(raw) >= 10 and raw[:3] == b"GIF":
+        dims = (int.from_bytes(raw[6:8], "little"), int.from_bytes(raw[8:10], "little"))
+    else:
+        from agent.image_eviction_policy import image_dimensions_from_bytes
+
+        dims = image_dimensions_from_bytes(raw)
+    if not dims:
+        return None
+    width, height = dims
+    return f"{width}x{height}" if width > 0 and height > 0 else None
 
 # Keep subscription routing independent: Codex does not verify explicit image model selection.
 MODELS = {
