@@ -11,7 +11,10 @@
 (б) настоящий манифест с ``requirements`` → отказы ``missing_key``/``uncovered_key`` сохранены;
 (в) пустой/битый JSON под тем же именем → не манифест, старт не отклонён;
 (г) битый (старший) ``mission-manifest.json`` + валидный ``manifest.json`` того же корня →
-    план берётся из валидного второго (Н-2, t_9c70aff5).
+    план берётся из валидного второго (Н-2, t_9c70aff5);
+(д) два ВАЛИДНЫХ манифеста на одном корне (``mission-manifest.json`` и ``manifest.json``) →
+    побеждает named ``mission-manifest.json`` (приоритет имён, а не свежесть; Н-1 вердикта
+    ``VERDICT-md-enforcement-shadow-corner.md``, t_fdf3daf8).
 """
 
 from __future__ import annotations
@@ -116,7 +119,7 @@ def test_broken_or_empty_manifest_json_is_not_a_mission_manifest(kanban_home, tm
             assert task.status == "running", name
 
 
-def test_named_mission_manifest_wins_over_newer_evidence_manifest(kanban_home, tmp_path):
+def test_named_mission_manifest_wins_over_evidence_manifest(kanban_home, tmp_path):
     """Явный mission-manifest.json не маскируется более свежим manifest.json-доказательством."""
     manifest = json.dumps({"items": [{"key": "К-7"}]}, ensure_ascii=False)
     with kbc.connect() as conn:
@@ -127,6 +130,30 @@ def test_named_mission_manifest_wins_over_newer_evidence_manifest(kanban_home, t
         _attach(conn, parent, tmp_path, "manifest.json", _evidence_map())
         with pytest.raises(ValueError):
             kb.create_task(conn, title="без ключа", assignee="worker", parents=[parent])
+
+
+def test_two_valid_manifests_named_mission_manifest_wins_by_name_priority(kanban_home, tmp_path):
+    """(д) Н-1: оба манифеста валидны — решает порядок имён, а не свежесть.
+
+    ``mission-manifest.json`` (requirements с ключом К-А) и ``manifest.json`` (requirements
+    с ключом К-Б) на одном корне; generic-файл приложен ПОЗЖЕ, чтобы «свежесть» не могла
+    подменить приоритет имён. Возвращать надо документ из ``mission-manifest.json``.
+    """
+    from hermes_cli import kanban_md_enforcement as m
+
+    named = json.dumps({"requirements": [{"key": "К-А", "title": "Named"}]}, ensure_ascii=False)
+    generic = json.dumps({"requirements": [{"key": "К-Б", "title": "Generic"}]}, ensure_ascii=False)
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="два валидных манифеста", assignee="worker")
+        _attach(conn, parent, tmp_path, "mission-manifest.json", named)
+        conn.execute("UPDATE task_attachments SET created_at = created_at - 600 WHERE task_id = ?", (parent,))
+        conn.commit()
+        _attach(conn, parent, tmp_path, "manifest.json", generic)
+
+        result = m._manifest_for_root(conn, parent)
+        assert result is not None, result
+        assert result == json.loads(named), result
+        assert [r["key"] for r in result["requirements"]] == ["К-А"]
 
 
 def test_broken_mission_manifest_does_not_shadow_valid_manifest_json(kanban_home, tmp_path):
