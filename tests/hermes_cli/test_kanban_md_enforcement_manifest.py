@@ -3,13 +3,15 @@
 Живой случай 29.12: карточка-родитель t_6bb57caf приложила ``manifest.json`` — карту
 доказательств «ключ → {path, sha256, size}» без ``requirements``/``items``. Гейт
 ``kanban_md_enforcement`` считал её манифестом миссии, и каждый потомок получал
-``claim_rejected md_enforcement_missing_plan`` (8 отказов за 10 минут у t_2c88e615
-и сигнал ``claim_loop_detected``).
+``claim_rejected md_enforcement_missing_plan`` (12 отказов за 11 минут
+(03:09:45–03:20:47) и ``claim_loop_detected`` в 03:14:14 у t_2c88e615).
 
 Случаи:
 (а) родитель с ``manifest.json`` без ``requirements`` → потомок создаётся и стартует;
 (б) настоящий манифест с ``requirements`` → отказы ``missing_key``/``uncovered_key`` сохранены;
-(в) пустой/битый JSON под тем же именем → не манифест, старт не отклонён.
+(в) пустой/битый JSON под тем же именем → не манифест, старт не отклонён;
+(г) битый (старший) ``mission-manifest.json`` + валидный ``manifest.json`` того же корня →
+    план берётся из валидного второго (Н-2, t_9c70aff5).
 """
 
 from __future__ import annotations
@@ -125,3 +127,31 @@ def test_named_mission_manifest_wins_over_newer_evidence_manifest(kanban_home, t
         _attach(conn, parent, tmp_path, "manifest.json", _evidence_map())
         with pytest.raises(ValueError):
             kb.create_task(conn, title="без ключа", assignee="worker", parents=[parent])
+
+
+def test_broken_mission_manifest_does_not_shadow_valid_manifest_json(kanban_home, tmp_path):
+    """Н-2: битый (старший) mission-manifest.json не гасит валидный manifest.json того же корня."""
+    from hermes_cli import kanban_md_enforcement as m
+
+    manifest = json.dumps({"requirements": [{"key": "К-1", "title": "T"}]}, ensure_ascii=False)
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="теневой угол", assignee="worker")
+        _attach(conn, parent, tmp_path, "mission-manifest.json", "{not json")
+        conn.execute("UPDATE task_attachments SET created_at = created_at - 600 WHERE task_id = ?", (parent,))
+        conn.commit()
+        _attach(conn, parent, tmp_path, "manifest.json", manifest)
+        assert m._manifest_for_root(conn, parent) == json.loads(manifest)
+        assert kb.complete_task(conn, parent, summary="готово")
+        # fail-closed: ребёнок без ключа отклоняется по плану из валидного manifest.json
+        with pytest.raises(ValueError) as excinfo:
+            kb.create_task(conn, title="без ключа", assignee="worker", parents=[parent])
+        assert "без ключа требования" in str(excinfo.value)
+        # в triage создаётся, но старт отклоняется по ключу
+        keyless = kb.create_task(conn, title="без ключа в triage", assignee="worker",
+                                 parents=[parent], triage=True)
+        conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (keyless,))
+        conn.commit()
+        assert kb.claim_task(conn, keyless) is None
+        reasons = [(e.payload or {}).get("reason") for e in kb.list_events(conn, keyless)
+                   if e.kind == "claim_rejected"]
+        assert "md_enforcement_missing_key" in reasons

@@ -74,17 +74,26 @@ def _is_mission_manifest(value: Any) -> bool:
 
 
 def _manifest_for_root(conn, root_id: str) -> dict[str, Any] | None:
-    row = _attachment(conn, root_id, ("mission-manifest.json", "manifest.json"))
-    if row is None:
-        return None
-    text = _read_attachment(row)
-    if not text:
-        return None
-    try:
-        value = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    return value if _is_mission_manifest(value) else None
+    """First name in priority order that actually passes ``_is_mission_manifest``.
+
+    A broken/invalid ``mission-manifest.json`` must not shadow a valid
+    ``manifest.json`` on the same root (t_9c70aff5, note Н-2): only a VALID
+    named manifest beats a valid generic one.
+    """
+    for name in ("mission-manifest.json", "manifest.json"):
+        row = _attachment(conn, root_id, (name,))
+        if row is None:
+            continue
+        text = _read_attachment(row)
+        if not text:
+            continue
+        try:
+            value = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if _is_mission_manifest(value):
+            return value
+    return None
 
 def _mission_context(conn, task_id, start_ids=None) -> list[tuple[str, dict[str, Any]]]:
     """Find every readable mission manifest attached to ``start_ids`` (default:
