@@ -501,7 +501,7 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
                 # A symlink with an absolute or escaping target is refused by filter="data" and would
                 # abort the whole rollback; skip it like the other excluded members instead.
                 if (member.issym() or member.islnk()) and _link_escapes_skills(member, skills):
-                    logger.info("Curator rollback: skipping escaping link %s -> %s", member.name, member.linkname)
+                    logger.warning("Curator rollback: skipping escaping link %s -> %s", member.name, member.linkname)
                     continue
                 members.append(member)
             try:

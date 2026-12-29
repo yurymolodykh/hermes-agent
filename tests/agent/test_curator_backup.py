@@ -699,6 +699,13 @@ def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, cas
     else:
         assert os.path.islink(skills / "_archeo_shared")
         assert os.readlink(skills / "_archeo_shared") == ("kb" if case == "chain_rel" else "link_out")
+        if case == "chain_rel":
+            # Escaping link member `kb -> ../elsewhere/corpus` is skipped on extract (logged as warning),
+            # so after ok=True the rollback leaves `_archeo_shared -> kb` dangling: `kb` is gone.
+            assert not os.path.lexists(skills / "kb")
+        else:
+            # Так же `link_out -> <abs>`: выходящая ссылка, пропущена при извлечении (warning)
+            assert not os.path.lexists(skills / "link_out")
 
 
 def test_snapshot_excludes_git_and_curator_backups_and_hub(backup_env):
