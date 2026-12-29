@@ -595,15 +595,15 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
             with boundary() if boundary else nullcontext():
                 return kanban_db.create_task(conn, created_by=created_by, board=board, **kwargs)
 
-        task_id = _create(**payload_data)
-        extra_ids: list[str] = []
-        if route is not None:
-            if route["form_gate"]["blocked"]:
-                with kanban_db.write_txn(conn):
-                    kanban_db._append_event(conn, task_id, "form_gate_overridden",
-                                            _simple_route.override_event(route))
-            extra_ids = [_create(**kwargs) for kwargs in _simple_route.remaining_kwargs(
-                route, payload.model_dump(exclude={"force_form"}))]
+        if route is None:
+            task_id = _create(**payload_data)
+            extra_ids: list[str] = []
+        else:
+            task_id, extra_ids = _simple_route.create_route_cards(
+                conn, route, payload.model_dump(exclude={"force_form"}), _create,
+                write_txn=kanban_db.write_txn,
+                find_duplicate_id=kanban_db._find_live_duplicate_by_title,
+                append_event=kanban_db._append_event)
         for _tid in [task_id, *extra_ids]:
             _subscribe_customer(conn, _tid, created_by)
         task = kanban_db.get_task(conn, task_id)

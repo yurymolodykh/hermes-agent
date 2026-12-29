@@ -17,11 +17,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import logging
 import sqlite3
 import time
 from typing import Any, Iterable, Optional
 
 from hermes_cli import kanban_db as kb
+
+log = logging.getLogger(__name__)
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
 
@@ -65,15 +68,26 @@ def _route_worker_spec(spec: SwarmWorkerSpec) -> tuple[str, str, Optional[str], 
     воркера на несколько карточек сломала бы топологию графа (verifier ждёт
     фиксированный список ``worker_ids``). Служебные узлы (root/verifier/
     synthesizer) создаются зашитыми телами и сюда не попадают. Возвращает
-    ``(title, body, model_override, provider_override)``; без маршрута —
-    исходный spec и ``None``-пины.
-    """
-    from hermes_cli import simple_route as _simple_route
+    ``(title, body, model_override, provider_override)``; без маршрута — исходный
+    spec и ``None``-пины.
 
-    decision = _simple_route.decide_simple_route(spec.title, spec.body)
+    Заголовок узла — всегда ``spec.title`` (t_0e9d6fd3, Д-2б F1): это идентификатор
+    узла графа, и ``create_task`` дедуплицирует по нормализованному заголовку —
+    подмена усечённым из тела схлопывала worker-карточки с общим префиксом в один
+    id. Маршрут даёт телу специальную форму и пины. Исключение классификатора —
+    fail-open: узел создаётся как прежде (без маршрута).
+    """
+    try:
+        from hermes_cli import simple_route as _simple_route
+
+        decision = _simple_route.decide_simple_route(spec.title, spec.body)
+    except Exception:
+        log.warning("kanban swarm: simple route failed for worker %r — legacy spec", spec.title,
+                    exc_info=True)
+        return spec.title, spec.body or "", None, None
     if decision.accepted and len(decision.cards) == 1:
         card = decision.cards[0]
-        return card.title, card.body, card.model_override, card.provider_override
+        return spec.title, card.body, card.model_override, card.provider_override
     return spec.title, spec.body or "", None, None
 
 
@@ -228,24 +242,32 @@ def _create_swarm_uncommitted(
             return SwarmCreated(root, worker_ids, str(verifier_id), str(synthesizer_id))
 
     context_suffix = _swarm_context(root, goal)
+    existing_ids = {r["id"] for r in conn.execute("SELECT id FROM tasks").fetchall()}
     worker_ids = []
     for spec in worker_specs:
         title, body, model_override, provider_override = _route_worker_spec(spec)
-        worker_ids.append(
-            kb.create_task(
-                conn,
-                title=title,
-                body=body + context_suffix,
-                assignee=spec.profile,
-                parents=[root],
-                priority=spec.priority or priority,
-                skills=spec.skills or None,
-                max_runtime_seconds=spec.max_runtime_seconds,
-                model_override=model_override,
-                provider_override=provider_override,
-                **common,
-            )
+        worker_id = kb.create_task(
+            conn,
+            title=title,
+            body=body + context_suffix,
+            assignee=spec.profile,
+            parents=[root],
+            priority=spec.priority or priority,
+            skills=spec.skills or None,
+            max_runtime_seconds=spec.max_runtime_seconds,
+            model_override=model_override,
+            provider_override=provider_override,
+            **common,
         )
+        # create_task дедуплицирует живой заголовок и возвращает существующую
+        # карточку без ребра root→worker: для узла свима это не успех, а дубль id
+        # в worker_ids ломает parents=worker_ids у verifier'а (t_0e9d6fd3, Д-2б F1).
+        if worker_id in worker_ids or worker_id in existing_ids:
+            raise ValueError(
+                f"worker {spec.profile!r}: карточка не создана — create_task вернул "
+                f"существующую карточку {worker_id} (дубль заголовка «{title[:80]}»)"
+            )
+        worker_ids.append(worker_id)
     verifier = kb.create_task(
         conn,
         title=verifier_title,
