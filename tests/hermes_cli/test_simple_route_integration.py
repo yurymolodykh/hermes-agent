@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -372,14 +373,40 @@ def test_cli_create_two_long_orders_sharing_prefix_do_not_collapse(board):
 # --- Д-2h (t_53ac6c53): CLI plain-дубль заголовка — явный сигнал, не чужая карточка ---
 
 
-def _foreign_live_card() -> str:
-    """Живая чужая карточка «Перевести абзац» (assignee=writer) на временной доске."""
+def _foreign_live_card(title: str = "Перевести абзац") -> str:
+    """Живая чужая карточка (assignee=writer) на временной доске."""
     conn = kbc.connect()
     try:
-        return kb.create_task(conn, title="Перевести абзац",
+        return kb.create_task(conn, title=title,
                               body="чужая живая карточка", assignee="writer")
     finally:
         conn.close()
+
+
+#: Подставной card-fit.py с фиксированным rc (тот же драйвер, что в
+#: ``tests/hermes_cli/test_card_form_gate.py``): rc=2 → SPLIT → гейт заблокирован.
+FAKE_CARD_FIT = """import sys
+rc = int(sys.argv[1])
+sys.stdin.read()
+print("fake card-fit: rc=%d" % rc)
+sys.exit(rc)
+"""
+
+
+@pytest.fixture
+def fake_card_fit(tmp_path, monkeypatch):
+    def _make(rc: int) -> None:
+        driver = tmp_path / f"card-fit-fake-{rc}.py"
+        driver.write_text(FAKE_CARD_FIT, encoding="utf-8")
+        script = tmp_path / "card-fit.py"
+        script.write_text(
+            f"#!{sys.executable}\nimport runpy, sys\n"
+            f"sys.argv = [{str(driver)!r}, {rc!r}] + sys.argv[1:]\n"
+            f"runpy.run_path({str(driver)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_CARD_FIT_SCRIPT", str(script))
+    return _make
 
 
 def _foreign_snapshot(foreign: str) -> dict:
@@ -413,6 +440,50 @@ def test_cli_create_plain_duplicate_title_json_signals_dedup_not_foreign_card(bo
     assert payload.get("duplicate_of") == foreign
     assert payload.get("created_ids") == []
     assert foreign not in (payload.get("simple_route") or {}).get("created_ids", [])
+
+    assert _foreign_snapshot(foreign) == before, "чужая карточка изменена путём дедупа"
+    conn = kbc.connect()
+    try:
+        n_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+    finally:
+        conn.close()
+    assert n_tasks == 1, "plain-дубль не должен создавать новую строку"
+    # Н-1 вердикта t_ba153980: событие form_gate_overridden и notify-подписка здесь
+    # недостижимы (force_form=False, no_notify=True в _cli_namespace) — контракт
+    # «на чужую карточку они не пишутся» проверяется в
+    # test_cli_create_plain_duplicate_force_form_and_notify_leave_foreign_card_untouched,
+    # где обе ветки достижимы.
+
+
+def test_cli_create_plain_duplicate_force_form_and_notify_leave_foreign_card_untouched(
+        board, capsys, fake_card_fit):
+    """Д-2i (Н-1 вердикта t_ba153980): дубль с ``--force-form`` и notify-адресом —
+    обе ветки, вакуумные в json-кейсе Д-2h, здесь достижимы: общий гейт заблокирован
+    (подставной card-fit rc=2 → SPLIT), ``force_form=True`` его обходит, адрес подписки
+    задан явно. Контракт: раз создания не было — событие ``form_gate_overridden``
+    на чужую карточку не записано, notify-подписка не повешена, чужая карточка не изменена."""
+    from hermes_cli import kanban as kanban_cli
+
+    # Заголовок вне короткого маршрута (иначе маршрут подменил бы тело формой и
+    # сработал бы простой гейт, который по построению PASS) — блокирует общий порог.
+    foreign = _foreign_live_card(title="Архитектура микросервиса")
+    before = _foreign_snapshot(foreign)
+    fake_card_fit(2)
+
+    rc = kanban_cli._cmd_create(_cli_namespace(
+        title="Архитектура микросервиса",
+        body="Разработай архитектуру микросервиса и напиши код деплоя",
+        json=True, force_form=True, no_notify=False,
+        notify_platform="telegram", notify_chat_id="111",
+    ))
+    out = capsys.readouterr().out
+
+    assert rc != 0, f"plain-дубль не должен возвращать rc=0 (получено {rc})"
+    payload = json.loads(out)
+    assert payload.get("deduped") is True
+    assert payload.get("duplicate_of") == foreign
+    assert payload.get("created_ids") == []
+    assert payload.get("notify_subscribed") is False
 
     assert _foreign_snapshot(foreign) == before, "чужая карточка изменена путём дедупа"
     conn = kbc.connect()
