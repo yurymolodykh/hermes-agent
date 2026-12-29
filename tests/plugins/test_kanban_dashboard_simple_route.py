@@ -348,3 +348,30 @@ def test_unauthenticated_post_to_mounted_dashboard_api_is_401():
                     delattr(web_server.app.state, name)
             else:
                 setattr(web_server.app.state, name, prev)
+
+
+def test_single_simple_input_duplicate_title_is_409_not_foreign_200(client):
+    """Д-2f Н-4: одиночный вход с уже занятым заголовком — 409, а не 200 с чужой карточкой."""
+    conn = kbc.connect()
+    try:
+        foreign = kb.create_task(
+            conn, title=SIMPLE_TITLE, body="чужая живая карточка", assignee="writer")
+        before = dict(conn.execute(
+            "SELECT title, body, assignee, model_override FROM tasks WHERE id = ?",
+            (foreign,)).fetchone())
+    finally:
+        conn.close()
+
+    r = client.post(TASKS_URL, json={"title": SIMPLE_TITLE, "body": SIMPLE_BODY})
+    assert r.status_code == 409, r.text
+    assert foreign in r.json()["detail"]
+    conn = kbc.connect()
+    try:
+        after = dict(conn.execute(
+            "SELECT title, body, assignee, model_override FROM tasks WHERE id = ?",
+            (foreign,)).fetchone())
+        count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+    finally:
+        conn.close()
+    assert after == before
+    assert count == 1

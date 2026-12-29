@@ -599,11 +599,18 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
             task_id = _create(**payload_data)
             extra_ids: list[str] = []
         else:
-            task_id, extra_ids = _simple_route.create_route_cards(
-                conn, route, payload.model_dump(exclude={"force_form"}), _create,
+            task_id, extra_ids, deduped = _simple_route.create_route_cards(
+                conn, route, payload_data, _create,
                 write_txn=kanban_db.write_txn,
                 find_duplicate_id=kanban_db._find_live_duplicate_by_title,
                 append_event=kanban_db._append_event)
+            if deduped:
+                # Д-2f Н-4: одиночный вход схлопнулся по дедупу заголовка с чужой живой
+                # карточкой — это не новое создание, а конфликт; 200 с чужим id сделал бы
+                # чужую карточку ответом на заказ.
+                raise _conflict(
+                    f"карточка с заголовком «{(payload_data.get('title') or '')[:80]}» уже есть "
+                    f"в работе: {task_id}; новый заказ не создан")
         for _tid in [task_id, *extra_ids]:
             _subscribe_customer(conn, _tid, created_by)
         task = kanban_db.get_task(conn, task_id)

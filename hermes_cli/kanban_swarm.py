@@ -283,6 +283,14 @@ def _create_swarm_uncommitted(
         skills=["requesting-code-review"],
         **common,
     )
+    # Служебные узлы свима — не дедуплицируемые с worker-ом (Д-2f Н-2, t_0e9d6fd3):
+    # worker-spec с заголовком по умолчанию verifier'а («Verify swarm outputs») делал
+    # verifier его собственной карточкой, и гейт свима терял отдельный решающий узел.
+    if verifier in worker_ids or verifier in existing_ids:
+        raise ValueError(
+            f"verifier: карточка не создана — create_task вернул существующую карточку {verifier} "
+            f"(дубль заголовка «{verifier_title[:80]}»)"
+        )
     synthesizer = kb.create_task(
         conn,
         title=synthesizer_title,
@@ -297,6 +305,11 @@ def _create_swarm_uncommitted(
         skills=["humanizer"],
         **common,
     )
+    if synthesizer in worker_ids or synthesizer in existing_ids or synthesizer == verifier:
+        raise ValueError(
+            f"synthesizer: карточка не создана — create_task вернул существующую карточку "
+            f"{synthesizer} (дубль заголовка «{synthesizer_title[:80]}»)"
+        )
 
     created = SwarmCreated(root, worker_ids, verifier, synthesizer)
     post_blackboard_update(conn, root, author=created_by, key="topology", value=created.as_dict() | {"goal": goal})

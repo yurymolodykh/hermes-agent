@@ -317,3 +317,53 @@ def test_decompose_simple_child_keeps_explicit_child_pin(board):
     assert row["provider_override"] == "halogen"
     # Форма применяется, пин — явный.
     assert FORM_MARKER in row["body"]
+
+# --- Д-2f Н-1 (t_609e3159): CLI-шов сохраняет заголовок вызывающего ----------
+
+CLI_LONG_PREFIX = (
+    "Перевод и извлечение реквизитов из договоров поставки подрядчикам по проекту (партия"
+)
+
+
+def test_cli_create_keeps_caller_title_verbatim_for_simple_task(board):
+    """Н-1: ``hermes kanban create`` не переписывает заголовок вызывающего заголовком формы."""
+    from hermes_cli import kanban as kanban_cli
+
+    caller_title = CLI_LONG_PREFIX + " договоров, приложение №1 к заявке)"
+    assert len(caller_title) > 80
+    rc = kanban_cli._cmd_create(_cli_namespace(
+        title=caller_title,
+        body="Переведи этот абзац с английского на русский",
+    ))
+    assert rc == 0
+    conn = kbc.connect()
+    try:
+        row = conn.execute(
+            "SELECT id, title, model_override FROM tasks WHERE title = ?",
+            (caller_title,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["title"] == caller_title
+    assert row["model_override"] == SIMPLE_ROUTE_MODEL
+
+
+def test_cli_create_two_long_orders_sharing_prefix_do_not_collapse(board):
+    """Н-1: два разных длинных заказа через CLI — две карточки, а не одна чужая."""
+    from hermes_cli import kanban as kanban_cli
+
+    title_a = CLI_LONG_PREFIX + " договоров, приложение №1 к заявке)"
+    title_b = CLI_LONG_PREFIX + " договоров, приложение №2 к заявке)"
+    assert len(title_a) > 80 and len(title_b) > 80 and title_a != title_b
+    assert kanban_cli._cmd_create(_cli_namespace(
+        title=title_a, body="Переведи этот абзац с английского на русский")) == 0
+    assert kanban_cli._cmd_create(_cli_namespace(
+        title=title_b, body="Переведи этот абзац с английского на русский")) == 0
+    conn = kbc.connect()
+    try:
+        rows = conn.execute("SELECT id, title FROM tasks ORDER BY created_at").fetchall()
+    finally:
+        conn.close()
+    assert [r["title"] for r in rows] == [title_a, title_b]
+    assert len({r["id"] for r in rows}) == 2

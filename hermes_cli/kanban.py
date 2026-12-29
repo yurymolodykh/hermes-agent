@@ -531,9 +531,17 @@ def _cmd_create(args: argparse.Namespace) -> int:
     title = args.title
     model_override = getattr(args, "model_override", None)
     provider_override = getattr(args, "provider_override", None)
+    _route_titles: list[str] = []
     if _route_cards:
         _primary = _route_cards[0]
-        title = _primary.title
+        # Заголовок вызывающего сохраняется дословно, когда нарезки нет; при нарезке —
+        # заголовок карточки с различителем «(i/n)» (общий различитель с дашборд-швом,
+        # Д-2а F1 / Д-2f Н-1): подмена заголовка вызывающего схлопывала разные заказы.
+        _route_titles = [
+            _simple_route.route_card_title(_route, _route_cards, index, args.title)
+            for index in range(1, len(_route_cards) + 1)
+        ]
+        title = _route_titles[0]
         body = _primary.body
         model_override = _primary.model_override
         provider_override = _primary.provider_override
@@ -628,9 +636,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
             # Автоматическая нарезка: остальные карточки составного входа — те же
             # параметры, каждая со своей специальной формой; idempotency_key не
             # наследуется (ключ принадлежит запросу, а не карточке нарезки).
-            for _card in _route_cards[1:]:
+            for _index, _card in enumerate(_route_cards[1:], start=2):
                 _split_ids.append(kb.create_task(
-                    conn, title=_card.title, body=_card.body, assignee=args.assignee,
+                    conn, title=_route_titles[_index - 1], body=_card.body, assignee=args.assignee,
                     created_by=args.created_by or _profile_author(),
                     workspace_kind=ws_kind, workspace_path=ws_path, branch_name=branch_name,
                     project_id=getattr(args, "project", None), tenant=args.tenant,

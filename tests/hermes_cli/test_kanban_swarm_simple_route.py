@@ -215,3 +215,42 @@ def test_swarm_route_classifier_exception_falls_back_to_legacy_spec(tmp_path, mo
     assert card.model_override is None
     assert (card.body or "").startswith(SIMPLE_BODY)  # тело spec + context_suffix
     assert FORM_MARKER not in (card.body or "")
+
+
+# --- Д-2f Н-2 (t_609e3159): служебные узлы свима не схлопываются с worker-ом ---
+
+
+def test_worker_titled_like_verifier_does_not_swallow_verifier_node(tmp_path):
+    """Н-2: worker с заголовком по умолчанию verifier'а — ошибка свима, не дубль id."""
+    import pytest
+
+    with pytest.raises(ValueError, match="verifier"):
+        _make_swarm(tmp_path, [
+            SwarmWorkerSpec(
+                profile="reviewer", title="Verify swarm outputs",
+                body="Review every worker handoff and answer."),
+        ])
+    conn = kbc.connect(tmp_path / "kanban.db")
+    try:
+        # Частичный граф откачен: ни root, ни worker не остались в живых.
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_synthesizer_colliding_with_existing_card_is_swarm_error(tmp_path):
+    """Н-2: synthesizer, совпавший с чужой живой карточкой по заголовку, — ошибка свима."""
+    import pytest
+
+    foreign = _seed_card(tmp_path, "Synthesize swarm outputs")
+    with pytest.raises(ValueError, match="synthesizer"):
+        _make_swarm(tmp_path, [
+            SwarmWorkerSpec(profile="translator", title=SIMPLE_TITLE, body=SIMPLE_BODY),
+        ])
+    conn = kbc.connect(tmp_path / "kanban.db")
+    try:
+        again = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE id = ?", (foreign,)).fetchone()[0]
+    finally:
+        conn.close()
+    assert again == 1

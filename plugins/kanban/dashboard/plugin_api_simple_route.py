@@ -17,14 +17,11 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Optional
 
 log = logging.getLogger(__name__)
 
-#: Предел длины заголовка карточки нарезки (тот же, что в ``simple_card_form.plan_simple_cards``).
-_TITLE_LIMIT = 80
-_TRAILING_SPLIT = re.compile(r"\s*\(\d+/\d+\)\s*$")
+from hermes_cli import simple_route  # единственный импорт модуля: различитель заголовка общий с CLI (Д-2f Н-1)
 
 
 class SimpleFormRefusal(ValueError):
@@ -77,26 +74,15 @@ def _prepare(payload_data: dict, *, force_form: bool) -> Optional[dict]:
 
 
 def _split_title(card_title: str, index: int, total: int) -> str:
-    """Заголовок карточки нарезки с различителем «(i/n)».
-
-    ``plan_simple_cards`` обрезает длинный заголовок до 77 + «…» (и может срезать уже
-    добавленный «(i/n)»); различитель возвращаем в пределах того же предела 80 символов,
-    чтобы две карточки одной нарезки не делили нормализованный заголовок (Д-2а F1/F2).
-    """
-    title = " ".join((card_title or "").split())
-    suffix = f" ({index}/{total})"
-    base = _TRAILING_SPLIT.sub("", title).rstrip("…").rstrip()
-    if len(base) + len(suffix) > _TITLE_LIMIT:
-        base = base[: _TITLE_LIMIT - len(suffix)].rstrip()
-    return base + suffix
+    """Заголовок карточки нарезки с различителем «(i/n)» — общий с CLI-швом (Д-2f Н-1)."""
+    return simple_route.split_card_title(card_title, index, total)
 
 
 def _card_title(route: dict, index: int, payload_data: dict) -> str:
     """Заголовок карточки маршрута: нарезка — с различителем, одиночная — заголовок вызывающего."""
-    cards = route["cards"]
-    if not route["decision"].split and len(cards) == 1:
-        return payload_data.get("title") or ""
-    return _split_title(cards[index - 1].title, index, len(cards))
+    return simple_route.route_card_title(
+        route["decision"], route["cards"], index, payload_data.get("title") or "",
+    )
 
 
 def primary_kwargs(route: dict, payload_data: dict) -> dict:
@@ -172,7 +158,7 @@ def _duplicate_ids(conn, kwargs_list: list[dict], find_duplicate_id) -> set[str]
 def create_route_cards(
     conn, route: dict, payload_data: dict, create,
     *, write_txn, find_duplicate_id, append_event,
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], bool]:
     """Карточки простого маршрута одной транзакцией ``write_txn(conn)`` (t_0e9d6fd3).
 
     Сбой любой карточки нарезки откатывает ВЕСЬ блок (первичная не остаётся сиротой —
@@ -180,25 +166,31 @@ def create_route_cards(
     ``allow_duplicate_title`` и проверка, что ``create_task`` вернул НОВЫЙ id, а не чужую
     живую карточку по дедупу заголовка (Д-2а F1/F2). Повтор запроса с тем же
     ``idempotency_key`` возвращает уже созданную первичную карточку и не плодит нарезку.
+
+    Возвращает ``(task_id, extra_ids, deduped)``: ``deduped=True`` — одиночный вход
+    (``split=False``) схлопнулся по дедупу заголовка с живой ЧУЖОЙ карточкой, это не новое
+    создание (Д-2f Н-4): вызывающий обязан отличить его от «создано», не подписывать
+    заказчика на чужую карточку и не писать на неё событие обхода гейта.
     """
     kwargs_list = route_card_kwargs(route, payload_data)
     replay_id = _idempotent_replay_id(conn, kwargs_list[0].get("idempotency_key"))
     if replay_id is not None:
-        return replay_id, []
+        return replay_id, [], False
     split = bool(route["decision"].split)
     with write_txn(conn):
-        duplicate_ids = _duplicate_ids(conn, kwargs_list, find_duplicate_id) if split else set()
+        duplicate_ids = _duplicate_ids(conn, kwargs_list, find_duplicate_id)
         task_id = create(**kwargs_list[0])
+        deduped = (not split) and task_id in duplicate_ids
         if split:
             assert_route_card_new(task_id, duplicate_ids, kwargs_list[0])
-        if route["form_gate"]["blocked"]:
+        if route["form_gate"]["blocked"] and not deduped:
             append_event(conn, task_id, "form_gate_overridden", override_event(route))
         extra_ids: list[str] = []
         for kwargs in kwargs_list[1:]:
             extra_id = create(**kwargs)
             assert_route_card_new(extra_id, duplicate_ids | set(extra_ids), kwargs)
             extra_ids.append(extra_id)
-    return task_id, extra_ids
+    return task_id, extra_ids, deduped
 
 
 def override_event(route: dict) -> dict:

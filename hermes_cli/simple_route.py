@@ -126,6 +126,39 @@ def _resolve_pins(
     return resolve_simple_route_pin()
 
 
+#: Предел длины заголовка карточки нарезки (тот же, что в ``simple_card_form.plan_simple_cards``).
+CARD_TITLE_LIMIT = 80
+_TRAILING_SPLIT_RE = re.compile(r"\s*\(\d+/\d+\)\s*$")
+
+
+def split_card_title(card_title: str, index: int, total: int) -> str:
+    """Заголовок карточки нарезки с различителем «(i/n)».
+
+    ``plan_simple_cards`` обрезает длинный заголовок до 77 + «…» (и может срезать уже
+    добавленный «(i/n)»); различитель возвращаем в пределах того же предела 80 символов,
+    чтобы две карточки одной нарезки не делили нормализованный заголовок (Д-2а F1/F2).
+    """
+    title = " ".join((card_title or "").split())
+    suffix = f" ({index}/{total})"
+    base = _TRAILING_SPLIT_RE.sub("", title).rstrip("…").rstrip()
+    if len(base) + len(suffix) > CARD_TITLE_LIMIT:
+        base = base[: CARD_TITLE_LIMIT - len(suffix)].rstrip()
+    return base + suffix
+
+
+def route_card_title(decision: SimpleRouteDecision, cards, index: int, caller_title: str) -> str:
+    """Заголовок карточки маршрута: нарезка — с различителем, одиночная — заголовок вызывающего.
+
+    Заголовок вызывающего — идентификатор заказа, и ``create_task`` дедуплицирует по
+    нормализованному заголовку: подмена его заголовком формы схлопывала разные заказы в
+    один id (Д-2а F1, шов дашборда и шов CLI — Д-2f Н-1).
+    """
+    cards = list(cards)
+    if not decision.split and len(cards) == 1:
+        return caller_title or ""
+    return split_card_title(cards[index - 1].title, index, len(cards))
+
+
 def _truncate(text: str, limit: int = 70) -> str:
     text = " ".join((text or "").split())
     if len(text) <= limit:
