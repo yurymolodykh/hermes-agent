@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import logging
 import os
 import sys
 import tarfile
@@ -662,7 +663,7 @@ def test_rollback_symlink_to_dir_named_shared_corpus_target_classes(backup_env, 
 
 
 @pytest.mark.parametrize("case", ["chain_rel", "chain_abs", "nested_abs"])
-def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, case):
+def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, case, caplog):
     """Остаточный класс замечания 2 приёмки Д-4: симлинк с абсолютной/выходящей целью вне `filter="data"`-отказа.
 
     `filter="data"` отвергает ЛЮБОЙ абсолютный/выходящий симлинк (не только top-level `_*_shared`), и
@@ -690,7 +691,8 @@ def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, cas
     assert snap is not None
     _write_skill(skills, "demo", body="v2")
 
-    ok, msg, _ = cb.rollback(snap.name)
+    with caplog.at_level(logging.WARNING, logger="agent.curator_backup"):
+        ok, msg, _ = cb.rollback(snap.name)
     assert ok, msg
     assert "v1" in (skills / "demo" / "SKILL.md").read_text(encoding="utf-8")
     assert (ext / "data.bin").read_bytes() == b"OUTSIDE", "внешний каталог вне skills/ не тронут"
@@ -703,6 +705,15 @@ def test_rollback_skips_symlink_with_absolute_or_escaping_target(backup_env, cas
             # Escaping link member `kb -> ../elsewhere/corpus` is skipped on extract (logged as warning),
             # so after ok=True the rollback leaves `_archeo_shared -> kb` dangling: `kb` is gone.
             assert not os.path.lexists(skills / "kb")
+            # Потеря ссылки обязана быть видна: запись уровня WARNING с текстом пропуска и именем `kb`
+            # (находка 1 вердикта VERDICT-curator-dangling-link.md — мутация warning→info роняет тест).
+            assert any(
+                r.name == "agent.curator_backup"
+                and r.levelno == logging.WARNING
+                and "skipping escaping link" in r.getMessage()
+                and "kb" in r.getMessage()
+                for r in caplog.records
+            ), "пропуск выходящей ссылки kb при откате обязан быть виден записью WARNING"
         else:
             # Так же `link_out -> <abs>`: выходящая ссылка, пропущена при извлечении (warning)
             assert not os.path.lexists(skills / "link_out")
