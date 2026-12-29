@@ -52,7 +52,6 @@ def prepare(payload_data: dict, *, force_form: bool) -> Optional[dict]:
 
 
 def _prepare(payload_data: dict, *, force_form: bool) -> Optional[dict]:
-    from hermes_cli import simple_route
     from hermes_cli.simple_card_form import check_simple_card_form, simple_form_rejection_message
 
     decision = simple_route.decide_simple_route(
