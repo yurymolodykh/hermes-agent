@@ -367,3 +367,80 @@ def test_cli_create_two_long_orders_sharing_prefix_do_not_collapse(board):
         conn.close()
     assert [r["title"] for r in rows] == [title_a, title_b]
     assert len({r["id"] for r in rows}) == 2
+
+
+# --- Д-2h (t_53ac6c53): CLI plain-дубль заголовка — явный сигнал, не чужая карточка ---
+
+
+def _foreign_live_card() -> str:
+    """Живая чужая карточка «Перевести абзац» (assignee=writer) на временной доске."""
+    conn = kbc.connect()
+    try:
+        return kb.create_task(conn, title="Перевести абзац",
+                              body="чужая живая карточка", assignee="writer")
+    finally:
+        conn.close()
+
+
+def _foreign_snapshot(foreign: str) -> dict:
+    conn = kbc.connect()
+    try:
+        return dict(conn.execute(
+            "SELECT title, body, assignee, status, origin_platform, origin_chat_id "
+            "FROM tasks WHERE id = ?", (foreign,)).fetchone())
+    finally:
+        conn.close()
+
+
+def test_cli_create_plain_duplicate_title_json_signals_dedup_not_foreign_card(board, capsys):
+    """Д-2h: plain-дубль заголовка (split=False) в CLI --json — ``deduped: true``,
+    ``created_ids`` без чужого id, rc ненулевой; чужая карточка не изменена."""
+    from hermes_cli import kanban as kanban_cli
+
+    foreign = _foreign_live_card()
+    before = _foreign_snapshot(foreign)
+
+    rc = kanban_cli._cmd_create(_cli_namespace(
+        title="Перевести абзац",
+        body="Переведи этот абзац с английского на русский",
+        json=True,
+    ))
+    out = capsys.readouterr().out
+
+    assert rc != 0, f"plain-дубль не должен возвращать rc=0 (получено {rc})"
+    payload = json.loads(out)
+    assert payload.get("deduped") is True
+    assert payload.get("duplicate_of") == foreign
+    assert payload.get("created_ids") == []
+    assert foreign not in (payload.get("simple_route") or {}).get("created_ids", [])
+
+    assert _foreign_snapshot(foreign) == before, "чужая карточка изменена путём дедупа"
+    conn = kbc.connect()
+    try:
+        n_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        events = [r["kind"] for r in conn.execute(
+            "SELECT kind FROM task_events WHERE task_id = ?", (foreign,)).fetchall()]
+        subs = conn.execute(
+            "SELECT COUNT(*) FROM kanban_notify_subs WHERE task_id = ?", (foreign,)).fetchone()[0]
+    finally:
+        conn.close()
+    assert n_tasks == 1, "plain-дубль не должен создавать новую строку"
+    assert "form_gate_overridden" not in events, "событие обхода гейта не пишется на чужую карточку"
+    assert subs == 0, "заказчик не подписывается на чужую карточку"
+
+
+def test_cli_create_plain_duplicate_title_plain_output_names_foreign_card(board, capsys):
+    """Д-2h: в обычном выводе — строка «дубль существующей карточки <id>» и ненулевой rc."""
+    from hermes_cli import kanban as kanban_cli
+
+    foreign = _foreign_live_card()
+
+    rc = kanban_cli._cmd_create(_cli_namespace(
+        title="Перевести абзац",
+        body="Переведи этот абзац с английского на русский",
+    ))
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert rc != 0
+    assert f"дубль существующей карточки {foreign}" in text
+    assert "Created" not in text

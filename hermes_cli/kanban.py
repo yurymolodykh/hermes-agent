@@ -504,6 +504,20 @@ def _explicit_notify_origin(args: argparse.Namespace) -> Optional[dict]:
     return {"platform": platform, "chat_id": chat_id, "thread_id": thread_id}
 
 
+def _idempotent_replay_id(conn, idempotency_key) -> Optional[str]:
+    """Id уже созданной живой карточки с тем же ``idempotency_key`` (семантика
+    create_task). Идемпотентный повтор собственного запроса — не чужой дубль
+    заголовка (Д-2h; та же проверка, что на дашборд-шве, плагин в core не импортируется)."""
+    if not idempotency_key:
+        return None
+    row = conn.execute(
+        "SELECT id FROM tasks WHERE idempotency_key = ? AND status != 'archived' "
+        "ORDER BY created_at DESC LIMIT 1",
+        (idempotency_key,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def _cmd_create(args: argparse.Namespace) -> int:
     from agent.delegation_context import is_dispatcher_owned_worker_context
 
@@ -596,6 +610,15 @@ def _cmd_create(args: argparse.Namespace) -> int:
         return _err(f"kanban: --max-retries must be >= 1 (got {max_retries}); "
                     "use 1 to trip on the first failure.", 2)
     with kbc.connect_closing() as conn:
+        # Д-2h (вердикт t_838745ca, вариант (б)): plain-дубль заголовка (split=False)
+        # не должен молча выдавать чужую живую карточку за созданную — тот же
+        # различитель, что на дашборд-шве (Д-2f): дубль считается ДО создания, и
+        # если create_task вернул именно его — это не создание. Идемпотентный
+        # повтор собственного запроса дублем не считается. При нарезке (split=True)
+        # поведение не меняется (анти-цель): различители заголовков уникальны.
+        _dup_id = None if _route.split else kb._find_live_duplicate_by_title(conn, title)
+        _replay_id = (_idempotent_replay_id(conn, getattr(args, "idempotency_key", None))
+                      if _dup_id is not None else None)
         task_id = kb.create_task(
             conn, title=title, body=body, assignee=args.assignee,
             created_by=args.created_by or _profile_author(),
@@ -624,7 +647,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
                     or (None if is_dispatcher_owned_worker_context()
                         else kb.resolve_origin_from_session_env())),
         )
-        if form_gate.get("blocked") and force_form:
+        _deduped = (_dup_id is not None and task_id == _dup_id
+                    and task_id != _replay_id)
+        if form_gate.get("blocked") and force_form and not _deduped:
             with kb.write_txn(conn):
                 kb._append_event(
                     conn, task_id, "form_gate_overridden",
@@ -660,28 +685,47 @@ def _cmd_create(args: argparse.Namespace) -> int:
                                 else kb.resolve_origin_from_session_env())),
                 ))
         task = kb.get_task(conn, task_id)
-        # Subscribe the chat that asked for this work (CLI, inherited session
-        # context, or a worker's origin chat) so failures never land silently.
-        sub_target = _cli_notify_target(conn, args)
+        sub_target = None
         subscribed = False
-        if sub_target:
-            try:
-                kbn.add_notify_sub(conn, task_id=task_id, **sub_target)
-                subscribed = True
-            except Exception as exc:  # bookkeeping must never fail creation
-                print(f"⚠  kanban: notify-subscribe failed: {exc}", file=sys.stderr)
-        elif not getattr(args, "no_notify", False):
-            # No chat context and no proven board chat: say so at creation time
-            # instead of letting the card fail silently later.
-            print(
-                f"⚠  kanban: {task_id} создана БЕЗ АДРЕСАТА — уведомления о падении "
-                "в чат не пойдут. Задайте kanban.default_notify_chat или "
-                "`hermes kanban notify-subscribe`.",
-                file=sys.stderr,
-            )
-        # Close the setting-chat binding from whatever address this path
-        # recorded; nothing recorded stays the explicit 'unknown' marker.
-        kb.finalize_origin(conn, task_id)
+        if not _deduped:
+            # Subscribe the chat that asked for this work (CLI, inherited session
+            # context, or a worker's origin chat) so failures never land silently.
+            sub_target = _cli_notify_target(conn, args)
+            if sub_target:
+                try:
+                    kbn.add_notify_sub(conn, task_id=task_id, **sub_target)
+                    subscribed = True
+                except Exception as exc:  # bookkeeping must never fail creation
+                    print(f"⚠  kanban: notify-subscribe failed: {exc}", file=sys.stderr)
+            elif not getattr(args, "no_notify", False):
+                # No chat context and no proven board chat: say so at creation time
+                # instead of letting the card fail silently later.
+                print(
+                    f"⚠  kanban: {task_id} создана БЕЗ АДРЕСАТА — уведомления о падении "
+                    "в чат не пойдут. Задайте kanban.default_notify_chat или "
+                    "`hermes kanban notify-subscribe`.",
+                    file=sys.stderr,
+                )
+            # Close the setting-chat binding from whatever address this path
+            # recorded; nothing recorded stays the explicit 'unknown' marker.
+            # Д-2h: на чужую карточку-дубль ничего не пишется — создания не было.
+            kb.finalize_origin(conn, task_id)
+    if _deduped:
+        # Д-2h: явный сигнал вместо молчаливого «Created <чужой id>». rc=3 — тот же
+        # класс отказа, что у гейта формы: создания не было, чужая карточка не тронута.
+        _dup_msg = (f"kanban: дубль существующей карточки {task_id} — карточка с таким "
+                    "заголовком уже есть в работе, новый заказ не создан")
+        if getattr(args, "json", False):
+            payload = {"deduped": True, "duplicate_of": task_id, "title": title,
+                       "created_ids": [], "notify_subscribed": False}
+            if _route.accepted:
+                payload["simple_route"] = {"class": _route.cls, "split": False,
+                                           "created_ids": []}
+            _print_json(payload)
+            print(_dup_msg, file=sys.stderr)
+        else:
+            print(_dup_msg)
+        return 3
     if getattr(args, "json", False):
         payload = _task_to_dict(task)
         payload["notify_subscribed"] = subscribed
