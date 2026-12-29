@@ -422,7 +422,7 @@ class TestHonestFrameSize:
         assert result["size_honored"] is False
         assert "576x576" in result["size_note"]
         # the saved file really is what the result claims
-        from plugins.image_gen._common import image_pixel_size
+        from plugins.image_gen.openai import image_pixel_size
         assert image_pixel_size(Path(result["image"]).read_bytes()) == result["size"]
 
     def test_relay_honoring_the_request_keeps_size_and_flags_true(self, provider):
@@ -476,15 +476,15 @@ class TestPixelSizeHelpers:
     """Header-only frame measurement used by the honest-size path."""
 
     def test_webp_vp8x_canvas_size(self):
-        from plugins.image_gen._common import image_pixel_size
+        from plugins.image_gen.openai import image_pixel_size
         assert image_pixel_size(_webp_vp8x(576, 576)) == "576x576"
 
     def test_png_dimensions(self):
-        from plugins.image_gen._common import image_pixel_size
+        from plugins.image_gen.openai import image_pixel_size
         assert image_pixel_size(bytes.fromhex(_PNG_HEX)) == "1x1"
 
     def test_unreadable_payload_returns_none(self):
-        from plugins.image_gen._common import image_pixel_size
+        from plugins.image_gen.openai import image_pixel_size
         assert image_pixel_size(b"not an image at all") is None
         assert image_pixel_size(b"") is None
 
@@ -493,6 +493,6 @@ class TestPixelSizeHelpers:
         ("0x10", None), ("ax b", None), (None, None), (1024, None), ("", None),
     ])
     def test_normalize_size(self, value, expected):
-        from plugins.image_gen._common import normalize_size
+        from plugins.image_gen.openai import normalize_size
         assert normalize_size(value) == expected
 

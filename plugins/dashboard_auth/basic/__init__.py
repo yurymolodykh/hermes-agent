@@ -22,8 +22,9 @@ import time
 from dataclasses import replace
 from typing import Optional
 
-from hermes_cli.dashboard_auth import DashboardAuthProvider, InvalidCredentialsError, RefreshExpiredError, Session
-from hermes_cli.dashboard_auth.base import IdentityStoreUnavailable
+from hermes_cli.dashboard_auth import (
+    DashboardAuthProvider, IdentityStoreUnavailable, InvalidCredentialsError, RefreshExpiredError,
+    Session)
 from hermes_cli import dashboard_users as users_mod
 from plugins.dashboard_auth._shared import (
     NonInteractiveMixin, SkipRegistration, load_config_section, register_provider, resolve_env_or_cfg)
