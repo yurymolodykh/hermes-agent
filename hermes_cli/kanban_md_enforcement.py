@@ -32,8 +32,21 @@ def _root_ids(conn, task_id: str) -> tuple[str, ...]:
     return tuple(sorted(roots))
 
 def _attachment(conn, task_id: str, names: tuple[str, ...]):
-    placeholders = ",".join("?" for _ in names)
-    return conn.execute(f"SELECT * FROM task_attachments WHERE task_id=? AND filename IN ({placeholders}) ORDER BY created_at DESC LIMIT 1", (task_id, *names)).fetchone()
+    """Newest attachment for the first name present, in ``names`` priority order.
+
+    The explicitly named ``mission-manifest.json`` must never be shadowed by a
+    newer generic ``manifest.json`` that happens to sit on the same card
+    (t_33ea8c73: an evidence map named manifest.json masked the real manifest).
+    """
+    for name in names:
+        row = conn.execute(
+            "SELECT * FROM task_attachments WHERE task_id=? AND filename=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (task_id, name),
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
 
 def _read_attachment(row) -> str | None:
     if not row:
@@ -43,18 +56,35 @@ def _read_attachment(row) -> str | None:
     except (OSError, UnicodeError):
         return None
 
+def _is_mission_manifest(value: Any) -> bool:
+    """A mission manifest is a JSON object carrying a non-empty requirement list.
+
+    Anything else that merely happens to be named ``manifest.json`` — an evidence
+    map ``key -> {path, sha256, size}`` from an acceptance card, an empty file,
+    broken JSON — is NOT the mission plan and must not put the whole mission
+    branch into ``md_enforcement_missing_plan`` (t_33ea8c73).
+    """
+    if not isinstance(value, dict):
+        return False
+    for field in ("requirements", "items"):
+        entries = value.get(field)
+        if isinstance(entries, list) and entries:
+            return True
+    return False
+
+
 def _manifest_for_root(conn, root_id: str) -> dict[str, Any] | None:
     row = _attachment(conn, root_id, ("mission-manifest.json", "manifest.json"))
     if row is None:
         return None
     text = _read_attachment(row)
     if not text:
-        return {}
+        return None
     try:
         value = json.loads(text)
     except (json.JSONDecodeError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
+        return None
+    return value if _is_mission_manifest(value) else None
 
 def _mission_context(conn, task_id, start_ids=None) -> list[tuple[str, dict[str, Any]]]:
     """Find every readable mission manifest attached to ``start_ids`` (default:
