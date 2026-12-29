@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import site
 import subprocess
 import sys
 import textwrap
@@ -26,6 +27,26 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _child_env(home: Path, hermes_home: Path, **extra) -> dict:
+    """Env for the worker subprocess: faked HOME/HERMES_HOME, the parent's import surface kept.
+
+    A faked HOME also hides the parent's user site-packages (``site`` keys them to HOME), and a
+    plain ``PYTHONPATH=str(ROOT)`` drops what the launcher exported (the PM venv). The child
+    imports hermes code that needs third-party packages (``ruamel.yaml`` via ``hermes_yaml``),
+    so it must see the same site directories the parent does — otherwise the assertion below
+    reports ``ModuleNotFoundError`` instead of the boundary behaviour under test.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
+    ppath = [str(ROOT)]
+    if env.get("PYTHONPATH"):
+        ppath.append(env["PYTHONPATH"])
+    if site.ENABLE_USER_SITE:
+        ppath.append(site.getusersitepackages())
+    env.update(HOME=str(home), HERMES_HOME=str(hermes_home),
+               PYTHONPATH=os.pathsep.join(ppath), **extra)
+    return env
 
 
 @pytest.fixture
@@ -71,9 +92,7 @@ def _run_in_worker(snapshot: dict, home: Path, tmp_path: Path) -> dict:
         ),
         encoding="utf-8",
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
-    env.update(HOME=str(home.parent.parent), HERMES_HOME=str(home),
-               PYTHONPATH=str(ROOT), SNAP=json.dumps(snapshot))
+    env = _child_env(home.parent.parent, home, SNAP=json.dumps(snapshot))
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                           env=env, cwd=str(ROOT), timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]
@@ -141,9 +160,7 @@ def test_the_snapshot_still_answers_for_its_own_home(homes):
         ),
         encoding="utf-8",
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
-    env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
-               SNAP=json.dumps(snapshot))
+    env = _child_env(root.parent, profile, SNAP=json.dumps(snapshot))
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                           env=env, cwd=str(ROOT), timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]
@@ -255,9 +272,7 @@ class TestMultiUserInheritedInFrozenWorker:
             ),
             encoding="utf-8",
         )
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
-        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
-                   SNAP=json.dumps(_merged_snapshot(profile)))
+        env = _child_env(root.parent, profile, SNAP=json.dumps(_merged_snapshot(profile)))
         done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                               env=env, cwd=str(ROOT), timeout=120)
         assert done.returncode == 0, done.stderr[-3000:]
@@ -291,9 +306,8 @@ class TestResolvedPathCompare:
             ),
             encoding="utf-8",
         )
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
-        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
-                   SNAP=json.dumps({"model": {"name": "from-snapshot"}}), LINK=str(linkdir))
+        env = _child_env(root.parent, profile,
+                         SNAP=json.dumps({"model": {"name": "from-snapshot"}}), LINK=str(linkdir))
         done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                               env=env, cwd=str(ROOT), timeout=120)
         assert done.returncode == 0, done.stderr[-3000:]
@@ -320,10 +334,9 @@ class TestResolvedPathCompare:
             ),
             encoding="utf-8",
         )
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_PYTEST")}
-        env.update(HOME=str(root.parent), HERMES_HOME=str(profile), PYTHONPATH=str(ROOT),
-                   SNAP=json.dumps({"model": {"name": "from-snapshot"}}),
-                   OTHER=str(other / "config.yaml"))
+        env = _child_env(root.parent, profile,
+                         SNAP=json.dumps({"model": {"name": "from-snapshot"}}),
+                         OTHER=str(other / "config.yaml"))
         done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                               env=env, cwd=str(ROOT), timeout=120)
         assert done.returncode == 0, done.stderr[-3000:]
