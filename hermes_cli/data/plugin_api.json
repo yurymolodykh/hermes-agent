@@ -140,6 +140,27 @@
       "entries": [
         "hermes_cli.plugin_session:session_client"
       ]
+    },
+    {
+      "source": "in-tree dashboard surfaces (dashboard-auth basic, kanban dashboard): the ACL identity/policy seams these bundled plugins must call so they enforce the same policy as core, the dashboard core helpers they back, and the shared frame-size reader image-gen providers report honest sizes through",
+      "entries": [
+        "hermes_acl_identity:credential_valid",
+        "hermes_acl_identity:identity_store_unavailable",
+        "hermes_acl_identity:refresh_ttl_seconds",
+        "hermes_acl_identity:revoke_reason",
+        "hermes_acl_identity:session_ttl_seconds",
+        "hermes_acl_profiles:require_owner",
+        "hermes_acl_results:require_task_write",
+        "hermes_acl_results:verified_subject",
+        "hermes_acl_scope:request_identity_subject",
+        "hermes_cli.dashboard_users",
+        "hermes_cli.kanban_access_preflight",
+        "hermes_cli.kanban_customer",
+        "hermes_cli.kanban_db_sizing",
+        "hermes_cli.web_routers._conditional:canonical_etag",
+        "hermes_cli.web_routers._conditional:conditional_json_response",
+        "agent.image_eviction_policy:image_dimensions_from_bytes"
+      ]
     }
   ]
 }
