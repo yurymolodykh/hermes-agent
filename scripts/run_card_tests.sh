@@ -72,5 +72,45 @@ fi
 
 # A dispatcher-injected kanban/board/delegation context must not leak into the run.
 unset HERMES_KANBAN_DB HERMES_KANBAN_HOME HERMES_DELEGATED_CHILD_CONTEXT || true
+
+# ── tmpfs TMPDIR ─────────────────────────────────────────────────────────────
+# A card's pytest session writes and deletes tens of MiB (the session sandbox
+# HERMES_HOME from conftest's tempfile.mkdtemp, sqlite scratch, logs) that
+# never outlive the run — on NVMe that churn is pure wear. Point TMPDIR/TMP/TEMP
+# at a per-run tmpfs directory so tempfile.gettempdir() — and therefore the
+# conftest sandbox — resolve to RAM. conftest only strips temp vars pointing
+# INSIDE a guarded Hermes home, so a /dev/shm TMPDIR survives its guards.
+#
+# pytest's basetemp (tmp_path) stays on the DISK temp root on purpose: the
+# kanban worktree guard (kanban.min_free_disk_bytes, default 20 GiB) measures
+# the filesystem hosting tmp_path, and /dev/shm (7.5 GiB here) is smaller than
+# that bound — a tmpfs basetemp makes every real-worktree-materializing test
+# fail with WorktreeCeilingWait("disk"). PYTEST_DEBUG_TEMPROOT is the seam
+# conftest itself reads for the basetemp root.
+# Fallback: /dev/shm missing/unwritable or below HERMES_CARD_TESTS_SHM_MIN_MB
+# (default 2048) MiB free → stay on disk.
+CARD_SHM_MIN_MB="${HERMES_CARD_TESTS_SHM_MIN_MB:-2048}"
+CARD_DISK_TEMPROOT="${TMPDIR:-/tmp}"
+CARD_TMPDIR=""
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    CARD_SHM_AVAIL_MB="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')"
+    if [ -z "$CARD_SHM_AVAIL_MB" ] || [ "$CARD_SHM_AVAIL_MB" -lt "$CARD_SHM_MIN_MB" ]; then
+        echo "run_card_tests: tmpfs: недостаточно места, остаёмся на диске (свободно ${CARD_SHM_AVAIL_MB:-?} МиБ, нужно ≥ ${CARD_SHM_MIN_MB} МиБ)"
+    elif CARD_TMPDIR="$(mktemp -d /dev/shm/hermes-card-tests-XXXXXX)"; then
+        export TMPDIR="$CARD_TMPDIR" TMP="$CARD_TMPDIR" TEMP="$CARD_TMPDIR"
+        [ -n "${PYTEST_DEBUG_TEMPROOT:-}" ] || export PYTEST_DEBUG_TEMPROOT="$CARD_DISK_TEMPROOT"
+        trap 'rm -rf "$CARD_TMPDIR"' EXIT
+        echo "run_card_tests: TMPDIR=$CARD_TMPDIR (tmpfs /dev/shm, свободно ${CARD_SHM_AVAIL_MB} МиБ), basetemp=$PYTEST_DEBUG_TEMPROOT (диск)"
+    else
+        echo "run_card_tests: tmpfs: mktemp в /dev/shm не удался, остаёмся на диске"
+    fi
+else
+    echo "run_card_tests: tmpfs: /dev/shm недоступен, остаёмся на диске"
+fi
+
 cd "$HERE"
-exec "$PY" -m pytest -q -p no:cacheprovider "$@"
+# Not `exec`: the shell must stay alive to fire the EXIT trap that removes the
+# tmpfs TMPDIR, on success and on failure alike.
+rc=0
+"$PY" -m pytest -q -p no:cacheprovider "$@" || rc=$?
+exit "$rc"
