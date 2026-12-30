@@ -119,6 +119,37 @@ def test_script_is_found_under_a_data_root(tmp_path, monkeypatch):
     assert g.find_script() == scripts / "card-fit.py"
 
 
+def test_script_is_found_from_a_foreign_profile_home(tmp_path, monkeypatch):
+    """Дефект Д6 (приёмка волны 2): `HERMES_HOME` — чужой профиль без своего скрипта,
+    актуальный `card-fit.py` лежит в профиле оркестратора. Гейт обязан его найти,
+    иначе при постановке из другого профиля проверка молча fail-open (UNCHECKED)."""
+    from hermes_cli import card_form_gate as g
+    root = tmp_path / ".hermes"
+    scripts = root / "profiles" / "01-orchestrator" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "card-fit.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    foreign = root / "profiles" / "09-independent-reviewer"
+    foreign.mkdir(parents=True)
+    monkeypatch.delenv("HERMES_CARD_FIT_SCRIPT", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(foreign))
+    assert g.find_script() == scripts / "card-fit.py"
+
+
+def test_shared_skills_copy_found_from_a_foreign_profile_home(tmp_path, monkeypatch):
+    """Тот же чужой профиль, но скрипта нет ни у одного профиля: поиск достаёт
+    до общей копии `<корень>/shared-skills/.../card-fit.py`."""
+    from hermes_cli import card_form_gate as g
+    root = tmp_path / ".hermes"
+    shared = root / "shared-skills" / "operations" / "kanban-card-creation" / "scripts"
+    shared.mkdir(parents=True)
+    (shared / "card-fit.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    foreign = root / "profiles" / "09-independent-reviewer"
+    foreign.mkdir(parents=True)
+    monkeypatch.delenv("HERMES_CARD_FIT_SCRIPT", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(foreign))
+    assert g.find_script() == shared / "card-fit.py"
+
+
 # ---------------------------------------------------------------------------
 # Интеграция: тот же порог в инструменте постановки
 # ---------------------------------------------------------------------------

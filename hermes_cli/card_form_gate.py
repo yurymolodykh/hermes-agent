@@ -58,17 +58,29 @@ def _candidate_scripts() -> list[Path]:
     данных, поэтому проверяются оба прочтения: `<HERMES_HOME>/scripts/card-fit.py`
     и `<HERMES_HOME>/profiles/*/scripts/card-fit.py`. Явный `HERMES_CARD_FIT_SCRIPT`
     отменяет поиск целиком: стенд не должен наткнуться на проверку из чужого профиля.
+
+    Дефект Д6 (приёмка волны 2, 12.2026): при постановке из профиля без собственного
+    скрипта поиск от `HERMES_HOME` не доставал до корня данных и гейт молча fail-open
+    («card-fit.py не найден — тело не проверено»). Если `HERMES_HOME` похож на каталог
+    профиля (`<корень>/profiles/<имя>`), корень данных двумя уровнями выше тоже
+    становится корнем поиска: актуальный скрипт оркестратора находится из любого
+    профиля, а `<корень>/scripts/card-fit.py` — штатное место общей копии.
     """
     explicit = (os.environ.get(SCRIPT_ENV) or "").strip()
     if explicit:
         return [Path(explicit).expanduser()]
     home = _hermes_home()
-    out: list[Path] = [home / "scripts" / "card-fit.py"]
-    roots = [home, home / ".hermes"]
+    roots: list[Path] = [home]
+    if home.parent.name == "profiles":
+        # HERMES_HOME — каталог профиля; корень данных — на уровень выше `profiles/`.
+        roots.append(home.parent.parent)
+    roots.append(home / ".hermes")
     if not (os.environ.get("HERMES_HOME") or "").strip():
         # Без явного HERMES_HOME единственная опора — домашний каталог по умолчанию.
         roots.append(Path.home() / ".hermes")
+    out: list[Path] = []
     for root in roots:
+        out.append(root / "scripts" / "card-fit.py")
         try:
             out.extend(sorted(root.glob("profiles/*/scripts/card-fit.py")))
         except OSError:
