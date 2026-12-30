@@ -2050,6 +2050,47 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     return sweep.crashed
 
 
+# Measure 9.1 (t_57495f72): a failed or timed-out run must not be silent. These
+# outcomes (the ``failed`` family: worker crash, spawn refusal, runtime wall)
+# emit one ``failure_escalated`` event per card per hour; the notifier turns it
+# into a single human-channel ping «выполнено X, сбой Y, следующий шаг Z».
+# ``reclaimed`` is deliberately absent: a stale-claim reclaim is a reclaim of a
+# possibly-live worker, not a verdict on the card.
+_ESCALATION_OUTCOMES = frozenset({"timed_out", "crashed", "spawn_failed"})
+_ESCALATION_DEDUP_SECONDS = 3600
+
+
+def _escalate_run_failure(
+    conn: sqlite3.Connection, task_id: str, *, outcome: str, error: str,
+    failures: int, next_step: str, now: Optional[int] = None,
+) -> None:
+    """Write the deduplicated ``failure_escalated`` event inside the caller's txn.
+
+    One event per card per ``_ESCALATION_DEDUP_SECONDS``: the dedup reads the
+    event log itself (no new column, no new lock), so a burst of crashes inside
+    one hour escalates exactly once. The payload stays machine-readable — the
+    notifier renders the human sentence through i18n — carrying how many runs
+    completed (X), what failed (Y) and what the dispatcher will do next (Z).
+    """
+    if outcome not in _ESCALATION_OUTCOMES:
+        return
+    now = int(time.time()) if now is None else int(now)
+    if conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'failure_escalated' "
+        "AND created_at > ? LIMIT 1",
+        (task_id, now - _ESCALATION_DEDUP_SECONDS),
+    ).fetchone():
+        return
+    done = conn.execute(
+        "SELECT COUNT(*) FROM task_runs WHERE task_id = ? AND outcome = 'completed'",
+        (task_id,),
+    ).fetchone()[0]
+    _kb._append_event(conn, task_id, "failure_escalated", {
+        "done": int(done), "outcome": outcome, "failures": int(failures),
+        "error": error, "next_step": next_step,
+    })
+
+
 def _record_task_failure(
     conn: sqlite3.Connection,
     task_id: str,
@@ -2148,6 +2189,11 @@ def _record_task_failure(
                     conn, task_id, outcome=outcome, status=outcome, error=error, metadata=detail,
                 )
                 _kb._append_event(conn, task_id, outcome, {"error": error, **detail}, run_id=run_id)
+            if not infrastructure:
+                _escalate_run_failure(
+                    conn, task_id, outcome=outcome, error=error,
+                    failures=failures, next_step="retry",
+                )
             return False
 
         # Spawn path (release_claim) is still running and also clears claim
@@ -2171,6 +2217,11 @@ def _record_task_failure(
             retry_status=retry_status, release_claim=release_claim, end_run=end_run,
             extra=event_payload_extra, sticky=force_trip,
         )
+        if not infrastructure:
+            _escalate_run_failure(
+                conn, task_id, outcome=outcome, error=error, failures=failures,
+                next_step="blocked" if tripped else "continued",
+            )
         return tripped
 
 

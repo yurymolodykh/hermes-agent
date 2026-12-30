@@ -108,7 +108,7 @@ def _pin_first():
 # ``commented`` is here so a handoff note written after a card closed still reaches the
 # subscribed chat — deliberately absent from ``_WAKE_KINDS``: a comment is information for
 # the human, it must never start a worker turn (that is the OPS-16 bug this guards).
-TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested", "commented", "claim_loop_detected")
+TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested", "commented", "claim_loop_detected", "failure_escalated")
 # Kinds that hand a decision back to the origin, which must take a turn.
 # status/archived/unblocked are bookkeeping.
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
@@ -145,7 +145,7 @@ def diagnostic_event(ev) -> bool:
 # Failure kinds that are only meaningful while the card still needs someone. On a card that
 # already reached a terminal status they are a stale echo of an attempt that outlived its own
 # handoff — paging the owner about them is a false alarm on closed work.
-_STALE_ON_CLOSED_CARD_KINDS = frozenset({"crashed", "timed_out", "gave_up"})
+_STALE_ON_CLOSED_CARD_KINDS = frozenset({"crashed", "timed_out", "gave_up", "failure_escalated"})
 _CLOSED_CARD_STATUSES = frozenset({"done", "archived"})
 # Journal kinds that record the card BECOMING terminal. ``tasks.completed_at`` is not enough:
 # a card can be archived without ever completing, and that column then stays NULL.
@@ -1366,6 +1366,27 @@ def _fmt_claim_loop_detected(ev, n) -> tuple:
              reason=str(_payload(ev, "reason") or "")), None, None
 
 
+# Measure 9.1 (t_57495f72): the dispatcher's hourly failure summary. Machine-readable
+# payload (see ``_escalate_run_failure``) rendered as «выполнено X, сбой Y, следующий
+# шаг Z». A visible ping only — never a session wake (the OPS-16 rule above).
+_ESCALATION_NEXT_STEP_KEYS = {
+    "retry": "gateway.kanban.ping.escalation_next.retry",
+    "blocked": "gateway.kanban.ping.escalation_next.blocked",
+    "continued": "gateway.kanban.ping.escalation_next.continued",
+}
+
+
+def _fmt_failure_escalated(ev, n) -> tuple:
+    failed = f"{_payload(ev, 'outcome') or ''} ×{int(_payload(ev, 'failures') or 0)}"
+    err = " ".join(str(_payload(ev, "error") or "").split())[:200]
+    if err:
+        failed = f"{failed}: {err}"
+    step = str(_payload(ev, "next_step") or "")
+    step_text = t(_ESCALATION_NEXT_STEP_KEYS[step]) if step in _ESCALATION_NEXT_STEP_KEYS else step
+    return t("gateway.kanban.ping.failure_escalated", head=n.head,
+             done=int(_payload(ev, "done") or 0), failed=failed, next_step=step_text), None, None
+
+
 # archived / unblocked are claimed (so the cursor advances past them) but
 # intentionally silent (no formatter), and excluded from _WAKE_KINDS so they
 # never wake the creator.
@@ -1380,6 +1401,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
     "claim_loop_detected": _fmt_claim_loop_detected,
+    "failure_escalated": _fmt_failure_escalated,
     "commented": _fmt_commented,
 }
 
