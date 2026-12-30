@@ -2194,6 +2194,17 @@ def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int, *, run_id=
             conn.execute("UPDATE task_runs SET worker_pid = ?, worker_started_at = ? WHERE id = ?",
                          (int(pid), started_at, run_id))
         _kb._append_event(conn, task_id, "spawned", {"pid": int(pid), "started_at": started_at}, run_id=run_id)
+        # Мера 13 «родитель = данные»: the hand-off of the card's data_refs into the
+        # worker context is recorded per run so the fact of delivery is auditable
+        # (the context block itself is rendered by ``build_worker_context``). A card
+        # without refs writes nothing — no event, no behaviour change.
+        _refs_row = conn.execute("SELECT data_refs FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        _refs = _kb._json_or(_refs_row["data_refs"] if _refs_row else None)
+        if isinstance(_refs, list) and _refs:
+            _kb._append_event(
+                conn, task_id, "data_refs_delivered",
+                {"paths": [str(p) for p in _refs], "count": len(_refs)}, run_id=run_id,
+            )
 
 
 def adopt_worker_pid(conn: sqlite3.Connection, task_id: str, run_id: int, pid: int) -> bool:

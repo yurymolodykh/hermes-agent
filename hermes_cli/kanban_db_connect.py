@@ -901,6 +901,10 @@ _LATER_TASK_COLUMNS = (
     ("current_step_key", "current_step_key TEXT"),
     # JSON array of skill names the dispatcher force-loads via --skills.
     ("skills", "skills TEXT"),
+    # JSON array of parent-declared data-file paths (мера 13, «родитель =
+    # данные»): rendered into the worker context as mandatory reading and
+    # announced by a ``data_refs_delivered`` event at spawn. NULL = no refs.
+    ("data_refs", "data_refs TEXT"),
     # Per-task override for the consecutive-failure circuit breaker; NULL =
     # ``kanban.failure_limit`` config, then ``DEFAULT_FAILURE_LIMIT``.
     ("max_retries", "max_retries INTEGER"),
