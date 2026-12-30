@@ -3,7 +3,10 @@ Schema, validation and a thin dispatcher; the UI lives in a platform-provided
 callback (cli.py, gateway/run.py, tui_gateway)."""
 
 import json
+import logging
 from typing import Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 MAX_CHOICES = 4  # the UI always appends an "Other (type your answer)" row
 MAX_QUESTIONS = 5  # independent questions per call
@@ -35,16 +38,80 @@ def strip_recommended(text: str) -> str:
 
 def _clean_answer(raw, multi: bool):
     """Strip presentation (the label, multi-select JSON) from a locked answer: a multi-select
-    answer is a list, a JSON array string, or one typed ("Other") answer."""
-    if not multi:
-        return strip_recommended(raw)
+    answer is a list, a JSON array string, or one typed ("Other") answer. A single-select answer
+    that a surface delivered as a one-element list or JSON array string is unwrapped to its text,
+    so the user's pick reaches the agent as the choice text, not a Python repr."""
+    if isinstance(raw, (list, tuple)):
+        items = [strip_recommended(item) for item in raw if str(item).strip()]
+        if multi:
+            return items
+        return items[0] if len(items) == 1 else ", ".join(items)
     if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            parsed = None
-        raw = parsed if isinstance(parsed, list) else [raw]
-    return [strip_recommended(item) for item in raw if str(item).strip()]
+        if multi:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = None
+            raw = parsed if isinstance(parsed, list) else [raw]
+            return [strip_recommended(item) for item in raw if str(item).strip()]
+        text = strip_recommended(raw)
+        # A single pick JSON-encoded by the surface ('["choice"]') is unwrapped to its text.
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                items = [strip_recommended(item) for item in parsed if str(item).strip()]
+                return items[0] if len(items) == 1 else ", ".join(items)
+        return text
+    if raw is None:
+        return None
+    return strip_recommended(raw)
+
+
+def _is_empty(raw) -> bool:
+    """An answer counts as empty when it carries no text at all (None, blank string, empty
+    container) — the cases that must be recorded as ``skipped`` with a logged reason."""
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        return not raw.strip()
+    if isinstance(raw, (list, tuple, dict)):
+        return not any(str(item).strip() for item in raw)
+    return False
+
+
+def _match_answer(qid: str, answers: dict, question: str | None, index: int | None):
+    """Locate the raw answer for one question. The wire id (``qid``) is the contract, but a
+    surface that keyed the answer by the question text or by its position instead must not lose
+    the user's pick: fall back to those keys when the qid entry is missing or empty."""
+    raw = answers.get(qid)
+    if not _is_empty(raw):
+        return raw
+    if question is not None:
+        alt = answers.get(question)
+        if not _is_empty(alt):
+            return alt
+    if index is not None:
+        for key in (index, str(index)):
+            alt = answers.get(key)
+            if not _is_empty(alt):
+                return alt
+    return raw
+
+
+def _response_status(qid: str, answers: dict, multi: bool, *, question: str | None = None,
+                     index: int | None = None) -> tuple:
+    raw = _match_answer(qid, answers, question, index)
+    cleaned = _clean_answer(raw, multi)
+    if cleaned:
+        return "answered", cleaned
+    if qid in answers or (question is not None and question in answers):
+        logger.info("clarify: question %r locked empty (raw=%r) — recorded as skipped",
+                    question or qid, raw)
+        return "skipped", None
+    return "unanswered", None
 
 
 def _normalize_questions(questions) -> tuple:
@@ -84,14 +151,6 @@ def _normalize_questions(questions) -> tuple:
     return normalized, None
 
 
-def _response_status(qid: str, answers: dict, multi: bool) -> tuple:
-    raw = answers.get(qid)
-    cleaned = _clean_answer(raw, multi) if raw not in (None, "") else None
-    if cleaned:
-        return "answered", cleaned
-    return ("skipped" if qid in answers else "unanswered"), None
-
-
 def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None) -> str:
     """Result JSON from a callback reply ``{"answers": {qid: raw | None}, "outcome", "notice"?}``:
     every response carries ``status`` and ``user_response`` (null unless answered); ``outcome``
@@ -99,8 +158,9 @@ def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None
     choice (from ``shown``) maps back to the raw choice by position."""
     answers = reply.get("answers") or {}
     responses = []
-    for entry, seen in zip(normalized, shown or normalized):
-        status, value = _response_status(entry["qid"], answers, entry["multi_select"])
+    for index, (entry, seen) in enumerate(zip(normalized, shown or normalized)):
+        status, value = _response_status(entry["qid"], answers, entry["multi_select"],
+                                         question=entry["question"], index=index)
         back = dict(zip(seen["choices_offered"] or [], entry["choices_offered"] or []))
         if back and value:
             value = [back.get(v, v) for v in value] if isinstance(value, list) else back.get(value, value)

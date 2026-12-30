@@ -366,6 +366,100 @@ class TestClarifyBatchDispatch:
         assert "notice" not in result
 
 
+class TestClarifyAnswerDelivery:
+    """Measure 9.2: the user's pick must reach the agent, not come back as skipped/null.
+
+    A surface that keys the answer by the question text or by position instead of the wire
+    ``qid``, or delivers the pick as a list / JSON array string, must still produce
+    ``answered`` with the answer text. A truly empty answer stays ``skipped`` and logs the
+    reason, so a lost answer is visible in the log instead of silent."""
+
+    def test_choice_under_question_text_key_is_answered(self):
+        """A surface that keyed the pick by the question text (not qid) still delivers it."""
+        def cb(questions):
+            return _reply({questions[0]["question"]: "ФП НТИ"})
+
+        result = _ask(cb, [{"question": "На какую субсидию списать?"}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "ФП НТИ"
+
+    def test_qid_locked_empty_with_pick_under_question_text_is_answered(self):
+        """Case-10 shape: q0 locked empty while the pick arrived under the question text."""
+        def cb(questions):
+            return _reply({"q0": None, questions[0]["question"]: "ФП НТИ"})
+
+        result = _ask(cb, [{"question": "На какую субсидию списать?"}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "ФП НТИ"
+
+    def test_answer_under_position_key_is_answered(self):
+        """A surface that keyed answers by position ('0') still delivers the pick."""
+        def cb(questions):
+            return _reply({"0": "ФП НТИ"})
+
+        result = _ask(cb, [{"question": "На какую субсидию списать?"}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "ФП НТИ"
+
+    def test_list_pick_for_single_select_is_unwrapped_to_text(self):
+        """A pick delivered as a one-element list arrives as the choice text, not a Python repr."""
+        def cb(questions):
+            return _reply({"q0": ["ФП НТИ"]})
+
+        result = _ask(cb, [{"question": "На какую субсидию?", "choices": ["ФП НТИ", "ФП ПТ"]}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "ФП НТИ"
+
+    def test_json_array_string_pick_for_single_select_is_unwrapped(self):
+        """A surface that JSON-encodes even a single pick still delivers the choice text."""
+        def cb(questions):
+            return _reply({"q0": '["ФП НТИ"]'})
+
+        result = _ask(cb, [{"question": "На какую субсидию?", "choices": ["ФП НТИ", "ФП ПТ"]}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "ФП НТИ"
+
+    def test_other_free_text_is_answered(self):
+        """The 'Other (type your answer)' row: free text that matches no choice is the answer."""
+        def cb(questions):
+            return _reply({"q0": "своя субсидия, без ФП"})
+
+        result = _ask(cb, [{"question": "На какую субсидию?", "choices": ["ФП НТИ", "ФП ПТ"]}])
+        response = result["responses"][0]
+        assert response["status"] == "answered"
+        assert response["user_response"] == "своя субсидия, без ФП"
+
+    def test_empty_answer_is_skipped_and_reason_is_logged(self, caplog):
+        """A truly empty locked answer is skipped — and the reason reaches the log."""
+        import logging
+
+        def cb(questions):
+            return _reply({"q0": ""})
+
+        with caplog.at_level(logging.INFO, logger="tools.clarify_tool"):
+            result = _ask(cb, [{"question": "На какую субсидию?"}])
+        response = result["responses"][0]
+        assert response["status"] == "skipped"
+        assert response["user_response"] is None
+        assert any("locked empty" in rec.getMessage() and "На какую субсидию?" in rec.getMessage()
+                   for rec in caplog.records)
+
+    def test_empty_list_answer_is_skipped_not_answered(self):
+        """An empty container carries no text: skipped, never the string '[]' as an answer."""
+        def cb(questions):
+            return _reply({"q0": []})
+
+        result = _ask(cb, [{"question": "Which colors?", "choices": ["red", "blue"]}])
+        response = result["responses"][0]
+        assert response["status"] == "skipped"
+        assert response["user_response"] is None
+
+
 class TestRegistryBatchPassThrough:
     """The registered handler forwards `questions` from tool args."""
 
