@@ -438,6 +438,21 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "synthesizer task."
             ),
         },
+        "data_refs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Parent-declared DATA files the worker must read "
+                "itself (мера 13 «родитель = данные»): absolute or "
+                "host-readable paths to the source data behind the "
+                "card. Every path must exist at creation time or the "
+                "call is refused. The dispatcher renders the list "
+                "into the worker context as a mandatory-reading "
+                "block — your retelling in `body` does not replace "
+                "the child reading the file — and records a "
+                "data_refs_delivered event per spawn."
+            ),
+        },
         "tenant": _prop("string", (
                 "Optional namespace for multi-project isolation. "
                 "Defaults to HERMES_TENANT env if set."

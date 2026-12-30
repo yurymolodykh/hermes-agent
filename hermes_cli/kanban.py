@@ -627,6 +627,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             parents=tuple(args.parent or ()), triage=bool(getattr(args, "triage", False)),
             idempotency_key=getattr(args, "idempotency_key", None),
             max_runtime_seconds=max_runtime, skills=getattr(args, "skills", None) or None,
+            data_refs=getattr(args, "data_refs", None) or None,
             max_retries=max_retries, model_override=model_override,
             provider_override=provider_override,
             reasoning_effort=getattr(args, "reasoning_effort", None),
@@ -670,7 +671,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
                     priority=args.priority, parents=tuple(args.parent or ()),
                     triage=bool(getattr(args, "triage", False)), idempotency_key=None,
                     max_runtime_seconds=max_runtime,
-                    skills=getattr(args, "skills", None) or None, max_retries=max_retries,
+                    skills=getattr(args, "skills", None) or None,
+                    data_refs=getattr(args, "data_refs", None) or None,
+                    max_retries=max_retries,
                     model_override=_card.model_override,
                     provider_override=_card.provider_override,
                     reasoning_effort=getattr(args, "reasoning_effort", None),
@@ -1341,10 +1344,11 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     body = getattr(args, "body", None)
     priority = getattr(args, "priority", None)
     max_retries = getattr(args, "max_retries", None)
+    data_refs = getattr(args, "data_refs", None)
     if result is None and (summary is not None or raw_metadata is not None):
         return _err("kanban edit: --summary and --metadata require --result", 2)
-    if all(value is None for value in (title, body, priority, result, max_retries)):
-        return _err("kanban edit: provide --title, --body, --priority, --max-retries, or --result", 2)
+    if all(value is None for value in (title, body, priority, result, max_retries, data_refs)):
+        return _err("kanban edit: provide --title, --body, --priority, --max-retries, --data-ref, or --result", 2)
     if max_retries is not None and max_retries < 1:
         return _err(f"kanban edit: --max-retries must be >= 1 (got {max_retries})", 2)
     metadata, rc = _parse_metadata_flag(raw_metadata)
@@ -1355,6 +1359,7 @@ def _cmd_edit(args: argparse.Namespace) -> int:
             ok = kb.edit_task(
                 conn, args.task_id, title=title, body=body, priority=priority,
                 result=result, summary=summary, metadata=metadata, max_retries=max_retries,
+                data_refs=data_refs,
             )
         except sqlite3.IntegrityError as exc:
             # A DB guard (e.g. the priority-band trigger's RAISE(ABORT)) is a refusal,

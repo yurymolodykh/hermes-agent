@@ -1346,6 +1346,7 @@ def _handle_create(args: dict, **kw) -> str:
             origin=(None if self_tid else kb.resolve_origin_from_session_env()),
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=requested_wall, skills=skills,
+            data_refs=_coerce_str_list(args.get("data_refs"), "data_refs", "file paths"),
             reasoning_effort=args.get("reasoning_effort"),
             model_override=model_override, provider_override=provider_override,
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),

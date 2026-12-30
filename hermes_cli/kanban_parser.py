@@ -206,6 +206,15 @@ _SPECS = [
              help="Skill to force-load into the worker (repeatable). The kanban "
                   "lifecycle is already injected automatically. Example: --skill "
                   "translation --skill github-code-review"),
+        _arg("--data-ref", action="append", default=[], dest="data_refs",
+             metavar="PATH",
+             help="Parent-declared DATA file the worker must read itself "
+                  "(repeatable, мера 13 «родитель = данные»). Each path must "
+                  "exist at filing time; the dispatcher renders the list into "
+                  "the worker context as a mandatory-reading block (the parent "
+                  "retelling does not replace it) and records a "
+                  "data_refs_delivered event per spawn. Example: --data-ref "
+                  "/data/q3-measures.md"),
         _arg("--max-retries", type=int, metavar="N",
              help="Per-task override for the consecutive-failure "
                   f"circuit breaker. Trip on the Nth failure — e.g. --max-retries 1 blocks on the "
@@ -333,6 +342,10 @@ _SPECS = [
         _arg("--max-retries", type=int, metavar="N",
              help="Replace the per-task consecutive-failure circuit-breaker budget (>= 1). "
                   "The card's own budget wins over the dispatcher's kanban.failure_limit."),
+        _arg("--data-ref", action="append", default=None, dest="data_refs",
+             metavar="PATH",
+             help="Replace the card's parent-declared data files (repeatable, "
+                  "мера 13). Each path must exist; omitted = leave unchanged."),
         _arg("--result", help="Backfilled task result text for a done task"),
         *_STEP_HANDOFF,
     ], help="Edit task fields or recovery fields on an already-completed task"),

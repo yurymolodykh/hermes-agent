@@ -140,6 +140,28 @@ def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
     lines.append("")
 
 
+def _ctx_data_refs(lines: list[str], task: Task) -> None:
+    """Мера 13 «родитель = данные» (решение владельца 30.12.2026): a parent that
+    declared ``data_refs`` hands the child the SOURCE FILES, not its own
+    retelling of them — the retelling is the lossy channel the measure removes.
+    The block instructs the worker to read each file with the reading tools
+    before doing the work; the spawn-time ``data_refs_delivered`` event
+    (dispatcher) makes the hand-off auditable. Cards without refs render
+    nothing: their context stays byte-identical to before the feature."""
+    if not task.data_refs:
+        return
+    lines.append("## Обязательное чтение: данные родителя, не пересказ")
+    lines.append(
+        "Родитель передал эти файлы как источник данных задачи. Прочитай каждый "
+        "файл целиком инструментами чтения ДО работы по задаче — пересказ "
+        "родителя в этом контексте не заменяет и не отменяет этого чтения. Если "
+        "файл не читается, зафиксируй это в работе, а не молча пропусти:"
+    )
+    for ref in task.data_refs:
+        lines.append(f"- `{ref}`")
+    lines.append("")
+
+
 def _ctx_checkpoint(lines: list[str], task: Task) -> None:
     """The prior attempt's own progress notes, read from its workspace (OPS-12).
 

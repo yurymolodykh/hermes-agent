@@ -850,6 +850,9 @@ class Task:
     workflow_template_id: Optional[str] = None
     current_step_key: Optional[str] = None
     skills: Optional[list] = None            # None = defaults only; [] = explicitly none
+    # Parent-declared data files (мера 13): JSON list of paths the worker must
+    # read itself; see SCHEMA_SQL. None = never set (behaves as pre-feature).
+    data_refs: Optional[list] = None
     model_override: Optional[str] = None
     provider_override: Optional[str] = None  # provider ``model_override`` belongs to
     reasoning_effort: Optional[str] = None   # VALID_REASONING_EFFORTS | "none"; NULL = profile's
@@ -885,6 +888,8 @@ class Task:
         g = lambda col, default=None: _lossy_text(_row_get(row, col, default))
         parsed = _json_or(g("skills"))
         skills_value = [str(s) for s in parsed if s] if isinstance(parsed, list) else None
+        refs_parsed = _json_or(g("data_refs"))
+        data_refs_value = [str(p) for p in refs_parsed if p] if isinstance(refs_parsed, list) else None
         return cls(
             **{col: _lossy_text(row[col]) for col in _TASK_REQUIRED_COLUMNS},
             **{col: _to_epoch(g(col)) for col in _TASK_EPOCH_COLUMNS},  # outside writers may store text: epoch or None
@@ -895,6 +900,7 @@ class Task:
             consecutive_failures=g("consecutive_failures", g("spawn_failures", 0)),
             last_failure_error=g("last_failure_error", g("last_spawn_error")),
             skills=skills_value,
+            data_refs=data_refs_value,
             goal_mode=bool(g("goal_mode")),
             block_recurrences=int(g("block_recurrences") or 0),
         )
@@ -1073,6 +1079,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- Force-loaded skills for the worker on this task, stored as JSON.
     -- Passed to the worker via `--skills`. NULL or empty array = no extras.
     skills               TEXT,
+    -- Parent-declared DATA files the worker must read itself (мера 13:
+    -- «родитель = данные», 30.12.2026). JSON array of absolute paths, each
+    -- verified to exist at filing time. The dispatcher renders them into the
+    -- worker context as a mandatory-reading block (a parent's retelling of a
+    -- dataset is lossy; the child reads the source file) and records a
+    -- ``data_refs_delivered`` event per spawn so the hand-off is auditable.
+    -- NULL or empty array = no data refs (behaves exactly as before).
+    data_refs            TEXT,
     -- Per-task model override. When set, the dispatcher passes -m <model>
     -- to the worker, overriding the profile's default model. NULL = use
     -- the profile default.
@@ -1480,6 +1494,31 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
     return cleaned
 
 
+def _normalize_task_data_refs(data_refs: Optional[Iterable[str]]) -> Optional[list[str]]:
+    """Strip/dedupe a card's parent-declared data files (мера 13, «родитель =
+    данные»). Each entry must exist on the filing host: a data ref is a promise
+    to the child that the source file is readable, and a silently missing file
+    would recreate exactly the lossy hand-off the field exists to prevent. All
+    missing paths are refused at once with one explicit line."""
+    if data_refs is None:
+        return None
+    cleaned: list[str] = []
+    missing: list[str] = []
+    for raw in data_refs:
+        entry = str(raw or "").strip()
+        if entry and entry not in cleaned:
+            cleaned.append(entry)
+    for entry in cleaned:
+        if not os.path.exists(os.path.expanduser(entry)):
+            missing.append(entry)
+    if missing:
+        raise ValueError(
+            "data_refs: путь не существует на момент постановки: "
+            + "; ".join(missing)
+        )
+    return cleaned
+
+
 def _normalize_title(title: str) -> str:
     """Canonical key for duplicate detection on the live board.
 
@@ -1526,6 +1565,7 @@ def create_task(
     branch_name: Optional[str] = None, tenant: Optional[str] = None, priority: int = 0,
     parents: Iterable[str] = (), triage: bool = False, idempotency_key: Optional[str] = None,
     max_runtime_seconds: Optional[int] = None, skills: Optional[Iterable[str]] = None,
+    data_refs: Optional[Iterable[str]] = None,
     max_retries: Optional[int] = None, model_override: Optional[str] = None,
     provider_override: Optional[str] = None, reasoning_effort: Optional[str] = None,
     goal_mode: bool = False, goal_max_turns: Optional[int] = None, initial_status: str = "running",
@@ -1554,6 +1594,8 @@ def create_task(
     in the active profile's projects.db — see ``_resolve_project_link``.
     ``workspace_kind=None`` (omitted) inherits a project-scoped board's project;
     an explicit ``"scratch"`` or ``project_id=""`` is a request for no project.
+    ``data_refs``: parent-declared data files (мера 13) the worker must read
+    itself; every path must exist at filing time or the call raises ValueError.
     """
     from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin
     from hermes_cli.kanban_pr_acceptance import validate_contract
@@ -1636,6 +1678,7 @@ def create_task(
     )
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
+    data_refs_list = _normalize_task_data_refs(data_refs)
 
     # Жёсткий гейт источника (01-orchestrator, 20.12.2026) — детали в card_source_gate.
     from hermes_cli.card_source_gate import enforce_card_source
@@ -1719,8 +1762,8 @@ def create_task(
                         reasoning_effort,
                         goal_mode, goal_max_turns, session_id, completion_contract,
                         origin_platform, origin_chat_id, origin_thread_id,
-                        origin_user_id, origin_session_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        origin_user_id, origin_session_id, data_refs
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
@@ -1737,6 +1780,7 @@ def create_task(
                         _origin["thread_id"] if _origin else None,
                         _origin["user_id"] if _origin else None,
                         (_origin["session_id"] if _origin else None) or session_id,
+                        json.dumps(data_refs_list) if data_refs_list is not None else None,
                     ),
                 )
                 for pid in parents:
@@ -1756,6 +1800,7 @@ def create_task(
                         "branch_name": branch_name,
                         "project_id": project_id,
                         "skills": list(skills_list) if skills_list else None,
+                        "data_refs": list(data_refs_list) if data_refs_list else None,
                         "goal_mode": bool(goal_mode) or None,
                         "model_override": model_override,
                         "provider_override": provider_override,
@@ -4396,15 +4441,22 @@ def edit_task(
     result: Optional[str] = None, summary: Optional[str] = None,
     metadata: Optional[dict] = None, board: Optional[str] = None,
     max_retries: Optional[int] = None,
+    data_refs: Optional[Iterable[str]] = None,
 ) -> bool:
-    """Edit task fields, optionally backfilling a completed task's result."""
+    """Edit task fields, optionally backfilling a completed task's result.
+
+    ``data_refs`` replaces the card's parent-declared data files (мера 13);
+    every path must exist at edit time, same rule as at creation.
+    """
     if max_retries is not None and int(max_retries) < 1:
         # Same rule as ``kanban create``: 1 trips on the first failure, never 0.
         raise ValueError("max_retries must be >= 1")
+    data_refs_list = _normalize_task_data_refs(data_refs)
     changed_fields = [
         field for field, value in (
             ("title", title), ("body", body), ("priority", priority),
             ("max_retries", max_retries),
+            ("data_refs", data_refs_list),
         )
         if value is not None
     ]
@@ -4423,6 +4475,11 @@ def edit_task(
             # budget (``max_retries``) wins over ``kanban.failure_limit``.
             assignments.append("max_retries = ?")
             params.append(int(max_retries))
+        if data_refs_list is not None:
+            # Мера 13: replacement semantics — an explicit list (incl. []) overwrites;
+            # None means "leave as is". Paths were validated above.
+            assignments.append("data_refs = ?")
+            params.append(json.dumps(data_refs_list, ensure_ascii=False))
         if result is not None:
             assignments.append("result = ?")
             params.append(result)
@@ -5414,14 +5471,15 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     if not task:
         raise ValueError(f"unknown task {task_id}")
     from hermes_cli.kanban_db_context import (
-        _ctx_attachments, _ctx_checkpoint, _ctx_comments, _ctx_header, _ctx_parent_results,
-        _ctx_prior_attempts, _ctx_role_history,
+        _ctx_attachments, _ctx_checkpoint, _ctx_comments, _ctx_data_refs, _ctx_header,
+        _ctx_parent_results, _ctx_prior_attempts, _ctx_role_history,
     )
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
     lines: list[str] = []
     _ctx_header(lines, task)
     _ctx_attachments(lines, list_attachments(conn, task_id))
+    _ctx_data_refs(lines, task)
     _ctx_checkpoint(lines, task)
     _ctx_prior_attempts(lines, conn, task_id, now)
     _ctx_parent_results(lines, conn, task_id, now)
