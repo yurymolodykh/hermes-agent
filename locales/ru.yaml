@@ -265,6 +265,11 @@ gateway:
       blocked: "⏸ {head} заблокировано{reason}"
       crashed: "✖ {head} — НЕ ВЫПОЛНЕНО: воркер неожиданно остановился{reason}; карточка вернулась на повтор — повтор выполнит диспетчер автоматически."
       claim_loop: "⚠ {head} — старт отклонён {count}× по одной причине: {reason}. Карточка стоит в ready и не запускается; устраните причину или зарегистрируйте требование в mission-manifest.json."
+      failure_escalated: "🚨 {head}: выполнено {done}, сбой {failed}, следующий шаг {next_step}"
+      escalation_next:
+        retry: "автоматический перезапуск воркера"
+        blocked: "карточка заблокирована — нужно решение человека"
+        continued: "карточка продолжена автоматически"
       commented: "💬 {head} комментарий{author}:{preview}"
       comment_author: " от @{value}"
       comment_body: " {value}"

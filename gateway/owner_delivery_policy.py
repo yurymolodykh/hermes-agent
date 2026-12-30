@@ -469,6 +469,11 @@ def classify_kanban_event(
         # The attempt died; the dispatcher retries it, but the setting chat still has to
         # learn the run ended "не выполнено" and why (card t_d854b5e4: 17 suppressed rows).
         return "failed", f"failed:{kind}"
+    if kind == "failure_escalated":
+        # Measure 9.1 (t_57495f72): the hourly failure summary («выполнено X, сбой Y,
+        # следующий шаг Z») is a failure outcome — it must reach the owner even under a
+        # policy that suppresses diagnostics.
+        return "failed", "failed:escalation"
     if kind == "completed":
         if has_open_ancestor:
             return None, "service:intermediate_card"

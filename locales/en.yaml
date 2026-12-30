@@ -268,6 +268,11 @@ gateway:
       blocked: "⏸ {head} blocked{reason}"
       crashed: "✖ {head} — NOT DONE: its worker stopped unexpectedly{reason}; the card is back in the queue and the dispatcher will retry it automatically."
       claim_loop: "⚠ {head} — start refused {count}× for the same cause: {reason}. The card sits in ready and never runs; fix the cause or register the requirement in mission-manifest.json."
+      failure_escalated: "🚨 {head}: done {done}, failed {failed}, next step {next_step}"
+      escalation_next:
+        retry: "the worker will be restarted automatically"
+        blocked: "the card is blocked — a human decision is needed"
+        continued: "the breaker auto-continued the card"
       commented: "💬 {head} comment{author}:{preview}"
       comment_author: " by @{value}"
       comment_body: " {value}"
