@@ -7,7 +7,9 @@
 
 Этот модуль добавляет возрастной бэкоп-стоп, минимальный и безвредный:
 
-* трогает ТОЛЬКО карточки в предстартовых статусах (`todo`, `ready`, `triage`, `blocked`);
+* трогает ТОЛЬКО карточки в предстартовых статусах (`todo`, `ready`, `triage`);
+  `blocked` из выбора исключён: блокированная карточка ждёт решения человека и
+  уходит с доски только по явному решению (t_e39b6baa);
 * карточка считается «нестартовавшей», если у неё НЕТ ни одного `task_runs` (ни разу
   не была взята в работу) И она старше `older_than_seconds`;
 * живая/в работе (`running`, `scheduled`) и терминальная (`done`/`failed`/`cancelled`)
@@ -27,7 +29,8 @@ from typing import Optional
 from hermes_cli import kanban_db as kb
 
 #: Статусы ДО первого прогона — здесь живёт «создано-не-стартовало».
-PRE_START_STATUSES = frozenset({"todo", "ready", "triage", "blocked"})
+#: `blocked` исключён: такая карточка ждёт решения человека (t_e39b6baa).
+PRE_START_STATUSES = frozenset({"todo", "ready", "triage"})
 
 
 def find_never_started(
@@ -72,9 +75,14 @@ def archive_never_started(
     archived: list[str] = []
     skipped: list[str] = []
     for tid in ids:
-        if kb.archive_task(conn, tid, signal_fn=signal_fn):
-            archived.append(tid)
-        else:
+        try:
+            if kb.archive_task(conn, tid, signal_fn=signal_fn):
+                archived.append(tid)
+            else:
+                skipped.append(tid)
+        except kb.ArchiveProtectedError:
+            # Гонка: карточка ушла в blocked/review между находкой и архивацией —
+            # центральный охранитель archive_task её не пускает; уборка не форсирует.
             skipped.append(tid)
     return {"archived": archived, "skipped": skipped}
 

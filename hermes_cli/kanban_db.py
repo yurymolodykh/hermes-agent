@@ -5202,8 +5202,24 @@ def specify_triage_task(
     return True
 
 
-def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> bool:
+#: Cards waiting on a human decision: ``blocked`` waits for the owner's input,
+#: ``review`` waits for acceptance. Neither may leave the board silently — only
+#: an explicit ``force=True`` (a human decision) archives them (t_e39b6baa:
+#: t_ee0155b3 was archived from ``blocked``/``needs_input`` with no audit trail).
+PROTECTED_ARCHIVE_STATUSES = frozenset({"blocked", "review"})
+
+
+class ArchiveProtectedError(RuntimeError):
+    """Raised when a ``blocked``/``review`` card is archived without ``force=True``."""
+
+
+def archive_task(conn: sqlite3.Connection, task_id: str, *, force: bool = False, signal_fn=None) -> bool:
     """Archive a task; a *running* task's host-local worker is terminated.
+
+    A card in ``blocked``/``review`` waits on a human decision and is refused
+    with :class:`ArchiveProtectedError` unless ``force=True`` is passed
+    explicitly; the refusal is recorded as an ``archive_refused`` event so even
+    a silent attempt leaves an audit trail (t_e39b6baa).
 
     Clearing ``worker_pid`` in the DB alone left the OS process running past its
     own archive — it kept executing (and pushing work) against a task nothing
@@ -5216,52 +5232,73 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
     termination outcome lands as its own ``archive_worker_termination`` event so
     the ``archived`` event stays atomic with the status flip.
     """
+    refused_from: Optional[str] = None
+    was_running = False
+    prev_pid = prev_lock = prev_started = prev_workspace = prev_run_id = run_id = None
     with write_txn(conn):
         row = conn.execute(
-            "SELECT status, claim_lock, worker_pid, worker_started_at, workspace_path, current_run_id FROM tasks WHERE id = ?",
+            "SELECT status, block_kind, claim_lock, worker_pid, worker_started_at, workspace_path, current_run_id FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
         if not row:
             return False
-        was_running = row["status"] == "running"
-        prev_pid, prev_lock, prev_started = row["worker_pid"], row["claim_lock"], row["worker_started_at"]
-        prev_workspace = row["workspace_path"]
-        prev_run_id = _row_get(row, "current_run_id")
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'archived', "
-            "    claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
-            "WHERE id = ? AND status != 'archived'", (task_id,),
+        if not force and row["status"] in PROTECTED_ARCHIVE_STATUSES:
+            # Refusal branch: the event commits with this txn, the exception is
+            # raised after the commit so the attempt stays auditable.
+            refused_from = row["status"]
+            _append_event(conn, task_id, "archive_refused", {
+                "status": refused_from,
+                "block_kind": _row_get(row, "block_kind"),
+                "reason": (
+                    "blocked/review card leaves the board only by an explicit "
+                    "decision (pass force=True / --force)"
+                ),
+            })
+        else:
+            was_running = row["status"] == "running"
+            prev_pid, prev_lock, prev_started = row["worker_pid"], row["claim_lock"], row["worker_started_at"]
+            prev_workspace = row["workspace_path"]
+            prev_run_id = _row_get(row, "current_run_id")
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'archived', "
+                "    claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
+                "WHERE id = ? AND status != 'archived'", (task_id,),
+            )
+            if cur.rowcount != 1:
+                return False
+            # Archived mid-run (dashboard): close the run so history isn't orphaned.
+            run_id = _end_run(
+                conn, task_id, outcome="reclaimed", status="reclaimed",
+                summary="task archived with run still active",
+                metadata={"stop_reason": "archived"} if was_running else None,
+            )
+            # ``_end_run`` follows ``tasks.current_run_id`` only. A run row whose
+            # task lost that pointer (a crash between claim and pointer write, a DB
+            # restore, a reclaim that cleared the pointer but not the row) stays
+            # OPEN forever: nothing scans a task that is no longer ``running``, so
+            # the dispatcher counted it as a live worker against
+            # ``kanban.max_in_progress`` for a week (runs 117/118/119 of 19.11,
+            # archived probe cards). Archiving is terminal, so no run of this task
+            # can still be in flight — close every one still open.
+            closed_extra = conn.execute(
+                "UPDATE task_runs "
+                "   SET status = 'crashed', outcome = 'crashed', "
+                "       summary = COALESCE(summary, 'task archived with run still open'), "
+                "       error = COALESCE(error, 'stale run of an archived task'), "
+                "       ended_at = ?, claim_expires = NULL "
+                " WHERE task_id = ? AND ended_at IS NULL",
+                (int(time.time()), task_id),
+            ).rowcount
+            _append_event(conn, task_id, "archived", {"stop_reason": "archived"} if was_running else None,
+                          run_id=run_id)
+            if closed_extra:
+                _append_event(conn, task_id, "archived_open_runs_closed",
+                              {"closed": int(closed_extra), "reason": "task archived"}, run_id=run_id)
+    if refused_from is not None:
+        raise ArchiveProtectedError(
+            f"task {task_id} is {refused_from!r} and waits on a human decision; "
+            f"archive refused (pass force=True / --force to override explicitly)"
         )
-        if cur.rowcount != 1:
-            return False
-        # Archived mid-run (dashboard): close the run so history isn't orphaned.
-        run_id = _end_run(
-            conn, task_id, outcome="reclaimed", status="reclaimed",
-            summary="task archived with run still active",
-            metadata={"stop_reason": "archived"} if was_running else None,
-        )
-        # ``_end_run`` follows ``tasks.current_run_id`` only. A run row whose
-        # task lost that pointer (a crash between claim and pointer write, a DB
-        # restore, a reclaim that cleared the pointer but not the row) stays
-        # OPEN forever: nothing scans a task that is no longer ``running``, so
-        # the dispatcher counted it as a live worker against
-        # ``kanban.max_in_progress`` for a week (runs 117/118/119 of 19.11,
-        # archived probe cards). Archiving is terminal, so no run of this task
-        # can still be in flight — close every one still open.
-        closed_extra = conn.execute(
-            "UPDATE task_runs "
-            "   SET status = 'crashed', outcome = 'crashed', "
-            "       summary = COALESCE(summary, 'task archived with run still open'), "
-            "       error = COALESCE(error, 'stale run of an archived task'), "
-            "       ended_at = ?, claim_expires = NULL "
-            " WHERE task_id = ? AND ended_at IS NULL",
-            (int(time.time()), task_id),
-        ).rowcount
-        _append_event(conn, task_id, "archived", {"stop_reason": "archived"} if was_running else None,
-                      run_id=run_id)
-        if closed_extra:
-            _append_event(conn, task_id, "archived_open_runs_closed",
-                          {"closed": int(closed_extra), "reason": "task archived"}, run_id=run_id)
     if was_running:
         termination = _terminate_reclaimed_worker(
             prev_pid, prev_lock, signal_fn=signal_fn, started_at=prev_started,

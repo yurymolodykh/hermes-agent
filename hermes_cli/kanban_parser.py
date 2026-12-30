@@ -391,10 +391,12 @@ _SPECS = [
         _arg("task_ids", nargs="*", help="Task ids to archive (default mode)"),
         _arg("--rm", dest="purge_ids", nargs="+",
              help="Permanently delete already-archived task ids from the board"),
+        _arg("--force", action="store_true",
+             help="Archive even a blocked/review card (explicit human decision)"),
     ], help="Archive one or more tasks"),
     _cmd("archive-stale", [
         _arg("--older-than-hours", type=int, default=36,
-             help="Archive pre-start cards (todo/ready/triage/blocked) with no run and older "
+             help="Archive pre-start cards (todo/ready/triage) with no run and older "
                   "than this many hours (default: 36)"),
         _arg("--apply", action="store_true",
              help="Actually archive (default is a dry-run that only lists candidates)"),
