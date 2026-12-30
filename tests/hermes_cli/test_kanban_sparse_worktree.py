@@ -51,6 +51,23 @@ def sparse_off():
     os.environ.pop("HERMES_KANBAN_WORKTREE_FULL", None)
 
 
+@pytest.fixture(autouse=True)
+def no_disk_floor(tmp_path, monkeypatch):
+    """Pin the worktree disk guard off in the sandbox config.
+
+    The guard (``kanban.min_free_disk_bytes``, default 20 GiB) measures the
+    filesystem hosting ``tmp_path``; a tmpfs basetemp
+    (``PYTEST_DEBUG_TEMPROOT`` on /dev/shm) is below that floor and would defer
+    every provisioning with ``WorktreeCeilingWait("disk")``. The guard's own
+    behaviour is covered by test_kanban_db_workspace.py; here it is noise.
+    """
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "kanban:\n  min_free_disk_bytes: 0\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
 def _make_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()

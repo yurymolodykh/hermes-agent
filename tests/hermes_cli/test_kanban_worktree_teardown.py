@@ -41,10 +41,28 @@ def _git(*args: str, cwd: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def no_disk_floor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the worktree disk guard off in the sandbox config.
+
+    The guard (``kanban.min_free_disk_bytes``, default 20 GiB) measures the
+    filesystem hosting ``tmp_path``; a tmpfs basetemp
+    (``PYTEST_DEBUG_TEMPROOT`` on /dev/shm) is below that floor and would defer
+    every provisioning with ``WorktreeCeilingWait("disk")``. Autouse because
+    the ``repo``-only tests materialize worktrees without ``kanban_home``.
+    The guard's own behaviour is covered by test_kanban_db_workspace.py.
+    """
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text(
+        "kanban:\n  min_free_disk_bytes: 0\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
 @pytest.fixture
 def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / ".hermes"
-    home.mkdir()
+    home.mkdir(exist_ok=True)  # no_disk_floor may have created it already
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     kb.init_db()

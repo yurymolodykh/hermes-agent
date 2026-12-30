@@ -32,6 +32,13 @@ def kanban_home(tmp_path, monkeypatch):
     """Isolated HERMES_HOME with an empty kanban DB."""
     home = tmp_path / ".hermes"
     home.mkdir()
+    # Pin the worktree disk guard off in the sandbox config: the guard
+    # (kanban.min_free_disk_bytes, default 20 GiB) measures the filesystem
+    # hosting tmp_path, so a tmpfs basetemp (PYTEST_DEBUG_TEMPROOT on /dev/shm)
+    # would defer every provisioning with WorktreeCeilingWait("disk"). The
+    # guard's own behaviour is covered by test_kanban_db_workspace.py.
+    (home / "config.yaml").write_text(
+        "kanban:\n  min_free_disk_bytes: 0\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     kb.init_db()
