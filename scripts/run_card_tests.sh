@@ -93,7 +93,9 @@ unset HERMES_KANBAN_DB HERMES_KANBAN_HOME HERMES_DELEGATED_CHILD_CONTEXT || true
 CARD_SHM_MIN_MB="${HERMES_CARD_TESTS_SHM_MIN_MB:-2048}"
 CARD_TMPDIR=""
 if [ -d /dev/shm ] && [ -w /dev/shm ]; then
-    CARD_SHM_AVAIL_MB="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')"
+    # A failing df (rc!=0) must not abort the run under set -e/pipefail: empty
+    # value falls through to the «остаёмся на диске» branch below.
+    CARD_SHM_AVAIL_MB="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}' || true)"
     if [ -z "$CARD_SHM_AVAIL_MB" ] || [ "$CARD_SHM_AVAIL_MB" -lt "$CARD_SHM_MIN_MB" ]; then
         echo "run_card_tests: tmpfs: недостаточно места, остаёмся на диске (свободно ${CARD_SHM_AVAIL_MB:-?} МиБ, нужно ≥ ${CARD_SHM_MIN_MB} МиБ)"
     elif CARD_TMPDIR="$(mktemp -d /dev/shm/hermes-card-tests-XXXXXX)"; then
