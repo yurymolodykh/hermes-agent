@@ -175,8 +175,11 @@ def test_entry_gate_blocks_without_technical_pass():
 
 
 def _semantic_card(conn, subject: Path, sha: str) -> tuple[str, int]:
+    # Класс объявлен: карточка приёмки без строки КЛАСС-КАРТОЧКИ не создаётся
+    # (t_3b6b17af, гейт конвейера постановки).
     body = (
-        MARKER.replace("<предмет>", str(subject))
+        "КЛАСС-КАРТОЧКИ: acceptance\n"
+        + MARKER.replace("<предмет>", str(subject))
         + f"ПРЕДМЕТ: {subject}\n\n## Что сделать\nСодержательная приёмка поставки.\n"
     )
     tid = kb.create_task(conn, title="содержательная приёмка", assignee="09-independent-reviewer",

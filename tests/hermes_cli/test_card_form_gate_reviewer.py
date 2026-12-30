@@ -295,7 +295,7 @@ def test_force_form_creates_with_event(board, fake_script):
     fake_script(0)
     out = json.loads(kt._handle_create(
         {"title": "Приёмка артефакта", "assignee": "09-independent-reviewer",
-         "body": NO_FREEZE, "force_form": True}))
+         "body": "КЛАСС-КАРТОЧКИ: acceptance\n" + NO_FREEZE, "force_form": True}))
     assert out["ok"] is True
     conn = kbc.connect()
     try:

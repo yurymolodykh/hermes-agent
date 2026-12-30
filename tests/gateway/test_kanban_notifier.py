@@ -1356,6 +1356,7 @@ def test_author_duplicate_suppressed_by_terminal_assignee_policy(monkeypatch, tm
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="lane dup", assignee="09-independent-reviewer",
+                             body="КЛАСС-КАРТОЧКИ: acceptance\n",
                              session_id="desktop:s1")
         kbn.add_notify_sub(conn, task_id=tid, platform="local", chat_id="local-chat-1")
         _bind_origin(conn, tid)

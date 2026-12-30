@@ -27,6 +27,11 @@
 
 Модель и провайдер здесь НЕ пинятся (`model_override`/`provider_override` остаются
 `NULL`, Т-10): этот модуль трогает только `reasoning_effort`.
+
+Исключение — запрет, а не пин: на классах `synthesis`/`acceptance`/`rgz-strong`/
+`orchestrator` слабая локальная модель (`qwen4`, матрица §5) не закрепляется
+(`assert_model_allowed` — ValueError), а карточка приёмки обязана объявить класс
+(`assert_class_declared` — иначе `reasoning_effort` остаётся NULL, то есть профилевым).
 """
 
 from __future__ import annotations
@@ -108,6 +113,96 @@ def allowed_classes() -> list[str]:
     return sorted(CLASS_EFFORTS)
 
 
+# --- закрепление модели на синтезе и приёмке (матрица §5) -------------------
+
+#: Классы, на которых модель и провайдер НЕ пинятся (матрица §5: маршрут выбирает
+#: профиль). Слабая локальная модель здесь — тихая деградация качества: синтез
+#: `t_77c3bc7a` ушёл на `qwen4-35b-a3b`, приёмка `t_fedd7770` — туда же.
+MODEL_PIN_FORBIDDEN_CLASSES: frozenset[str] = frozenset({
+    "synthesis", "acceptance", "rgz-strong", "orchestrator",
+})
+
+#: Подстрока модели, которую нельзя закреплять на классах выше (регистр не важен):
+#: локальная 35B-модель простой ветки Qwen 4 (решение владельца 22.12.2026 —
+#: простая ветка Qwen4 остаётся; синтез и приёмку она не обслуживает).
+FORBIDDEN_MODEL_MARKER = "qwen4"
+
+MODEL_PIN_REFUSAL = (
+    "модель на синтез/приёмку не пинится (матрица §5); "
+    "снять --model/--provider или изменить класс"
+)
+
+#: Профили приёмки: их карточка обязана объявить класс — иначе `reasoning_effort`
+#: остаётся NULL, то есть на профилевом уровне (матрица §3: приёмка — `high`).
+ACCEPTANCE_ASSIGNEES: frozenset[str] = frozenset({
+    "09-independent-reviewer", "15-sre-qa",
+})
+
+#: Профили анализа и методики: слабая модель не пинится НИКОГДА, независимо от
+#: строки «КЛАСС-КАРТОЧКИ» (поправка владельца 30.12.2026: «анализ, синтез и приёмка
+#: не выполняются на слабой модели qwen4-35b — ни на 4090, ни на летово»). Пин qwen4
+#: остаётся допустимым только для механических карточек: сбор, извлечение,
+#: RAG-паспорта, скрипты.
+MODEL_PIN_FORBIDDEN_ASSIGNEES: frozenset[str] = frozenset({
+    "12-archaeologist", "06-contest-methodologist",
+})
+
+ACCEPTANCE_CLASS_MISSING = (
+    f"карточка приёмки без строки «{CLASS_MARKER}: …» — укажи класс из "
+    f"{', '.join(allowed_classes())} (строка «{CLASS_MARKER}: acceptance» для "
+    f"приёмки; матрица: analysis/reasoning-pin-matrix.md §3)."
+)
+
+
+def assert_model_allowed(
+    cls: Optional[str], model: Optional[str], provider: Optional[str] = None,
+    assignee: Optional[str] = None,
+) -> None:
+    """``ValueError``, если закреплена слабая модель там, где она запрещена.
+
+    Два независимых признака запрета (оба ловят ``qwen4`` подстрокой без регистра):
+
+    * класс — ``MODEL_PIN_FORBIDDEN_CLASSES`` (``cls``, канонический; ``None`` —
+      класс не объявлен, этот признак молчит);
+    * исполнитель — ``MODEL_PIN_FORBIDDEN_ASSIGNEES`` (``assignee``; срабатывает
+      и без строки «КЛАСС-КАРТОЧКИ»).
+
+    ``model``/``provider`` склеиваются в одну строку поиска: провайдер
+    ``qwen4-4090`` ловится и без имени модели.
+    """
+    haystack = f"{model or ''} {provider or ''}".lower()
+    if FORBIDDEN_MODEL_MARKER in haystack:
+        canonical = canonical_class(cls)
+        if canonical in MODEL_PIN_FORBIDDEN_CLASSES:
+            raise ValueError(
+                f"kanban: {MODEL_PIN_REFUSAL} — класс {canonical}, "
+                f"модель {model or provider!r}."
+            )
+        author = (assignee or "").strip().lower()
+        if author in MODEL_PIN_FORBIDDEN_ASSIGNEES:
+            raise ValueError(
+                f"kanban: {MODEL_PIN_REFUSAL} — исполнитель {author} (анализ и "
+                f"методика идут только основным сильным маршрутом), "
+                f"модель {model or provider!r}."
+            )
+
+
+def assert_class_declared(assignee: Optional[str], body: Optional[str]) -> None:
+    """``ValueError``, если карточка приёмки не объявила класс.
+
+    Профили приёмки (``ACCEPTANCE_ASSIGNEES``) без строки ``КЛАСС-КАРТОЧКИ``
+    получали `reasoning_effort = NULL` — то есть профилевый уровень (инцидент
+    `t_545a6503`: приёмка на `low`). Их карточка обязана объявить класс, притом
+    известный: опечатка в классе при явном ``reasoning_effort`` иначе прошла бы
+    мимо пина ``apply_reasoning_pin``.
+    """
+    name = (assignee or "").strip().lower()
+    if name not in ACCEPTANCE_ASSIGNEES:
+        return
+    if canonical_class(declared_class(body)) is None:
+        raise ValueError(f"kanban: {ACCEPTANCE_CLASS_MISSING}")
+
+
 def apply_reasoning_pin(
     body: Optional[str], explicit: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
@@ -137,8 +232,13 @@ def apply_reasoning_pin(
 __all__ = [
     "CLASS_EFFORTS",
     "CLASS_MARKER",
+    "ACCEPTANCE_ASSIGNEES",
+    "MODEL_PIN_FORBIDDEN_CLASSES",
+    "MODEL_PIN_FORBIDDEN_ASSIGNEES",
     "allowed_classes",
     "apply_reasoning_pin",
+    "assert_class_declared",
+    "assert_model_allowed",
     "canonical_class",
     "declared_class",
 ]

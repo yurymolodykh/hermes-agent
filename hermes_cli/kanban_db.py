@@ -1562,10 +1562,19 @@ def create_task(
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
     # Пин уровня размышления по классу карточки (матрица §3, Т-9/Г-9); детали в card_reasoning_pin.
-    from hermes_cli.card_reasoning_pin import apply_reasoning_pin
+    from hermes_cli.card_reasoning_pin import (
+        apply_reasoning_pin,
+        assert_class_declared,
+        assert_model_allowed,
+    )
 
     reasoning_effort, reasoning_class = apply_reasoning_pin(body, reasoning_effort)
     assignee = _canonical_assignee(assignee)
+    # Два гейта конвейера постановки (t_3b6b17af, RB-02): карточка приёмки обязана
+    # объявить класс (иначе reasoning_effort=NULL, профилевый уровень), а слабая
+    # модель простой ветки не пинится на синтез/приёмку (матрица §5).
+    assert_class_declared(assignee, body)
+    assert_model_allowed(reasoning_class, model_override, provider_override, assignee)
     # The hard wall belongs to the card and is written into its row: an explicit value
     # always wins, and a card created before this default keeps its own NULL (uncapped),
     # because nothing downstream reads this as a dispatcher-wide fallback.

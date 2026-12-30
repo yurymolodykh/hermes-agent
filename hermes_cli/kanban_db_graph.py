@@ -277,14 +277,22 @@ def _insert_decomposed_child(
     )
     # Класс ребёнка в его теле (матрица §3, Т-9) — тот же пин, что в create_task:
     # явное значение ребёнка сильнее класса, класс сильнее унаследованного от корня.
-    from hermes_cli.card_reasoning_pin import apply_reasoning_pin
+    from hermes_cli.card_reasoning_pin import (
+        apply_reasoning_pin,
+        assert_class_declared,
+        assert_model_allowed,
+    )
 
     explicit_child = normalize_reasoning_effort(child.get("reasoning_effort"))
-    pinned_effort, _child_class = apply_reasoning_pin(
+    pinned_effort, child_class = apply_reasoning_pin(
         body if isinstance(body, str) else None, explicit_child,
     )
     if pinned_effort is not None:
         reasoning_effort = pinned_effort
+    # Тот же гейт конвейера постановки, что и в create_task (t_3b6b17af): ребёнок
+    # приёмки без класса и слабая модель на синтезе/приёмке не должны проходить
+    # через декомпозицию только потому, что модель унаследована от корня.
+    assert_class_declared(_canonical_assignee(child.get("assignee")), body)
     # Model and provider move as one pair: a child's bare model must not pick up
     # the root's provider (and vice versa) — that is the mismatch the override
     # exists to prevent.
@@ -301,6 +309,8 @@ def _insert_decomposed_child(
     else:
         model_override = root_row["model_override"]
         provider_override = root_row["provider_override"]
+    assert_model_allowed(child_class, model_override, provider_override,
+                         _canonical_assignee(child.get("assignee")))
 
     conn.execute(
         "INSERT INTO tasks "
