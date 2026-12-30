@@ -76,7 +76,12 @@ def test_manual_moves_match_server(client, src):
             continue
         tid = _task_in(client, src)
         # ``done`` needs completion evidence; that is a verb gate, not a transition rule.
-        body = {"status": dst, **({"summary": "s"} if dst == "done" else {})}
+        # Archiving a blocked/review card needs an explicit decision (t_e39b6baa);
+        # the matrix tests reachability — the guard itself is covered by
+        # tests/hermes_cli/test_kanban_archive_protected.py.
+        body = {"status": dst,
+                **({"summary": "s"} if dst == "done" else {}),
+                **({"force_archive": True} if dst == kw.ARCHIVED else {})}
         r = client.patch(f"/k/tasks/{tid}", json=body)
         with kbc.connect_closing() as conn:
             landed = kb.get_task(conn, tid).status

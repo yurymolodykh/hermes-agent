@@ -1,8 +1,9 @@
 """Автоархив нестартованных карточек (ремонт по аудиту platform-audit-2026-12).
 
 Обещания:
-  * карточка в предстартовом статусе (todo/ready/triage/blocked) без единого прогона
+  * карточка в предстартовом статусе (todo/ready/triage) без единого прогона
     и старше порога — уходит в архив;
+  * `blocked` не архивируется никогда: карточка ждёт решения человека (t_e39b6baa);
   * свежая нестартованная, стартовавшая, в работе, done и уже archived не
     архивируются;
   * архивация переиспользует существующий kanban_db.archive_task;
@@ -54,6 +55,7 @@ def _seed(conn, task_id, status, age_hours, has_run=False):
 def test_find_never_started_selects_only_stale_prestart(board):
     _seed(board, "old_stale", "ready", age_hours=60)
     _seed(board, "old_todo", "todo", age_hours=72)
+    _seed(board, "old_blocked", "blocked", age_hours=80)
     _seed(board, "fresh", "ready", age_hours=10)
     _seed(board, "started", "ready", age_hours=60, has_run=True)
     _seed(board, "inrun", "running", age_hours=60, has_run=True)

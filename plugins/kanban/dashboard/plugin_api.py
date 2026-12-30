@@ -743,6 +743,9 @@ class UpdateTaskBody(BaseModel):
     clear_model_override: bool = False
     reasoning_effort: Optional[str] = None
     clear_reasoning_effort: bool = False
+    # Explicit human decision to archive a blocked/review card; without it the
+    # archive is refused with 409 and recorded as an archive_refused event.
+    force_archive: bool = False
 
 
 class BulkTaskBody(BaseModel):
@@ -761,6 +764,7 @@ class BulkTaskBody(BaseModel):
     clear_model_override: bool = False
     reasoning_effort: Optional[str] = None
     clear_reasoning_effort: bool = False
+    force_archive: bool = False  # same semantics as UpdateTaskBody
 
 
 class _StatusRejected(Exception):
@@ -846,7 +850,10 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
     (naming the blocking parent(s) for ``ready``/``done``/``review`` so the UI renders an actionable toast)."""
     s = payload.status
     if s == "archived":
-        ok = kanban_db.archive_task(conn, task_id)
+        try:
+            ok = kanban_db.archive_task(conn, task_id, force=payload.force_archive)
+        except kanban_db.ArchiveProtectedError as exc:
+            raise _conflict(str(exc))
     else:
         with _map_errors(400, _StatusRejected, ValueError):
             ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
@@ -1070,8 +1077,14 @@ def delete_link(
 def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str], entry: dict) -> None:
     """Apply the bulk patch to one task, recording refusals in ``entry`` without aborting the
     remaining ops — except a rejected status verb (``_StatusRejected`` propagates)."""
-    if payload.archive and not kanban_db.archive_task(conn, tid):
-        entry.update(ok=False, error="archive refused")
+    if payload.archive:
+        try:
+            archived = kanban_db.archive_task(conn, tid, force=payload.force_archive)
+        except kanban_db.ArchiveProtectedError as exc:
+            entry.update(ok=False, error=str(exc))
+            archived = False
+        if not archived and "error" not in entry:
+            entry.update(ok=False, error="archive refused")
     if payload.status is not None and not payload.archive:
         s = payload.status
         if not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
