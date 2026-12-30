@@ -30,8 +30,9 @@
 
 Исключение — запрет, а не пин: на классах `synthesis`/`acceptance`/`rgz-strong`/
 `orchestrator` слабая локальная модель (`qwen4`, матрица §5) не закрепляется
-(`assert_model_allowed` — ValueError), а карточка приёмки обязана объявить класс
-(`assert_class_declared` — иначе `reasoning_effort` остаётся NULL, то есть профилевым).
+(`assert_model_allowed` — ValueError), а карточка приёмки и пишущего аналитического
+профиля обязана объявить класс (`assert_class_declared` — иначе `reasoning_effort`
+остаётся NULL, то есть профилевым).
 """
 
 from __future__ import annotations
@@ -138,6 +139,20 @@ ACCEPTANCE_ASSIGNEES: frozenset[str] = frozenset({
     "09-independent-reviewer", "15-sre-qa",
 })
 
+#: Пишущие аналитические профили: их карточка тоже обязана объявить класс (решение
+#: 30.12.2026). Факт: за 14 дней 612 из 871 карточки этих профилей ушли с
+#: `reasoning_effort = NULL` — то есть на профилевом `low`, который пишущей
+#: аналитике не хватает (12-археолог/06-методолог/07-документ в матрице §3 идут
+#: синтезом и разведкой, а не простой веткой).
+ANALYSIS_ASSIGNEES: frozenset[str] = frozenset({
+    "12-archaeologist", "06-contest-methodologist", "07-document-producer",
+})
+
+#: Профили, для которых класс карточки обязателен (гейт `assert_class_declared`).
+CLASS_DECLARATION_REQUIRED: frozenset[str] = (
+    ACCEPTANCE_ASSIGNEES | ANALYSIS_ASSIGNEES
+)
+
 #: Профили анализа и методики: слабая модель не пинится НИКОГДА, независимо от
 #: строки «КЛАСС-КАРТОЧКИ» (поправка владельца 30.12.2026: «анализ, синтез и приёмка
 #: не выполняются на слабой модели qwen4-35b — ни на 4090, ни на летово»). Пин qwen4
@@ -151,6 +166,15 @@ ACCEPTANCE_CLASS_MISSING = (
     f"карточка приёмки без строки «{CLASS_MARKER}: …» — укажи класс из "
     f"{', '.join(allowed_classes())} (строка «{CLASS_MARKER}: acceptance» для "
     f"приёмки; матрица: analysis/reasoning-pin-matrix.md §3)."
+)
+
+#: Текст отказа для пишущего аналитического профиля: та же форма, что у приёмки, но
+#: с подсказкой про синтез/разведку (класс задаёт уровень сам, `low` — профилевый).
+ANALYSIS_CLASS_MISSING = (
+    f"карточка пишущего аналитического профиля без строки «{CLASS_MARKER}: …» — "
+    f"укажи класс из {', '.join(allowed_classes())} (строка «{CLASS_MARKER}: "
+    f"synthesis» для синтеза и отчёта, «{CLASS_MARKER}: research» для разведки; "
+    f"матрица: analysis/reasoning-pin-matrix.md §3)."
 )
 
 
@@ -188,19 +212,25 @@ def assert_model_allowed(
 
 
 def assert_class_declared(assignee: Optional[str], body: Optional[str]) -> None:
-    """``ValueError``, если карточка приёмки не объявила класс.
+    """``ValueError``, если карточка обязанного профиля не объявила класс.
 
     Профили приёмки (``ACCEPTANCE_ASSIGNEES``) без строки ``КЛАСС-КАРТОЧКИ``
     получали `reasoning_effort = NULL` — то есть профилевый уровень (инцидент
-    `t_545a6503`: приёмка на `low`). Их карточка обязана объявить класс, притом
+    `t_545a6503`: приёмка на `low`). С 30.12.2026 то же требование действует на
+    пишущие аналитические профили (``ANALYSIS_ASSIGNEES``: 12-археолог,
+    06-методолог, 07-документ — 612 из 871 их карточки за 14 дней ушли с NULL, то
+    есть на профилевом `low`). Их карточка обязана объявить класс, притом
     известный: опечатка в классе при явном ``reasoning_effort`` иначе прошла бы
     мимо пина ``apply_reasoning_pin``.
     """
     name = (assignee or "").strip().lower()
-    if name not in ACCEPTANCE_ASSIGNEES:
+    if name not in CLASS_DECLARATION_REQUIRED:
         return
-    if canonical_class(declared_class(body)) is None:
+    if canonical_class(declared_class(body)) is not None:
+        return
+    if name in ACCEPTANCE_ASSIGNEES:
         raise ValueError(f"kanban: {ACCEPTANCE_CLASS_MISSING}")
+    raise ValueError(f"kanban: {ANALYSIS_CLASS_MISSING}")
 
 
 def apply_reasoning_pin(
@@ -233,6 +263,8 @@ __all__ = [
     "CLASS_EFFORTS",
     "CLASS_MARKER",
     "ACCEPTANCE_ASSIGNEES",
+    "ANALYSIS_ASSIGNEES",
+    "CLASS_DECLARATION_REQUIRED",
     "MODEL_PIN_FORBIDDEN_CLASSES",
     "MODEL_PIN_FORBIDDEN_ASSIGNEES",
     "allowed_classes",

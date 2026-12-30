@@ -122,8 +122,61 @@ def test_archaeologist_with_qwen4_refused_without_class(kanban_home):
                 model_override="qwen4-35b-a3b",
             )
     text = str(exc.value)
-    assert "модель на синтез/приёмку не пинится" in text
-    assert "12-archaeologist" in text
+    assert ("модель на синтез/приёмку не пинится" in text
+            or "КЛАСС-КАРТОЧКИ: synthesis" in text)
+    assert "12-archaeologist" in text or "аналитического профиля" in text
+
+
+@pytest.mark.parametrize("assignee", [
+    "12-archaeologist", "06-contest-methodologist", "07-document-producer",
+])
+def test_analysis_profile_without_class_refused(kanban_home, assignee):
+    """Пишущий аналитический профиль без КЛАСС-КАРТОЧКИ → отказ (класс обязателен).
+
+    Без строки класса карточка получала `reasoning_effort = NULL`, то есть профилевый
+    `low` — 612 из 871 карточек этих профилей за 14 дней (срез 30.12.2026).
+    """
+    with kbc.connect() as conn:
+        with pytest.raises(ValueError) as exc:
+            kb.create_task(
+                conn, title=f"{assignee} без класса", body=_body(),
+                assignee=assignee, workspace_kind="scratch",
+            )
+    text = str(exc.value)
+    assert "КЛАСС-КАРТОЧКИ: synthesis" in text
+    assert "analys" in text.lower() or "аналитическ" in text.lower()
+    assert "acceptance" in text and "research" in text
+    with kbc.connect() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM tasks WHERE title = ?", (f"{assignee} без класса",)
+        ).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("assignee", [
+    "12-archaeologist", "06-contest-methodologist", "07-document-producer",
+])
+def test_analysis_profile_with_synthesis_class_created_high(kanban_home, assignee):
+    """Пишущий аналитический профиль с классом synthesis → reasoning_effort=high."""
+    title = f"{assignee} синтез"
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title=title, body=_body("synthesis"),
+            assignee=assignee, workspace_kind="scratch",
+        )
+        row = kb.get_task(conn, tid)
+    assert row is not None
+    assert row.reasoning_effort == "high"
+
+
+def test_analysis_profile_refusal_is_not_acceptance_text(kanban_home):
+    """Отказ аналитическому профилю — свой текст, а не текст приёмки."""
+    with kbc.connect() as conn:
+        with pytest.raises(ValueError) as exc:
+            kb.create_task(
+                conn, title="методолог без класса", body=_body(),
+                assignee="06-contest-methodologist", workspace_kind="scratch",
+            )
+    assert "пишущего аналитического профиля" in str(exc.value)
 
 
 def test_simple_card_with_qwen4_still_created(kanban_home):

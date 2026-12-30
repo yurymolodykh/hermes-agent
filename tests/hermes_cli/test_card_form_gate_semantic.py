@@ -257,7 +257,7 @@ def test_force_form_creates_with_event(board, fake_script):
     fake_script(0)
     out = json.loads(kt._handle_create(
         {"title": "Пресс-релиз СНО", "assignee": "07-document-producer",
-         "body": NO_INTENT_BLOCK, "force_form": True}))
+         "body": "КЛАСС-КАРТОЧКИ: simple\n\n" + NO_INTENT_BLOCK, "force_form": True}))
     assert out["ok"] is True
     conn = kbc.connect()
     try:
