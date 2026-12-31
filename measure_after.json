@@ -1,0 +1,54 @@
+{
+ "01-orchestrator": {
+  "after": [
+   {
+    "total": 64905,
+    "block": 33327,
+    "entries": 374,
+    "session": "local-013efb78d243f3acba",
+    "started": "12:00:54",
+    "model": "deepseek-v4-flash",
+    "source": "cron"
+   }
+  ],
+  "before": [],
+  "before_n": 991,
+  "before_median_total": 66907,
+  "before_median_block": 36944.0,
+  "before_median_share_pct": 55.2
+ },
+ "02-hermes-platform": {
+  "after": [
+   {
+    "total": 67998,
+    "block": 33142,
+    "entries": 371,
+    "session": "local-a5958188a0ffa19172",
+    "started": "12:09:43",
+    "model": "halogen-qwen3.8-flash-next",
+    "source": "kanban"
+   }
+  ],
+  "before": [],
+  "before_n": 389,
+  "before_median_total": 69316,
+  "before_median_block": 36671,
+  "before_median_share_pct": 52.9
+ },
+ "06-contest-methodologist": {
+  "after": [],
+  "before": [],
+  "before_n": 123,
+  "before_median_total": 59787,
+  "before_median_block": 36490,
+  "before_median_share_pct": 61.0
+ },
+ "07-document-producer": {
+  "after": [],
+  "before": [],
+  "before_n": 241,
+  "before_median_total": 60244,
+  "before_median_block": 36653,
+  "before_median_share_pct": 60.8
+ }
+}

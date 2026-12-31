@@ -1,0 +1,130 @@
+{
+ "top20": [
+  {
+   "name": "hermes-agent",
+   "calls": 525,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "review-card-execution",
+   "calls": 378,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "execution-first-coding",
+   "calls": 262,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "acceptance-driven-delivery",
+   "calls": 187,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "system-map-lookup",
+   "calls": 132,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "card-worktree-isolation",
+   "calls": 126,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "verification-before-completion",
+   "calls": 121,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "live-checkout-git-merge",
+   "calls": 118,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "rgz-giant-tasks",
+   "calls": 96,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "routing-triggers",
+   "calls": 93,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "skill-quality-gates",
+   "calls": 92,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "exact-revision-code-rereview",
+   "calls": 90,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "kanban-card-closure",
+   "calls": 90,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "rag-corpus-maintenance",
+   "calls": 81,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "kanban-card-creation",
+   "calls": 69,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "systematic-debugging",
+   "calls": 67,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "evidence-graded-research",
+   "calls": 66,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "kanban-card-sizing",
+   "calls": 64,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "skill-library-governance",
+   "calls": 60,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  },
+  {
+   "name": "kanban-stall-triage",
+   "calls": 59,
+   "in_lib": true,
+   "in_idx_profiles": 4
+  }
+ ],
+ "missing_top20": [],
+ "archived_still_in_lib": [],
+ "archived_still_in_index": [],
+ "sha_mismatch": [],
+ "copies_checked": 18,
+ "copies_absent_external_dirs": 348
+}
