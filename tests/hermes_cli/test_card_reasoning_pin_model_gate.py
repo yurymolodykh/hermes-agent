@@ -12,6 +12,10 @@
 
 Регрессия простой ветки Qwen 4 (решение владельца 22.12.2026) — шестой случай:
 простая карточка с `qwen4` по-прежнему создаётся.
+
+Седьмой случай (дефект F2, t_f9cc05cb): спецформа короткого маршрута обязана
+проходить гейт класса — её тело объявляет `КЛАСС-КАРТОЧКИ: simple` сама, иначе
+простые карточки обязательных профилей отклонялись при создании.
 """
 from __future__ import annotations
 
@@ -21,7 +25,8 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli.card_reasoning_pin import assert_model_allowed
+from hermes_cli.card_reasoning_pin import CLASS_DECLARATION_REQUIRED, assert_model_allowed
+from hermes_cli.simple_card_form import render_simple_card_body
 
 
 @pytest.fixture
@@ -190,6 +195,58 @@ def test_simple_card_with_qwen4_still_created(kanban_home):
         row = kb.get_task(conn, tid)
     assert row.model_override == "qwen4-35b-a3b"
     assert row.reasoning_effort == "low"
+
+
+# ---------------------------------------------------------------------------
+# Спецформа короткого маршрута против гейта класса (дефект F2, t_f9cc05cb)
+# ---------------------------------------------------------------------------
+
+def _simple_form_body() -> str:
+    return render_simple_card_body(
+        goal="Перевести абзац про короткий маршрут",
+        input_text="Абзац про короткий маршрут простых задач.",
+        result="Перевод в output/translation.txt",
+        locator="output/translation.txt",
+        criterion="`test -s output/translation.txt` → rc=0",
+    )
+
+
+@pytest.mark.parametrize("assignee", sorted(CLASS_DECLARATION_REQUIRED))
+def test_simple_form_body_passes_class_gate(kanban_home, assignee):
+    """Спецформа создаётся на каждый обязательный профиль (F2, t_f9cc05cb).
+
+    До правки ``render_simple_card_body`` не содержала строку ``КЛАСС-КАРТОЧКИ``,
+    и ``create_task`` отклонял простую карточку обязательного профиля с
+    ACCEPTANCE_CLASS_MISSING (живое воспроизведение 01.01.2027 16:18, 15-sre-qa).
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title=f"простая форма {assignee}", body=_simple_form_body(),
+            assignee=assignee, workspace_kind="scratch",
+        )
+        row = kb.get_task(conn, tid)
+    assert row is not None
+    assert row.reasoning_effort == "low"  # класс simple → low (матрица §3)
+
+
+def test_simple_form_with_route_pin_created_for_acceptance_profile(kanban_home):
+    """Живой сценарий F2: пины короткого маршрута (qwen4) + 15-sre-qa — создаётся.
+
+    Класс ``simple`` не подпадает под запрет пина модели (матрица §5 запрещает
+    qwen4 только на синтезе/приёмке), поэтому пины маршрута и приёмочный профиль
+    проходят оба гейта одновременно.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="простая форма с пинами маршрута", body=_simple_form_body(),
+            assignee="15-sre-qa", workspace_kind="scratch",
+            model_override="qwen4-35b-a3b", provider_override="qwen4-4090",
+        )
+        row = kb.get_task(conn, tid)
+    assert row is not None
+    assert row.reasoning_effort == "low"
+    assert row.model_override == "qwen4-35b-a3b"
+    assert row.provider_override == "qwen4-4090"
 
 
 def test_assert_model_allowed_direct():

@@ -13,6 +13,10 @@
 
 Состав модуля:
   * ``SIMPLE_FORM_FIELDS`` — пять полей формы (единственный источник истины);
+  * ``CARD_CLASS_LINE`` — объявление класса карточки ``КЛАСС-КАРТОЧКИ: simple``
+    (гейт ``card_reasoning_pin.assert_class_declared`` требует строку класса для
+    обязательных профилей 09/15/12/06/07 — без неё простая карточка такого
+    профиля отклонялась при создании, дефект F2 t_f9cc05cb);
   * ``render_simple_card_body`` — рендер тела карточки по форме;
   * ``parse_simple_card_form`` — разбор полей из тела (заголовки ``## Поле``
     или строки ``Поле: значение``);
@@ -35,11 +39,22 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+from hermes_cli.card_reasoning_pin import CLASS_MARKER
+
 #: Пять полей специальной формы простой карточки (порядок — порядок рендера).
 SIMPLE_FORM_FIELDS: tuple[str, ...] = ("Цель", "Вход", "Результат", "Локатор", "Критерий")
 
 #: Маркер формы в теле карточки: интеграция распознаёт специальную форму по нему.
 FORM_MARKER = "simple-card-form/v1"
+
+#: Объявление класса карточки короткого маршрута. Гейт
+#: ``card_reasoning_pin.assert_class_declared`` требует строку ``КЛАСС-КАРТОЧКИ``
+#: в теле для обязательных профилей (09/15/12/06/07) — без неё простая карточка
+#: такого профиля отклонялась при создании (дефект F2, t_f9cc05cb). Класс
+#: ``simple`` — из ``card_reasoning_pin.CLASS_EFFORTS`` (матрица §3: ``low``)
+#: и не конфликтует с пином модели короткого маршрута (матрица §5 запрещает
+#: qwen4 только на синтезе/приёмке, а не на простом классе).
+CARD_CLASS_LINE = f"{CLASS_MARKER}: simple"
 
 #: Аварийный рубильник гейта (``off``/``0``/``false``/``no`` — выключить).
 MODE_ENV = "HERMES_SIMPLE_CARD_FORM_GATE"
@@ -106,7 +121,7 @@ def render_simple_card_body(
     ``checks`` — буллеты внутри секции «Критерий» (проверки приёмки),
     ``error_type`` — строка внутри секции «Вход» (ожидаемый класс ошибок).
     """
-    lines = [f"<!-- {FORM_MARKER} -->", ""]
+    lines = [f"<!-- {FORM_MARKER} -->", CARD_CLASS_LINE, ""]
     lines += ["## Цель", (goal or "").strip(), ""]
     lines += ["## Вход", (input_text or "").strip()]
     if (error_type or "").strip():
@@ -337,6 +352,7 @@ def plan_simple_cards(
 __all__ = [
     "DEFAULT_MAX_CHECKS",
     "DEFAULT_MAX_INPUT_CHARS",
+    "CARD_CLASS_LINE",
     "FORM_MARKER",
     "MODE_ENV",
     "SIMPLE_FORM_FIELDS",

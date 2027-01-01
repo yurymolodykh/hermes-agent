@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pytest
 
+from hermes_cli.card_reasoning_pin import canonical_class, declared_class
 from hermes_cli.simple_card_form import (
     FORM_MARKER,
     SIMPLE_FORM_FIELDS,
@@ -61,6 +62,24 @@ def test_form_fields_are_cel_vhod_rezultat_locator_kriteriy():
     for field_name in ("Цель", "Вход", "Результат", "Локатор", "Критерий"):
         assert f"## {field_name}" in body, f"в форме нет секции «{field_name}»"
     assert FORM_MARKER in body
+
+
+def test_render_declares_card_class_simple():
+    """Спецформа объявляет класс карточки сама: ``КЛАСС-КАРТОЧКИ: simple``.
+
+    Гейт ``assert_class_declared`` требует строку класса для обязательных
+    профилей (09/15/12/06/07) — без неё простая карточка такого профиля
+    отклонялась при создании (дефект F2, t_f9cc05cb). Класс обязан быть
+    каноническим (``declared_class`` → ``canonical_class`` = ``simple``), а
+    разбор и гейт формы на строку класса не реагируют.
+    """
+    body = _valid_body()
+    assert "КЛАСС-КАРТОЧКИ: simple" in body
+    assert canonical_class(declared_class(body)) == "simple"
+    parsed = parse_simple_card_form(body)
+    assert all(parsed[name] for name in SIMPLE_FORM_FIELDS)
+    r = check_simple_card_form("Заголовок", body)
+    assert r["verdict"] == "PASS", r["text"]
 
 
 def test_render_parse_roundtrip_all_five_fields():
@@ -234,6 +253,9 @@ def test_all_planned_cards_pass_form_gate():
         assert r["verdict"] == "PASS", f"{plan.title}: {r['text']}"
         parsed = parse_simple_card_form(plan.body)
         assert all(parsed[name] for name in SIMPLE_FORM_FIELDS)
+        # Нарезка тоже обязана объявлять класс: она проходит тот же гейт
+        # assert_class_declared на обязательных профилях (F2, t_f9cc05cb).
+        assert canonical_class(declared_class(plan.body)) == "simple", plan.title
 
 
 def test_split_preserves_every_input_item():
