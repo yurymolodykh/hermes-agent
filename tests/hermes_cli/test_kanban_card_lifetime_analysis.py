@@ -407,6 +407,55 @@ def test_worktree_ceiling_deferrals_are_not_attempts(kanban_home: Path) -> None:
         assert _events(conn, tid, "routed_to_analysis") == []
 
 
+def test_three_scheduled_pulses_do_not_escalate(kanban_home: Path) -> None:
+    """Incident replay (``t_39581aa4``): three ``scheduled`` pulses burned the gate.
+
+    A pulse card parks itself with ``kanban_schedule`` (``outcome='scheduled'``). That is a
+    planned heartbeat, not an attempt: the card is not stuck, its work went on between
+    pulses. The three parking runs must not count as runs or machine volume, and the gate
+    must stay silent — while real runs (``completed`` / ``timed_out``) keep tripping it.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="pulse card", assignee="03-software-engineer",
+            created_by="operator-01",
+        )
+        now = int(time.time())
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at) VALUES (?, ?, 'scheduled', 'scheduled', ?, ?)",
+                (tid, "03-software-engineer", now - 1200 + i * 400, now - 1200 + i * 400 + 520),
+            )
+        conn.commit()
+
+        stats = kbl.lifetime_stats(conn, tid)
+
+        assert stats["runs"] == 0, "a planned pulse is not an attempt"
+        assert stats["machine_seconds"] == 0, "a parked pulse consumed no machine volume"
+        assert stats["runs_after_analysis"] == 0
+        assert kbl.escalation_reason(stats) is None
+        assert kbl.escalate_if_stuck(conn, tid) is None, "no разбор for a scheduled pulse"
+        card = kb.get_task(conn, tid)
+        assert card is not None and card.status == "ready"
+        assert _events(conn, tid, "routed_to_analysis") == []
+
+        # The exemption is the outcome, not the count: three real runs still trip the gate.
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+                " ended_at) VALUES (?, ?, 'failed', ?, ?, ?)",
+                (tid, "03-software-engineer",
+                 "completed" if i == 0 else "timed_out",
+                 now - 300 + i * 10, now - 300 + i * 10 + 5),
+            )
+        conn.commit()
+
+        assert kbl.lifetime_stats(conn, tid)["runs"] >= kbl.RUNS_LIMIT
+        escalation = kbl.escalate_if_stuck(conn, tid)
+        assert escalation is not None and escalation.kind == "analysis", escalation
+
+
 def test_the_same_three_deaths_as_timeouts_still_trip_the_gate(kanban_home: Path) -> None:
     """The exemption is the outcome, not the count: real work that timed out trips."""
     with kbc.connect() as conn:

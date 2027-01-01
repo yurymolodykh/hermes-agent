@@ -186,17 +186,20 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # unmeasured. ``t_b90416f0`` was routed to a разбор by three such deaths in one
     # night, and the разбор could only answer "external blocker" — a whole round spent
     # on a form-of-the-card verdict the evidence never supported. The wave is still
-    # visible: ``rate_limited`` is counted separately below and travels in the event.
+    # visible: ``rate_limited`` is counted separately below and travels in the event. A
+    # ``scheduled`` row is the planned pulse of a pulse card parking itself through
+    # ``kanban_schedule``: the card is NOT stuck (its work went on between pulses), and
+    # three heartbeats must not spend a разбор round (``t_39581aa4``).
     row = conn.execute(
         "SELECT "
-        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait', 'scheduled') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 ELSE 1 END) AS runs, "
         "SUM(CASE WHEN status = 'reclaimed' THEN 1 ELSE 0 END) AS reclaimed, "
         "SUM(CASE WHEN outcome = 'timed_out' OR error LIKE ? THEN 1 ELSE 0 END) AS budget_stops, "
         "SUM(CASE WHEN outcome = 'changes_requested' THEN 1 ELSE 0 END) AS review_returns, "
         "SUM(CASE WHEN outcome = 'rate_limited' THEN 1 ELSE 0 END) AS rate_limited, "
-        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
+        "SUM(CASE WHEN outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait', 'scheduled') "
         "OR json_extract(COALESCE(metadata, '{}'), '$.infrastructure') = 1 "
         "THEN 0 WHEN ended_at IS NOT NULL AND ended_at > started_at "
         "THEN ended_at - started_at ELSE 0 END) AS machine_seconds, "
@@ -233,7 +236,7 @@ def lifetime_stats(conn: sqlite3.Connection, task_id: str) -> dict:
     # axis: host deferrals and infra deaths are not work on the card.
     fresh = conn.execute(
         "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ? AND started_at > ? "
-        "AND NOT (outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait') "
+        "AND NOT (outcome IN ('spawn_failed', 'blocked', 'rate_limited', 'key_slot_wait', 'worktree_wait', 'scheduled') "
         "OR COALESCE(json_extract(metadata, '$.infrastructure'), 0) = 1) "
         "AND started_at >= ?",
         (task_id, routed_at, anchor),
