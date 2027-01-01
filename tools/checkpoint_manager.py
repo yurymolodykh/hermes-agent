@@ -166,6 +166,10 @@ DEFAULT_EXCLUDES = [
     # Hermes agent profile runtime output: regenerable, parallel-deleted by cron retention,
     # and never state a rollback should restore (config, scripts, memory are outside these).
     "cron/output/",
+    # External-worker runner output (*.stdout / *.stderr): regenerated per run and deleted by
+    # retention in parallel with `git add -A`, so git can stat a path that is already gone and
+    # fail the whole checkpoint ("fatal: unable to stat 'cron/external-workers/...stderr'").
+    "cron/external-workers/",
     "logs/",
     "cache/",
     "attachments/",
