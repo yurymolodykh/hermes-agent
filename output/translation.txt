@@ -1,1 +1,1 @@
-The control run confirms that the short route of simple tasks is active after the gateway restart.
+Контрольный прогон подтверждает, что короткий маршрут простых задач активен после перезапуска шлюза.
